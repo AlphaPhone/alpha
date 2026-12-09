@@ -9,7 +9,6 @@ import ai.alphacompute.alphaphone.LauncherUpdatePolicy.UpdateBarrier;
 import ai.alphacompute.alphaphone.LauncherUpdatePolicy.UpdateMismatch;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import android.app.Activity;
-import android.app.ActivityManager;
 import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -223,43 +222,6 @@ final class LauncherUpdateCoordinator {
   } catch (RuntimeException unavailable) {
    return false;
   }
- }
-
- private static boolean isSettingsForegroundIfObservable(Context context) {
-  try {
-   ActivityManager manager = context.getSystemService(ActivityManager.class);
-   if (manager == null) return true;
-   List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
-   if (processes == null || processes.isEmpty()) return true;
-   boolean sawSettings = false;
-   boolean sawOtherPackage = false;
-   String ownPkg = context.getPackageName();
-   for (ActivityManager.RunningAppProcessInfo proc : processes) {
-    if (proc == null) continue;
-    boolean isSettings = matchesProcessPackage(proc, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE)
-     || matchesProcessPackage(proc, "ai.alphacompute.settings");
-    if (isSettings) {
-     sawSettings = true;
-     if (proc.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return true;
-    } else if (!matchesProcessPackage(proc, ownPkg)) {
-     sawOtherPackage = true;
-    }
-   }
-   return !sawSettings && !sawOtherPackage;
-  } catch (RuntimeException unavailable) {
-   return false;
-  }
- }
-
- private static boolean matchesProcessPackage(ActivityManager.RunningAppProcessInfo proc, String pkg) {
-  if (pkg == null) return false;
-  if (pkg.equals(proc.processName)) return true;
-  if (proc.pkgList != null) {
-   for (String item : proc.pkgList) {
-    if (pkg.equals(item)) return true;
-   }
-  }
-  return false;
  }
 
  private static boolean isCallActive(Context context) {
@@ -743,14 +705,19 @@ final class LauncherUpdateCoordinator {
   runInstall(headlessBridge, preflight, true, resolve::accept, reject);
  }
 
- /** Headless confirmation reopener requiring a visible owner-initiated Settings action; resolves opened only after launch. */
+ /**
+  * Headless confirmation reopener for an owner's Continue update press in Alpha Settings; resolves opened only after launch.
+  * {@code ownerInitiated} is attested by the caller: Core cannot observe another app's foreground state, so it admits
+  * only callers the platform broker restricts to Alpha Settings, on an interactive and unlocked device, and Android's
+  * own installer prompt still asks the owner to confirm.
+  */
  void continueUpdateHeadless(JSONObject options, Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {
   String activationId = optNullableString(options, "activationId");
   String rawBridgeId = optNullableString(options, "bridgeId");
   String effectiveBridgeId = rawBridgeId == null ? HEADLESS_BRIDGE_ID : rawBridgeId;
   boolean ownerInitiated = options != null && Boolean.TRUE.equals(options.opt("ownerInitiated"));
   if (activationId == null || !HEADLESS_BRIDGE_ID.equals(effectiveBridgeId)
-    || !ownerInitiated || !isInteractiveAndUnlocked(context) || !isSettingsForegroundIfObservable(context)) {
+    || !ownerInitiated || !isInteractiveAndUnlocked(context)) {
    reject.accept("UNAVAILABLE", "Update confirmation unavailable");
    return;
   }
@@ -808,7 +775,7 @@ final class LauncherUpdateCoordinator {
     throw new IOException("Update confirmation unavailable");
    }
   }
-  if (!isInteractiveAndUnlocked(context) || !isSettingsForegroundIfObservable(context)) {
+  if (!isInteractiveAndUnlocked(context)) {
    throw new IOException("Update confirmation unavailable");
   }
   if (receiptRequired && !UpdateConfirmationReceipt.markOpened(context, record, confirm)) {

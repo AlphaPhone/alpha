@@ -55,6 +55,7 @@ fun SystemUpdatesScreen(
     onRefresh: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onContinueUpdate: () -> Unit,
     onOpenInstallPermission: () -> Unit,
     onOpenAndroidSystemUpdate: () -> Unit,
     onRequestReboot: () -> Unit,
@@ -191,6 +192,22 @@ fun SystemUpdatesScreen(
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )
+                        }
+
+                        if (state.coordinatorState.canContinue) {
+                            Button(
+                                onClick = onContinueUpdate,
+                                enabled = !anyBusy,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Continue update")
+                            }
                         }
 
                         Row(

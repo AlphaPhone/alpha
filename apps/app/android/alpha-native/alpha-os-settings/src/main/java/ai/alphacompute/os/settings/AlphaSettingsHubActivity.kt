@@ -275,6 +275,7 @@ private fun AlphaSettingsNavApp(
                     onRefresh = viewModel::refreshSystemUpdates,
                     onCheckForUpdates = viewModel::checkForSystemUpdates,
                     onInstallUpdate = viewModel::installAvailableUpdate,
+                    onContinueUpdate = viewModel::continueUpdate,
                     onOpenInstallPermission = viewModel::openUpdateInstallPermission,
                     onOpenAndroidSystemUpdate = viewModel::openAndroidSystemUpdate,
                     onRequestReboot = viewModel::requestRebootConfirmation,

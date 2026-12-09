@@ -141,6 +141,8 @@ class SystemUpdatesControllerTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         val releaseManifest = """{"schema":"alpha-update/v1","versionCode":240,"versionName":"1.4.0","notes":"Faster local inference","variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-240.apk","sha256":"$validSha","sizeBytes":62914560}"""
         var installResponse = """{"status":"permission-required"}"""
+        var updateStateResponse = """{"bridgeId":"headless","pending":false,"idle":true,"outcome":"installed"}"""
+        var continueReply = CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"status":"opened"}"""))
 
         val bridge = FakeUpdatesBridge().apply {
             pluginHandler = { plugin, method, _ ->
@@ -162,10 +164,9 @@ class SystemUpdatesControllerTest {
                         )
                         "updateState" -> CorePluginReply(
                             ok = true,
-                            result = SettingsJson.parseObject(
-                                """{"bridgeId":"headless","pending":false,"idle":true,"outcome":"installed"}""",
-                            ),
+                            result = SettingsJson.parseObject(updateStateResponse),
                         )
+                        "continueUpdate" -> continueReply
                         "checkForUpdate" -> CorePluginReply(
                             ok = true,
                             result = SettingsJson.parseObject(
@@ -214,10 +215,44 @@ class SystemUpdatesControllerTest {
         advanceUntilIdle()
         assertFalse(controller.state.value.installPermissionRequired)
 
-        installResponse = """{"status":"unsupported"}"""
+        installResponse = """{"status":"in-progress"}"""
         controller.installAvailableUpdate()
         advanceUntilIdle()
-        assertTrue(controller.state.value.statusMessage.orEmpty().contains("LauncherUpdateWorker"))
+        assertEquals("Alpha Core is already installing an update.", controller.state.value.statusMessage)
+        assertNull(controller.state.value.errorMessage)
+
+        installResponse = """{"status":"started"}"""
+        controller.installAvailableUpdate()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("started"))
+        assertNull(controller.state.value.errorMessage)
+
+        updateStateResponse = """{"bridgeId":"headless","pending":false,"idle":true,"installFailure":{"status":"failed"}}"""
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals("failed", controller.state.value.coordinatorState.installFailure)
+        assertTrue(controller.state.value.errorMessage.orEmpty().contains("could not install"))
+
+        controller.continueUpdate()
+        advanceUntilIdle()
+        assertFalse(bridge.calls.any { it.second == "continueUpdate" })
+
+        updateStateResponse = """{"bridgeId":"headless","pending":true,"activationId":"act-1","phase":"paused","canContinue":true}"""
+        controller.refresh()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.coordinatorState.canContinue)
+        controller.continueUpdate()
+        advanceUntilIdle()
+        val continueArgs = SettingsJson.parseObject(bridge.calls.last { it.second == "continueUpdate" }.third)
+        assertEquals("act-1", continueArgs?.str("activationId"))
+        assertEquals("headless", continueArgs?.str("bridgeId"))
+        assertEquals(true, continueArgs?.bool("ownerInitiated"))
+        assertTrue(controller.state.value.statusMessage.orEmpty().contains("Confirm the update"))
+
+        continueReply = CorePluginReply(ok = false, errorCode = "UNAVAILABLE", errorMessage = "Update confirmation unavailable")
+        controller.continueUpdate()
+        advanceUntilIdle()
+        assertEquals("Update confirmation unavailable", controller.state.value.errorMessage)
 
         controller.openAndroidSystemUpdate()
         advanceUntilIdle()

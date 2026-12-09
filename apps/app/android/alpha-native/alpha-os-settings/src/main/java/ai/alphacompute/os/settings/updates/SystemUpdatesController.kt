@@ -67,6 +67,7 @@ data class HeadlessUpdateState(
     val automatic: Boolean = false,
     val canContinue: Boolean = false,
     val outcome: String = "",
+    val installFailure: String = "",
 )
 
 data class UpdateChannelOffer(
@@ -361,7 +362,7 @@ class SystemUpdatesController(
                     localBuild = localBuild,
                     coreDiagnostics = diagnostics,
                     coordinatorState = coordState,
-                )
+                ).withInstallFailure(coordState.installFailure)
             }
         }
     }
@@ -481,54 +482,47 @@ class SystemUpdatesController(
             }
 
             val status = reply.result?.str("status").orEmpty()
-            when {
-                !reply.ok -> {
-                    _state.update {
-                        it.copy(
-                            installing = false,
-                            coordinatorState = coord,
-                            errorMessage = reply.errorMessage ?: "Update install request failed.",
-                        )
-                    }
+            _state.update {
+                val current = it.copy(installing = false, coordinatorState = coord)
+                when {
+                    !reply.ok -> current.copy(errorMessage = reply.errorMessage ?: "Update install request failed.")
+                    status == "in-progress" -> current.copy(
+                        statusMessage = "Alpha Core is already installing an update.",
+                    )
+                    status.isEmpty() || status == "started" -> current.copy(
+                        statusMessage = "Update installation started via Alpha Core PackageInstaller.",
+                    ).withInstallFailure(coord.installFailure)
+                    else -> current.withInstallFailure(status)
                 }
-                status == "permission-required" -> {
-                    _state.update {
-                        it.copy(
-                            installing = false,
-                            coordinatorState = coord,
-                            installPermissionRequired = true,
-                            statusMessage = "Grant install permission for Alpha Core to stage OTA updates.",
-                        )
-                    }
-                }
-                status == "offer-unavailable" -> {
-                    _state.update {
-                        it.copy(
-                            installing = false,
-                            coordinatorState = coord,
-                            availableOffer = null,
-                            checkStatus = UpdateCheckStatus.WITHDRAWN,
-                            statusMessage = "This update offer changed on the channel. Check for updates again.",
-                        )
-                    }
-                }
-                status == "unsupported" -> {
-                    _state.update {
-                        it.copy(
-                            installing = false,
-                            coordinatorState = coord,
-                            statusMessage = "Verified release is queued for Headless Core's background LauncherUpdateWorker when the device is idle and screen-off.",
-                        )
-                    }
-                }
-                else -> {
-                    _state.update {
-                        it.copy(
-                            installing = false,
-                            coordinatorState = coord,
-                            statusMessage = "Update installation started via Alpha Core PackageInstaller.",
-                        )
-                    }
+            }
+        }
+    }
+
+    fun continueUpdate() {
+        val coord = _state.value.coordinatorState
+        if (!coord.canContinue || coord.activationId.isBlank() || actionJob?.isActive == true) return
+        _state.update { it.copy(errorMessage = null, statusMessage = null) }
+        actionJob = scope.launch {
+            val reply = bridge.corePluginCall(
+                pluginName = "AlphaDevice",
+                method = "continueUpdate",
+                argsJson = SettingsJson.obj(
+                    "activationId" to SettingsJson.quote(coord.activationId),
+                    "bridgeId" to SettingsJson.quote("headless"),
+                    "ownerInitiated" to "true",
+                ),
+            )
+            val refreshedState = bridge.corePluginCall("AlphaDevice", "updateState", "{}")
+            val refreshed = if (refreshedState.ok) parseHeadlessUpdateState(refreshedState.result) else coord
+            val status = reply.result?.str("status").orEmpty()
+            _state.update {
+                val current = it.copy(coordinatorState = refreshed)
+                when {
+                    !reply.ok -> current.copy(
+                        errorMessage = reply.errorMessage ?: "Alpha Core could not reopen the update confirmation.",
+                    )
+                    status == "in-progress" -> current.copy(statusMessage = "Alpha Core is already handling this update.")
+                    else -> current.copy(statusMessage = "Confirm the update in Android's installer to finish.")
                 }
             }
         }
@@ -614,9 +608,24 @@ class SystemUpdatesController(
                 automatic = obj.bool("automatic") == true,
                 canContinue = obj.bool("canContinue") == true,
                 outcome = obj.str("outcome").orEmpty(),
+                installFailure = obj.obj("installFailure")?.str("status").orEmpty(),
             )
         }
     }
+}
+
+private fun SystemUpdatesUiState.withInstallFailure(status: String): SystemUpdatesUiState = when (status) {
+    "" -> this
+    "permission-required" -> copy(
+        installPermissionRequired = true,
+        statusMessage = "Grant install permission for Alpha Core to stage OTA updates.",
+    )
+    "offer-unavailable", "offer-response-changed" -> copy(
+        availableOffer = null,
+        checkStatus = UpdateCheckStatus.WITHDRAWN,
+        statusMessage = "This update offer changed on the channel. Check for updates again.",
+    )
+    else -> copy(errorMessage = "Alpha Core could not install the update. Check for updates and try again.")
 }
 
 internal fun formatUpdateBytes(bytes: Long): String {

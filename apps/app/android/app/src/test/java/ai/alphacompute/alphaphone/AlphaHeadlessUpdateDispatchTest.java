@@ -12,7 +12,6 @@ import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.Manifest;
-import android.app.ActivityManager;
 import android.app.Application;
 import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
@@ -35,7 +34,6 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -368,15 +366,6 @@ public final class AlphaHeadlessUpdateDispatchTest {
         assertNull(Shadows.shadowOf(app).getNextStartedActivity());
 
         configureInteractiveUnlockedDevice(app, true, false, false, true);
-        setSettingsProcessImportance(app, ActivityManager.RunningAppProcessInfo.IMPORTANCE_CACHED);
-        JSONObject backgroundSettingsReply = new JSONObject(
-            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaDevice", "continueUpdate", validRequest.toString())
-        );
-        assertFalse(backgroundSettingsReply.getBoolean("ok"));
-        assertEquals("UNAVAILABLE", backgroundSettingsReply.getString("error"));
-        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
-
-        setSettingsProcessImportance(app, ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
         JSONObject openedReply = new JSONObject(
             AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaDevice", "continueUpdate", validRequest.toString())
         );
@@ -398,7 +387,6 @@ public final class AlphaHeadlessUpdateDispatchTest {
             variantPackage(app, LauncherApkVariant.CORE, BuildConfig.VERSION_CODE)
         );
         configureInteractiveUnlockedDevice(app, true, false, false, true);
-        setSettingsProcessImportance(app, ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND);
 
         Context failingLaunchContext = new ContextWrapper(app) {
             @Override public Context getApplicationContext() {
@@ -445,15 +433,6 @@ public final class AlphaHeadlessUpdateDispatchTest {
         Shadows.shadowOf(keyguard).setIsDeviceLocked(deviceLocked);
         Shadows.shadowOf(keyguard).setKeyguardLocked(keyguardLocked);
         Shadows.shadowOf(app.getSystemService(UserManager.class)).setUserUnlocked(userUnlocked);
-    }
-
-    private static void setSettingsProcessImportance(Application app, int importance) {
-        ActivityManager manager = app.getSystemService(ActivityManager.class);
-        ActivityManager.RunningAppProcessInfo settingsProc = new ActivityManager.RunningAppProcessInfo();
-        settingsProc.processName = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
-        settingsProc.pkgList = new String[] {AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE};
-        settingsProc.importance = importance;
-        Shadows.shadowOf(manager).setProcesses(List.of(settingsProc));
     }
 
     private static int createSealedCoreSession(

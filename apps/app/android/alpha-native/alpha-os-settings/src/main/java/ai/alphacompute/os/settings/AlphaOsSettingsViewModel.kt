@@ -355,6 +355,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun installAvailableUpdate() = updatesController.installAvailableUpdate()
 
+    fun continueUpdate() = updatesController.continueUpdate()
+
     fun openUpdateInstallPermission() = updatesController.openInstallPermissionSettings()
 
     fun openAndroidSystemUpdate() = updatesController.openAndroidSystemUpdate()
