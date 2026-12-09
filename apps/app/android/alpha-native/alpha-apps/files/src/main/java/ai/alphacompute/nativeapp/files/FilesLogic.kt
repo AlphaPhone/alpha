@@ -21,11 +21,18 @@ enum class FilesSection(val label: String, val wireId: String) {
     AUDIO("Audio", "audio"),
     DOCUMENTS("Documents", "documents"),
     BROWSE("Browse", "browse"),
+    TRASH("Trash", "trash"),
     ;
 
     companion object {
-        fun fromWire(raw: String?): FilesSection? = entries.firstOrNull {
-            it.wireId.equals(raw?.trim(), ignoreCase = true)
+        fun fromWire(raw: String?): FilesSection? {
+            val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+            if (normalized == "files-trash" || normalized == "files_trash") {
+                return TRASH
+            }
+            return entries.firstOrNull {
+                it.wireId.equals(normalized, ignoreCase = true)
+            }
         }
     }
 }

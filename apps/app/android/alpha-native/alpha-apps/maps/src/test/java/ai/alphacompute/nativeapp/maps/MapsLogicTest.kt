@@ -458,4 +458,84 @@ class MapsLogicTest {
         assertTrue(storeWithGps.uiState.value.isNavigating)
         assertTrue(storeWithGps.uiState.value.activeRoute!!.distanceMeters > 2000.0)
     }
+
+    @Test
+    fun agentOpenNavigateAndPlaceSelectUpdateDestinationEvenWhileNavigating() = runTest {
+        val routeModes = mutableListOf<TravelMode>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(
+                    places = listOf(
+                        MapPlace(
+                            id = "place-tartine",
+                            name = "Tartine Bakery",
+                            address = "600 Guerrero St, San Francisco, CA",
+                            point = GeoPoint(37.7614, -122.4241),
+                        ),
+                    ),
+                    source = MapsDataSource.ALPHA_CLOUD,
+                    attribution = "Alpha Cloud Maps",
+                )
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
+                routeModes += mode
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = MapsProjection.haversineMeters(from, to),
+                    durationSeconds = 420.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(
+                        RouteStep("Head south", "depart", 500.0, from),
+                        RouteStep("Arrive", "arrive", 0.0, to),
+                    ),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+
+        val store = MapsStore(remoteService = remote)
+        val origin = GeoPoint(37.7749, -122.4194)
+        var firstSwitched = false
+        val navFirst = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37.7614&lng=-122.4241&name=Tartine%20Bakery&address=600%20Guerrero%20St&mode=walk",
+            claimId = "nav-1",
+            ticket = 1,
+            nonce = "n-nav-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, _ -> firstSwitched = switched },
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, navFirst) { origin })
+        assertTrue(firstSwitched)
+        assertTrue(store.uiState.value.isNavigating)
+        assertEquals("Tartine Bakery", store.uiState.value.selectedPlace?.name)
+        assertEquals("600 Guerrero St", store.uiState.value.selectedPlace?.address)
+        assertEquals(TravelMode.WALK, routeModes.last())
+
+        val navSecond = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37.7955&lng=-122.3937&name=Ferry%20Building&mode=bike",
+            claimId = "nav-2",
+            ticket = 2,
+            nonce = "n-nav-2",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, navSecond) { origin })
+        assertTrue(store.uiState.value.isNavigating)
+        assertEquals("Ferry Building", store.uiState.value.selectedPlace?.name)
+        assertEquals(TravelMode.BICYCLE, routeModes.last())
+
+        val placeSelect = VerifiedAgentOpen(
+            uri = "alpha://maps/place?q=Tartine%20Bakery",
+            claimId = "place-1",
+            ticket = 3,
+            nonce = "n-place-1",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, placeSelect) { origin })
+        assertFalse(store.uiState.value.isNavigating)
+        assertEquals("Tartine Bakery", store.uiState.value.selectedPlace?.name)
+        assertEquals(MapsSheet.PLACE_DETAIL, store.uiState.value.activeSheet)
+    }
 }

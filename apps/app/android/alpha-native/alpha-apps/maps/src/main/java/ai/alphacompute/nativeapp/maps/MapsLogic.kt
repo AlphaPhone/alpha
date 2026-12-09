@@ -559,7 +559,9 @@ object MapsAgentOpenHandler {
         val lng = target.queryOrPayload("lng", "lon", "longitude")?.toDoubleOrNull()
         val query = target.queryOrPayload("q", "query", "search")
         val name = target.queryOrPayload("name", "label")
-        val mode = TravelMode.fromWire(target.queryOrPayload("mode"))
+        val address = target.queryOrPayload("address", "formattedAddress")
+        val providerPlaceId = target.queryOrPayload("providerPlaceId", "placeId")
+        val mode = TravelMode.fromWire(target.queryOrPayload("mode", "travelMode"))
 
         when (segment) {
             "saved" -> {
@@ -580,7 +582,14 @@ object MapsAgentOpenHandler {
                 val preOrigin = store.uiState.value.userLocation
                 if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
                     val point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
-                    store.dropPin(point, label = name)
+                    val targetPlace = MapPlace(
+                        id = providerPlaceId?.trim()?.takeIf { it.isNotEmpty() } ?: "agent-${point.latitude}-${point.longitude}",
+                        name = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Destination",
+                        address = address?.trim()?.takeIf { it.isNotEmpty() } ?: MapsProjection.formatCoordinates(point),
+                        category = "Destination",
+                        point = point,
+                    )
+                    store.selectPlace(targetPlace, centerCamera = true)
                     val origin = preOrigin ?: store.uiState.value.userLocation ?: awaitLocation()
                     val route = store.requestDirectionsToSelected(mode, explicitOrigin = origin)
                     if (segment == "navigate" && route != null) store.startNavigation()
@@ -605,12 +614,22 @@ object MapsAgentOpenHandler {
             "place", null -> {
                 if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
                     val point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
-                    store.dropPin(point, label = name)
+                    val targetPlace = MapPlace(
+                        id = providerPlaceId?.trim()?.takeIf { it.isNotEmpty() } ?: "agent-${point.latitude}-${point.longitude}",
+                        name = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Selected Place",
+                        address = address?.trim()?.takeIf { it.isNotEmpty() } ?: MapsProjection.formatCoordinates(point),
+                        category = "Place",
+                        point = point,
+                    )
+                    store.selectPlace(targetPlace, centerCamera = true)
                     verified.reply(true, """{"view":"maps","action":"place"}""", null)
                     return true
                 }
                 if (!query.isNullOrBlank()) {
                     val found = store.submitSearch(query)
+                    if (segment == "place") {
+                        found.firstOrNull()?.let { store.selectPlace(it, centerCamera = true) }
+                    }
                     verified.reply(true, """{"view":"maps","query":"${BinderJsonCodec.escape(query)}","count":${found.size}}""", null)
                     return true
                 }
