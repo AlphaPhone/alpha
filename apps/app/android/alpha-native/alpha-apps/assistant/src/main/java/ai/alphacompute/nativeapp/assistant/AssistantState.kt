@@ -427,11 +427,13 @@ class AssistantStore(
         val turn = state.activeThread?.turns?.firstOrNull {
             it.id == turnId && it.author == TurnAuthor.ASSISTANT && it.text.isNotBlank()
         } ?: return
+        val spoken = AssistantRichTextParser.toSpokenText(turn.text).ifBlank { turn.text.trim() }
+        if (spoken.isEmpty()) return
         speechOutput.stop()
         _uiState.update { it.copy(readingAloudTurnId = turnId) }
         speechOutput.speak(
             utteranceId = turnId,
-            text = turn.text,
+            text = spoken,
             onDone = {
                 _uiState.update { current ->
                     if (current.readingAloudTurnId == turnId) current.copy(readingAloudTurnId = null) else current
@@ -699,7 +701,19 @@ class AssistantStore(
         val prompt = rawPrompt.ifEmpty {
             AssistantScreenshotCodec.defaultPromptForAttachments(pendingScreenshots)
         }
-        val activeQuote = if (explicitPrompt == null) currentState.replyingToTurn?.text?.trim()?.takeIf { it.isNotEmpty() } else null
+        val activeQuote = if (explicitPrompt == null) {
+            currentState.replyingToTurn?.let { turn ->
+                val raw = if (turn.author == TurnAuthor.ASSISTANT) {
+                    AssistantRichTextParser.toPlainText(turn.text)
+                        .ifBlank { AssistantRichTextParser.toSpokenText(turn.text) }
+                } else {
+                    turn.text
+                }
+                raw.trim().takeIf { it.isNotEmpty() }
+            }
+        } else {
+            null
+        }
         val editingTurn = if (explicitPrompt == null) currentState.editingTurn else null
         val wirePrompt = if (!activeQuote.isNullOrBlank()) {
             "Quoting: \"${activeQuote.take(280)}\"\n\n$prompt"
@@ -889,9 +903,10 @@ class AssistantStore(
         }
 
         if (shouldSpeakVoiceReply) {
+            val spokenReply = AssistantRichTextParser.toSpokenText(reply.text).ifBlank { reply.text.trim() }
             speechOutput.speak(
                 utteranceId = assistantTurn.id,
-                text = reply.text,
+                text = spokenReply,
                 onDone = { resumeVoiceListeningIfActive() },
                 onError = { resumeVoiceListeningIfActive() },
             )

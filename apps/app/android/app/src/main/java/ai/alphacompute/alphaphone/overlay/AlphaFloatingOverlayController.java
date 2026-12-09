@@ -533,6 +533,7 @@ public final class AlphaFloatingOverlayController implements
         String text;
         final ViewGroup container;
         final AlphaShimmerLabelView bubble;
+        LinearLayout cardsContainer;
         LinearLayout actionsBar;
         TextView readAloudAction;
         ImageView readAloudIcon;
@@ -1269,14 +1270,18 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
             if (activeAssistantBubble == null) {
-                activeAssistantEntry = appendMessageEntry(false, accumulatedText, false, "", List.of());
+                activeAssistantEntry = appendMessageEntry(false, "", false, "", List.of());
                 activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
-            } else {
-                activeAssistantBubble.setShimmerActive(false, false);
-                activeAssistantBubble.setTextColor(activePalette.ink());
-                activeAssistantBubble.setText(accumulatedText);
                 if (activeAssistantEntry != null) {
-                    activeAssistantEntry.text = accumulatedText == null ? "" : accumulatedText;
+                    renderAssistantEntry(activeAssistantEntry, accumulatedText, true);
+                }
+            } else {
+                if (activeAssistantEntry != null) {
+                    renderAssistantEntry(activeAssistantEntry, accumulatedText, true);
+                } else {
+                    activeAssistantBubble.setShimmerActive(false, false);
+                    activeAssistantBubble.setTextColor(activePalette.ink());
+                    activeAssistantBubble.setText(formatAssistantMarkdown(accumulatedText, true));
                 }
             }
             scrollToLatestMessage();
@@ -1293,13 +1298,12 @@ public final class AlphaFloatingOverlayController implements
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
                     appendMessageEntry(false, finalText, false, "", List.of());
+                } else if (activeAssistantEntry != null) {
+                    renderAssistantEntry(activeAssistantEntry, finalText, false);
                 } else {
                     activeAssistantBubble.setShimmerActive(false, false);
                     activeAssistantBubble.setTextColor(activePalette.ink());
-                    activeAssistantBubble.setText(finalText);
-                    if (activeAssistantEntry != null) {
-                        activeAssistantEntry.text = finalText;
-                    }
+                    activeAssistantBubble.setText(formatAssistantMarkdown(finalText, false));
                 }
             } else if (activeAssistantBubble != null && messagesList != null) {
                 activeAssistantBubble.setShimmerActive(false, false);
@@ -1334,10 +1338,15 @@ public final class AlphaFloatingOverlayController implements
                 appendMessageEntry(false, safeMessage, false, "", List.of());
             } else {
                 activeAssistantBubble.setShimmerActive(false, false);
+                activeAssistantBubble.setVisibility(View.VISIBLE);
                 activeAssistantBubble.setTextColor(activePalette.danger());
                 activeAssistantBubble.setText(safeMessage);
                 if (activeAssistantEntry != null) {
                     activeAssistantEntry.text = safeMessage;
+                    if (activeAssistantEntry.cardsContainer != null) {
+                        activeAssistantEntry.cardsContainer.removeAllViews();
+                        activeAssistantEntry.cardsContainer.setVisibility(View.GONE);
+                    }
                 }
             }
             activeAssistantBubble = null;
@@ -4092,6 +4101,23 @@ public final class AlphaFloatingOverlayController implements
         }
 
         MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble);
+        if (!user) {
+            LinearLayout cardsContainer = new LinearLayout(ctx);
+            cardsContainer.setOrientation(LinearLayout.VERTICAL);
+            cardsContainer.setVisibility(View.GONE);
+            LinearLayout.LayoutParams cardsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            cardsLp.topMargin = dp(6);
+            cardsLp.setMarginStart(dp(30));
+            cardsLp.setMarginEnd(dp(24));
+            wrapper.addView(cardsContainer, cardsLp);
+            entry.cardsContainer = cardsContainer;
+            if (!thinking && !safeText.isEmpty()) {
+                renderAssistantEntry(entry, safeText, false);
+            }
+        }
         if (!safeText.isEmpty() || !user) {
             View.OnClickListener toggleListener = view -> toggleMessageActions(entry);
             View.OnLongClickListener longListener = view -> {
@@ -4107,6 +4133,212 @@ public final class AlphaFloatingOverlayController implements
         messageEntries.add(entry);
         messagesList.addView(wrapper, wrapperLp);
         return entry;
+    }
+
+    private CharSequence formatAssistantMarkdown(String rawText, boolean streaming) {
+        AlphaOverlayRichText.ParsedReply parsed = AlphaOverlayRichText.parse(rawText, streaming);
+        return AlphaOverlayRichText.formatMarkdown(
+            parsed.displayMarkdown(),
+            activePalette.subtle(),
+            activePalette.ink(),
+            activePalette.secondary(),
+            activePalette.accent()
+        );
+    }
+
+    private void renderAssistantEntry(MessageEntry entry, String rawText, boolean streaming) {
+        if (entry == null) return;
+        String safeRaw = rawText == null ? "" : rawText;
+        entry.text = safeRaw;
+        AlphaOverlayRichText.ParsedReply parsed = AlphaOverlayRichText.parse(safeRaw, streaming);
+        CharSequence formatted = AlphaOverlayRichText.formatMarkdown(
+            parsed.displayMarkdown(),
+            activePalette.subtle(),
+            activePalette.ink(),
+            activePalette.secondary(),
+            activePalette.accent()
+        );
+        entry.bubble.setShimmerActive(false, false);
+        entry.bubble.setTextColor(activePalette.ink());
+        entry.bubble.setText(formatted);
+        boolean hasCardsOrChoices = !parsed.cards().isEmpty() || !parsed.choices().isEmpty();
+        entry.bubble.setVisibility(formatted.length() == 0 && hasCardsOrChoices ? View.GONE : View.VISIBLE);
+
+        if (entry.cardsContainer == null) return;
+        entry.cardsContainer.removeAllViews();
+        if (!hasCardsOrChoices) {
+            entry.cardsContainer.setVisibility(View.GONE);
+            return;
+        }
+        Context ctx = entry.cardsContainer.getContext();
+        int addedCount = 0;
+        for (int i = 0; i < parsed.cards().size(); i++) {
+            View cardView = buildStructuredCardView(ctx, parsed.cards().get(i), entry);
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (addedCount > 0) cardLp.topMargin = dp(8);
+            entry.cardsContainer.addView(cardView, cardLp);
+            addedCount++;
+        }
+        for (int i = 0; i < parsed.choices().size(); i++) {
+            View choiceRow = buildShareChoiceRow(ctx, parsed.choices().get(i));
+            LinearLayout.LayoutParams choiceLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (addedCount > 0) choiceLp.topMargin = dp(8);
+            entry.cardsContainer.addView(choiceRow, choiceLp);
+            addedCount++;
+        }
+        entry.cardsContainer.setVisibility(View.VISIBLE);
+    }
+
+    private View buildShareChoiceRow(Context ctx, AlphaOverlayRichText.ShareChoice choice) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        List<AlphaOverlayRichText.ChoiceOption> options = choice.options();
+        for (int i = 0; i < options.size(); i++) {
+            AlphaOverlayRichText.ChoiceOption opt = options.get(i);
+            boolean primary = i == 0;
+            TextView btn = new TextView(ctx);
+            btn.setText(opt.label());
+            btn.setContentDescription(opt.label());
+            btn.setTextColor(primary ? activePalette.onAlphaBlue() : activePalette.ink());
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(14), dp(8), dp(14), dp(8));
+            btn.setBackground(primary
+                ? roundedRect(activePalette.alphaBlue(), 0, 0, dp(18))
+                : roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(18)));
+            btn.setClickable(true);
+            btn.setOnClickListener(v -> {
+                if (turnInFlight || inputField == null) return;
+                inputField.setText(opt.value());
+                submitCurrentInput(false);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (i > 0) lp.setMarginStart(dp(8));
+            row.addView(btn, lp);
+        }
+        return row;
+    }
+
+    private View buildStructuredCardView(Context ctx, AlphaOverlayRichText.CardSpec card, MessageEntry entry) {
+        LinearLayout cardBox = new LinearLayout(ctx);
+        cardBox.setOrientation(LinearLayout.VERTICAL);
+        cardBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        cardBox.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(16)));
+        cardBox.setOnLongClickListener(v -> {
+            openMessageActions(entry);
+            return true;
+        });
+
+        LinearLayout headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView icon = new ImageView(ctx);
+        icon.setImageResource(card.isMapsCard() ? R.drawable.ic_navigation : R.drawable.ic_alpha_lucide_file_text);
+        icon.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        iconLp.setMarginEnd(dp(8));
+        headerRow.addView(icon, iconLp);
+
+        TextView titleView = new TextView(ctx);
+        titleView.setText(card.title());
+        titleView.setTextColor(activePalette.ink());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cardBox.addView(headerRow);
+
+        for (String line : card.lines()) {
+            if (line == null || line.isBlank()) continue;
+            TextView lineView = new TextView(ctx);
+            lineView.setText(line);
+            lineView.setTextColor(activePalette.secondary());
+            lineView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            lineLp.topMargin = dp(4);
+            cardBox.addView(lineView, lineLp);
+        }
+
+        if (card.attribution() != null && !card.attribution().isBlank()) {
+            TextView attrView = new TextView(ctx);
+            attrView.setText(card.attribution());
+            attrView.setTextColor(activePalette.secondary());
+            attrView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            LinearLayout.LayoutParams attrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            attrLp.topMargin = dp(6);
+            cardBox.addView(attrView, attrLp);
+        }
+
+        String actionLabel = card.actionLabel() != null && !card.actionLabel().isBlank()
+            ? card.actionLabel()
+            : (card.isMapsCard() ? "Open in Maps" : "");
+        if (!actionLabel.isEmpty()) {
+            TextView actionButton = new TextView(ctx);
+            actionButton.setText(actionLabel);
+            actionButton.setContentDescription(actionLabel);
+            actionButton.setTextColor(activePalette.onAlphaBlue());
+            actionButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            actionButton.setTypeface(Typeface.DEFAULT_BOLD);
+            actionButton.setGravity(Gravity.CENTER);
+            actionButton.setPadding(dp(14), dp(8), dp(14), dp(8));
+            actionButton.setBackground(roundedRect(activePalette.alphaBlue(), 0, 0, dp(18)));
+            actionButton.setClickable(true);
+            actionButton.setOnClickListener(v -> openStructuredCardAction(card));
+            LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            btnLp.topMargin = dp(10);
+            cardBox.addView(actionButton, btnLp);
+        }
+
+        return cardBox;
+    }
+
+    private void openStructuredCardAction(AlphaOverlayRichText.CardSpec card) {
+        if (card == null) return;
+        Context launchContext = fallbackServiceHost != null ? fallbackServiceHost : appContext;
+        collapseSheet();
+        if (card.isMapsCard() || (card.mapsQuery() != null && !card.mapsQuery().isBlank())
+            || (card.latitude() != null && card.longitude() != null)) {
+            Intent targeted = AlphaOverlayRichText.buildOpenMapsIntent(card);
+            try {
+                launchContext.startActivity(targeted);
+                return;
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                launchContext.startActivity(AlphaOverlayRichText.buildOpenMapsFallbackIntent(card));
+            } catch (RuntimeException ignored) {
+            }
+            return;
+        }
+        String uri = card.webUri();
+        if (uri != null && uri.startsWith("https://")) {
+            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
+            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                launchContext.startActivity(webIntent);
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     private void toggleMessageActions(MessageEntry entry) {
@@ -4160,7 +4392,8 @@ public final class AlphaFloatingOverlayController implements
         row.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(14)));
 
         row.addView(createMessageActionButton(ctx, "Reply", "Reply", R.drawable.ic_alpha_lucide_corner_up_left, activePalette.ink(), () -> {
-            quotedMessageText = entry.text;
+            String replyText = entry.user ? entry.text : messagePlainText(entry.text);
+            quotedMessageText = replyText;
             editingMessageId = "";
             renderQuoteEditBar();
             closeExpandedMessageActions();
@@ -4171,7 +4404,7 @@ public final class AlphaFloatingOverlayController implements
         }));
 
         row.addView(createMessageActionButton(ctx, "Copy", "Copy", R.drawable.ic_alpha_lucide_copy, activePalette.ink(), () -> {
-            copyTextToClipboard(entry.text);
+            copyTextToClipboard(entry.user ? entry.text : messagePlainText(entry.text));
             closeExpandedMessageActions();
         }));
 
@@ -4247,15 +4480,30 @@ public final class AlphaFloatingOverlayController implements
         return btn;
     }
 
+    private static String messagePlainText(String raw) {
+        String plain = AlphaOverlayRichText.toPlainText(raw);
+        if (!plain.isEmpty()) return plain;
+        String spoken = AlphaOverlayRichText.toSpokenText(raw);
+        return !spoken.isEmpty() ? spoken : (raw == null ? "" : raw);
+    }
+
     private void toggleReadMessageAloud(MessageEntry entry) {
         if (entry == null || entry.text == null || entry.text.isBlank()) return;
         if (entry.id.equals(readingAloudMessageId)) {
             readingAloudMessageId = "";
             chatClient.stopSpeakingOnly();
             updateMessageReadAloudUi();
-        } else if (chatClient.readMessageAloud(entry.text)) {
-            readingAloudMessageId = entry.id;
-            updateMessageReadAloudUi();
+        } else {
+            String spoken = AlphaOverlayRichText.toSpokenText(entry.text);
+            if (!spoken.isEmpty()) {
+                readingAloudMessageId = entry.id;
+                boolean started = chatClient.readMessageAloud(spoken);
+                if (!started && entry.id.equals(readingAloudMessageId)) {
+                    readingAloudMessageId = "";
+                }
+                updateMessageReadAloudUi();
+                updateSheetComposerMode();
+            }
         }
     }
 
@@ -4273,9 +4521,10 @@ public final class AlphaFloatingOverlayController implements
         StringBuilder priorSummary = new StringBuilder();
         for (int i = 0; i < editIdx; i++) {
             MessageEntry entry = messageEntries.get(i);
-            if (entry.text == null || entry.text.isBlank()) continue;
+            String summaryText = entry.user ? entry.text : messagePlainText(entry.text);
+            if (summaryText == null || summaryText.isBlank()) continue;
             if (priorSummary.length() > 0) priorSummary.append('\n');
-            priorSummary.append(entry.user ? "User: " : "Alpha: ").append(entry.text);
+            priorSummary.append(entry.user ? "User: " : "Alpha: ").append(summaryText);
         }
         for (int i = messageEntries.size() - 1; i >= editIdx; i--) {
             MessageEntry removed = messageEntries.remove(i);
@@ -4316,9 +4565,10 @@ public final class AlphaFloatingOverlayController implements
         StringBuilder summary = new StringBuilder();
         for (int i = 0; i <= idx; i++) {
             MessageEntry entry = messageEntries.get(i);
-            if (entry.text == null || entry.text.isBlank()) continue;
+            String summaryText = entry.user ? entry.text : messagePlainText(entry.text);
+            if (summaryText == null || summaryText.isBlank()) continue;
             if (summary.length() > 0) summary.append('\n');
-            summary.append(entry.user ? "User: " : "Alpha: ").append(entry.text);
+            summary.append(entry.user ? "User: " : "Alpha: ").append(summaryText);
         }
         for (int i = messageEntries.size() - 1; i > idx; i--) {
             MessageEntry removed = messageEntries.remove(i);

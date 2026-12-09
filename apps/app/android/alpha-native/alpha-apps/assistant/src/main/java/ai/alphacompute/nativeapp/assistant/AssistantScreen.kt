@@ -188,6 +188,7 @@ internal fun AssistantScreen(
     onCancelEditing: () -> Unit = {},
     onForkFromTurn: (String) -> Unit = {},
     onToggleReadAloud: (String) -> Unit = {},
+    onSelectChoice: (String) -> Unit = {},
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
     onRetryLastPrompt: () -> Unit,
@@ -508,6 +509,7 @@ internal fun AssistantScreen(
                                 onReply = { onReplyToTurn(turn.id) },
                                 onToggleReadAloud = { onToggleReadAloud(turn.id) },
                                 onFork = { onForkFromTurn(turn.id) },
+                                onSelectChoice = onSelectChoice,
                                 onActionComplete = onClearTurnSelection,
                             )
                         }
@@ -740,9 +742,24 @@ private fun AssistantTurnBlock(
     onReply: () -> Unit,
     onToggleReadAloud: () -> Unit,
     onFork: () -> Unit,
+    onSelectChoice: (String) -> Unit,
     onActionComplete: () -> Unit,
 ) {
     val context = LocalContext.current
+    val parsed = remember(turn.text) { AssistantRichTextParser.parse(turn.text, streaming = false) }
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val codeFg = MaterialTheme.colorScheme.onSurface
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val linkColor = MaterialTheme.colorScheme.primary
+    val formattedText = remember(parsed.displayMarkdown, codeBg, codeFg, mutedColor, linkColor) {
+        AssistantRichTextParser.buildMarkdownAnnotatedString(
+            markdown = parsed.displayMarkdown,
+            codeBgColor = codeBg,
+            codeTextColor = codeFg,
+            mutedTextColor = mutedColor,
+            linkColor = linkColor,
+        )
+    }
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.Start,
@@ -756,28 +773,91 @@ private fun AssistantTurnBlock(
             }
         }
 
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .combinedClickable(
-                    onClick = onToggleSelection,
-                    onLongClick = onToggleSelection,
+        if (formattedText.text.isNotEmpty() || parsed.cards.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .combinedClickable(
+                        onClick = onToggleSelection,
+                        onLongClick = onToggleSelection,
+                    )
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AlphaStarburstMark(
+                    size = 20.dp,
+                    modifier = Modifier.padding(top = 2.dp),
                 )
-                .padding(vertical = 2.dp),
-            verticalAlignment = Alignment.Top,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            AlphaStarburstMark(
-                size = 20.dp,
-                modifier = Modifier.padding(top = 2.dp),
-            )
-            Text(
-                text = turn.text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
+                Text(
+                    text = formattedText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (parsed.cards.isNotEmpty()) {
+            if (formattedText.text.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = onToggleSelection,
+                            onLongClick = onToggleSelection,
+                        ),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    AlphaStarburstMark(
+                        size = 20.dp,
+                        modifier = Modifier.padding(top = 2.dp),
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        parsed.cards.forEach { card ->
+                            AssistantStructuredCardView(
+                                card = card,
+                                onAction = { AssistantRichTextParser.launchCardAction(context, card) },
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 30.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    parsed.cards.forEach { card ->
+                        AssistantStructuredCardView(
+                            card = card,
+                            onAction = { AssistantRichTextParser.launchCardAction(context, card) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (parsed.choices.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 30.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                parsed.choices.forEach { choice ->
+                    AssistantShareChoiceRow(
+                        choice = choice,
+                        onSelect = onSelectChoice,
+                    )
+                }
+            }
         }
 
         if (isSelected && turn.text.isNotBlank()) {
@@ -787,7 +867,8 @@ private fun AssistantTurnBlock(
                 isReadingAloud = isReadingAloud,
                 onReply = onReply,
                 onCopy = {
-                    copyAssistantText(context, turn.text)
+                    val cleanCopy = parsed.plainText.ifBlank { parsed.spokenText.ifBlank { turn.text } }
+                    copyAssistantText(context, cleanCopy)
                     onActionComplete()
                 },
                 onEdit = null,
@@ -1134,7 +1215,14 @@ private fun AssistantBottomDock(
                     )
                 }
 
-                val quote = uiState.replyingToTurn?.text
+                val quote = uiState.replyingToTurn?.let { turn ->
+                    if (turn.author == TurnAuthor.ASSISTANT) {
+                        AssistantRichTextParser.toPlainText(turn.text)
+                            .ifBlank { AssistantRichTextParser.toSpokenText(turn.text) }
+                    } else {
+                        turn.text
+                    }
+                }
                 if (!quote.isNullOrBlank()) {
                     AssistantComposerContextBar(
                         label = quote,
