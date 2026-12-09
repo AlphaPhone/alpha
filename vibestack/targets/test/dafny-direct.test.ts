@@ -8,12 +8,14 @@ import type { Model } from "../../gen.ts";
 import { escapeDafny } from "../../gen/dafny.ts";
 import { mutateSpec } from "../../mutate.ts";
 import { located, readSpecs } from "../../parse.ts";
-import { LIB_FILE, prove, referencedImports } from "../../prove.ts";
+import { createBatchAuditor, LIB_FILE, prove, referencedImports } from "../../prove.ts";
 import { generated, proofUnits, typecheckAll } from "../../units.ts";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../../../../..");
 const LIB_TEXT = fs.readFileSync(LIB_FILE, "utf8");
 const SUITE_CACHE = fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-dafny-suite-"));
+const SHARED_MEMORY: Memory = { root: SUITE_CACHE, fresh: false, used: new Set() };
+const BATCH_AUDITOR = createBatchAuditor();
 
 afterAll(() => {
   fs.rmSync(SUITE_CACHE, { recursive: true, force: true });
@@ -23,14 +25,13 @@ async function buildProjectModels(projectDir: string): Promise<{ memory: Memory;
   const specs = readSpecs(projectDir);
   const runRoot = fs.mkdtempSync(path.join(SUITE_CACHE, "run-"));
   const staged = new Map<string, string>();
-  const memory: Memory = { root: runRoot, fresh: false, used: new Set() };
-  const irs = typecheckAll(memory, specs, runRoot, staged);
+  const irs = typecheckAll(SHARED_MEMORY, specs, runRoot, staged);
   const models = new Map<string, Model>();
   for (const s of specs) {
     const ir = await irs.get(s.name)!;
     generated(runRoot, s, ir, models, staged);
   }
-  return { memory, models };
+  return { memory: SHARED_MEMORY, models };
 }
 
 async function proveProjectSpecs(projectDir: string, unitNames: readonly string[]) {
@@ -47,7 +48,7 @@ async function proveProjectSpecs(projectDir: string, unitNames: readonly string[
       proof: proofText === undefined ? undefined : { file: u!.proofFile, text: proofText },
       lib: LIB_TEXT,
       axioms: used.map(({ fn }) => ({ fn })),
-    });
+    }, undefined, 1, BATCH_AUDITOR);
     expect(typeof res === "object" && "errors" in res).toBe(true);
     return [
       unitName,
@@ -121,7 +122,7 @@ describe("direct Quint IR -> Dafny 4.11 proof spine", () => {
       await Promise.all(["num.ts", "vault.ts"].map(async (name) => {
         const u = units.find((x) => x.unit === name)!;
         expect(u.backend).toBe("direct-dafny");
-        const res = await prove(memory, u, { lib: LIB_TEXT, axioms: [] });
+        const res = await prove(memory, u, { lib: LIB_TEXT, axioms: [] }, undefined, 1, BATCH_AUDITOR);
         expect(typeof res === "object" && "errors" in res).toBe(true);
         if (typeof res === "object" && "errors" in res) {
           expect(res.errors, `${name} errors`).toEqual([]);
@@ -174,7 +175,7 @@ describe("direct Quint IR -> Dafny 4.11 proof spine", () => {
           proof: { file: "spec/counter.proof.dfy", text: badProof },
           lib: LIB_TEXT,
           axioms: [],
-        });
+        }, undefined, 1, BATCH_AUDITOR);
         expect(typeof res === "object" && "errors" in res).toBe(true);
         if (typeof res === "object" && "errors" in res) {
           expect(res.errors.length).toBeGreaterThan(0);
@@ -237,7 +238,7 @@ describe("direct Quint IR -> Dafny 4.11 proof spine", () => {
       const units = proofUnits(scratch, [...models.values()], []);
       const switchUnit = units.find((u) => u.unit === "switch.ts")!;
       expect(switchUnit.dfy).toContain("lamp_toggle(refinesL(s))");
-      const res = await prove(memory, switchUnit, { lib: LIB_TEXT, axioms: [] });
+      const res = await prove(memory, switchUnit, { lib: LIB_TEXT, axioms: [] }, undefined, 1, BATCH_AUDITOR);
       expect(typeof res === "object" && "errors" in res).toBe(true);
       if (typeof res === "object" && "errors" in res) {
         expect(res.errors).toEqual([]);

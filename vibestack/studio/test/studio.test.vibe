@@ -93,16 +93,21 @@ const DOOR = { "spec/index.md": "# Door\n", "app.js": APP, "packages/cli/src/com
   name: "door", scripts: { start: "node app.js", cli: "node -e 0", build: "node -e \"require('node:fs').writeFileSync('built.txt', 'door')\"" },
 }) }
 
-const HELD_DOOR_MODEL = `import { watch, writeFileSync } from "node:fs";
+const HELD_DOOR_MODEL = `import { existsSync, watch, writeFileSync } from "node:fs";
 export * from "../../gen/door.ts";
 const root = new URL("../../", import.meta.url);
+const release = new URL("release-simulation", root);
 await new Promise((resolve) => {
-  const watcher = watch(root, (_, file) => {
-    if (file !== "release-simulation") return;
+  const done = () => {
+    if (!existsSync(release)) return;
     watcher.close();
+    clearInterval(poll);
     resolve(undefined);
-  });
+  };
+  const watcher = watch(root, done);
+  const poll = setInterval(done, 25);
   writeFileSync(new URL("simulation-started", root), "");
+  done();
 });
 `
 
@@ -252,7 +257,10 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
       },
       { signed: [200, "passed", "Green", [], true], touched: ["Unknown", "Green", true], restarted: [200, "Reviewable", true] },
     ))
+  }) } }, 4 * 120_000)
 
+  it.live('unsigned projects record reviews automatically and preview specs under spec.dir (spec/index.md, "Story: Sign off"; spec/index.md, "Story: Check")', effect () => { provide services { try scoped(effect {
+    const fs = try FileSystem.FileSystem
     // spec/index.md, "Story: Sign off": without sign-off the check records the review itself, and no sign-off is offered.
     // Its specs are the tree the check reads, at the project's `spec.dir` and without what `spec.exclude` names: a change
     // to an excluded file checks nothing, one to a read spec checks again (spec/index.md, "A change to the specs on disk
@@ -290,7 +298,7 @@ describe.concurrent("Studio through its server, its files and a browser", () => 
         door.module, reread.graphs[door.file].module, [previewed.available, previewed.activeNode, previewed.error], publishedHere],
       [200, false, "Green", [], true, 409, true, true, "Green", "door", "door", [true, "Closed", undefined], 200],
     ))
-  }) } }, 7 * 120_000)
+  }) } }, 4 * 120_000)
 
   it.live('the app runs beside a check, can be built, and a running check can be stopped (spec/index.md, "Story: Preview the app"; spec/index.md, "Story: Build the app"; spec/index.md, "Story: Check")', effect () => { provide services { try scoped(effect {
     const fs = try FileSystem.FileSystem

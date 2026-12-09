@@ -137,10 +137,19 @@ function makeWorkspaceLookup(realPath: (target: string) => string) {
 }
 
 /** The files a workspace package offers: what it exports, its entry points and its executables, or all it ships where it declares none. */
-function offered(dir: string): string[] {
+const RUNTIME_TOOL_RE = /(?:^|\/)(?:vite|device|run|memory|machine|conformance|design\/(?:generate|project|tokens))\.[cm]?[jt]s$/;
+
+function offered(dir: string, subpath?: string): string[] {
   const pkg = manifest(dir);
-  const leaves = (value: unknown): string[] => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(leaves) : [];
-  const entries = leaves([pkg.exports, pkg.main, pkg.module, pkg.browser, pkg.bin]);
+  const leaves = (value: unknown): string[] => typeof value === "string" ? [value]
+    : value && typeof value === "object" ? Object.entries(value).flatMap(([k, v]) => subpath && k === "types" ? [] : leaves(v))
+    : [];
+  const matchedExport = subpath && pkg.exports && typeof pkg.exports === "object" && !Array.isArray(pkg.exports) && subpath in pkg.exports
+    ? (pkg.exports as Record<string, unknown>)[subpath]
+    : undefined;
+  const entries = matchedExport !== undefined
+    ? leaves(matchedExport)
+    : leaves([pkg.exports, pkg.main, pkg.module, pkg.browser, pkg.bin]);
   if (!entries.length) return dependencyFiles(dir, (file) => !file.startsWith("spec/")).map((file) => path.join(dir, file));
   return entries.flatMap((entry) => {
     const wildcard = entry.indexOf("*");
@@ -274,12 +283,18 @@ function pageInputsInfo(
       return rel.split(path.sep)[0] !== ".." && !path.isAbsolute(rel);
     });
   const found = new Map<string, string | undefined>();
-  const offer = (dir: string) => {
-    if (packages.has(dir)) return;
-    packages.add(dir);
-    indexAncestors(dir);
-    read(path.join(dir, "package.json"), false);
-    for (const file of offered(dir)) read(file, true);
+  const offeredKeys = new Set<string>();
+  const offer = (dir: string, subpath?: string) => {
+    const narrow = subpath && manifest(dir).name === "vibestack" ? subpath : undefined;
+    const key = narrow ? `${dir}\0${narrow}` : dir;
+    if (offeredKeys.has(key) || offeredKeys.has(dir)) return;
+    offeredKeys.add(key);
+    if (!packages.has(dir)) {
+      packages.add(dir);
+      indexAncestors(dir);
+      read(path.join(dir, "package.json"), false);
+    }
+    for (const file of offered(dir, narrow)) read(file, true);
   };
   let complete = true;
   const follow = (from: string, name: string, quoted?: RegExpMatchArray, allowBare = true) => {
@@ -341,7 +356,10 @@ function pageInputsInfo(
     const looked = `${fromDir}\0${pkg}`;
     if (!found.has(looked)) found.set(looked, workspacePackage(from, pkg));
     const dir = found.get(looked);
-    if (dir) offer(dir);
+    if (dir) {
+      const rest = name.slice(pkg.length);
+      offer(dir, rest.startsWith("/") ? `.${rest}` : undefined);
+    }
   };
   for (const file of packageFiles(base, (file) => !checkedOnly(file) && !file.startsWith("gen/"))) read(path.join(base, file), true);
   const own = manifest(base);
@@ -356,7 +374,8 @@ function pageInputsInfo(
   // The other build of the same tools is not followed as page code either; the page reads all of it (cache.ts).
   const other = otherToolBuild();
   const built = other?.scripts ?? new Set<string>();
-  const isTool = (file: string) => tools.has(file) || built.has(file);
+  const isRuntimeTool = (file: string) => RUNTIME_TOOL_RE.test(file.replaceAll("\\", "/"));
+  const isTool = (file: string) => (tools.has(file) || built.has(file)) && !isRuntimeTool(file);
   let next = 0;
   const walk = () => {
     for (; complete && next < queue.length; next++) {
@@ -383,13 +402,13 @@ function pageInputsInfo(
     if (memoKey) memo!.pageInputs.set(memoKey, undefined);
     return undefined;
   }
-  const runsBuilt = [...built].some((tool) => reads.has(tool));
+  const runsBuilt = [...built].some((tool) => !isRuntimeTool(tool) && reads.has(tool));
   const builtBytes = runsBuilt ? other!.digest() : undefined;
   if (runsBuilt && builtBytes === undefined) {
     if (memoKey) memo!.pageInputs.set(memoKey, undefined);
     return undefined;
   }
-  const runsTools = runsBuilt || [...tools].some((tool) => reads.has(tool));
+  const runsTools = runsBuilt || [...tools].some((tool) => !isRuntimeTool(tool) && reads.has(tool));
   const hash = createHash("sha256").update(JSON.stringify(["page-v2", process.versions.node, process.platform, process.arch, profile(mode), runsTools && toolsCode(), ...builtBytes ? [builtBytes] : []]));
   for (const [name, file] of [...reads.keys()].filter((file) => !isTool(file)).map((file) => [path.relative(base, file).split(path.sep).join("/"), file]).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
     hash.update(`${name}\0${readDigests.get(file) ?? fileDigest(file)}\0`);
@@ -514,8 +533,8 @@ export function isExploreExcludedPath(relPosix: string): boolean {
   const norm = relPosix.replaceAll("\\", "/").replace(/^(?:\.\/)+/, "");
   return /(?:^|\/)tests\/.*\.rs$/.test(norm)
     || /(?:^|\/)bin\/driver[^/]*\.rs$/.test(norm)
-    || /(?:^|\/)tests\/(?:.*\/)?test_[^/]*\.py$/.test(norm)
-    || /(?:^|\/)tests\/(?:.*\/)?[^/]+_test\.py$/.test(norm)
+    || /(?:^|\/)tests?\/(?:.*\/)?test_[^/]*\.py$/.test(norm)
+    || /(?:^|\/)tests?\/(?:.*\/)?[^/]+_test\.py$/.test(norm)
     || /(?:^|\/)tests?\/drivers(?:\/|$)/.test(norm)
     || /\.test\.[^/]+$/.test(norm)
     || /(?:^|\/)conftest\.py$/.test(norm);
@@ -729,14 +748,31 @@ async function answering(origin: string, ended: Promise<unknown>, cancelled?: Ab
   finally { done.abort(); }
 }
 
+function resolveDirectPythonCommand(command: string, root: string): string | undefined {
+  const trimmed = command.trim();
+  if (/[;&|<>()$`\r\n"']/.test(trimmed)) return undefined;
+  const match = /^((?:[A-Za-z_][A-Za-z0-9_]*=\S+\s+)*)uv\s+run(?:\s+--no-sync)?\s+(python3?|uvicorn)\s+(.*)$/.exec(trimmed);
+  if (!match) return undefined;
+  const [, envPrefix, tool, rest] = match;
+  const binDir = path.join(root, ".venv", process.platform === "win32" ? "Scripts" : "bin");
+  const candidates = process.platform === "win32"
+    ? [`${tool}.exe`]
+    : tool === "python" ? ["python", "python3"] : [tool];
+  const exe = candidates.map((name) => path.join(binDir, name)).find((candidate) => fs.existsSync(candidate));
+  if (!exe) return undefined;
+  const quoted = quoteCommandBin(exe);
+  return quoted ? `${envPrefix}${quoted} ${rest}` : undefined;
+}
+
 /** Run the package's app script or configured explore command until it serves, explore it, and stop it. */
 async function served<T>(root: string, launch: { command: string; script?: "start" | "dev"; url?: string; readyPath?: string }, checking: string, explore: (origin: string) => Promise<T>, onFailed: (failed: Extract<Explored, { kind: "failed" }>) => T, signal?: AbortSignal): Promise<T> {
   if (signal?.aborted) return onFailed({ kind: "failed", why: "aborted", output: "" });
   const command = launch.command;
   const directVite = launch.script ? resolveViteServeCommand(root, launch.script) : undefined;
-  const directCargo = !directVite ? await resolveDirectCargoCommand(launch.command, root) : undefined;
+  const directPython = !directVite ? resolveDirectPythonCommand(launch.command, root) : undefined;
+  const directCargo = !directVite && !directPython ? await resolveDirectCargoCommand(launch.command, root) : undefined;
   const env: NodeJS.ProcessEnv = { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1", BROWSER: "none", SPEC_TESTS: checking, ...(directVite ? { PATH: nodeBinPath(root) } : {}) };
-  const app = startGroup(directVite ?? directCargo ?? launch.command, root, env);
+  const app = startGroup(directVite ?? directPython ?? directCargo ?? launch.command, root, env);
   app.child.stdin.end();
   const said: string[] = [];
   let error: Error | undefined;

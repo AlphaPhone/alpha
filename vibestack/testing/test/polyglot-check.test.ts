@@ -110,4 +110,83 @@ describe("checkPolyglotTestFiles on Cargo workspaces", () => {
     expect(result.notes).toEqual([]);
     expect(result.citations.some((c) => c.at.startsWith("crates/vaultbound/tests/gameplay.rs:"))).toBe(true);
   });
+
+  it("enforces inline #[cfg(test)] story citations, string-aware brace scanning, multiline driver oracle checks, and caches static analysis", () => {
+    const root = makeProject({
+      "vibestack.json": JSON.stringify({ defaults: { lang: "rust" } }),
+      "Cargo.toml": '[workspace]\nmembers = ["gen", "crates/vaultbound"]\n',
+      "spec/index.md": SPEC_INDEX,
+      "gen/Cargo.toml": '[package]\nname = "demo_gen"\nversion = "0.1.0"\n',
+      "crates/vaultbound/Cargo.toml": '[package]\nname = "vaultbound"\nversion = "0.1.0"\n',
+      "crates/vaultbound/src/lib.rs": [
+        "pub fn move_player() {}",
+        "#[cfg(test)]",
+        "mod tests {",
+        "    #[test]",
+        "    fn inline_uncited_with_braces() {",
+        '        let s = "}";',
+        '        let raw = r#"}"#;',
+        "        // }",
+        "        let _ = (s, raw);",
+        "    }",
+        "}",
+      ].join("\n"),
+      "crates/vaultbound/src/bin/driver.rs": [
+        "use demo_gen::{",
+        "    game::initial,",
+        "    game::step,",
+        "};",
+        "fn main() { let _ = (initial, step); }",
+      ].join("\n"),
+      "crates/vaultbound/tests/braces.rs": [
+        "use vaultbound::move_player;",
+        "#[test]",
+        "fn test_with_brace_in_string() {",
+        '    let _ = "}";',
+        `    // ${cite("spec/index.md", "Story: Move player")}`,
+        "    move_player();",
+        "}",
+      ].join("\n"),
+    });
+
+    const specs = readSpecs(root);
+    const ownerCfg = ownerConfigFor(root, "");
+    const first = checkPolyglotTestFiles(root, "", specs, ownerCfg);
+    const details = first.problems.map((p) => p[3]).join("\n");
+
+    expect(details).toContain("crates/vaultbound/src/lib.rs:5");
+    expect(details).toContain("crates/vaultbound/src/bin/driver.rs:1");
+    expect(details).not.toContain("crates/vaultbound/tests/braces.rs");
+
+    const cached = checkPolyglotTestFiles(root, "", specs, ownerCfg);
+    expect(cached).toBe(first);
+  });
+
+  it("catches multiline Python driver oracle imports including `from gen import <mod>`", () => {
+    const root = makeProject({
+      "vibestack.json": JSON.stringify({ defaults: { lang: "python" } }),
+      "pyproject.toml": '[project]\nname = "demo"\n',
+      "spec/index.md": SPEC_INDEX,
+      "src/app.py": "def run(): return True\n",
+      "tests/drivers/index.py": [
+        "from gen import (",
+        "    index as oracle_mod,",
+        ")",
+        'NOTE = "# from gen.fake import step"',
+        "def run_it(): return oracle_mod.initial()",
+      ].join("\n"),
+      "tests/test_app.py": [
+        `# ${cite("spec/index.md", "Story: Move player")}`,
+        "from app import run",
+        "def test_ok(): assert run()",
+      ].join("\n"),
+    });
+
+    const specs = readSpecs(root);
+    const ownerCfg = ownerConfigFor(root, "");
+    const result = checkPolyglotTestFiles(root, "", specs, ownerCfg);
+    const details = result.problems.map((p) => p[3]).join("\n");
+    expect(details).toContain("tests/drivers/index.py:1");
+    expect(details).not.toContain("gen.fake");
+  });
 });
