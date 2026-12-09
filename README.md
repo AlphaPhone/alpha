@@ -1262,7 +1262,8 @@ need their own supported integration for dependable named control.
 Android Assist can provide a screen structure or screenshot when a session
 starts. Availability depends on the user's settings, device policy and
 the app window. Android UI Automator provides cross-app instrumentation
-for device tests. Alpha's named actions use fresh Direct Actions offers.
+for device tests. Alpha's cooperating activities offer current controls
+through Direct Actions.
 [Android Assist session](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#onHandleAssist(android.service.voice.VoiceInteractionSession.AssistState)) ·
 [Android UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
 

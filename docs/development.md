@@ -56,6 +56,17 @@ build and audit evidence. It runs the Core, Android control and IPC JVM
 tests. Installing the APK with the lab signer and replaying the live
 Android controls are separate checks.
 
+For stock-app Phone Use, use a disposable device with Core elected as
+Assistant and its accessibility service enabled. Observe the foreground
+app, open Ask Alpha, then submit the named command. Confirm that **Allow**
+shows zero used steps before repeating the command. Check the new screen
+or exact field on the device and stop the lease when finished. Use passive
+screenshots or an in-process `UiAutomation` session with
+`FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES`. Android 15's shell
+`uiautomator dump` can stop the accessibility service during the check.
+[Android UiAutomation flag](https://developer.android.com/reference/android/app/UiAutomation#FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES) ·
+[Android 15 shell implementation](https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/cmds/uiautomator/library/testrunner-src/com/android/uiautomator/core/UiAutomationShellWrapper.java)
+
 ### Browser test runs
 
 Run `pnpm test:browser` locally before finalising a PR. Production flag-off bundle checks run via:
