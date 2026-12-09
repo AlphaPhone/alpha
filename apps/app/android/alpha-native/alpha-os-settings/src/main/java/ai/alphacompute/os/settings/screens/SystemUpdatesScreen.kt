@@ -89,7 +89,7 @@ fun SystemUpdatesScreen(
 
     val heroTitle = when {
         state.coordinatorState.pending -> "Update in progress"
-        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No update for this build"
+        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No compatible Core update offered"
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Update available"
         state.rebootRecommended -> "Restart to finish update"
         state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No compatible Core update offered"

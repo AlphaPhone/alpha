@@ -1214,7 +1214,7 @@ final class LauncherUpdateCoordinator {
   for (PackageInstaller.SessionInfo listed : installer.getMySessions()) {
    Matcher binding = updateBinding(listed);
    if (binding != null && !listed.isSealed() && installedVariant() == LauncherApkVariant.CORE
-     && LauncherApkVariant.LAUNCHER.sessionIntent.equals(binding.group(5))
+     && !LauncherApkVariant.CORE.admitsSessionIntent(binding.group(5))
      && context.getPackageName().equals(listed.getInstallerPackageName()) && UpdatePause.store().read() == null) {
     installer.abandonSession(listed.getSessionId());
     continue;
@@ -1524,10 +1524,12 @@ final class LauncherUpdateCoordinator {
   ParsedOffer selected = null;
   for (int i = 0; i < releases.length(); i++) {
    JSONObject row = releases.getJSONObject(i);
-   String flavor = row.optString("variant"), root = row.optString("signerSha256");
+   Object rawFlavor = row.opt("variant");
+   String flavor = rawFlavor instanceof String s ? s : "";
+   String root = row.optString("signerSha256");
    String apkUrl = row.optString("apkUrl", ""), sha256 = row.optString("sha256", "");
    long sizeBytes = manifestWholeNumber(row.opt("sizeBytes")), versionCode = manifestWholeNumber(row.opt("versionCode"));
-   if (!"alpha-update/v1".equals(row.opt("schema")) || !("launcher".equals(flavor) || "core".equals(flavor))
+   if (!"alpha-update/v1".equals(row.opt("schema")) || flavor.isEmpty()
      || !AlphaUtil.isSha256Hex(root) || !pairs.add(flavor + ":" + root)
      || apkUrl.length() > 2048 || !AlphaUtil.isSha256Hex(sha256)
      || sizeBytes <= 0 || sizeBytes > LauncherUpdatePolicy.UPDATE_MAX_BYTES || versionCode < 1) {

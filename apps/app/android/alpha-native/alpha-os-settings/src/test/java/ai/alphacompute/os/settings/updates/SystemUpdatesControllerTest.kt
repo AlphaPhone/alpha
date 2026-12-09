@@ -1,3 +1,4 @@
+// spec/app/update/index.md, "Native Settings shows when no compatible Core update is offered"
 package ai.alphacompute.os.settings.updates
 
 import ai.alphacompute.os.settings.bridge.CorePluginReply
