@@ -16,6 +16,7 @@ import {
 import { createAlphaAppsPlugin } from "../src/plugins/index.ts";
 import {
   ALPHA_WEATHER_USER_AGENT,
+  MET_NO_ATTRIBUTION,
   WEATHER_LOOKUP_ACTION,
   describeMetSymbolCode,
   describeWmoWeatherCode,
@@ -383,12 +384,14 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
           parameters: { location: "San Francisco, CA", days: 2 },
         });
         expect(metSf?.success).toBe(true);
-        expect(metSf?.text).toContain("San Francisco, California, United States");
+        expect(metSf?.text).toContain("San Francisco, California, United States (UTC-08:00)");
         expect(metSf?.text).toContain("63\u00b0F (17\u00b0C)");
         expect(metSf?.text).toContain("Partly cloudy");
         expect(metSf?.text).toContain("wind 11 mph (18 km/h)");
-        expect(metSf?.text).toContain("2026-12-09: Partly cloudy, high 63\u00b0F / low 52\u00b0F");
-        expect(metSf?.text).toContain("2026-12-10: Light rain, high 59\u00b0F / low 48\u00b0F");
+        expect(metSf?.text).toContain("2026-12-09: Mainly clear, high 63\u00b0F / low 48\u00b0F");
+        expect(metSf?.text).toContain("2026-12-10: Light rain, high 59\u00b0F / low 59\u00b0F");
+        expect(metSf?.text).toContain(MET_NO_ATTRIBUTION);
+        expect((metSf?.data as { attribution?: string })?.attribution).toBe(MET_NO_ATTRIBUTION);
         expect(openMeteo.requests).toHaveLength(0);
 
         const metForecastReq = metWeather.requests.find((req) => req.url.pathname === "/weatherapi/locationforecast/2.0/compact");
@@ -440,6 +443,13 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
         });
         expect(metOversized?.success).toBe(false);
         expect((metOversized?.data as { refusal?: string })?.refusal).toBe("WEATHER_RESPONSE_TOO_LARGE");
+
+        metWeather.faults.push({ kind: "redirect", location: `${metWeather.base}/weatherapi/locationforecast/2.0/compact?lat=37.77&lon=-122.42` });
+        const metRedirected = await metAction.handler(emptyRuntime, emptyMessage, emptyState, {
+          parameters: { latitude: 37.77, longitude: -122.42 },
+        });
+        expect(metRedirected?.success).toBe(false);
+        expect(metRedirected?.text).toContain("Live weather is unavailable right now");
 
         metWeather.faults.push({ kind: "drop" });
         const metOffline = await metAction.handler(emptyRuntime, emptyMessage, emptyState, {

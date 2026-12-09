@@ -57,6 +57,7 @@ export type MetWeatherFault =
   | { readonly kind: "status"; readonly status: number }
   | { readonly kind: "body"; readonly body: string }
   | { readonly kind: "oversized"; readonly bytes: number }
+  | { readonly kind: "redirect"; readonly location: string }
   | { readonly kind: "drop" };
 
 /** Loopback MET Norway Locationforecast 2.0 and OpenStreetMap Nominatim emulator. */
@@ -122,6 +123,7 @@ export async function startMetWeather(at: {
     if (fault?.kind === "drop") return request.socket.destroy();
     if (fault?.kind === "status") return answer(fault.status, JSON.stringify({ error: "Service Unavailable" }));
     if (fault?.kind === "body") return answer(200, fault.body);
+    if (fault?.kind === "redirect") return response.writeHead(302, { location: fault.location }).end();
     if (fault?.kind === "oversized") {
       response.writeHead(200, { "content-type": "application/json" });
       const chunk = "a".repeat(16 * 1024);

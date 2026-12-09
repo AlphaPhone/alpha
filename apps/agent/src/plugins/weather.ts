@@ -15,8 +15,12 @@ const DEFAULT_MET_ORIGIN = "https://api.met.no";
 const DEFAULT_NOMINATIM_ORIGIN = "https://nominatim.openstreetmap.org";
 const FAHRENHEIT_COUNTRIES = new Set(["US", "PR", "VI", "GU", "AS", "BS", "KY", "LR", "PW", "FM", "MH"]);
 
-/** Identifying User-Agent sent to MET Norway and OpenStreetMap Nominatim. */
-export const ALPHA_WEATHER_USER_AGENT = "AlphaPhone/1.0 (+https://alphacompute.ai)";
+/** Identifying User-Agent sent to MET Norway and OpenStreetMap Nominatim: the one Alpha's Maps sends to OpenStreetMap (`AndroidMapsTileLoader.USER_AGENT`). */
+export const ALPHA_WEATHER_USER_AGENT = "AlphaMaps/1.0 (+https://alphacompute.ai)";
+
+/** Credit MET Norway's CC BY 4.0 forecast and OpenStreetMap's ODbL geocoding require with their data. */
+export const MET_NO_ATTRIBUTION = "Weather data from MET Norway (CC BY 4.0); places \u00a9 OpenStreetMap contributors (ODbL).";
+const HOUR_MS = 3_600_000;
 
 const CITY_ALIASES: Readonly<Record<string, string>> = {
   sf: "San Francisco",
@@ -203,6 +207,7 @@ export interface WeatherReport {
   readonly preferredUnits: WeatherUnits;
   readonly current: WeatherCurrent;
   readonly daily: readonly WeatherDayForecast[];
+  readonly attribution: string | null;
 }
 
 /** Input query accepted by `WeatherBackend.lookup`. */
@@ -390,20 +395,6 @@ function parseWeatherOrigin(raw: string, envName = "ALPHA_WEATHER_BASE_URL"): st
   return parsed.origin;
 }
 
-function assertAllowedResponseUrl(responseUrl: string): void {
-  if (responseUrl === "") return;
-  let parsed: URL;
-  try {
-    parsed = new URL(responseUrl);
-  } catch {
-    throw new WeatherError("WEATHER_INVALID_URL", "Weather service redirected to an invalid URL.");
-  }
-  const loopback = parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
-  if (parsed.protocol !== "https:" && !loopback) {
-    throw new WeatherError("WEATHER_INVALID_URL", "Weather service redirected to a non-HTTPS URL.");
-  }
-}
-
 async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
   const declaredLength = response.headers.get("content-length");
   if (declaredLength !== null) {
@@ -448,8 +439,8 @@ async function fetchBoundedJson(
     const response = await fetch(url, {
       signal: requestSignal,
       headers,
+      redirect: "error",
     });
-    assertAllowedResponseUrl(response.url);
     if (!response.ok) {
       await response.body?.cancel().catch(() => undefined);
       throw new WeatherError("WEATHER_UPSTREAM_ERROR", `Weather service returned HTTP ${response.status}.`);
@@ -624,6 +615,7 @@ class OpenMeteoWeatherBackend implements WeatherBackend {
       preferredUnits,
       current,
       daily,
+      attribution: null,
     };
   }
 }
@@ -655,6 +647,12 @@ function readEntryPrecipProbability(data: Record<string, unknown>): number | und
     if (prob !== undefined) return prob;
   }
   return undefined;
+}
+
+function formatUtcOffset(offsetHours: number): string {
+  if (offsetHours === 0) return "UTC";
+  const sign = offsetHours < 0 ? "-" : "+";
+  return `UTC${sign}${String(Math.abs(offsetHours)).padStart(2, "0")}:00`;
 }
 
 function parseFiniteCoord(rec: Record<string, unknown>, key: string): number | undefined {
@@ -781,9 +779,10 @@ class MetNoWeatherBackend implements WeatherBackend {
     const properties = asRecord(body.properties);
     const rawSeries = Array.isArray(properties.timeseries) ? properties.timeseries : [];
 
+    const offsetHours = Math.round(longitude / 15);
     interface ParsedEntry {
       readonly date: string;
-      readonly hourUtc: number;
+      readonly localHour: number;
       readonly tempC: number;
       readonly humidity: number | undefined;
       readonly windMs: number | undefined;
@@ -802,9 +801,11 @@ class MetNoWeatherBackend implements WeatherBackend {
       const details = asRecord(instant.details);
       const tempC = readNumber(details, "air_temperature");
       if (tempC === undefined) continue;
+      const localTime = new Date(Date.parse(timeRaw) + offsetHours * HOUR_MS);
+      if (Number.isNaN(localTime.getTime())) continue;
       entries.push({
-        date: timeRaw.slice(0, 10),
-        hourUtc: Number(timeRaw.slice(11, 13)),
+        date: localTime.toISOString().slice(0, 10),
+        localHour: localTime.getUTCHours(),
         tempC,
         humidity: readNumber(details, "relative_humidity"),
         windMs: readNumber(details, "wind_speed"),
@@ -865,7 +866,7 @@ class MetNoWeatherBackend implements WeatherBackend {
         const sym = item.dailySymbol || item.currentSymbol;
         if (sym === "") continue;
         const severity = metSymbolSeverity(sym);
-        const middayDist = Math.abs(item.hourUtc - 12);
+        const middayDist = Math.abs(item.localHour - 12);
         const isPrecip = severity >= 6;
         const bestIsPrecip = bestSeverity >= 6;
         if (
@@ -899,10 +900,11 @@ class MetNoWeatherBackend implements WeatherBackend {
       countryCode,
       latitude,
       longitude,
-      timeZone: "UTC",
+      timeZone: formatUtcOffset(offsetHours),
       preferredUnits,
       current,
       daily,
+      attribution: MET_NO_ATTRIBUTION,
     };
   }
 }
@@ -966,14 +968,15 @@ function formatReport(report: WeatherReport): string {
     parts.push(units === "celsius" ? `wind ${cur.windKmh} km/h (${cur.windMph} mph)` : `wind ${cur.windMph} mph (${cur.windKmh} km/h)`);
   }
   const headline = `${parts[0]} ${parts.slice(1).join(", ")}.`;
-  if (report.daily.length === 0) return headline;
+  const credit = report.attribution === null ? "" : ` ${report.attribution}`;
+  if (report.daily.length === 0) return `${headline}${credit}`;
   const forecastBits = report.daily.map((day) => {
     const high = units === "celsius" ? `${day.highC}\u00b0C` : `${day.highF}\u00b0F`;
     const low = units === "celsius" ? `${day.lowC}\u00b0C` : `${day.lowF}\u00b0F`;
     const precip = day.precipitationProbabilityPercent === null ? "" : `, ${day.precipitationProbabilityPercent}% precip`;
     return `${day.date}: ${day.condition}, high ${high} / low ${low}${precip}`;
   });
-  return `${headline} Forecast: ${forecastBits.join("; ")}.`;
+  return `${headline} Forecast: ${forecastBits.join("; ")}.${credit}`;
 }
 
 function validateDays(raw: number | undefined): number | undefined {
