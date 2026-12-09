@@ -1007,6 +1007,11 @@ offered **Move up** without the city name. **Move up** and **Move down**
 each returned **Done.** The same World Clock activity showed both new
 orders. The lab removed only its two fixture pins and restored the original
 list.
+With signed Core from `4ba2f96f55` and Clock from `c8a4b9577e`, Ask Alpha
+opened the exact second city's options and confirmed **Move up**. The same
+mounted list showed that city at position one. The descriptions withheld
+both names. The lab removed only its fixture pins and verified the
+original empty list.
 With signed Core and Clock from `046f2707d3`, **Remove** opened a local
 review that named Osaka. Declining kept every pin. Approving a fresh
 review returned **Done.** after the same World Clock showed that only its
@@ -1368,6 +1373,14 @@ actual blank Search field and confirmed the press with one used step.
 Opening and dismissing the focused Android notification shade retired a
 fresh grant early. The next press required new approval and the lab
 declined it.
+
+With signed Core from `5519795ca1`, the stock Contacts replay also passed
+two **Fill Search contacts** requests with distinct synthetic values after
+a successful named press. Android rendered the exact text in the same
+field and window both times. The single approved grant reported zero used
+steps on approval, one after the press, and two and three after the fills.
+**Stop** ended the grant. The clipboard stayed unchanged and the lab
+restored the original Contacts list.
 
 Android AppFunctions runs functions that apps explicitly publish. Cross-app
 execution needs Android 16 and an eligible permission grant. The app still
