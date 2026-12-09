@@ -233,6 +233,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertNotNull(images);
             assertEquals(1, images.length());
             assertEquals("screenshot.jpg", images.getJSONObject(0).getString("name"));
+            assertNull(withAttachment.optJSONObject("metadata"));
             assertEquals(0, autoCaptureCalls.get());
 
             JSONObject withoutAttachment = client.existingTurnPayload(
@@ -317,7 +318,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     @Test
-    public void transientRestartNotReadyRetriesAndDeliversReply() throws Exception {
+    public void restartDuringConversationCreationIsFinalWithoutRetry() throws Exception {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
@@ -390,8 +391,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             client.sendPrompt("Ping after restart", null, false, false, null, null);
             assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
 
-            assertEquals(List.of("Recovered after restart."), listener.replies);
-            assertTrue(listener.errors.isEmpty());
+            assertEquals(List.of(AlphaOverlayChatClient.AGENT_STARTING_UP), listener.errors);
+            assertTrue(listener.replies.isEmpty());
+            assertEquals(1, attempt.get());
         }
     }
 
@@ -443,7 +445,10 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         );
 
         assertTrue(AlphaOverlayChatClient.isNotReadyFailure(notReady));
-        assertTrue(AlphaOverlayChatClient.isNotReadyFailure(restarted));
+        assertFalse(AlphaOverlayChatClient.isNotReadyFailure(restarted));
+        assertTrue(AlphaOverlayChatClient.isStartupFailure(notReady));
+        assertTrue(AlphaOverlayChatClient.isStartupFailure(restarted));
+        assertFalse(AlphaOverlayChatClient.isStartupFailure(refused));
         assertFalse(AlphaOverlayChatClient.isNotReadyFailure(refused));
         assertFalse(AlphaOverlayChatClient.isNotReadyFailure(broken));
         assertFalse(AlphaOverlayChatClient.isNotReadyFailure(new IOException("network error")));

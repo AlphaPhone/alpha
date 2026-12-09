@@ -796,22 +796,30 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    static boolean isRetryableReadinessCode(FailCode code) {
+    static boolean isStartupCode(FailCode code) {
         return code == FailCode.NOT_READY || code == FailCode.RESTARTED;
     }
 
-    static boolean isNotReadyFailure(Throwable error) {
+    static FailCode failureCode(Throwable error) {
         Throwable cursor = error;
         int depth = 0;
         while (cursor != null && depth < 8) {
             if (cursor instanceof AgentChannel.Unanswered unanswered) {
                 Outcome outcome = unanswered.outcome();
-                return outcome != null && isRetryableReadinessCode(outcome.code());
+                return outcome == null ? null : outcome.code();
             }
             cursor = cursor.getCause();
             depth++;
         }
-        return false;
+        return null;
+    }
+
+    static boolean isNotReadyFailure(Throwable error) {
+        return failureCode(error) == FailCode.NOT_READY;
+    }
+
+    static boolean isStartupFailure(Throwable error) {
+        return isStartupCode(failureCode(error));
     }
 
     private boolean awaitAgentChannelReady(long turnGen, AgentChannel channel, long deadlineNanos) throws InterruptedException {
@@ -992,7 +1000,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } catch (Exception failed) {
             if (!isTurnCurrent(turnGen)) return;
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
-            listener.onAssistantError(isNotReadyFailure(failed) ? AGENT_STARTING_UP : REACH_FAILED);
+            listener.onAssistantError(isStartupFailure(failed) ? AGENT_STARTING_UP : REACH_FAILED);
         }
     }
 
@@ -1087,13 +1095,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         List<AlphaOverlayAttachments.AttachmentItem> safeUser =
             userAttachments == null ? List.of() : userAttachments;
         boolean hasUserAttachments = !safeUser.isEmpty();
-        boolean shareScreen = seeScreen && screen != null && screen.canShare();
+        boolean shareScreen = seeScreen && screen != null && screen.canShare() && !screen.ownedDirectActionApp;
         if (readingScreen && !shareScreen && !hasUserAttachments) {
             return null;
         }
         boolean roomForScreenVisual = safeUser.size() < AlphaOverlayAttachments.MAX_ATTACHMENTS;
-        boolean autoVisualAllowed = !hasUserAttachments && (screen == null || !screen.ownedDirectActionApp);
-        byte[] capturedJpeg = (shareScreen && autoVisualAllowed && roomForScreenVisual && shouldAttachScreenVisual(prompt, screen))
+        byte[] capturedJpeg = (shareScreen && !hasUserAttachments && roomForScreenVisual && shouldAttachScreenVisual(prompt, screen))
             ? captureScreenJpegForPrompt(screen)
             : null;
         String vision = capturedJpeg != null && capturedJpeg.length > 0 ? describeScreenBytes(capturedJpeg) : "";
@@ -1396,7 +1403,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     boolean retryableNotReady = allowNotReadyRetry
                         && outcome != null
                         && outcome.kind() == OutcomeKind.FAILED
-                        && isRetryableReadinessCode(outcome.code())
+                        && outcome.code() == FailCode.NOT_READY
                         && !reply.ready
                         && finalText.isEmpty();
                     if (retryableNotReady && terminalReported.compareAndSet(false, true)) {
@@ -1405,7 +1412,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     }
                     if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
                         if (outcome != null && outcome.kind() != OutcomeKind.RESPONSE && finalText.isEmpty()) {
-                            listener.onAssistantError(TURN_FAILED);
+                            listener.onAssistantError(outcome.code() == FailCode.RESTARTED ? AGENT_STARTING_UP : TURN_FAILED);
                         } else {
                             if (speakReply && !finalText.isEmpty()) speakText(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());

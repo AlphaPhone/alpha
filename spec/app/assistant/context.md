@@ -1023,7 +1023,12 @@ own consent or operation: the body of an email, the bubbles of a
 conversation and the previews of conversations and emails, the call log,
 voicemail and the launcher keypad, and every Call and Send control of a
 call, text, email or chat, so a call or a message goes only through its own reviewed
-operation; a code the owner types for an account is marked secret. A
+operation; a code the owner types for an account is marked secret. On
+Android, Ask Alpha never captures a picture of an Alpha app's screen on its
+own, and a turn from one carries neither its pixels nor its name; the
+owner's own Screen attachment, chosen in the composer on a screen that is
+neither secure nor a protected target, is that owner's consent, and only
+that one picture goes with the turn. A
 question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
 Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1
