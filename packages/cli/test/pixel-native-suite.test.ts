@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,9 +14,10 @@ import {
   PIXEL_NATIVE_SUITE_ENTRIES,
   SYSTEMUI_SECURE_CAMERA_OVERLAY_REL,
   applyVerifiedSourcePatch,
+  checkPlatformModule,
   parseSuiteChecksums,
   rewritePartnerLayoutForNative,
-  rewriteSecureCameraOverlayForNative,
+  renderNativeSecureCameraOverlay,
   stageDefaultWallpaper,
   stagePixelNativeSuite,
 } from "../src/commands/pixel-native-suite.ts";
@@ -305,10 +306,27 @@ describe("pixel-native-suite", () => {
 
   it("rewrites SystemUI secure-camera gesture package to native Alpha Camera and rejects missing keys", () => {
     const baseXml = '<?xml version="1.0" encoding="utf-8"?>\n<resources><string name="config_cameraGesturePackage" translatable="false">ai.alphacompute.camera</string></resources>\n';
-    const rewritten = rewriteSecureCameraOverlayForNative(baseXml);
+    const rewritten = renderNativeSecureCameraOverlay(baseXml);
     expect(rewritten).toContain(`<string name="config_cameraGesturePackage" translatable="false">${NATIVE_CAMERA_PACKAGE}</string>`);
     expect(rewritten).not.toContain(">ai.alphacompute.camera<");
-    expect(() => rewriteSecureCameraOverlayForNative("<resources />")).toThrow(/config_cameraGesturePackage/);
+    expect(() => renderNativeSecureCameraOverlay("<resources />")).toThrow(/config_cameraGesturePackage/);
+  });
+
+  it("refuses a control-bridge that requests INTERNET or a sandboxed-play holding a binary before staging", () => {
+    const root = makeTemp("alpha-platform-modules-");
+    const signerSha256 = (JSON.parse(readFileSync(path.join(repoRoot, "apps/app/aosp/signing/release-signer.json"), "utf8")) as { readonly signerSha256: string }).signerSha256;
+    const controlBridge = path.join(root, "control-bridge");
+    const sandboxedPlay = path.join(root, "sandboxed-play");
+    cpSync(path.join(repoRoot, "apps/app/aosp/control-bridge"), controlBridge, { recursive: true });
+    cpSync(path.join(repoRoot, "apps/app/aosp/sandboxed-play"), sandboxedPlay, { recursive: true });
+    expect(checkPlatformModule("control-bridge", controlBridge, signerSha256).problems).toEqual([]);
+    expect(checkPlatformModule("sandboxed-play", sandboxedPlay, signerSha256).problems).toEqual([]);
+    const manifest = path.join(controlBridge, "AndroidManifest.xml");
+    writeFileSync(manifest, readFileSync(manifest, "utf8").replace("</manifest>", '<uses-permission android:name="android.permission.INTERNET" /></manifest>'));
+    writeFileSync(path.join(sandboxedPlay, "GmsCore.apk"), "");
+    expect(checkPlatformModule("control-bridge", controlBridge, signerSha256).problems).toEqual(["control-bridge manifest must not request INTERNET"]);
+    expect(checkPlatformModule("sandboxed-play", sandboxedPlay, signerSha256).problems)
+      .toEqual([`sandboxed-play must not contain binary artifact ${path.join(sandboxedPlay, "GmsCore.apk")}`]);
   });
 
   it("curates the 4-column Launcher3 hotseat, pre-placed native widgets, top-down page 0 layout, and Ink Dark framework defaults", () => {
