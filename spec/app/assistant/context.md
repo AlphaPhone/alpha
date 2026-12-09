@@ -1026,9 +1026,11 @@ call, text, email or chat, so a call or a message goes only through its own revi
 operation; a code the owner types for an account is marked secret. On
 Android, Ask Alpha never captures a picture of an Alpha app's screen on its
 own, and a turn from one carries neither its pixels nor its name; the
-owner's own Screen attachment, chosen in the composer on a screen that is
-neither secure nor a protected target, is that owner's consent, and only
-that one picture goes with the turn. A
+owner can choose Screen in the composer to attach a picture. Android must
+observe the same clear, unblocked app before and after taking it. If either
+observation is missing or the target changes, no picture is attached. A
+successful choice adds just that picture from this source, without the app's
+name. Other attachments already chosen stay in the draft. A
 question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
 Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1
@@ -1121,6 +1123,18 @@ favorites" only unmarks it, as "Favorite" marks it again.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WalletPassDetail | WalletReceive | WalletTransferDraft | WithheldView
+
+type OwnedScreenSource = ImplicitScreen | ComposerScreen
+type OwnedScreenPart = NoOwnedScreen | ChosenPictureWithoutAppName
+
+pure def ownedScreenPart(source: OwnedScreenSource, sameClearBefore: bool, sameClearAfter: bool): OwnedScreenPart =
+  if (source == ComposerScreen and sameClearBefore and sameClearAfter) ChosenPictureWithoutAppName else NoOwnedScreen
+
+pure def lawAnOwnedScreenAddsNothingImplicitly(before: bool, after: bool): bool =
+  ownedScreenPart(ImplicitScreen, before, after) == NoOwnedScreen
+
+pure def lawAnOwnedScreenChoiceNeedsTheSameClearAppThroughout(before: bool, after: bool): bool =
+  (ownedScreenPart(ComposerScreen, before, after) == ChosenPictureWithoutAppName) == (before and after)
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes

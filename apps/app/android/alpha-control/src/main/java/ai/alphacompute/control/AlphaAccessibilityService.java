@@ -402,10 +402,20 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return captureObservation(includeNonInteractive, maxNodes, null);
     }
 
+    /** Reads the target visible now without substituting the last known foreground package. */
+    public CapturedObservation captureScreenTarget() {
+        return captureObservation(false, 1, null, "");
+    }
+
+    private CapturedObservation captureObservation(boolean includeNonInteractive, int maxNodes, AccessibilityNodeInfo eventSource) {
+        return captureObservation(includeNonInteractive, maxNodes, eventSource, activePackage);
+    }
+
     private CapturedObservation captureObservation(
         boolean includeNonInteractive,
         int maxNodes,
-        AccessibilityNodeInfo eventSource
+        AccessibilityNodeInfo eventSource,
+        String fallbackPackage
     ) {
         int limit = Math.max(1, Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES));
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
@@ -419,7 +429,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityWindowInfo primaryAppWindow = findPrimaryAppWindow(windows);
         AccessibilityNodeInfo activeWindowRoot = getRootInActiveWindow();
         AccessibilityNodeInfo sourceRoot = rootOf(eventSource);
-        String pkg = activePackage;
+        String pkg = fallbackPackage;
         String windowTitle = "";
         boolean flagSecure = activeWindowFlagSecure;
 
