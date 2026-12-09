@@ -13,7 +13,9 @@ import { CropFrame, CropHeader, editFrame, editHeader, editTool } from "./CropFr
 import { trashDaysLabel, trashDaysLeft } from "./Grid.tsx";
 import { headingOf, shallow, useStore } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
-import { Device } from "../platform/index.vibe";
+import type { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
+import { useMachine as useShell } from "../../gen/app__shell.react.ts";
+import { available, type Shell } from "../../gen/app__shell.ts";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
@@ -90,6 +92,7 @@ function atEnd(view: ViewerState): boolean {
 }
 
 const wholeView = (view: ViewerState | undefined) => view;
+const messagesAvailable = (shell: Shell | undefined) => shell !== undefined && available(shell, "Messages");
 const positionOf = (view: ViewerState | undefined) => view?.position ?? 0;
 
 /** A playing clip moves its position several times a second, which only its bar, its time and the trim playhead show: the rest of the viewer stays still until anything else changes. */
@@ -126,7 +129,7 @@ function imageTransform(zoom: number, pan: Pan): string {
 }
 
 interface Props {
-  readonly runtime: ManagedRuntime.ManagedRuntime<Machine | OpenedPhoto | Time | Device, unknown>;
+  readonly runtime: ManagedRuntime.ManagedRuntime<Machine | OpenedPhoto | Time | ShellMachine, unknown>;
   readonly before?: number;
   readonly after?: number;
   readonly row?: Row;
@@ -616,6 +619,7 @@ function MediaViewerOpen({
   readonly current: MediaView;
   readonly preview: EditView | undefined;
 }) {
+  const messages = useShell(runtime, messagesAvailable).state;
   const decoding = decodedClip?.readTicket === state.read.ticket && decodedClip.uri === current.uri ? decodedClip : undefined;
   const clipEditor = state.kind === "Clip" && state.editing;
   const showing = state.visible && state.read.status === "Loaded" && current.photo === state.open && !state.gone;
@@ -697,8 +701,7 @@ function MediaViewerOpen({
     if (state?.kind === "Still") returnCropFocusRef.current = state.open;
     action(crop);
   }
-  const useInMessages = !inTrash && showing && allows({ type: "useInMessages" }) && photoMessageType(current.item) !== undefined
-    && runtime.runSync(Effect.flatMap(Device, (device) => device.capabilities())).image;
+  const useInMessages = messages && !inTrash && showing && allows({ type: "useInMessages" }) && photoMessageType(current.item) !== undefined;
   const photosMenu = buildViewerMenu({ inTrash, state, current, allows, action, useInMessages, before, after, onAddToAlbum, onRecover, onDelete });
   const control = (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => allows(event) && (
     <Button variant="ghost" size="icon" aria-label={label} data-consequence={consequence} onClick={() => action(event)}>{icon}</Button>
