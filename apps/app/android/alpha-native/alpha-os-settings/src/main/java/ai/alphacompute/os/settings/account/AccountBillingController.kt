@@ -136,6 +136,8 @@ data class EmailSignInFlowState(
     val active: Boolean = false,
     val email: String = "",
     val awaitingCode: Boolean = false,
+    val awaitingSecondFactor: Boolean = false,
+    val secondFactorMethod: String? = null,
     val attemptId: Int? = null,
     val busy: Boolean = false,
     val feedback: String? = null,
@@ -321,7 +323,8 @@ class AccountBillingController(
             var leaseUpgradeNeeded = false
             var cloudSignedOut = false
 
-            if (platformReachable) {
+            val shouldProbeUser = platformReachable && (signInInfo.signedIn || signInRaw == null)
+            if (shouldProbeUser) {
                 val userReply = bridge.cloudRequest(
                     method = "GET",
                     path = PATH_USER,
@@ -331,7 +334,7 @@ class AccountBillingController(
                     userReply.isSuccess -> {
                         profile = parseCloudUser(userReply.body)
                     }
-                    userReply.isPolicyDenied -> {
+                    userReply.isPolicyDenied && signInInfo.signedIn -> {
                         policyNotice = CLOUD_POLICY_NOTICE
                     }
                     userReply.isUnauthorized -> {
@@ -451,28 +454,22 @@ class AccountBillingController(
                         current.awaitingGoogleReturn
                     },
                     googleLeaseUpgradeNeeded = if (cloudSignedOut) false else leaseUpgradeNeeded,
-                    cloudPolicyNotice = policyNotice,
+                    cloudPolicyNotice = if (cloudSignedOut || !resolvedSignIn.signedIn) null else policyNotice,
                 )
             }
         }
     }
 
     fun openSignIn() {
-        launchAction("sign-in") {
-            val reply = invokeSignInMethod("openSignIn", "{}")
-            if (reply != null && reply.bool("ok") != false && reply.str("error").isNullOrBlank()) {
-                _state.update {
-                    it.copy(
-                        awaitingSignInReturn = true,
-                        statusMessage = "Opened Alpha Cloud sign-in.",
-                    )
-                }
-            } else {
+        val current = _state.value.signIn
+        when {
+            current.googleEnabled -> startGoogleSignIn()
+            current.emailEnabled -> openEmailSignInForm()
+            else -> {
                 _state.update {
                     it.copy(
                         awaitingSignInReturn = false,
-                        errorMessage = reply?.str("message")
-                            ?: "Alpha Core sign-in is unavailable. Start Alpha Core and try again.",
+                        errorMessage = "No Alpha Cloud sign-in method is available right now.",
                     )
                 }
             }
@@ -483,15 +480,39 @@ class AccountBillingController(
         launchAction("google-sign-in") {
             _state.update { it.copy(awaitingSignInReturn = true) }
             val reply = invokeSignInMethod("startGoogle", PRODUCTION_ENV_JSON)
-            if (reply != null && reply.str("error").isNullOrBlank()) {
-                _state.update { it.copy(statusMessage = "Continue signing in with Google in your browser.") }
-                refresh(force = true, triggerAgentRehandshake = true)
-            } else {
-                _state.update {
-                    it.copy(
-                        awaitingSignInReturn = false,
-                        errorMessage = reply?.str("message") ?: "Unable to start Google sign-in.",
-                    )
+            val err = reply?.str("error")
+            val verdict = reply?.str("verdict")
+            when {
+                reply == null || !err.isNullOrBlank() || reply.bool("ok") == false -> {
+                    _state.update {
+                        it.copy(
+                            awaitingSignInReturn = false,
+                            errorMessage = formatSignInFailure(err, reply?.str("message"), "Unable to start Google sign-in."),
+                        )
+                    }
+                }
+                verdict == "ended" -> {
+                    val problem = reply.str("problem")
+                    _state.update {
+                        it.copy(
+                            awaitingSignInReturn = false,
+                            errorMessage = formatSignInFailure(problem, reply.str("message"), "Google sign-in did not complete."),
+                        )
+                    }
+                }
+                verdict == "signed-in-as" || verdict == "account-confirmed" -> {
+                    _state.update {
+                        it.copy(
+                            awaitingSignInReturn = false,
+                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Resident Agent...",
+                            errorMessage = null,
+                        )
+                    }
+                    refresh(force = true, triggerAgentRehandshake = true)
+                }
+                else -> {
+                    _state.update { it.copy(statusMessage = "Continue signing in with Google in your browser.") }
+                    refresh(force = true, triggerAgentRehandshake = true)
                 }
             }
         }
@@ -512,7 +533,7 @@ class AccountBillingController(
         _state.update { it.copy(emailSignIn = EmailSignInFlowState()) }
         if (attempt != null) {
             scope.launch {
-                invokeSignInMethod("cancelAttempt", SettingsJson.obj("attempt" to attempt.toString()))
+                invokeSignInMethod("cancel", SettingsJson.obj("attempt" to attempt.toString()))
             }
         }
     }
@@ -544,7 +565,8 @@ class AccountBillingController(
             )
             val reply = invokeSignInMethod("startEmail", payload)
             val err = reply?.str("error")
-            if (reply != null && err.isNullOrBlank()) {
+            val verdict = reply?.str("verdict")
+            if (reply != null && err.isNullOrBlank() && reply.bool("ok") != false && verdict != "ended") {
                 val attempt = reply.int("attempt")
                 _state.update {
                     it.copy(
@@ -552,6 +574,8 @@ class AccountBillingController(
                             active = true,
                             email = email,
                             awaitingCode = true,
+                            awaitingSecondFactor = false,
+                            secondFactorMethod = null,
                             attemptId = attempt,
                             busy = false,
                             feedback = "Verification code sent to $email.",
@@ -559,11 +583,12 @@ class AccountBillingController(
                     )
                 }
             } else {
+                val problem = reply?.str("problem") ?: err
                 _state.update {
                     it.copy(
                         emailSignIn = it.emailSignIn.copy(
                             busy = false,
-                            feedback = reply?.str("message") ?: "Could not send verification code.",
+                            feedback = formatSignInFailure(problem, reply?.str("message"), "Could not send verification code."),
                         ),
                     )
                 }
@@ -581,38 +606,119 @@ class AccountBillingController(
             }
             return
         }
-        val attempt = _state.value.emailSignIn.attemptId
+        val currentFlow = _state.value.emailSignIn
+        val attempt = currentFlow.attemptId
+        if (attempt == null) {
+            _state.update {
+                it.copy(
+                    emailSignIn = it.emailSignIn.copy(
+                        awaitingCode = false,
+                        awaitingSecondFactor = false,
+                        secondFactorMethod = null,
+                        feedback = "Request a new verification code first.",
+                    ),
+                )
+            }
+            return
+        }
         _state.update {
             it.copy(
                 emailSignIn = it.emailSignIn.copy(busy = true, feedback = null),
             )
         }
         scope.launch {
-            val payload = SettingsJson.obj(
-                "code" to SettingsJson.quote(code),
-                "attempt" to attempt?.toString(),
-                "environment" to SettingsJson.quote("production"),
-            )
-            val reply = invokeSignInMethod("verifyCode", payload)
-            val err = reply?.str("error")
-            if (reply != null && err.isNullOrBlank()) {
-                _state.update {
-                    it.copy(
-                        emailSignIn = EmailSignInFlowState(),
-                        awaitingSignInReturn = false,
-                        statusMessage = "Signed in to Alpha Cloud. Reconnecting Resident Agent...",
-                        errorMessage = null,
-                    )
-                }
-                refresh(force = true, triggerAgentRehandshake = true)
+            val secondFactor = currentFlow.secondFactorMethod?.takeIf { currentFlow.awaitingSecondFactor && it.isNotBlank() }
+            val payload = if (secondFactor != null) {
+                SettingsJson.obj(
+                    "attempt" to attempt.toString(),
+                    "code" to SettingsJson.quote(code),
+                    "method" to SettingsJson.quote(secondFactor),
+                )
             } else {
-                _state.update {
-                    it.copy(
-                        emailSignIn = it.emailSignIn.copy(
-                            busy = false,
-                            feedback = reply?.str("message") ?: "Verification code was not accepted.",
-                        ),
-                    )
+                SettingsJson.obj(
+                    "attempt" to attempt.toString(),
+                    "code" to SettingsJson.quote(code),
+                )
+            }
+            val reply = invokeSignInMethod("verify", payload)
+            val err = reply?.str("error")
+            val verdict = reply?.str("verdict")
+            when {
+                reply == null || !err.isNullOrBlank() || reply.bool("ok") == false -> {
+                    _state.update {
+                        it.copy(
+                            emailSignIn = it.emailSignIn.copy(
+                                busy = false,
+                                feedback = formatSignInFailure(err, reply?.str("message"), "Verification code was not accepted."),
+                            ),
+                        )
+                    }
+                }
+                verdict == "factor-asked" -> {
+                    val nextAttempt = reply.int("attempt") ?: attempt
+                    val factors = reply.arr("factors")?.strings().orEmpty()
+                    val chosenFactor = when {
+                        factors.contains("totp") -> "totp"
+                        factors.contains("sms") -> "sms"
+                        else -> factors.firstOrNull()
+                    }
+                    if (chosenFactor == "sms") {
+                        invokeSignInMethod("sendFactorCode", SettingsJson.obj("attempt" to nextAttempt.toString()))
+                    }
+                    val prompt = if (chosenFactor == "sms") {
+                        "Enter the SMS second-factor code sent to your phone."
+                    } else {
+                        "Enter your authenticator second-factor code."
+                    }
+                    _state.update {
+                        it.copy(
+                            emailSignIn = it.emailSignIn.copy(
+                                awaitingCode = true,
+                                awaitingSecondFactor = true,
+                                secondFactorMethod = chosenFactor,
+                                attemptId = nextAttempt,
+                                busy = false,
+                                feedback = prompt,
+                            ),
+                        )
+                    }
+                }
+                verdict == "try-again" -> {
+                    val retryReason = reply.str("retry")
+                    _state.update {
+                        it.copy(
+                            emailSignIn = it.emailSignIn.copy(
+                                busy = false,
+                                feedback = formatSignInFailure(retryReason, reply.str("message"), "Verification code was not accepted. Try again."),
+                            ),
+                        )
+                    }
+                }
+                verdict == "ended" -> {
+                    val problem = reply.str("problem")
+                    _state.update {
+                        it.copy(
+                            emailSignIn = it.emailSignIn.copy(
+                                awaitingCode = false,
+                                awaitingSecondFactor = false,
+                                secondFactorMethod = null,
+                                attemptId = null,
+                                busy = false,
+                                feedback = formatSignInFailure(problem, reply.str("message"), "Sign-in code expired. Request a new code."),
+                            ),
+                        )
+                    }
+                }
+                else -> {
+                    _state.update {
+                        it.copy(
+                            emailSignIn = EmailSignInFlowState(),
+                            awaitingSignInReturn = false,
+                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Resident Agent...",
+                            errorMessage = null,
+                        )
+                    }
+                    refresh(force = true, triggerAgentRehandshake = true)
                 }
             }
         }
@@ -1469,6 +1575,20 @@ class AccountBillingController(
                 canSendMail = send,
                 canUseCalendar = calendar,
             )
+        }
+
+        private fun formatSignInFailure(code: String?, message: String?, fallback: String): String {
+            return when (code?.trim()?.lowercase(Locale.ROOT)) {
+                "wrong-code" -> "Incorrect verification code. Try again."
+                "expired" -> "Verification code expired. Request a new code."
+                "too-many-attempts" -> "Too many attempts. Request a new verification code."
+                "cancelled" -> "Sign-in cancelled."
+                "busy" -> "Please wait a moment before requesting another code."
+                "google-unavailable" -> "Google sign-in is unavailable on this device. Try email code instead."
+                "unavailable" -> "Could not reach Alpha Cloud. Check your connection and try again."
+                "invalid-input" -> "Invalid sign-in input. Check your entry and try again."
+                else -> message?.takeIf { it.isNotBlank() && it != code } ?: fallback
+            }
         }
 
         private fun extractCloudError(body: String): String? {

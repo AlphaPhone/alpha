@@ -44,12 +44,15 @@ import {
   type DecodedSignalEnvelope,
   type LibsignalModule,
   type LibsignalNodeBackendOptions,
+  type SignalAttachment,
+  type SignalAttachmentData,
   type SignalBackend,
   type SignalChat,
   type SignalCoordinatorOptions,
   type SignalDisconnectResult,
   type SignalLinkStartResult,
   type SignalMessage,
+  type SignalOutboundAttachment,
   type SignalProposalDecision,
   type SignalSearchResult,
   type SignalSendProposal,
@@ -120,6 +123,7 @@ function makeFakeBridgeServer(expectedToken: string) {
       unreadCount: 1,
     },
   ];
+  const attachmentsById: Record<string, { readonly attachment: SignalAttachment; readonly dataBase64: string }> = {};
   const messagesByChat: Record<string, SignalMessage[]> = {
     "aci:alice-111": [
       {
@@ -270,6 +274,55 @@ function makeFakeBridgeServer(expectedToken: string) {
         };
         messagesByChat[chatId] = [...(messagesByChat[chatId] ?? []), message];
         sendJson(200, { ok: true, sent: true, message });
+        return;
+      }
+      if (method === "POST" && parsedUrl.pathname === "/send-media") {
+        const chatId = typeof parsedBody.chatId === "string" ? parsedBody.chatId : "";
+        const text = typeof parsedBody.text === "string" ? parsedBody.text : "";
+        const rawList = Array.isArray(parsedBody.attachments) ? parsedBody.attachments : [];
+        const savedAtts: SignalAttachment[] = [];
+        for (let idx = 0; idx < rawList.length; idx += 1) {
+          const entry = rawList[idx] as Record<string, unknown>;
+          const id = `att_mock_${idx + 1}`;
+          const dataBase64 = typeof entry.dataBase64 === "string" ? entry.dataBase64 : "";
+          const rawBytes = Buffer.from(dataBase64, "base64");
+          const att: SignalAttachment = {
+            id,
+            contentType: typeof entry.contentType === "string" ? entry.contentType : "application/octet-stream",
+            fileName: typeof entry.fileName === "string" ? entry.fileName : null,
+            size: rawBytes.length,
+            width: typeof entry.width === "number" ? entry.width : 0,
+            height: typeof entry.height === "number" ? entry.height : 0,
+            caption: typeof entry.caption === "string" ? entry.caption : null,
+            cdnNumber: 3,
+            cached: true,
+          };
+          attachmentsById[id] = { attachment: att, dataBase64 };
+          savedAtts.push(att);
+        }
+        const message: SignalMessage = {
+          id: `sent-media-${Date.now()}`,
+          chatId,
+          senderId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+          senderName: "Alpha Phone",
+          direction: "outbound",
+          text,
+          timestamp: 1_765_000_350_000,
+          read: true,
+          attachments: savedAtts,
+        };
+        messagesByChat[chatId] = [...(messagesByChat[chatId] ?? []), message];
+        sendJson(200, { ok: true, sent: true, message });
+        return;
+      }
+      if (method === "GET" && parsedUrl.pathname.startsWith("/attachments/")) {
+        const attId = decodeURIComponent(parsedUrl.pathname.slice("/attachments/".length));
+        const found = attachmentsById[attId];
+        if (found === undefined) {
+          sendJson(404, { ok: false, code: "ATTACHMENT_NOT_FOUND", error: "Attachment not found." });
+          return;
+        }
+        sendJson(200, { ok: true, attachment: found.attachment, dataBase64: found.dataBase64 });
         return;
       }
       sendJson(404, { ok: false, code: "NOT_FOUND", error: "Unknown bridge endpoint." });
@@ -518,6 +571,40 @@ describe("Signal resident agent plugin", () => {
       expect(sent.sent).toBe(true);
       expect(sent.message.direction).toBe("outbound");
       expect(sent.message.text).toBe("See you at 12!");
+
+      const sampleAttachmentPayload = Buffer.from("encrypted-photo-sample-bytes", "utf8").toString("base64");
+      const outboundAtt: SignalOutboundAttachment = {
+        contentType: "image/png",
+        fileName: "photo.png",
+        dataBase64: sampleAttachmentPayload,
+        width: 640,
+        height: 480,
+      };
+      const sentMedia = await backend.sendMediaMessage("aci:alice-111", "Photo check", [outboundAtt]);
+      expect(sentMedia.sent).toBe(true);
+      expect(sentMedia.message.attachments).toHaveLength(1);
+      const savedAttId = sentMedia.message.attachments?.[0]?.id ?? "";
+      expect(savedAttId).toBe("att_mock_1");
+
+      const fetchedMedia: SignalAttachmentData = await backend.getAttachment(savedAttId);
+      expect(fetchedMedia.attachment.fileName).toBe("photo.png");
+      expect(fetchedMedia.dataBase64).toBe(sampleAttachmentPayload);
+
+      const mediaCoord = new SignalCoordinator({ backend });
+      const mediaRoutes = signalRoutes(mediaCoord);
+      const routeSent = await callRoute(mediaRoutes, "POST", `${SIGNAL_ACCOUNT_ROUTE_ROOT}/send-media`, {
+        body: { chat: "aci:alice-111", text: "", attachments: [outboundAtt] },
+      });
+      expect(routeSent.status).toBe(200);
+      const routeFetched = await callRoute(mediaRoutes, "GET", `${SIGNAL_ACCOUNT_ROUTE_ROOT}/media`, {
+        query: { id: savedAttId },
+      });
+      expect(routeFetched.status).toBe(200);
+      expect(routeFetched.body.dataBase64).toBe(sampleAttachmentPayload);
+      const badIdFetch = await callRoute(mediaRoutes, "GET", `${SIGNAL_ACCOUNT_ROUTE_ROOT}/media`, {
+        query: { id: "../bad" },
+      });
+      expect(badIdFetch.status).toBe(400);
 
       for (const req of bridge.recorded) {
         expect(req.host).toBe(`127.0.0.1:${port}`);

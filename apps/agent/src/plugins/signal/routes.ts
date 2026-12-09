@@ -1,7 +1,14 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import { type AgentRoute, asRecord, readBoolean, readNumber, readRawString, readString } from "../types.ts";
 import type { SignalCoordinator } from "./coordinator.ts";
-import { SIGNAL_MAX_READ_LIMIT, SignalError } from "./types.ts";
+import {
+  SIGNAL_MAX_ATTACHMENTS_PER_MESSAGE,
+  SIGNAL_MAX_MEDIA_BODY_BYTES,
+  SIGNAL_MAX_READ_LIMIT,
+  SignalError,
+  type SignalOutboundAttachment,
+  requireAttachmentId,
+} from "./types.ts";
 
 /** Base HTTP path prefix for resident Signal account routes (matching `/api/telegram/account`). */
 export const SIGNAL_ACCOUNT_ROUTE_ROOT = "/api/signal/account";
@@ -47,6 +54,48 @@ function parseBefore(query: ReadonlyMap<string, string>): number | undefined {
     throw new SignalError(400, "SIGNAL_INVALID_REQUEST", "The before query parameter must be an epoch millisecond timestamp.");
   }
   return Number(raw);
+}
+
+function parseOutboundAttachments(body: Record<string, unknown>): readonly SignalOutboundAttachment[] {
+  const rawItems: Record<string, unknown>[] = [];
+  if (Array.isArray(body.attachments)) {
+    if (body.attachments.length === 0 || body.attachments.length > SIGNAL_MAX_ATTACHMENTS_PER_MESSAGE) {
+      throw new SignalError(
+        400,
+        "SIGNAL_INVALID_REQUEST",
+        `attachments must contain between 1 and ${SIGNAL_MAX_ATTACHMENTS_PER_MESSAGE} entries.`,
+      );
+    }
+    for (const entry of body.attachments) {
+      rawItems.push(asRecord(entry));
+    }
+  } else if (typeof body.dataBase64 === "string") {
+    rawItems.push(body);
+  } else {
+    throw new SignalError(400, "SIGNAL_INVALID_REQUEST", "attachments array or dataBase64 is required.");
+  }
+
+  const parsed: SignalOutboundAttachment[] = [];
+  for (const item of rawItems) {
+    const dataBase64 = readRawString(item, "dataBase64")?.trim() ?? "";
+    if (dataBase64 === "") {
+      throw new SignalError(400, "SIGNAL_INVALID_REQUEST", "Each attachment requires non-empty dataBase64.");
+    }
+    const contentType = readString(item, "contentType") ?? "application/octet-stream";
+    const fileName = readString(item, "fileName");
+    const caption = readString(item, "caption");
+    const width = readNumber(item, "width");
+    const height = readNumber(item, "height");
+    parsed.push({
+      contentType,
+      dataBase64,
+      ...(fileName === undefined ? {} : { fileName }),
+      ...(caption === undefined ? {} : { caption }),
+      ...(width === undefined ? {} : { width }),
+      ...(height === undefined ? {} : { height }),
+    });
+  }
+  return parsed;
 }
 
 /**
@@ -162,6 +211,36 @@ export function signalRoutes(coordinator: SignalCoordinator): readonly AgentRout
           throw new SignalError(400, "SIGNAL_INVALID_REQUEST", "chat and text are required.");
         }
         const sent = await coordinator.sendDirect(chatId, text, input.signal);
+        return { ...sent };
+      }),
+    },
+    {
+      method: "GET",
+      path: `${SIGNAL_ACCOUNT_ROUTE_ROOT}/media`,
+      query: [
+        { key: "id", accepts: { kind: "pattern", pattern: "[A-Za-z0-9_-]{1,128}" } },
+      ],
+      handler: (input) => runRoute(async () => {
+        const rawId = queryText(input.query, "id");
+        if (rawId === "") throw new SignalError(400, "SIGNAL_INVALID_REQUEST", "id query parameter is required.");
+        const id = requireAttachmentId(rawId);
+        const media = await coordinator.getAttachment(id, input.signal);
+        return { ...media };
+      }),
+    },
+    {
+      method: "POST",
+      path: `${SIGNAL_ACCOUNT_ROUTE_ROOT}/send-media`,
+      maxBodyBytes: SIGNAL_MAX_MEDIA_BODY_BYTES,
+      handler: (input) => runRoute(async () => {
+        const body = asRecord(input.body);
+        const chatId = readString(body, "chat") ?? readString(body, "chatId");
+        if (chatId === undefined) {
+          throw new SignalError(400, "SIGNAL_INVALID_REQUEST", "chat is required.");
+        }
+        const text = readRawString(body, "text") ?? "";
+        const attachments = parseOutboundAttachments(body);
+        const sent = await coordinator.sendDirectMedia(chatId, text, attachments, input.signal);
         return { ...sent };
       }),
     },

@@ -256,11 +256,11 @@ lemma SignalNotNative(route: Route)
   ensures route !in nativeControlRoutes
   ensures route !in nativeMessagesReviewRoutes
 {
-  assert |pageRoutesSignal| == 11;
-  var i :| 0 <= i < 11 && pageRoutesSignal[i] == route;
+  assert |pageRoutesSignal| == 13;
+  var i :| 0 <= i < 13 && pageRoutesSignal[i] == route;
   if i == 0 { NotNativeSpeechOrControl(pageRoutesSignal[0]); } else if i == 1 { NotNativeSpeechOrControl(pageRoutesSignal[1]); } else if i == 2 { NotNativeSpeechOrControl(pageRoutesSignal[2]); } else if i == 3 { NotNativeSpeechOrControl(pageRoutesSignal[3]); } else if i == 4 { NotNativeSpeechOrControl(pageRoutesSignal[4]); }
   else if i == 5 { NotNativeSpeechOrControl(pageRoutesSignal[5]); } else if i == 6 { NotNativeSpeechOrControl(pageRoutesSignal[6]); } else if i == 7 { NotNativeSpeechOrControl(pageRoutesSignal[7]); } else if i == 8 { NotNativeSpeechOrControl(pageRoutesSignal[8]); } else if i == 9 { NotNativeSpeechOrControl(pageRoutesSignal[9]); }
-  else { NotNativeSpeechOrControl(pageRoutesSignal[10]); }
+  else if i == 10 { NotNativeSpeechOrControl(pageRoutesSignal[10]); } else if i == 11 { NotNativeSpeechOrControl(pageRoutesSignal[11]); } else { NotNativeSpeechOrControl(pageRoutesSignal[12]); }
 }
 
 lemma PageRouteNotNative(route: Route)

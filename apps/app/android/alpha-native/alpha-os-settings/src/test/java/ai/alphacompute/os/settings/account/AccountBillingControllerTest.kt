@@ -38,6 +38,7 @@ class AccountBillingControllerTest {
         var agentStatusHandler: () -> String? = { """{"state":"running"}""" }
         val recordedCloudCalls = mutableListOf<Triple<String, String, String?>>()
         val recordedCloudCreds = mutableListOf<String?>()
+        val recordedSignInCalls = mutableListOf<Pair<String, String>>()
         val recordedAgentCalls = mutableListOf<Pair<String, String>>()
         val recordedLifecycleCalls = mutableListOf<String>()
         val recordedConsentCalls = mutableListOf<Pair<Boolean, Boolean>>()
@@ -88,8 +89,10 @@ class AccountBillingControllerTest {
             return cloudHandler(method, path, queryJson, headersJson, bodyJson)
         }
 
-        override suspend fun signInCall(method: String, argsJson: String): String? =
-            signInHandler(method, argsJson)
+        override suspend fun signInCall(method: String, argsJson: String): String? {
+            recordedSignInCalls.add(method to argsJson)
+            return signInHandler(method, argsJson)
+        }
 
         override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply =
             corePluginHandler(pluginName, method, argsJson)
@@ -210,7 +213,7 @@ class AccountBillingControllerTest {
                         assertEquals("nubs@alpha.test", parsed?.str("email"))
                         """{"ok":true,"attempt":7,"verdict":"code-on-its-way"}"""
                     }
-                    "verifyCode" -> {
+                    "verify" -> {
                         val parsed = SettingsJson.parseObject(args)
                         assertEquals("123456", parsed?.str("code"))
                         assertEquals(7, parsed?.int("attempt"))
@@ -532,7 +535,7 @@ class AccountBillingControllerTest {
                         """{"ok":true,"kind":"signedOut","signedIn":false}"""
                     }
                     "startEmail" -> """{"ok":true,"attempt":12}"""
-                    "verifyCode" -> {
+                    "verify" -> {
                         assertEquals("654321", SettingsJson.parseObject(args)?.str("code"))
                         signedIn = true
                         activeCred = "cred-b"
@@ -732,7 +735,7 @@ class AccountBillingControllerTest {
                     } else {
                         """{"ok":true,"signedIn":false,"account":{"signedIn":false}}"""
                     }
-                    "openSignIn" -> """{"ok":true,"opened":true}"""
+                    "startGoogle" -> """{"ok":true,"attempt":1}"""
                     else -> """{"ok":true}"""
                 }
             }
@@ -772,6 +775,8 @@ class AccountBillingControllerTest {
         controller.openSignIn()
         advanceUntilIdle()
         assertTrue(controller.state.value.awaitingSignInReturn)
+        assertTrue(bridge.recordedSignInCalls.any { it.first == "startGoogle" })
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "openSignIn" })
 
         signedIn = true
         daemonRunning = false
@@ -893,6 +898,123 @@ class AccountBillingControllerTest {
 
         controller.clearFeedback()
         assertNull(controller.state.value.billingManagementNotice)
+        controller.close()
+    }
+
+    @Test
+    fun elizaSignInMethodNamesSecondFactorRetryCancelAndSignedOutPolicySuppression() = runTest {
+        val allowedMethods = setOf(
+            "status",
+            "serviceInfo",
+            "startEmail",
+            "startPhone",
+            "startGoogle",
+            "reauthenticate",
+            "upgradeMailLease",
+            "cancelMailLeaseUpgrade",
+            "resend",
+            "verify",
+            "sendFactorCode",
+            "cancel",
+            "signOut",
+        )
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var signedIn = false
+        var verifyStage = 0
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, args ->
+                assertTrue("Unexpected ElizaSignIn method: $method", method in allowedMethods)
+                val parsed = SettingsJson.parseObject(args)
+                when (method) {
+                    "status" -> if (signedIn) {
+                        """{"ok":true,"signedIn":true,"credentialId":"cred-otp","account":{"signedIn":true,"userId":"u-otp","organizationId":"org-1","credentialId":"cred-otp"}}"""
+                    } else {
+                        """{"ok":true,"signedIn":false,"email":true,"google":false,"account":{"signedIn":false}}"""
+                    }
+                    "startEmail" -> """{"request":1,"attempt":42,"verdict":"code-on-its-way"}"""
+                    "verify" -> {
+                        assertEquals(42, parsed?.int("attempt"))
+                        when (verifyStage++) {
+                            0 -> """{"request":2,"attempt":42,"verdict":"try-again","retry":"wrong-code"}"""
+                            1 -> """{"request":3,"attempt":42,"verdict":"factor-asked","factors":["sms"]}"""
+                            else -> {
+                                assertEquals("sms", parsed?.str("method"))
+                                assertEquals("999888", parsed?.str("code"))
+                                signedIn = true
+                                """{"request":4,"attempt":42,"verdict":"signed-in-as","credentialId":"cred-otp","google":"not-requested"}"""
+                            }
+                        }
+                    }
+                    "sendFactorCode" -> {
+                        assertEquals(42, parsed?.int("attempt"))
+                        """{"attempt":42}"""
+                    }
+                    "cancel" -> {
+                        assertEquals(42, parsed?.int("attempt"))
+                        """{"cancelled":true}"""
+                    }
+                    else -> """{"ok":true}"""
+                }
+            }
+            cloudHandler = { _, _, _, _, _ ->
+                if (!signedIn) {
+                    SettingsBrokerReply(status = 0, errorCode = "not-listed", errorMessage = "Cloud route not permitted")
+                } else {
+                    SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u-otp","email":"owner@alpha.test","name":"Owner"}}""",
+                    )
+                }
+            }
+        }
+
+        val controller = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertNull(controller.state.value.cloudPolicyNotice)
+        assertTrue(bridge.recordedCloudCalls.isEmpty())
+
+        controller.openSignIn()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.emailSignIn.active)
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "openSignIn" })
+
+        controller.startEmailSignIn("owner@alpha.test")
+        advanceUntilIdle()
+        assertEquals(42, controller.state.value.emailSignIn.attemptId)
+        assertTrue(controller.state.value.emailSignIn.awaitingCode)
+
+        controller.closeEmailSignInForm()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.emailSignIn.active)
+        assertTrue(bridge.recordedSignInCalls.any { it.first == "cancel" })
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "cancelAttempt" })
+
+        controller.openEmailSignInForm()
+        controller.startEmailSignIn("owner@alpha.test")
+        advanceUntilIdle()
+
+        controller.verifyEmailCode("000000")
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertTrue(controller.state.value.emailSignIn.awaitingCode)
+        assertTrue(controller.state.value.emailSignIn.feedback.orEmpty().contains("Incorrect verification code"))
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "verifyCode" })
+
+        controller.verifyEmailCode("123456")
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+        assertEquals("sms", controller.state.value.emailSignIn.secondFactorMethod)
+        assertTrue(bridge.recordedSignInCalls.any { it.first == "sendFactorCode" })
+
+        controller.verifyEmailCode("999888")
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isSignedIn)
+        assertFalse(controller.state.value.emailSignIn.active)
+        assertEquals("owner@alpha.test", controller.state.value.profile?.email)
+        assertTrue(bridge.recordedSignInCalls.all { it.first in allowedMethods })
         controller.close()
     }
 }
