@@ -9,9 +9,13 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.IAlphaContextRegistry;
 import android.app.Application;
 import android.content.ContentProvider;
 import android.content.ContentValues;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.Signature;
@@ -20,6 +24,10 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.graphics.Insets;
 import android.net.Uri;
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -36,10 +44,12 @@ import org.junit.Assume;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBinder;
 import org.robolectric.shadows.ShadowChoreographer;
 import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowLooper;
@@ -1669,6 +1679,132 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(0f, naturalFlick.keptShare(), 0.001f);
         } finally {
             Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void liveProgressPillsStaySeparateFromReplyTextAndCollapseOnFirstDelta() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+
+            controller.beginAssistantTurnForTest();
+            assertEquals("Thinking", controller.activeAssistantBubbleTextForTest());
+            assertTrue(controller.isActiveAssistantShimmerActive());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+
+            controller.onAssistantProgress("Looking Carson up in your contacts...", List.of());
+            drainFrame();
+            assertEquals("Looking Carson up in your contacts...", controller.activeAssistantBubbleTextForTest());
+            assertTrue(controller.isActiveAssistantShimmerActive());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+
+            controller.onAssistantProgress(
+                "Using Messages",
+                List.of(
+                    new AlphaOverlayChatClient.StepSummary("Using Contacts", "done"),
+                    new AlphaOverlayChatClient.StepSummary("Using Messages", "running")
+                )
+            );
+            drainFrame();
+            assertEquals("Looking Carson up in your contacts...", controller.activeAssistantBubbleTextForTest());
+            assertTrue(controller.isActiveAssistantShimmerActive());
+            assertEquals(2, controller.activeAssistantProgressRowCountForTest());
+            assertEquals(List.of("Using Contacts", "Using Messages"), controller.activeAssistantProgressLabelsForTest());
+
+            controller.onAssistantDelta("Sent to Carson.");
+            drainFrame();
+            assertEquals("Sent to Carson.", controller.activeAssistantBubbleTextForTest());
+            assertFalse(controller.isActiveAssistantShimmerActive());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+
+            controller.onAssistantProgress(
+                "Late step",
+                List.of(new AlphaOverlayChatClient.StepSummary("Late step", "running"))
+            );
+            drainFrame();
+            assertEquals("Sent to Carson.", controller.activeAssistantBubbleTextForTest());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+
+            controller.onAssistantDone("Sent to Carson.", false);
+            drainFrame();
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+            assertFalse(controller.isActiveAssistantShimmerActive());
+            assertFalse(controller.isTurnInFlight());
+        } finally {
+            controller.onAssistantDone("", false);
+            drainFrame();
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void fallbackOverlayHidesWhenAssistantPublishesActiveContextWithoutAccessibility() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var registryHost = Robolectric.buildService(AlphaContextRegistryService.class).create();
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        Signature coreSig = new Signature(new byte[] {0x41, 0x4C, 0x50, 0x48});
+        installSignedPackage(app.getPackageName(), coreSig);
+        installSignedPackage(AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE, coreSig);
+        int assistantUid = 10442;
+        Shadows.shadowOf(app.getPackageManager()).setPackagesForUid(
+            assistantUid,
+            AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE
+        );
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            IBinder service = registryHost.get().onBind(new Intent(AlphaIpcContract.ACTION_CONTEXT_REGISTRY));
+            IAlphaContextRegistry registry = IAlphaContextRegistry.Stub.asInterface(new Binder() {
+                @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                    throws RemoteException {
+                    return service.transact(code, data, reply, flags);
+                }
+            });
+            controller.onAccessibilityDisconnected();
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            assertTrue(controller.isRootVisible());
+            assertFalse(controller.isAssistantForegroundHidden());
+
+            ShadowBinder.setCallingUid(assistantUid);
+            registry.publishContext("assistant", "/chat", "{}", false, 30_000L);
+            drainFrame();
+            assertTrue(controller.isAssistantForegroundHidden());
+            assertFalse(controller.isRootVisible());
+
+            registry.clearContext("assistant");
+            drainFrame();
+            assertFalse(controller.isAssistantForegroundHidden());
+            assertTrue(controller.isRootVisible());
+        } finally {
+            ShadowBinder.reset();
+            AlphaContextRegistryService.clearForPackage(AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE);
+            registryHost.destroy();
             controller.collapseToPill();
             controller.resetCustomPosition();
             controller.detachFallbackService(app);

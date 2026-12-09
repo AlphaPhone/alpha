@@ -100,10 +100,16 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> transcripts = new ArrayList<>();
 
         final List<String> assistantUpdates = new ArrayList<>();
+        final List<String> progressLabels = new ArrayList<>();
+        final List<List<AlphaOverlayChatClient.StepSummary>> progressSteps = new ArrayList<>();
         final List<String> assistantReplies = new ArrayList<>();
         final List<String> assistantErrors = new ArrayList<>();
         final CountDownLatch assistantSettled = new CountDownLatch(1);
         @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
+        @Override public void onAssistantProgress(String label, List<AlphaOverlayChatClient.StepSummary> steps) {
+            progressLabels.add(label);
+            progressSteps.add(steps);
+        }
         @Override public void onAssistantDone(String finalText, boolean spoken) {
             assistantReplies.add(finalText);
             assistantSettled.countDown();
@@ -155,6 +161,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             client.consumeEventObject(steps("done", "not_done", "proposed", "proposed", "done", "running"), reply, null, false);
             client.consumeEventObject(new JSONObject().put("type", "token").put("text", "draft").put("provisional", true), reply, null, false);
             assertEquals("", reply.words.toString());
+            assertTrue(listener.assistantUpdates.isEmpty());
             client.consumeEventObject(new JSONObject().put("type", "token").put("text", "Ready."), reply, null, false);
             assertEquals("Ready.", reply.words.toString());
             client.consumeEventObject(new JSONObject().put("type", "done").put("fullText", ""), reply, null, false);
@@ -162,9 +169,21 @@ public final class AlphaOverlayChatClientVoiceTest {
             AlphaOverlayChatClient.StreamedReply quiet = new AlphaOverlayChatClient.StreamedReply("Check Maps without commentary");
             client.consumeEventObject(cue, quiet, null, false);
             client.consumeEventObject(failed, quiet, null, false);
-            assertEquals(List.of("Sure.", "That step didn’t finish. Next I’ll open Maps.",
-                "The view is ready to open. Next I’ll work in Notes.", "I’ve prepared that action. Next I’ll work in Notes.",
-                "I’ve finished that step. Next I’ll work in Notes.", "Ready.", ""), listener.assistantUpdates);
+            assertEquals(List.of("Ready.", ""), listener.assistantUpdates);
+            assertEquals(
+                List.of("Sure.", "Using Notes", "Using Notes", "Using Maps", "Using Notes", "Using Notes", "Using Notes"),
+                listener.progressLabels
+            );
+            assertEquals(7, listener.progressSteps.size());
+            assertTrue(listener.progressSteps.get(0).isEmpty());
+            assertEquals(
+                List.of(
+                    new AlphaOverlayChatClient.StepSummary("Using Notes", "done"),
+                    new AlphaOverlayChatClient.StepSummary("Using Notes", "not_done"),
+                    new AlphaOverlayChatClient.StepSummary("Using Maps", "running")
+                ),
+                listener.progressSteps.get(3)
+            );
             assertEquals("", reply.words.toString());
         }
     }

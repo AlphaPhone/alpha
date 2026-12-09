@@ -128,26 +128,41 @@ public final class AlphaContextRegistryService extends Service {
                 now + clampedLease
             );
             String wire;
+            boolean notifyOverlay;
             synchronized (STATE_LOCK) {
+                boolean wasAssistant = currentContext != null
+                    && AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(currentContext.packageName());
                 currentContext = next;
+                boolean isAssistant = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(callingPkg);
+                notifyOverlay = wasAssistant != isAssistant;
                 wire = next.toWireJson();
             }
             broadcastContext(wire);
+            if (notifyOverlay) {
+                notifyForegroundAppBarChanged();
+            }
         }
 
         @Override public void clearContext(String view) {
             String callingPkg = requireAuthorizedPackage();
             boolean changed = false;
+            boolean notifyOverlay = false;
             synchronized (STATE_LOCK) {
                 ActiveContext existing = currentContext;
                 if (existing != null
                     && existing.packageName().equals(callingPkg)
                     && (view == null || view.isEmpty() || existing.view().equals(view))) {
+                    notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
                     currentContext = null;
                     changed = true;
                 }
             }
-            if (changed) broadcastContext(null);
+            if (changed) {
+                broadcastContext(null);
+                if (notifyOverlay) {
+                    notifyForegroundAppBarChanged();
+                }
+            }
         }
 
         @Override public String getActiveContextJson() {
@@ -232,6 +247,20 @@ public final class AlphaContextRegistryService extends Service {
         }
     }
 
+    /** In-process accessor returning the unexpired foreground Alpha app package name, or empty string if none. */
+    public static String currentActiveContextPackage() {
+        long now = System.currentTimeMillis();
+        synchronized (STATE_LOCK) {
+            ActiveContext existing = currentContext;
+            if (existing == null) return "";
+            if (existing.expired(now)) {
+                currentContext = null;
+                return "";
+            }
+            return existing.packageName() == null ? "" : existing.packageName();
+        }
+    }
+
     /** Whether the current Core registry has a live signed app that keeps its own bottom bar. */
     public static boolean hasForegroundAppBarOwner() {
         AlphaContextRegistryService instance = liveInstance;
@@ -282,9 +311,11 @@ public final class AlphaContextRegistryService extends Service {
     public static void clearForPackage(String packageName) {
         if (packageName == null || packageName.isEmpty()) return;
         boolean changed = false;
+        boolean notifyOverlay = false;
         synchronized (STATE_LOCK) {
             ActiveContext existing = currentContext;
             if (existing != null && packageName.equals(existing.packageName())) {
+                notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
                 currentContext = null;
                 changed = true;
             }
@@ -293,6 +324,9 @@ public final class AlphaContextRegistryService extends Service {
             AlphaContextRegistryService instance = liveInstance;
             if (instance != null) {
                 instance.broadcastContext(null);
+                if (notifyOverlay) {
+                    instance.notifyForegroundAppBarChanged();
+                }
             }
         }
     }

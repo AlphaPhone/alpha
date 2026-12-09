@@ -35,7 +35,6 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         final List<String> systemSettingsActions = new ArrayList<>();
         final Set<String> refusedSystemSettingsActions = new HashSet<>();
         final List<String> launchedPackages = new ArrayList<>();
-        final List<AlphaHeadlessViewOpenHandler.LauncherAppEntry> launcherApps;
         boolean allowAgentOpen = true;
         Boolean callbackOutcome = Boolean.TRUE;
         AlphaHeadlessViewOpenHandler.ActionOpenReceipt nextReceipt;
@@ -43,21 +42,11 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         boolean allowSystemSettings = true;
         boolean allowLaunchPackage = true;
         boolean allowHome = true;
-        boolean allowBack = true;
         int homeCalls;
-        int backCalls;
         int collapseCalls;
 
         RecordingExecutor(Set<String> installedSigned) {
-            this(installedSigned, List.of());
-        }
-
-        RecordingExecutor(
-            Set<String> installedSigned,
-            List<AlphaHeadlessViewOpenHandler.LauncherAppEntry> launcherApps
-        ) {
             this.installedSigned = installedSigned;
-            this.launcherApps = launcherApps;
         }
 
         @Override public boolean isSignedAlphaInstalled(String packageName) {
@@ -133,17 +122,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             return allowHome;
         }
 
-        @Override public boolean performBack() {
-            backCalls++;
-            return allowBack;
-        }
-
         @Override public void collapseOverlay() {
             collapseCalls++;
-        }
-
-        @Override public List<AlphaHeadlessViewOpenHandler.LauncherAppEntry> queryLauncherApps() {
-            return launcherApps;
         }
     }
 
@@ -469,163 +449,29 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("timers", found.viewId());
     }
 
-    @Test public void handlesDirectBackCloseAppAndThirdPartyLaunchesCleanly() {
-        List<AlphaHeadlessViewOpenHandler.LauncherAppEntry> apps = List.of(
-            new AlphaHeadlessViewOpenHandler.LauncherAppEntry("com.spotify.music", "Spotify"),
-            new AlphaHeadlessViewOpenHandler.LauncherAppEntry("org.mozilla.firefox", "Firefox"),
-            new AlphaHeadlessViewOpenHandler.LauncherAppEntry("com.google.android.youtube", "YouTube"),
-            new AlphaHeadlessViewOpenHandler.LauncherAppEntry("com.example.music.a", "Alpha Music"),
-            new AlphaHeadlessViewOpenHandler.LauncherAppEntry("com.example.music.b", "Beta Music"),
-            new AlphaHeadlessViewOpenHandler.LauncherAppEntry("ai.alphacompute.native.slack", "Slack")
-        );
-        RecordingExecutor executor = new RecordingExecutor(Set.of(), apps);
-
-        assertEquals("Went back.", AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("go back", executor));
-        assertEquals(1, executor.backCalls);
-        assertEquals(1, executor.collapseCalls);
-
-        executor.allowBack = false;
-        String noA11y = AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("please go back", executor);
-        assertNotNull(noA11y);
-        assertTrue(noA11y.contains("Alpha Accessibility"));
-
-        assertEquals(
-            "Closed the app and returned Home.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("close this app", executor)
-        );
-        assertEquals(1, executor.homeCalls);
-
-        assertEquals(
-            "Opening Spotify.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Spotify", executor)
-        );
-        assertEquals(List.of("com.spotify.music"), executor.launchedPackages);
-
-        assertEquals(
-            "Opening YouTube.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("launch YouTube app", executor)
-        );
-        assertEquals(List.of("com.spotify.music", "com.google.android.youtube"), executor.launchedPackages);
-
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Slack", executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Timers", executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Settings", executor));
-        assertEquals(
-            "Returning Home.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Go home", executor)
-        );
-        assertEquals(2, executor.homeCalls);
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Firefox and search news", executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Music", executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open NonExistentApp", executor));
-    }
-
-    @Test public void fastPathOpensStandaloneAlphaAppsWithoutWaitingOnCallbackAndSkipsCompoundPrompts() {
+    @Test public void launchViewHandlesHomeAndNativeViewsViaElizaActionDispatch() {
         AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         RecordingExecutor executor = new RecordingExecutor(Set.of(
-            "ai.alphacompute.native.slack",
-            "ai.alphacompute.native.inbox",
-            "ai.alphacompute.native.calendar",
             "ai.alphacompute.native.notes",
-            "ai.alphacompute.native.maps",
             "ai.alphacompute.native.clock",
             "ai.alphacompute.os.settings"
         ));
-        executor.callbackOutcome = null;
+
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "home", null, false, null));
+        assertEquals(1, executor.homeCalls);
+        assertEquals(1, executor.collapseCalls);
+
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "notes", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "timers", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, executor, "ai", null, false, null));
 
         assertEquals(
-            "Opening Slack.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Slack", policy, executor)
-        );
-        assertEquals(
-            "Opening Inbox.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Email", policy, executor)
-        );
-        assertEquals(
-            "Opening Timers.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("please open timers", policy, executor)
-        );
-        assertEquals(
-            "Opening Calendar.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("launch Alpha Calendar app", policy, executor)
-        );
-        assertEquals(
-            "Opening Notes.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("open notes.", policy, executor)
-        );
-        assertEquals(
-            "Opening Maps.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Maps", policy, executor)
-        );
-        assertEquals(
-            "Opening AI Settings.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open AI settings", policy, executor)
-        );
-        assertEquals(
-            "Opening Sandboxed Google Play.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open App Store", policy, executor)
-        );
-        assertEquals(
-            "Opening Sandboxed Google Play.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Play Store", policy, executor)
-        );
-        assertEquals(
-            "Opening Password Vault.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Passwords", policy, executor)
-        );
-        assertEquals(
-            "Opening Provider Keys.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Provider Keys", policy, executor)
-        );
-        assertEquals(
-            "Opening Linux Terminal.",
-            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Linux Terminal", policy, executor)
-        );
-
-        assertEquals(
-            List.of(
-                "ai.alphacompute.native.slack",
-                "ai.alphacompute.native.inbox",
-                "ai.alphacompute.native.clock",
-                "ai.alphacompute.native.calendar",
-                "ai.alphacompute.native.notes",
-                "ai.alphacompute.native.maps"
-            ),
+            List.of("ai.alphacompute.native.notes", "ai.alphacompute.native.clock"),
             executor.agentOpenPackages
         );
-        assertEquals(
-            List.of(
-                "alpha://slack/",
-                "alpha://inbox/",
-                "alpha://clock/timers",
-                "alpha://calendar/",
-                "alpha://notes/",
-                "alpha://maps/"
-            ),
-            executor.agentOpenUris
-        );
-        assertEquals(List.of(false, false, false, false, false, false), executor.agentOpenHadCallback);
-        assertEquals(
-            List.of(
-                "ai.alphacompute.os.settings:local-ai",
-                "ai.alphacompute.os.settings:sandboxed-play",
-                "ai.alphacompute.os.settings:sandboxed-play",
-                "ai.alphacompute.os.settings:passwords",
-                "ai.alphacompute.os.settings:provider-keys",
-                "ai.alphacompute.os.settings:linux-terminal"
-            ),
-            executor.settingsRoutes
-        );
-        assertEquals(12, executor.collapseCalls);
-
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Email and reply to Bob", policy, executor));
-
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Slack and check #general", policy, executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Slack to send a message", policy, executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Maps for coffee nearby", policy, executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Notes show me shopping", policy, executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open my shopping list note", policy, executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Set a 3 minute timer", policy, executor));
+        assertEquals(List.of("alpha://notes/", "alpha://clock/timers"), executor.agentOpenUris);
+        assertEquals(List.of("ai.alphacompute.os.settings:local-ai"), executor.settingsRoutes);
+        assertEquals(4, executor.collapseCalls);
     }
 
     @Test public void enrichesTurnPayloadWithLocationTimezoneDayAndStrictObservationFailClosed() throws Exception {
