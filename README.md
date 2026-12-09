@@ -911,6 +911,14 @@ and then held its position. The description kept the filename and folder
 private. The lab verified the original file hash, removed the fixture, and
 restored storage access.
 
+With signed Core from `f3eddf1168` and Files from `6589a74b9f`, Android 35
+showed **Open audio in position 1** and **Open video in position 2** in the
+descriptions of a folder with two synthetic recordings. Ask Alpha confirmed
+each opening after the exact player loaded at position zero. Both players
+stayed paused. The Close commands returned to the same listing order.
+The descriptions omitted filenames and paths. The lab checked both file
+hashes, removed the fixtures, and restored the original storage access.
+
 In the same signed Files build, **Move page 1 later** showed the owner the
 two positions and said it would save the draft. Declining preserved the
 page order and draft revision. Approving saved exactly one swap. The lab
