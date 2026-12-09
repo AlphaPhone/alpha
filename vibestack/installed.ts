@@ -110,9 +110,9 @@ export function stampsMatchRestored(recorded: string, current: string): boolean 
     if (recLines[i] === curLines[i]) continue;
     const r = recLines[i].split(":");
     const c = curLines[i].split(":");
-    if (r.length !== 5 || c.length !== 5) return false;
+    if (r.length !== 6 || c.length !== 6) return false;
     if (r[0] === c[0] && r[1] === c[1]) return false;
-    if (r[2] !== c[2]) return false;
+    if (r[2] !== c[2] || r[5] !== c[5]) return false;
     if (r[3] !== c[3]) {
       try {
         const rm = BigInt(r[3]);
@@ -345,13 +345,13 @@ export function installedEvaluator(root: string): Evaluator | undefined {
     for (const m of managers) {
       let stat: fs.BigIntStats;
       try { stat = fs.statSync(m.file, { bigint: true }); } catch { return false; }
-      if (!stat.isFile() || stat.dev !== m.dev || stat.ino !== m.ino || stat.size !== m.size || stat.mtimeNs !== m.mtimeNs) return false;
+      if (!stat.isFile() || stat.dev !== m.dev || stat.ino !== m.ino || stat.size !== m.size || stat.mtimeNs !== m.mtimeNs || (stat.mode & 0o700n) !== m.mode) return false;
       if (stat.ctimeNs === m.ctimeNs) continue;
-      if (stat.nlink < 2n || (stat.mode & 0o700n) !== m.mode) return false;
+      if (stat.nlink < 2n) return false;
       try {
         if (createHash("sha256").update(fs.readFileSync(m.file)).digest("hex") !== m.digest) return false;
         const after = fs.statSync(m.file, { bigint: true });
-        if (!after.isFile() || after.dev !== m.dev || after.ino !== m.ino || after.size !== m.size || after.mtimeNs !== m.mtimeNs) return false;
+        if (!after.isFile() || after.dev !== m.dev || after.ino !== m.ino || after.size !== m.size || after.mtimeNs !== m.mtimeNs || (after.mode & 0o700n) !== m.mode) return false;
         m.ctimeNs = after.ctimeNs;
       } catch { return false; }
     }

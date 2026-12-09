@@ -9,7 +9,7 @@ import { vibestackCommand } from "./skill-links.ts";
 import type { TargetBackend, TargetFingerprint } from "./targets/types.ts";
 
 type Stamps = Iterable<readonly [string, string]>;
-export type ParsedStamp = readonly [file: string, empty: boolean, dev: bigint, ino: bigint, size: bigint, mtimeNs: bigint, ctimeNs: bigint];
+export type ParsedStamp = readonly [file: string, empty: boolean, dev: bigint, ino: bigint, size: bigint, mtimeNs: bigint, ctimeNs: bigint, ownerMode: bigint];
 export type GroupedStamps = [dir: string, entries: [name: string, stamp: string][]][];
 
 export function encodeStamps(entries: Stamps): GroupedStamps {
@@ -51,18 +51,18 @@ export function parseStamps(entries: Stamps): ParsedStamp[] {
   const out: ParsedStamp[] = [];
   for (const [file, expected] of entries) {
     if (!expected) {
-      out.push([file, true, 0n, 0n, 0n, 0n, 0n]);
+      out.push([file, true, 0n, 0n, 0n, 0n, 0n, 0n]);
       continue;
     }
     const parts = expected.split(":");
-    if (parts.length !== 5) {
-      out.push([file, false, -1n, -1n, -1n, -1n, -1n]);
+    if (parts.length !== 6) {
+      out.push([file, false, -1n, -1n, -1n, -1n, -1n, -1n]);
       continue;
     }
     try {
-      out.push([file, false, BigInt(parts[0]), BigInt(parts[1]), BigInt(parts[2]), BigInt(parts[3]), BigInt(parts[4])]);
+      out.push([file, false, BigInt(parts[0]), BigInt(parts[1]), BigInt(parts[2]), BigInt(parts[3]), BigInt(parts[4]), BigInt(parts[5])]);
     } catch {
-      out.push([file, false, -1n, -1n, -1n, -1n, -1n]);
+      out.push([file, false, -1n, -1n, -1n, -1n, -1n, -1n]);
     }
   }
   return out;
@@ -72,11 +72,11 @@ export function sameParsed(entries: readonly ParsedStamp[], follow: boolean): bo
   const statFn = follow ? fs.statSync : fs.lstatSync;
   const allowRestored = isRestoredCiCache();
   for (let i = 0; i < entries.length; i++) {
-    const [file, empty, dev, ino, size, mtimeNs, ctimeNs] = entries[i];
+    const [file, empty, dev, ino, size, mtimeNs, ctimeNs, ownerMode] = entries[i];
     let stat: fs.BigIntStats | undefined;
     try { stat = statFn(file, { bigint: true, throwIfNoEntry: false }); } catch { stat = undefined; }
     if (empty) { if (stat !== undefined) return false; }
-    else if (!stat) return false;
+    else if (!stat || (stat.mode & 0o700n) !== ownerMode) return false;
     else if (stat.dev === dev && stat.ino === ino) {
       if (stat.size !== size || stat.mtimeNs !== mtimeNs || stat.ctimeNs !== ctimeNs) return false;
     } else if (!allowRestored) {
@@ -130,8 +130,8 @@ export function packageVersion(dep: string): string {
 
 export function parsedFromStat(file: string, stat: fs.BigIntStats | undefined): ParsedStamp {
   return stat
-    ? [file, false, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs]
-    : [file, true, 0n, 0n, 0n, 0n, 0n];
+    ? [file, false, stat.dev, stat.ino, stat.size, stat.mtimeNs, stat.ctimeNs, stat.mode & 0o700n]
+    : [file, true, 0n, 0n, 0n, 0n, 0n, 0n];
 }
 
 function recordStat(file: string, follow: boolean, target: Map<string, ParsedStamp>): string {
@@ -194,9 +194,9 @@ function treeFiles(directory: string, layout?: Map<string, ParsedStamp>, layoutH
 
 function portableStampPart(raw: string): string {
   const parts = raw.split(":");
-  if (parts.length !== 5) return raw;
+  if (parts.length !== 6) return raw;
   try {
-    return `${parts[2]}:${BigInt(parts[3]) / 1_000_000_000n}`;
+    return `${parts[2]}:${BigInt(parts[3]) / 1_000_000_000n}:${parts[5]}`;
   } catch {
     return raw;
   }
