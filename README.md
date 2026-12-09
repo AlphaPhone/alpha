@@ -1350,6 +1350,14 @@ action and the resulting screen is observed. Text entry requires Android's
 result needs a fresh observation. Pressing a submit button is a separate
 action.
 
+On stock Android 35 with signed Core from `09604bca42`, Ask Alpha
+reported the live **Search contacts** control. **Allow** left Search
+closed at zero used steps. A separate **Press Search contacts** opened the
+actual blank Search field and confirmed the press with one used step.
+Opening and dismissing the focused Android notification shade retired a
+fresh grant early. The next press required new approval and the lab
+declined it.
+
 Android AppFunctions runs functions that apps explicitly publish. Cross-app
 execution needs Android 16 and an eligible permission grant. The app still
 needs to describe the labels on its current screen.
