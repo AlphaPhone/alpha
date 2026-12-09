@@ -381,6 +381,13 @@ field and Close. The arrows become available with a compatible Eliza pin.
 [Eliza Inbox route fix](https://github.com/elizaOS/eliza/pull/41775) ·
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 
+With signed Core from `952733ff15` and Browser from `aad30f4187`,
+Ask Alpha described **Open tab in position 3** in the retained tab switcher
+on Android 35. It confirmed the press. The selected WebView kept its document
+and navigation identity, and the other fixture tab stayed open. The
+description kept both fixture titles and addresses private. The lab
+closed its two fixtures after the check.
+
 The launcher and its optional per-view Android tasks share the React
 renderer. The 18 companion APKs package views from that renderer in
 separate activities, where the current view opts in its supported controls.
@@ -996,6 +1003,14 @@ tab. The descriptions kept the clip private. The lab checked the file and
 MediaStore row, removed the fixture, and restored the media permissions.
 The browser journeys also exercise a same-named custom album and confirm
 when an empty Favorites album's message is visible in a short viewport.
+
+With signed Core from `952733ff15` and Photos from `a120345b9f`,
+Ask Alpha described **Open media in position 2** and confirmed opening the
+exact synthetic video. The decoder opened the expected clip and stayed at
+the beginning without playback. **Back from photo** returned to the same
+Videos grid and both rows. An additional **Back to albums** reached Albums
+and returned an unconfirmed reply. The model's descriptions omitted the
+file names. The lab restored the media grants and removed both fixtures.
 
 In launcher Chromium at `65e9b1306e`, Ask Alpha pressed **Open last photo**
 and **Open last video** after a Camera capture. Each confirmation waited
