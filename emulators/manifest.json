@@ -125,6 +125,32 @@
       "notes": "Hugging Face Hub GGUF model artifact download URLs referenced by the local-llm plugin. Unverified live to avoid multi-GB model downloads during offline tests."
     },
     {
+      "service": "met",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "MET_BASE_URL",
+      "docsUrl": "https://api.met.no/weatherapi/locationforecast/2.0/documentation",
+      "files": [
+        "apps/agent/test/fakes/met-weather.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "ca72878d79c7b70b4b4b5470723d40700b855c3e6185ccad6ff2c184056b9346",
+      "notes": "Loopback MET Norway Locationforecast 2.0 compact emulator (/weatherapi/locationforecast/2.0/compact) enforcing an identifying User-Agent header, coordinate validation, and scripted status, malformed-body, oversized-stream, and dropped-connection faults for WEATHER_LOOKUP fallback tests."
+    },
+    {
+      "service": "nominatim",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "NOMINATIM_BASE_URL",
+      "docsUrl": "https://nominatim.org/release-docs/latest/api/Search/",
+      "files": [
+        "apps/agent/test/fakes/met-weather.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "ca72878d79c7b70b4b4b5470723d40700b855c3e6185ccad6ff2c184056b9346",
+      "notes": "Loopback OpenStreetMap Nominatim JSONv2 place search emulator (/search) enforcing an identifying User-Agent header and scripted faults for WEATHER_LOOKUP fallback geocoding tests."
+    },
+    {
       "service": "open-meteo",
       "kind": "http",
       "provider": "vibestack-custom",
