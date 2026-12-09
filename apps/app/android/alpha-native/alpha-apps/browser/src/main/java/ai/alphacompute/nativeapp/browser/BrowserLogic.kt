@@ -3,7 +3,9 @@ package ai.alphacompute.nativeapp.browser
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.BrowserPageContext
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
@@ -43,6 +45,11 @@ data class BrowserTab(
     val errorMessage: String? = null,
     val lastCommand: BrowserNavCommand? = null,
     val updatedEpochMs: Long = 0L,
+    val pageText: String = "",
+    val pageTextTruncated: Boolean = false,
+    val pageTextCapturedAtMs: Long = 0L,
+    val pageTextRevision: Long = 0L,
+    val pageTextSensitive: Boolean = false,
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -193,6 +200,10 @@ class BrowserStore(
                             errorMessage = null,
                             lastCommand = cmd,
                             updatedEpochMs = stamp,
+                            pageText = "",
+                            pageTextTruncated = false,
+                            pageTextCapturedAtMs = 0L,
+                            pageTextSensitive = false,
                         )
                     } else {
                         tab
@@ -342,6 +353,10 @@ class BrowserStore(
                         isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
                         errorMessage = null,
                         updatedEpochMs = nowMs(),
+                        pageText = "",
+                        pageTextTruncated = false,
+                        pageTextCapturedAtMs = 0L,
+                        pageTextSensitive = false,
                     )
                 } else {
                     tab
@@ -414,9 +429,16 @@ class BrowserStore(
             _uiState.value.history
         }
 
+        val effectiveUrlChanged = AlphaContextContract.canonicalHttpUrl(effectiveUrl) !=
+            AlphaContextContract.canonicalHttpUrl(targetBefore.url)
+        val urlSensitive = !targetBefore.isPrivate &&
+            effectiveUrl.isNotBlank() &&
+            BrowserUrlEngine.isSensitivePageUrl(effectiveUrl)
+
         _uiState.update { state ->
             val updatedTabs = state.tabs.map { tab ->
                 if (tab.id == tabId) {
+                    val clearText = tab.isPrivate || urlSensitive || effectiveUrlChanged
                     tab.copy(
                         url = effectiveUrl,
                         title = effectiveTitle,
@@ -426,6 +448,15 @@ class BrowserStore(
                         canGoForward = canGoForward,
                         isSecure = BrowserUrlEngine.isSecureUrl(effectiveUrl),
                         updatedEpochMs = stamp,
+                        pageText = if (clearText) "" else tab.pageText,
+                        pageTextTruncated = if (clearText) false else tab.pageTextTruncated,
+                        pageTextCapturedAtMs = if (clearText) 0L else tab.pageTextCapturedAtMs,
+                        pageTextSensitive = when {
+                            tab.isPrivate -> false
+                            urlSensitive -> true
+                            effectiveUrlChanged -> false
+                            else -> tab.pageTextSensitive
+                        },
                     )
                 } else {
                     tab
@@ -447,7 +478,80 @@ class BrowserStore(
             state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId) {
-                        tab.copy(isLoading = false, progress = 0, errorMessage = message)
+                        tab.copy(
+                            isLoading = false,
+                            progress = 0,
+                            errorMessage = message,
+                            pageText = "",
+                            pageTextTruncated = false,
+                            pageTextCapturedAtMs = 0L,
+                        )
+                    } else {
+                        tab
+                    }
+                },
+            )
+        }
+    }
+
+    fun onWebPageTextExtracted(
+        tabId: String,
+        url: String,
+        rawText: String,
+        truncated: Boolean = false,
+        sensitiveWithheld: Boolean = false,
+    ) {
+        val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (current.isPrivate) return
+        val expectedCanonical = AlphaContextContract.canonicalHttpUrl(url) ?: return
+        val tabCanonical = AlphaContextContract.canonicalHttpUrl(current.url) ?: return
+        if (expectedCanonical != tabCanonical) return
+
+        val stamp = nowMs()
+        if (sensitiveWithheld || BrowserUrlEngine.isSensitivePageUrl(expectedCanonical)) {
+            _uiState.update { state ->
+                state.copy(
+                    tabs = state.tabs.map { tab ->
+                        if (tab.id == tabId && !tab.isPrivate) {
+                            tab.copy(
+                                pageText = "",
+                                pageTextTruncated = false,
+                                pageTextCapturedAtMs = 0L,
+                                pageTextSensitive = true,
+                            )
+                        } else {
+                            tab
+                        }
+                    },
+                )
+            }
+            return
+        }
+
+        val sanitized = BrowserPageTextSanitizer.sanitize(rawText, truncated)
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId && !tab.isPrivate) {
+                        val liveCanonical = AlphaContextContract.canonicalHttpUrl(tab.url)
+                        if (liveCanonical != expectedCanonical) {
+                            tab
+                        } else if (sanitized.sensitiveWithheld) {
+                            tab.copy(
+                                pageText = "",
+                                pageTextTruncated = false,
+                                pageTextCapturedAtMs = 0L,
+                                pageTextSensitive = true,
+                            )
+                        } else {
+                            tab.copy(
+                                pageText = sanitized.text,
+                                pageTextTruncated = sanitized.truncated,
+                                pageTextCapturedAtMs = stamp,
+                                pageTextRevision = tab.pageTextRevision + 1L,
+                                pageTextSensitive = false,
+                            )
+                        }
                     } else {
                         tab
                     }
@@ -635,8 +739,49 @@ class BrowserStore(
     private fun nextCommandSeq(): Long = ++commandSeq
 }
 
+data class SanitizedPageText(
+    val text: String,
+    val truncated: Boolean,
+    val sensitiveWithheld: Boolean,
+)
+
+object BrowserPageTextSanitizer {
+    const val MAX_TEXT_CHARS = AlphaContextContract.MAX_BROWSER_PAGE_TEXT_CHARS
+
+    private val SECRET_PATTERN = Regex(
+        """(?:api[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|bearer[\s_-]*token|client[\s_-]*secret|secret[\s_-]*key|private[\s_-]*key|seed[\s_-]*phrase|recovery[\s_-]*(?:code|key|phrase)s?|backup[\s_-]*codes?|one[\s-]*time[\s-]*(?:password|code)|verification[\s-]*code|security[\s-]*code|password|passcode)\s*(?:is\s*)?[:=]\s*\S|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{12,}|\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OTP_DIGITS_PATTERN = Regex("""(?<![\d:/-])(?<!\d[.,])\d{6,8}(?![\d:/-])(?![.,]\d)""")
+
+    fun sanitize(rawText: String, truncatedByExtractor: Boolean = false): SanitizedPageText {
+        val (cleaned, cutFirst) = AlphaContextContract.sanitizeMultilineText(rawText, MAX_TEXT_CHARS)
+        if (cleaned.isEmpty()) {
+            return SanitizedPageText(
+                text = "",
+                truncated = false,
+                sensitiveWithheld = false,
+            )
+        }
+        if (SECRET_PATTERN.containsMatchIn(cleaned)) {
+            return SanitizedPageText(
+                text = "",
+                truncated = false,
+                sensitiveWithheld = true,
+            )
+        }
+        val redacted = OTP_DIGITS_PATTERN.replace(cleaned, "[number]")
+        val (bounded, cutSecond) = AlphaContextContract.sanitizeMultilineText(redacted, MAX_TEXT_CHARS)
+        return SanitizedPageText(
+            text = bounded,
+            truncated = truncatedByExtractor || cutFirst || cutSecond,
+            sensitiveWithheld = false,
+        )
+    }
+}
+
 object BrowserContextBuilder {
-    fun fromState(state: BrowserUiState): ForegroundContextSnapshot {
+    fun fromState(state: BrowserUiState, browserPageShared: Boolean): ForegroundContextSnapshot {
         val active = state.activeTab
         if (active == null || active.isPrivate) {
             return ForegroundContextSnapshot(
@@ -649,6 +794,24 @@ object BrowserContextBuilder {
                     "private" to "true",
                     "tabCount" to state.tabs.size.toString(),
                 ),
+                browserPage = null,
+            )
+        }
+        val canonicalUrl = AlphaContextContract.canonicalHttpUrl(active.url)
+        val publishedUrl = AlphaContextContract.publishableHttpUrl(active.url)
+        val isSensitivePage = active.pageTextSensitive ||
+            (canonicalUrl != null && BrowserUrlEngine.isSensitivePageUrl(canonicalUrl))
+        if (isSensitivePage) {
+            return ForegroundContextSnapshot(
+                view = "browser",
+                route = "/browser/sensitive",
+                screen = "sensitive-page",
+                summary = "Protected page",
+                sensitive = true,
+                metadata = mapOf(
+                    "tabCount" to state.tabs.size.toString(),
+                ),
+                browserPage = null,
             )
         }
         val host = active.displayHost
@@ -657,6 +820,19 @@ object BrowserContextBuilder {
             active.title.isNotBlank() && host.isNotBlank() -> "${active.title} ($host)"
             host.isNotBlank() -> host
             else -> "Browser"
+        }
+        val browserPage = if (browserPageShared && !active.isBlank && publishedUrl != null && state.activeSheet == BrowserSheet.NONE) {
+            BrowserPageContext(
+                tabId = active.id,
+                revision = active.pageTextRevision.coerceAtLeast(1L).toString(),
+                url = publishedUrl,
+                title = active.title.ifBlank { host },
+                text = active.pageText,
+                truncated = active.pageTextTruncated,
+                capturedAtMs = active.pageTextCapturedAtMs.takeIf { it > 0L } ?: active.updatedEpochMs,
+            )
+        } else {
+            null
         }
         return ForegroundContextSnapshot(
             view = "browser",
@@ -675,8 +851,9 @@ object BrowserContextBuilder {
                 put("secure", active.isSecure.toString())
                 put("desktopMode", active.isDesktopMode.toString())
                 if (host.isNotBlank()) put("host", host)
-                if (active.url.isNotBlank()) put("url", active.url.take(96))
+                if (publishedUrl != null) put("url", publishedUrl.take(96))
             },
+            browserPage = browserPage,
         )
     }
 }

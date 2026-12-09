@@ -46,6 +46,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private lateinit var voiceRecorder: NotesVoiceRecorder
     private lateinit var voicePlayer: NotesVoicePlayer
     private lateinit var store: NotesStore
+    private var transportConnected = false
     private val pendingUpsertJobs = mutableMapOf<String, Job>()
     private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
@@ -94,6 +95,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             onSyncEvent = ::handleSyncEvent,
         )
         store.setRecordAudioPermission(hasRecordAudioPermission())
+        ensureTransportConnected()
         handleIncomingIntent(intent)
 
         lifecycleScope.launch {
@@ -226,7 +228,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onStart() {
         super.onStart()
-        transport.connect()
+        ensureTransportConnected()
         contextPublisher.connect()
     }
 
@@ -251,8 +253,17 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
-        transport.disconnect()
+        if (transportConnected) {
+            transportConnected = false
+            transport.disconnect()
+        }
         super.onStop()
+    }
+
+    private fun ensureTransportConnected() {
+        if (transportConnected) return
+        transportConnected = true
+        transport.connect()
     }
 
     override fun onDestroy() {
@@ -474,7 +485,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            NotesAgentOpenHandler.apply(store, verified)
+            ensureTransportConnected()
+            lifecycleScope.launch {
+                NotesAgentOpenHandler.apply(store, verified)
+            }
             return
         }
         val parsed = NotesIntentParser.parse(
