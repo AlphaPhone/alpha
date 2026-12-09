@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
@@ -90,7 +91,7 @@ class BrowserLogicTest {
         assertEquals("https://developer.android.com/compose", store.uiState.value.history.single().url)
         assertEquals(1, sharedDb.loadTabs().size)
 
-        val privateContext = BrowserContextBuilder.fromState(store.uiState.value)
+        val privateContext = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
         assertTrue(privateContext.sensitive)
         assertFalse(privateContext.toBoundedSnapshotJson().contains("private.example.org"))
 
@@ -303,7 +304,7 @@ class BrowserLogicTest {
             sensitiveWithheld = false,
         )
 
-        val normalContext = BrowserContextBuilder.fromState(store.uiState.value)
+        val normalContext = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
         assertFalse(normalContext.sensitive)
         val page = requireNotNull(normalContext.browserPage)
         assertEquals(normalId, page.tabId)
@@ -319,6 +320,11 @@ class BrowserLogicTest {
         assertTrue(normalJson.contains(""""url":"https://example.com/""""))
         assertTrue(normalJson.contains(""""title":"Example Domain""""))
 
+        val withheld = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = false)
+        assertNull(withheld.browserPage)
+        assertFalse(withheld.toBoundedSnapshotJson().contains("browserPage"))
+        assertFalse(withheld.toBoundedSnapshotJson().contains("illustrative examples"))
+
         val privateId = store.openNewTab(isPrivate = true)
         assertTrue(store.navigateActiveTab("https://secret-article.example.org/story"))
         store.onWebPageFinished(privateId, "https://secret-article.example.org/story", "Secret Story", false, false)
@@ -330,7 +336,7 @@ class BrowserLogicTest {
             sensitiveWithheld = false,
         )
 
-        val privateContext = BrowserContextBuilder.fromState(store.uiState.value)
+        val privateContext = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
         assertTrue(privateContext.sensitive)
         assertNull(privateContext.browserPage)
         val privateJson = privateContext.toBoundedSnapshotJson()
@@ -373,7 +379,7 @@ class BrowserLogicTest {
         val tabId = store.uiState.value.activeTabId
         store.onWebPageFinished(tabId, "https://accounts.google.com/signin", "Sign in", false, false)
         store.onWebPageTextExtracted(tabId, "https://accounts.google.com/signin", "Sign in to Google", false, false)
-        val authCtx = BrowserContextBuilder.fromState(store.uiState.value)
+        val authCtx = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
         assertTrue(authCtx.sensitive)
         assertNull(authCtx.browserPage)
         assertFalse(authCtx.toBoundedSnapshotJson().contains("accounts.google.com"))
@@ -381,7 +387,7 @@ class BrowserLogicTest {
         assertTrue(store.navigateActiveTab("https://portal.example.org/home"))
         store.onWebPageFinished(tabId, "https://portal.example.org/home", "Portal", false, false)
         store.onWebPageTextExtracted(tabId, "https://portal.example.org/home", "", false, true)
-        val domSensitiveCtx = BrowserContextBuilder.fromState(store.uiState.value)
+        val domSensitiveCtx = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
         assertTrue(domSensitiveCtx.sensitive)
         assertNull(domSensitiveCtx.browserPage)
 
@@ -394,10 +400,38 @@ class BrowserLogicTest {
             false,
             false,
         )
-        val secretCtx = BrowserContextBuilder.fromState(store.uiState.value)
+        val secretCtx = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
         assertTrue(secretCtx.sensitive)
         assertNull(secretCtx.browserPage)
         assertFalse(secretCtx.toBoundedSnapshotJson().contains("sk_live_"))
+    }
+
+    @Test
+    fun publishedPageAddressDropsOAuthCallbackCodesAndTokens() {
+        val callback = "https://app.example.com/auth/callback?code=4/0AeanS0Z&state=xyz123&access_token=ya29.abc&token=t0k&sig=s1g"
+        val store = createStore()
+        assertTrue(store.navigateActiveTab(callback))
+        val tabId = store.uiState.value.activeTabId
+        store.onWebPageFinished(tabId, callback, "Signed in", false, false)
+        store.onWebPageTextExtracted(tabId, callback, "You are signed in", false, false)
+        val context = BrowserContextBuilder.fromState(store.uiState.value, browserPageShared = true)
+        assertEquals("https://app.example.com/auth/callback", context.browserPage?.url)
+        assertEquals("https://app.example.com/auth/callback", context.metadata["url"])
+        val json = context.toBoundedSnapshotJson()
+        listOf("code=", "4/0AeanS0Z", "state=", "access_token", "ya29", "token=", "sig=").forEach {
+            assertFalse(it, json.contains(it))
+        }
+    }
+
+    @Test
+    fun theOwnersSavedSharesDecideWhetherTheBrowserPageIsShared() {
+        assertTrue(AlphaShareChoices.browserPageAllowed("""{"askFirst":false,"images":true,"shares":["AgentLocation","BrowserPage"]}""", null))
+        assertFalse(AlphaShareChoices.browserPageAllowed("""{"askFirst":true,"images":false,"shares":["AgentLocation"]}""", null))
+        assertFalse(AlphaShareChoices.browserPageAllowed("""{"askFirst":true,"images":false,"shares":[]}""", null))
+        assertFalse(AlphaShareChoices.browserPageAllowed("not json", null))
+        assertTrue(AlphaShareChoices.browserPageAllowed(null, null))
+        assertFalse(AlphaShareChoices.browserPageAllowed(null, """{"agentBrowserPageEnabled":false}"""))
+        assertTrue(AlphaShareChoices.browserPageAllowed(null, """{"agentLocationEnabled":false}"""))
     }
 
     @Test

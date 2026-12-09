@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -21,7 +22,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var transport: AlphaAgentTransport
@@ -31,6 +34,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var store: BrowserStore
     private lateinit var webViewPool: BrowserWebViewPool
     private var isActivityResumed by mutableStateOf(false)
+    private var browserPageShared by mutableStateOf(false)
     private var displayedState: BrowserUiState? = null
     private val screenFrames = BrowserScreenFrames()
 
@@ -65,7 +69,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = themeMode) {
                 val uiState by store.uiState.collectAsState()
-                val contextSnapshot = remember(uiState) { BrowserContextBuilder.fromState(uiState) }
+                val contextSnapshot = remember(uiState, browserPageShared) { BrowserContextBuilder.fromState(uiState, browserPageShared) }
 
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
@@ -160,10 +164,14 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         super.onResume()
         isActivityResumed = true
         webViewPool.onResume()
+        lifecycleScope.launch {
+            browserPageShared = withContext(Dispatchers.IO) { AlphaShareChoices.readBrowserPageAllowed(applicationContext) }
+        }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        browserPageShared = false
         contextPublisher.clear()
         webViewPool.onPause()
         super.onPause()

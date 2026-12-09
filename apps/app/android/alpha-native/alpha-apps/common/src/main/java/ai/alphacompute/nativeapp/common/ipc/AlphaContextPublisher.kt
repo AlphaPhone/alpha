@@ -110,6 +110,9 @@ object AlphaContextContract {
         return cut to true
     }
 
+    /** The canonical page address without its query, so sign-in codes, tokens and signatures never leave the phone. */
+    fun publishableHttpUrl(raw: String?): String? = canonicalHttpUrl(raw)?.substringBefore('?')
+
     fun canonicalHttpUrl(raw: String?): String? {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isEmpty() || trimmed.length > MAX_BROWSER_PAGE_URL_CHARS * 2) return null
@@ -222,7 +225,7 @@ data class ForegroundContextSnapshot(
 
     private fun sanitizeBrowserPage(page: BrowserPageContext?): BrowserPageContext? {
         if (page == null) return null
-        val safeUrl = AlphaContextContract.canonicalHttpUrl(page.url) ?: return null
+        val safeUrl = AlphaContextContract.publishableHttpUrl(page.url) ?: return null
         val safeTabId = AlphaContextContract.sanitizeSummary(page.tabId, 128).ifEmpty { "tab" }
         val safeRevision = AlphaContextContract.sanitizeSummary(page.revision, 32).ifEmpty { "1" }
         val safeTitle = AlphaContextContract.sanitizeSummary(

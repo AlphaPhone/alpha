@@ -1,0 +1,35 @@
+package ai.alphacompute.nativeapp.common.ipc
+
+import android.content.Context
+import android.net.Uri
+
+/** The owner's saved sharing choices, read from AlphaCore's signature-protected preferences provider. */
+object AlphaShareChoices {
+    private const val PREFERENCES_URI = "content://ai.alphacompute.alphaphone.preferences"
+    private const val METHOD_SNAPSHOT = "snapshot"
+    private const val RESULT_SNAPSHOT = "snapshot"
+    private const val KEY_CHOICES = "alpha.preferences"
+    private const val KEY_PREVIOUS_CHOICES = "alpha.browser.device.v1"
+    private val SHARES = Regex(""""shares"\s*:\s*\[([^\]]*)]""")
+    private val PREVIOUS_BROWSER_PAGE = Regex(""""agentBrowserPageEnabled"\s*:\s*(true|false)""")
+
+    /** Whether the phone read that the owner allows the open Browser page with a chat turn; an unanswered read allows nothing. */
+    fun readBrowserPageAllowed(context: Context): Boolean {
+        val snapshot = runCatching {
+            context.contentResolver.call(Uri.parse(PREFERENCES_URI), METHOD_SNAPSHOT, null, null)
+                ?.getBundle(RESULT_SNAPSHOT)
+        }.getOrNull() ?: return false
+        return browserPageAllowed(snapshot.getString(KEY_CHOICES), snapshot.getString(KEY_PREVIOUS_CHOICES))
+    }
+
+    /** Decodes the saved choices as the launcher does: a new phone allows the page, an unreadable document allows nothing. */
+    fun browserPageAllowed(choices: String?, previousChoices: String?): Boolean {
+        if (choices != null) {
+            val shares = SHARES.find(choices)?.groupValues?.get(1) ?: return false
+            return shares.contains("\"BrowserPage\"")
+        }
+        if (previousChoices == null) return true
+        if (!previousChoices.trimStart().startsWith("{")) return false
+        return PREVIOUS_BROWSER_PAGE.find(previousChoices)?.groupValues?.get(1) != "false"
+    }
+}

@@ -781,7 +781,7 @@ object BrowserPageTextSanitizer {
 }
 
 object BrowserContextBuilder {
-    fun fromState(state: BrowserUiState): ForegroundContextSnapshot {
+    fun fromState(state: BrowserUiState, browserPageShared: Boolean): ForegroundContextSnapshot {
         val active = state.activeTab
         if (active == null || active.isPrivate) {
             return ForegroundContextSnapshot(
@@ -798,6 +798,7 @@ object BrowserContextBuilder {
             )
         }
         val canonicalUrl = AlphaContextContract.canonicalHttpUrl(active.url)
+        val publishedUrl = AlphaContextContract.publishableHttpUrl(active.url)
         val isSensitivePage = active.pageTextSensitive ||
             (canonicalUrl != null && BrowserUrlEngine.isSensitivePageUrl(canonicalUrl))
         if (isSensitivePage) {
@@ -820,11 +821,11 @@ object BrowserContextBuilder {
             host.isNotBlank() -> host
             else -> "Browser"
         }
-        val browserPage = if (!active.isBlank && canonicalUrl != null && state.activeSheet == BrowserSheet.NONE) {
+        val browserPage = if (browserPageShared && !active.isBlank && publishedUrl != null && state.activeSheet == BrowserSheet.NONE) {
             BrowserPageContext(
                 tabId = active.id,
                 revision = active.pageTextRevision.coerceAtLeast(1L).toString(),
-                url = canonicalUrl,
+                url = publishedUrl,
                 title = active.title.ifBlank { host },
                 text = active.pageText,
                 truncated = active.pageTextTruncated,
@@ -850,7 +851,7 @@ object BrowserContextBuilder {
                 put("secure", active.isSecure.toString())
                 put("desktopMode", active.isDesktopMode.toString())
                 if (host.isNotBlank()) put("host", host)
-                if (canonicalUrl != null) put("url", canonicalUrl.take(96))
+                if (publishedUrl != null) put("url", publishedUrl.take(96))
             },
             browserPage = browserPage,
         )
