@@ -439,6 +439,25 @@ pure def osPredecessorMatches(tag: str, expected: str, observed: str): bool =
   if (expected == "") tag != stableOsChannelTag else expected == observed
 ```
 
+### A standalone public OS update serves only the test-key pilot, and the production pointer requires an armed release
+
+The test-key pilot accepts only a `userdebug/test-keys` archive. The production
+channel accepts only `user/release-keys`. Before writing its public pointer, the
+publisher verifies the exact manifest bytes of the armed, unfinished reservation,
+the protected predecessor and the signer's finished factory and OTA policy receipt.
+
+```quint
+pure def osChannelAcceptsFlavor(tag: str, flavor: str): bool =
+  (tag == osChannelTag and flavor == "userdebug/test-keys") or (tag == stableOsChannelTag and flavor == "user/release-keys")
+
+pure def osPointerWriteAllowed(tag: str, flavor: str, reserved: bool, policyVerified: bool): bool =
+  osChannelAcceptsFlavor(tag, flavor) and (tag == osChannelTag or (reserved and policyVerified))
+
+pure def lawStablePointerNeedsVerifiedReservation(existing: bool): bool =
+  not(osPointerWriteAllowed(stableOsChannelTag, "user/release-keys", false, existing))
+  and not(osPointerWriteAllowed(stableOsChannelTag, "user/release-keys", existing, false))
+```
+
 ### An OS manifest is admitted only for schema 1, the pinned product, device and enrolled release key, over anonymous HTTPS on an allowed host within three redirects, up to 12 GiB, with no wipe and no downgrade
 
 ```quint

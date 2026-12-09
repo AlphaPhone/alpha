@@ -769,7 +769,7 @@ export function assertOsChannelEnrollmentCompatible(
     const legacyFlavor = osBuildVariant(legacy)?.flavor ?? "unknown";
     const candidateFlavor = osBuildVariant(candidateFingerprint)?.flavor ?? "unknown";
     throw new ReleaseRefused({
-      message: `OS channel ${tag} is pinned by pilot enrollment to ${legacyFlavor} (${legacy}) with rotatePlatformOrAVBKeys=false and refuses cross-key ${candidateFlavor} (${candidateFingerprint}); publish ${candidateFlavor} OTAs to a dedicated os-* channel tag instead`,
+      message: `OS channel ${tag} is pinned by pilot enrollment to ${legacyFlavor} (${legacy}) with rotatePlatformOrAVBKeys=false and refuses cross-key ${candidateFlavor} (${candidateFingerprint})`,
     });
   }
 }
@@ -930,7 +930,7 @@ export const publishOsRelease = ({ run, port, archivePort, ota, manifestFile, as
     const liveFlavor = before.buildFingerprint === undefined ? "missing" : (osBuildVariant(before.buildFingerprint)?.flavor ?? "unknown");
     const candidateFlavor = osBuildVariant(manifest.buildFingerprint)?.flavor ?? "unknown";
     return yield* new ReleaseRefused({
-      message: `refusing cross-key OS publication to ${tag}: live manifest serves ${liveFlavor} (${before.buildFingerprint ?? "missing buildFingerprint"}), candidate is ${candidateFlavor} (${manifest.buildFingerprint}); publish ${candidateFlavor} OTAs to a dedicated os-* channel tag instead`,
+      message: `refusing cross-key OS publication to ${tag}: live manifest serves ${liveFlavor} (${before.buildFingerprint ?? "missing buildFingerprint"}), candidate is ${candidateFlavor} (${manifest.buildFingerprint})`,
     });
   }
   const observe = { type: "observeOsPointer" as const, observedTimestamp: before.kind === "Named" ? before.timestamp : 0 };
@@ -1387,6 +1387,10 @@ const commands = {
       const enrollment = yield* attempt(() => JSON.parse(readFileSync(enrollmentFile, "utf8")) as OsPilotEnrollmentRecord);
       yield* attempt(() => assertOsChannelEnrollmentCompatible(tag, manifest.buildFingerprint, enrollment));
     }
+    const flavor = osBuildVariant(manifest.buildFingerprint)?.flavor ?? "unknown";
+    if (!Os.osChannelAcceptsFlavor(tag, flavor)) {
+      return yield* new ReleaseRefused({ message: `OS signing flavor ${flavor} is ineligible for ${tag}` });
+    }
     const inspected = yield* attempt(() => inspectOsOtaArchive(ota));
     if (!inspected.enrolled || !inspected.abType || inspected.preDevice !== Os.pinned.device
         || manifest.sha256 !== inspected.sha256 || manifest.sizeBytes !== inspected.sizeBytes
@@ -1399,6 +1403,12 @@ const commands = {
     }
     const plan = { ...(archiveTag === tag ? { upload: assetName } : { archiveTag }), verify: manifest.url, then: osManifestUrl(tag) };
     if (!found.on.has("execute")) return { plan, executed: false };
+    if (tag === Os.stableOsChannelTag) {
+      const previous = found.values["expected-pointer"];
+      if (!previous) return yield* new ReleaseRefused({ message: "Production publication requires the protected stable predecessor" });
+      yield* attempt(() => execFileSync(process.execPath, [resolve(app, "../../packages/cli/src/main.ts"), "pixel-bundle",
+        "--check-stable-claim", previous, "--manifest", resolve(manifestFile), "--json"], { stdio: ["ignore", "ignore", "inherit"] }));
+    }
     const osPort = port === githubChannel ? (tag === osChannelTag ? githubOsChannel : createGithubOsChannel(tag)) : port;
     const archivePort = port === githubChannel && archiveTag !== tag ? createGithubOsChannel(archiveTag) : undefined;
     const run = yield* attempt(() => osRunOf(file));

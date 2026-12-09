@@ -11834,6 +11834,11 @@
         "d90bddcc3b7f",
         "f852f9936f9e"
       ],
+      "Story: Publish a signed OS update / A standalone public OS update serves only the test-key pilot, and the production pointer requires an armed release": [
+        "c0e4c9539b87",
+        "16d2c72d8e05",
+        "04d9e4df8986"
+      ],
       "Story: Publish a signed OS update / An OS manifest is admitted only for schema 1, the pinned product, device and enrolled release key, over anonymous HTTPS on an allowed host within three redirects, up to 12 GiB, with no wipe and no downgrade": [
         "e3b0c44298fc",
         "6e24b57bfc0c",
@@ -12195,8 +12200,8 @@
         "0d8b8227d169"
       ],
       "Story: Download the launcher and Pixel image for a version / The versioned release opens to downloads only for the signed launcher and production Pixel files it identifies": [
-        "8c0983a153d1",
-        "f4125c717718",
+        "d6644ddfcbde",
+        "2235dbd203bc",
         "d01909c1c43f"
       ],
       "## Story: Read back a phone that updated itself": [
@@ -12213,7 +12218,7 @@
       ],
       "Story: Read back a phone that updated itself / What the simulator tries": [
         "e3b0c44298fc",
-        "8249a2048d1a",
+        "9843be33454b",
         "408de9ae712f"
       ]
     },
