@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.headless.AlphaHeadlessLocationProvider;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentChannel;
 import java.nio.charset.StandardCharsets;
@@ -26,6 +27,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         final List<String> agentOpenPackages = new ArrayList<>();
         final List<String> agentOpenUris = new ArrayList<>();
         final List<String> agentOpenPayloads = new ArrayList<>();
+        final List<Boolean> agentOpenHadCallback = new ArrayList<>();
         final List<String> settingsRoutes = new ArrayList<>();
         final List<String> launchedPackages = new ArrayList<>();
         final List<AlphaHeadlessViewOpenHandler.LauncherAppEntry> launcherApps;
@@ -66,6 +68,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             agentOpenPackages.add(packageName);
             agentOpenUris.add(rawUri);
             agentOpenPayloads.add(payloadJson == null ? "" : payloadJson);
+            agentOpenHadCallback.add(onCallbackResult != null);
             if (callbackOutcome != null && onCallbackResult != null) {
                 onCallbackResult.accept(callbackOutcome);
             }
@@ -446,10 +449,199 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Slack", executor));
         assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Timers", executor));
         assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Settings", executor));
-        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Go home", executor));
+        assertEquals(
+            "Returning Home.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Go home", executor)
+        );
+        assertEquals(2, executor.homeCalls);
         assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Firefox and search news", executor));
         assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Music", executor));
         assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open NonExistentApp", executor));
+    }
+
+    @Test public void fastPathOpensStandaloneAlphaAppsWithoutWaitingOnCallbackAndSkipsCompoundPrompts() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor executor = new RecordingExecutor(Set.of(
+            "ai.alphacompute.native.slack",
+            "ai.alphacompute.native.inbox",
+            "ai.alphacompute.native.calendar",
+            "ai.alphacompute.native.notes",
+            "ai.alphacompute.native.maps",
+            "ai.alphacompute.native.clock",
+            "ai.alphacompute.os.settings"
+        ));
+        executor.callbackOutcome = null;
+
+        assertEquals(
+            "Opening Slack.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Slack", policy, executor)
+        );
+        assertEquals(
+            "Opening Inbox.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Email", policy, executor)
+        );
+        assertEquals(
+            "Opening Timers.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("please open timers", policy, executor)
+        );
+        assertEquals(
+            "Opening Calendar.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("launch Alpha Calendar app", policy, executor)
+        );
+        assertEquals(
+            "Opening Notes.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("open notes.", policy, executor)
+        );
+        assertEquals(
+            "Opening Maps.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Maps", policy, executor)
+        );
+        assertEquals(
+            "Opening AI Settings.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open AI settings", policy, executor)
+        );
+
+        assertEquals(
+            List.of(
+                "ai.alphacompute.native.slack",
+                "ai.alphacompute.native.inbox",
+                "ai.alphacompute.native.clock",
+                "ai.alphacompute.native.calendar",
+                "ai.alphacompute.native.notes",
+                "ai.alphacompute.native.maps"
+            ),
+            executor.agentOpenPackages
+        );
+        assertEquals(
+            List.of(
+                "alpha://slack/",
+                "alpha://inbox/",
+                "alpha://clock/timers",
+                "alpha://calendar/",
+                "alpha://notes/",
+                "alpha://maps/"
+            ),
+            executor.agentOpenUris
+        );
+        assertEquals(List.of(false, false, false, false, false, false), executor.agentOpenHadCallback);
+        assertEquals(List.of("ai.alphacompute.os.settings:local-ai"), executor.settingsRoutes);
+        assertEquals(7, executor.collapseCalls);
+
+        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Email and reply to Bob", policy, executor));
+
+        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Slack and check #general", policy, executor));
+        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Slack to send a message", policy, executor));
+        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Maps for coffee nearby", policy, executor));
+        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Notes show me shopping", policy, executor));
+        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open my shopping list note", policy, executor));
+        assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Set a 3 minute timer", policy, executor));
+    }
+
+    @Test public void enrichesTurnPayloadWithLocationTimezoneDayAndStrictObservationFailClosed() throws Exception {
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+        AlphaHeadlessLocationProvider.LocationFix fix = new AlphaHeadlessLocationProvider.LocationFix(
+            37.7749,
+            -122.4194,
+            12.34f,
+            1_733_714_400_000L,
+            "gps",
+            true
+        );
+
+        JSONObject payload = new JSONObject().put("text", "Search Maps for coffee nearby");
+        assertTrue(AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            payload,
+            clientId,
+            List.of("home", "maps"),
+            "America/Los_Angeles",
+            "2026-12-08",
+            fix,
+            false
+        ));
+
+        JSONObject meta = payload.getJSONObject("metadata");
+        assertEquals("America/Los_Angeles", meta.getString("timezone"));
+        assertEquals("2026-12-08", meta.getString("day"));
+        JSONObject topLoc = meta.getJSONObject("location");
+        assertEquals(37.7749, topLoc.getDouble("latitude"), 0.0001);
+        assertEquals(-122.4194, topLoc.getDouble("longitude"), 0.0001);
+        assertEquals("fine", topLoc.getString("precision"));
+        assertEquals("gps", topLoc.getString("source"));
+
+        JSONObject obs = meta.getJSONObject("observation");
+        assertEquals("home", obs.getString("view"));
+        assertEquals(1, obs.getInt("revision"));
+        assertFalse(obs.getBoolean("sensitive"));
+        assertEquals("America/Los_Angeles", obs.getString("timeZone"));
+        assertFalse(obs.has("calendarDay"));
+        JSONObject obsLoc = obs.getJSONObject("location");
+        assertEquals(4, obsLoc.length());
+        assertEquals(37.7749, obsLoc.getDouble("latitude"), 0.0001);
+        assertEquals(-122.4194, obsLoc.getDouble("longitude"), 0.0001);
+        assertEquals(12.3, obsLoc.getDouble("accuracyMeters"), 0.01);
+        assertEquals(1_733_714_400_000L, obsLoc.getLong("capturedAt"));
+
+        JSONObject sensitivePayload = new JSONObject().put("text", "Search Maps for coffee nearby");
+        assertTrue(AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            sensitivePayload,
+            clientId,
+            List.of("home", "maps"),
+            "America/Los_Angeles",
+            "2026-12-08",
+            fix,
+            true
+        ));
+        JSONObject sensitiveMeta = sensitivePayload.getJSONObject("metadata");
+        assertEquals("America/Los_Angeles", sensitiveMeta.getString("timezone"));
+        assertEquals("2026-12-08", sensitiveMeta.getString("day"));
+        assertFalse(sensitiveMeta.has("location"));
+        assertFalse(sensitiveMeta.getJSONObject("observation").has("location"));
+        assertTrue(sensitiveMeta.getJSONObject("observation").getBoolean("sensitive"));
+
+        JSONObject noFixPayload = new JSONObject().put("text", "What is on my calendar?");
+        assertTrue(AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            noFixPayload,
+            clientId,
+            List.of("home", "calendar"),
+            "America/New_York",
+            "2026-12-08",
+            null,
+            false
+        ));
+        JSONObject noFixMeta = noFixPayload.getJSONObject("metadata");
+        assertEquals("America/New_York", noFixMeta.getString("timezone"));
+        assertEquals("2026-12-08", noFixMeta.getString("day"));
+        assertFalse(noFixMeta.has("location"));
+        assertFalse(noFixMeta.getJSONObject("observation").has("location"));
+
+        JSONObject existingObsPayload = new JSONObject()
+            .put("text", "Where am I?")
+            .put("metadata", new JSONObject().put("observation", new JSONObject()
+                .put("view", "notes")
+                .put("revision", 7)
+                .put("sensitive", true)));
+        AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            existingObsPayload,
+            clientId,
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-08",
+            fix,
+            false
+        );
+        JSONObject preservedObs = existingObsPayload.getJSONObject("metadata").getJSONObject("observation");
+        assertEquals("notes", preservedObs.getString("view"));
+        assertEquals(7, preservedObs.getInt("revision"));
+        assertFalse(preservedObs.has("location"));
+        assertFalse(existingObsPayload.getJSONObject("metadata").has("location"));
+
+        assertTrue(AlphaHeadlessViewOpenHandler.isSensitiveForegroundTarget("com.x8bit.bitwarden", ""));
+        assertTrue(AlphaHeadlessViewOpenHandler.isSensitiveForegroundTarget("ai.alphacompute.native.wallet", ""));
+        assertTrue(AlphaHeadlessViewOpenHandler.isSensitiveForegroundTarget("com.android.vending", "com.android.vending.BillingActivity"));
+        assertFalse(AlphaHeadlessViewOpenHandler.isSensitiveForegroundTarget("ai.alphacompute.native.assistant", ""));
+        assertFalse(AlphaHeadlessViewOpenHandler.isSensitiveForegroundTarget("ai.alphacompute.native.maps", ""));
+        assertFalse(AlphaHeadlessViewOpenHandler.isSensitiveForegroundTarget("com.android.systemui", ""));
+        assertFalse(AlphaHeadlessViewOpenHandler.isSensitiveForegroundTarget("com.google.android.apps.nexuslauncher", ""));
     }
 
     private static JSONObject viewsResult(String requestId, String clientId, String viewId, String subview) throws Exception {
