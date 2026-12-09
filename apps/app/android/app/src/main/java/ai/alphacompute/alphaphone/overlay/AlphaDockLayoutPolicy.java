@@ -31,7 +31,8 @@ final class AlphaDockLayoutPolicy {
         "ai.alphacompute.launcher",
         "com.android.launcher3",
         "com.android.launcher",
-        "com.google.android.apps.nexuslauncher"
+        "com.google.android.apps.nexuslauncher",
+        "com.google.android.googlequicksearchbox"
     );
 
     private static final Set<String> BROWSER_PACKAGES = Set.of(

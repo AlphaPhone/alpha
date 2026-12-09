@@ -94,6 +94,10 @@ public final class AlphaFloatingOverlayService extends Service {
     }
 
     private void postPromoteForeground() {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            promoteForeground();
+            return;
+        }
         Handler handler = mainHandler;
         if (handler != null) {
             handler.post(this::promoteForeground);

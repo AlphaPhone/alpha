@@ -581,7 +581,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         voiceCapture = null;
         voicePaused.set(true);
         listener.onVoicePausedChanged(true);
-        listener.onVoiceState(false, "Paused");
+        listener.onVoiceState(false, "");
         SpeechDispatch dispatcher = existingSpeechDispatch();
         if (dispatcher == null) return;
         dispatcher.dispatch(
@@ -1633,6 +1633,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private void startVoiceCapture(VoiceCapture capture) {
         SpeechDispatch dispatcher = speechDispatch();
+        onSheetVisible();
         if (voicePaused.getAndSet(false)) {
             listener.onVoicePausedChanged(false);
         }
@@ -1651,6 +1652,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
             }),
             (code, message) -> onVoiceThread(() -> {
+                Log.w(TAG, "Voice capture startRecording rejected (" + code + "): " + message);
                 if (capture.recording) finishVoiceCapture(capture, message == null ? "Voice unavailable" : message, null);
             })
         );
