@@ -1301,6 +1301,91 @@ public final class AlphaOgOverlayDockTest {
         }
     }
 
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xxhdpi")
+    public void dismissingImeInHalfSheetRePinsFooterInsideVisibleViewportBounds() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
+            drainFrame();
+
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertEquals(AlphaOverlaySheetPhysics.SheetDetent.HALF, controller.currentSheetDetent());
+
+            View sheetRoot = controller.debugSheetWindowRoot();
+            View sheetCard = sheetRoot.findViewById(R.id.alpha_floating_sheet);
+            View footer = controller.debugSheetFooterContainer();
+            assertNotNull(sheetRoot);
+            assertNotNull(sheetCard);
+            assertNotNull(footer);
+
+            int fullViewportW = sheetRoot.getWidth() > 0 ? sheetRoot.getWidth() : 1080;
+            int fullViewportH = sheetRoot.getHeight() > 0 ? sheetRoot.getHeight() : 2400;
+            int imeViewportH = 1100;
+            int imeInsetPx = Math.max(300, fullViewportH - imeViewportH);
+            int navInsetPx = 64;
+
+            sheetRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(imeViewportH, View.MeasureSpec.EXACTLY)
+            );
+            sheetRoot.layout(0, 0, fullViewportW, imeViewportH);
+            WindowInsets imeOpenInsets = new WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, navInsetPx))
+                .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, imeInsetPx))
+                .build();
+            sheetRoot.dispatchApplyWindowInsets(imeOpenInsets);
+
+            assertEquals(imeViewportH, controller.currentSheetHeightPx());
+            assertEquals(0f, sheetCard.getTranslationY(), 0.5f);
+            assertEquals(0f, footer.getTranslationY(), 0.5f);
+
+            int layoutUpdatesBeforeImeClose = controller.debugSheetLayoutParamsUpdateCount();
+            WindowInsets imeClosedInsets = new WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.navigationBars(), Insets.of(0, 0, 0, navInsetPx))
+                .setInsets(WindowInsets.Type.ime(), Insets.of(0, 0, 0, 0))
+                .build();
+            sheetRoot.dispatchApplyWindowInsets(imeClosedInsets);
+            sheetRoot.measure(
+                View.MeasureSpec.makeMeasureSpec(fullViewportW, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(fullViewportH, View.MeasureSpec.EXACTLY)
+            );
+            sheetRoot.layout(0, 0, fullViewportW, fullViewportH);
+            drainFrame();
+
+            float density = app.getResources().getDisplayMetrics().density;
+            int expectedHalfH = AlphaOverlaySheetPhysics.computeBounds(fullViewportH, density).halfPx();
+            float expectedOffset = fullViewportH - expectedHalfH;
+            assertTrue(expectedHalfH > imeViewportH);
+            assertEquals(AlphaOverlaySheetPhysics.SheetDetent.HALF, controller.currentSheetDetent());
+            assertEquals(expectedHalfH, controller.currentSheetHeightPx());
+            assertEquals(expectedOffset, sheetCard.getTranslationY(), 1f);
+            assertEquals(-expectedOffset, footer.getTranslationY(), 1f);
+            assertEquals(0f, sheetCard.getTranslationY() + footer.getTranslationY(), 0.5f);
+            assertTrue(footer.getBottom() + sheetCard.getTranslationY() + footer.getTranslationY() <= fullViewportH + 0.5f);
+            assertTrue(footer.getPaddingBottom() >= navInsetPx);
+            assertEquals(layoutUpdatesBeforeImeClose, controller.debugSheetLayoutParamsUpdateCount());
+        } finally {
+            Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
     private static List<android.widget.TextView> collectAllTextViews(View root) {
         List<android.widget.TextView> out = new ArrayList<>();
         if (root instanceof android.widget.TextView tv) {

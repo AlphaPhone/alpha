@@ -238,6 +238,7 @@ public final class AlphaHeadlessViewOpenHandler {
         new AppFamily("wallet", List.of("wallet")),
         new AppFamily("settings", List.of(
             "settings", "account", "billing", "ai", "google", "updates",
+            "passwords", "provider-keys", "sandboxed-play", "linux-terminal",
             "general", "display", "sound", "notifications", "battery", "privacy", "permissions", "chats"
         ))
     );
@@ -312,6 +313,14 @@ public final class AlphaHeadlessViewOpenHandler {
             "ai settings", "ai provider", "language model", "ai voice", "local ai");
         register(map, new ViewTarget("updates", "settings", "/", "updates", false),
             "alpha updates", "software update", "app update", "check for updates");
+        register(map, new ViewTarget("passwords", "settings", "/", "passwords", false),
+            "password", "password vault", "passwords settings", "saved passwords", "vault");
+        register(map, new ViewTarget("provider-keys", "settings", "/", "provider-keys", false),
+            "provider keys", "api keys", "api key", "byok", "model keys");
+        register(map, new ViewTarget("sandboxed-play", "settings", "/", "sandboxed-play", false),
+            "sandboxed play", "google play", "google play store", "play store", "app store", "apps store", "play services");
+        register(map, new ViewTarget("linux-terminal", "settings", "/", "linux-terminal", false),
+            "linux terminal", "linux", "terminal", "cli bridge");
         register(map, new ViewTarget("notifications", "settings", "/", "notifications", false),
             "notifications settings", "alerts");
         register(map, new ViewTarget("display", "settings", "/", "themes", false), "display settings");
@@ -962,6 +971,10 @@ public final class AlphaHeadlessViewOpenHandler {
             case "google" -> "Google Settings";
             case "ai" -> "AI Settings";
             case "updates" -> "Alpha Updates";
+            case "passwords" -> "Password Vault";
+            case "provider-keys" -> "Provider Keys";
+            case "sandboxed-play" -> "Sandboxed Google Play";
+            case "linux-terminal" -> "Linux Terminal";
             case "notifications" -> "Notification Settings";
             case "display" -> "Display Settings";
             case "privacy" -> "Privacy Settings";

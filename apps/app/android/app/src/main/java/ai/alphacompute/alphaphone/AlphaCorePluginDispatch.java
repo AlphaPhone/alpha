@@ -586,9 +586,9 @@ public final class AlphaCorePluginDispatch {
                     reject.accept("UNAVAILABLE", "Update unavailable");
                 }
             }
-            case "installUpdate" -> resolve.accept(jsonPair("status", "unsupported"));
+            case "installUpdate" -> AlphaDevicePlugin.installUpdateHeadless(context, options, resolve, reject);
             case "activateUpdate" -> resolve.accept(new JSONObject());
-            case "continueUpdate" -> reject.accept("UNAVAILABLE", "Update confirmation unavailable");
+            case "continueUpdate" -> reject.accept("UNAVAILABLE", "Continue the update in Alpha Settings");
             case "openUpdatePermissionSettings" -> {
                 try {
                     resolve.accept(AlphaDevicePlugin.openUpdatePermissionSettingsHeadless(context));

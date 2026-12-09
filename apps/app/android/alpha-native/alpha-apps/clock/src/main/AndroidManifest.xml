@@ -49,6 +49,16 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
             <intent-filter>
+                <action android:name="android.intent.action.SHOW_TIMERS" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="alpha" android:host="clock" />
+                <data android:scheme="alpha" android:host="native_clock" />
+            </intent-filter>
+            <intent-filter>
                 <action android:name="android.intent.action.DISMISS_ALARM" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>

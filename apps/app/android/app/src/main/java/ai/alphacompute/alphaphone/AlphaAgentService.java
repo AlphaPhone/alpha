@@ -1,6 +1,7 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/adoption.md, "The earlier store is brought in only for the account that signed in to the earlier Alpha"; spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"; spec/app/workflows/recap.md, "Story: Let a recap read my Phone Messages"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
@@ -300,6 +301,7 @@ public final class AlphaAgentService extends AgentService {
     AlphaLegacyAgentArchive.prepareLaunch(this, launchAccount(), variables);
     configureLocalLlm(this, variables);
     AlphaSignalBridge.injectEnvironment(this, variables);
+    AlphaContactsBridge.injectEnvironment(this, variables);
     String speechName = ensureSpeechHost(this);
     if (speechName != null) {
       variables.put(SPEECH_SOCKET, speechName);
@@ -313,6 +315,7 @@ public final class AlphaAgentService extends AgentService {
     Map<String, String> variables = new LinkedHashMap<>();
     configureLocalLlm(appContext, variables);
     AlphaSignalBridge.injectEnvironment(appContext, variables);
+    AlphaContactsBridge.injectEnvironment(appContext, variables);
     variables.put(AI_MODE_ENV, "local");
     variables.put(LLM_MODE_ENV, "local");
     String speechName = ensureSpeechHost(appContext);
@@ -548,6 +551,7 @@ public final class AlphaAgentService extends AgentService {
     Context appContext = context.getApplicationContext();
     AlphaLinuxLoopbackBridge.stopIfRunning();
     AlphaSignalBridge.stopIfRunning();
+    AlphaContactsBridge.stopIfRunning();
     AlphaControlRuntimeBridge.detach();
     AlphaLocalAgentRunner.shared(appContext).stop();
     SpeechHost stopped;

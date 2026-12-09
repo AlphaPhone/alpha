@@ -284,7 +284,8 @@ The old agent had no allowlist: every action its plugins registered could
 run. The pack's plugins register those same actions under the pinned
 eliza's names, and Alpha's `alpha-apps` product plugin registers
 `CLOCK_ALARM`, `CLOCK_TIMER`, `CLOCK_STOPWATCH`, `CLOCK_WORLD`,
-`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH` and `SAFARI_COPILOT`.
+`REMINDERS_MANAGE`, `DEVICE_CONTROL`, `DECIDE_PENDING_REVIEW`, `MEMORY_GRAPH`,
+`SAFARI_COPILOT`, `CONTACTS_SEARCH`, and `WEATHER_LOOKUP` alongside Signal's four actions.
 `CLOCK_ALARM` tells the model that an alarm rings at a clock time, that
 being woken up is an alarm, and that a reminder never stands in for one,
 as the old phone's agent was told; which tool a request needs stays the
@@ -349,9 +350,19 @@ of a Telegram send is the message body, and a conversation summary reads
 the messages in both directions from the named chat's recent history.
 `BROWSER_OPEN` hands a web page the owner asks for to the screen they asked
 from, where no enrolled phone takes the open as a proposed step; the screen
-shows it for the owner to open, as the old phone did. The policy names `alpha-apps` as its product plugin, loads exactly the pack's
+shows it for the owner to open, as the old phone did. `CONTACTS_SEARCH` performs
+read-only searches of the owner's phone contacts through the authenticated
+loopback Android contacts bridge, ranking exact and whole-word matches ahead of
+incidental substrings and failing closed when contacts permission or the bridge
+is unavailable or misconfigured. `WEATHER_LOOKUP` performs read-only live weather and forecast
+lookups by place name or coordinates through the Open-Meteo-shaped HTTPS service
+named by `ALPHA_WEATHER_BASE_URL`, which holds any provider key itself; the phone
+never calls Open-Meteo's free non-commercial API directly, and the action fails
+closed when no service is configured or location lookup or forecast retrieval
+fails. The policy names `alpha-apps` as its product plugin, loads exactly the pack's
 plugins and the agent's modules in the order the plugin rule above lists
-them, and allows each action by name (including Signal's four actions), so an
+them, and allows each action by name (including Signal's four actions,
+`CONTACTS_SEARCH`, and `WEATHER_LOOKUP`), so an
 action a later pin adds is refused until it is reviewed here. Owner to-dos use
 `OWNER_TODOS`. The agent reads Inbox messages with `INBOX_READ` and prepares
 email drafts for review with `INBOX_COMPOSE_EMAIL`. Core's `REPLY`,
@@ -364,7 +375,7 @@ beside each name why the phone does not run it, which the check does not read:
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE", "CONTACTS_SEARCH", "WEATHER_LOOKUP")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
@@ -380,7 +391,8 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY",
-  "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE"
+  "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE",
+  "CONTACTS_SEARCH", "WEATHER_LOOKUP"
 ))
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
 pure def sameNames(a: List[str], b: List[str]): bool =

@@ -271,8 +271,8 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "60d065ee0b4c",
-        "d6ce13ed0d88",
+        "89a9031108db",
+        "d8183bc3e375",
         "5c5599d3bc0d"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
@@ -403,12 +403,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "b91ec5324705"
+        "afbc32edff64"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "b91ec5324705"
+        "afbc32edff64"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -22927,7 +22927,7 @@
         "9f358cce8935"
       ],
       "Story: Read the update channel / A release names its variant, signer, version, download address, digest, size, version name and notes": [
-        "0f9669290b94",
+        "a0019c2fdfdb",
         "f1007c0442ed",
         "0f633232a670"
       ],
@@ -22954,6 +22954,11 @@
       "Story: Read the update channel / Of a complete manifest, Alpha keeps only the well-formed launcher release signed by the phone's own signing root": [
         "e4abfada61f1",
         "90f9a719d679",
+        "398bf4a5c2e9"
+      ],
+      "Story: Read the update channel / Each installed flavor selects only the well-formed release matching its own flavor and signing root": [
+        "d18f515aadfc",
+        "b05baa915178",
         "398bf4a5c2e9"
       ],
       "Story: Read the update channel / Alpha notes the newest launcher release a complete manifest offers builds signed by another root": [
@@ -23005,7 +23010,7 @@
       "Story: Start again where Alpha left off / An offer kept across a restart can wait for a check": [
         "e3b0c44298fc",
         "b185f55cb798",
-        "77ea5fb65d0f"
+        "6ea0be2709cf"
       ],
       "## Story: Check for updates": [
         "cb5ef8e30a52"
@@ -23073,7 +23078,7 @@
       "Story: Check for updates / Settings can say that no compatible update was offered, that the newer one is signed for another build, or that the check failed": [
         "e3b0c44298fc",
         "c8d3e5210bf2",
-        "805880b56282"
+        "d2ff7358efb5"
       ],
       "## Story: Install an update": [
         "0f85522e51d9"
@@ -23146,7 +23151,7 @@
       "Story: Install an update / An automatic update can wait to be tried again": [
         "e3b0c44298fc",
         "4880f06f3aa6",
-        "b3d08bf990b4"
+        "9de1e37c9268"
       ],
       "Story: Install an update / A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable": [
         "442728b2f434",
@@ -23156,6 +23161,11 @@
         "acb7a6460898",
         "0b8675d24223",
         "605c537843d5"
+      ],
+      "Story: Install an update / A staged APK is admitted only when its parsed package flavor matches the installed flavor": [
+        "ef368bdc5d88",
+        "a630d3565f67",
+        "ea21205cff31"
       ],
       "Story: Install an update / Every check and every install ends, so Settings never waits on one for ever": [
         "b1a75d4a2173",
@@ -23213,6 +23223,10 @@
         "6956d8e3fd89",
         "50686ff59465"
       ],
+      "Story: Settings rows / Native Settings shows when no compatible Core update is offered": [
+        "c0ce705e734f",
+        "9caeb16ff179"
+      ],
       "## Story: Ask Alpha about my version and updates": [
         "e025943d4820"
       ],
@@ -23223,8 +23237,8 @@
       ],
       "Story: Ask Alpha about my version and updates / What the simulator tries": [
         "e3b0c44298fc",
-        "7f3077a16e41",
-        "41822b364183"
+        "5bc55bda1263",
+        "d84367a0c088"
       ]
     },
     "spec/app/update/page.md": {

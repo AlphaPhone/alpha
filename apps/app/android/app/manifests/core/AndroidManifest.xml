@@ -25,6 +25,7 @@
   <package android:name="com.android.systemui" />
  </queries>
  <application>
+  <activity android:name=".AlphaUpdateConfirmationActivity" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name=".MainActivity" android:exported="false" android:excludeFromRecents="true" tools:replace="android:exported" />
   <activity android:name=".AlphaHeadlessNoticeActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay" />
   <activity-alias android:name=".AlphaSlackReturn" android:targetActivity=".AlphaSlackReturnActivity" tools:node="remove" />

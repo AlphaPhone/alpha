@@ -3,6 +3,7 @@ import type { AgentPlugin, ModuleContext, ModuleFactory } from "@elizaos/agent-h
 import { Effect } from "effect";
 import { DestructiveActionGate } from "./ask-first.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
+import { type ContactsBackend, contactsActions, selectContactsBackend } from "./contacts.ts";
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
@@ -12,6 +13,7 @@ import { remindersAction, remindersProvider, remindersRoutes } from "./reminders
 import { SignalCoordinator, signalActions, signalProvider, signalRoutes } from "./signal/index.ts";
 import { AlphaAppsStore } from "./store.ts";
 import type { AgentRuntimeLike, NotificationServiceLike } from "./types.ts";
+import { selectWeatherBackend, type WeatherBackend, weatherActions } from "./weather.ts";
 
 /** Product plugin name registered with eliza's resident agent. */
 export const alphaAppsPluginName = "alpha-apps";
@@ -26,6 +28,8 @@ export function createAlphaAppsPlugin(options: {
   readonly localLlm?: AlphaLocalLlmController;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
   readonly signal?: SignalCoordinator;
+  readonly contacts?: ContactsBackend;
+  readonly weather?: WeatherBackend;
   readonly storageKey?: Buffer;
   readonly notifications?: NotificationServiceLike;
   readonly launchBackend?: string;
@@ -60,11 +64,16 @@ export function createAlphaAppsPlugin(options: {
     environment: options.environment,
     notifications: options.notifications,
   });
+  const contacts = selectContactsBackend({
+    backend: options.contacts,
+    environment: options.environment,
+  });
+  const weather = selectWeatherBackend({ backend: options.weather, environment: options.environment });
   const timeZone = options.timeZone ?? "UTC";
   const askFirst = new DestructiveActionGate();
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
-    description: "Alpha first-party Clock, Reminders, Signal, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
+    description: "Alpha first-party Clock, Reminders, Contacts, Weather, Signal, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
       registerLocalLlmModels(runtime, localLlm);
       const contexts = (runtime as { contexts?: { tryRegister?: (ctx: unknown) => void } } | undefined)?.contexts;
@@ -81,6 +90,14 @@ export function createAlphaAppsPlugin(options: {
         label: "Signal",
         description: "The owner's own linked Signal account: end-to-end encrypted chats, messages, and owner-approved sends.",
         descriptionCompressed: "The owner's Signal.",
+        sensitivity: "personal",
+        cacheScope: "agent",
+      });
+      contexts?.tryRegister?.({
+        id: "contacts",
+        label: "Contacts",
+        description: "Read-only search over the owner's phone address book.",
+        descriptionCompressed: "Phone contacts search.",
         sensitivity: "personal",
         cacheScope: "agent",
       });
@@ -103,6 +120,8 @@ export function createAlphaAppsPlugin(options: {
       ...memoryGraphActions(memoryGraph),
       decidePendingReviewAction(),
       ...signalActions(signal),
+      ...contactsActions(contacts),
+      ...weatherActions(weather),
     ],
     providers: [
       clockProvider(store, timeZone),
