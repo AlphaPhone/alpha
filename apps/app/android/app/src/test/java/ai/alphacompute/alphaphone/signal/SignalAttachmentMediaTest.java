@@ -135,7 +135,7 @@ public final class SignalAttachmentMediaTest {
         }
 
         try {
-            SignalAttachmentCrypto.encrypt(new byte[SignalAttachmentCrypto.MAX_UPLOAD_PLAINTEXT_BYTES + 1]);
+            SignalAttachmentCrypto.encrypt(new byte[SignalAttachmentCrypto.MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES + 1]);
             fail("Expected IllegalArgumentException for oversized upload");
         } catch (IllegalArgumentException expected) {
         }
@@ -386,6 +386,79 @@ public final class SignalAttachmentMediaTest {
     }
 
     @Test
+    public void cdnClientCreatesResumableUploadThenSendsCiphertextOnCdn3AndCdn2() throws Exception {
+        byte[] ciphertext = "encrypted-attachment-bytes".getBytes(StandardCharsets.UTF_8);
+        List<FakeCdnConnection> cdn3 = new java.util.ArrayList<>();
+        SignalAttachmentCdnClient.UploadResult uploaded3 = new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient(
+            url -> FakeCdnConnection.record(cdn3, url, cdn3.isEmpty() ? 201 : 204, "/upload/attachments/tus-42")
+        ).upload(
+            SignalAttachmentCdnClient.parseUploadForm(
+                3,
+                new JSONObject()
+                    .put("cdn", 3)
+                    .put("key", "cdn3-key")
+                    .put("signedUploadLocation", "https://cdn3.signal.org/upload/attachments")
+                    .put("headers", new JSONObject().put("Authorization", "Basic upload-tok"))
+            ),
+            ciphertext
+        );
+        assertEquals(List.of(
+            "POST https://cdn3.signal.org/upload/attachments Basic upload-tok 1.0.0 " + ciphertext.length + " null",
+            "PATCH https://cdn3.signal.org/upload/attachments/tus-42 Basic upload-tok 1.0.0 null 0"
+        ), FakeCdnConnection.summaries(cdn3, "Authorization", "Tus-Resumable", "Upload-Length", "Upload-Offset"));
+        assertEquals(
+            "filename " + Base64.getEncoder().encodeToString("cdn3-key".getBytes(StandardCharsets.UTF_8)),
+            cdn3.get(0).getRequestProperty("Upload-Metadata")
+        );
+        assertArrayEquals(ciphertext, cdn3.get(1).sent.toByteArray());
+        assertEquals("cdn3-key", uploaded3.cdnKey());
+        assertEquals(3, uploaded3.cdnNumber());
+
+        List<FakeCdnConnection> cdn2 = new java.util.ArrayList<>();
+        SignalAttachmentCdnClient.UploadForm gcsForm = SignalAttachmentCdnClient.parseUploadForm(
+            2,
+            new JSONObject()
+                .put("cdn", 2)
+                .put("key", "cdn2-key")
+                .put("signedUploadLocation", "https://storage.googleapis.com/signal-cdn2/attachments/cdn2-key?X-Goog-Signature=s")
+                .put("headers", new JSONObject().put("x-goog-resumable", "start"))
+        );
+        new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient(
+            url -> FakeCdnConnection.record(
+                cdn2,
+                url,
+                cdn2.isEmpty() ? 201 : 200,
+                "https://storage.googleapis.com/signal-cdn2/attachments/cdn2-key?upload_id=u1"
+            )
+        ).upload(gcsForm, ciphertext);
+        assertEquals(List.of(
+            "POST https://storage.googleapis.com/signal-cdn2/attachments/cdn2-key?X-Goog-Signature=s start null",
+            "PUT https://storage.googleapis.com/signal-cdn2/attachments/cdn2-key?upload_id=u1 null bytes 0-"
+                + (ciphertext.length - 1) + "/" + ciphertext.length
+        ), FakeCdnConnection.summaries(cdn2, "x-goog-resumable", "Content-Range"));
+        assertArrayEquals(ciphertext, cdn2.get(1).sent.toByteArray());
+
+        List<FakeCdnConnection> hijacked = new java.util.ArrayList<>();
+        try {
+            new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient(
+                url -> FakeCdnConnection.record(hijacked, url, 201, "https://evil.example/upload")
+            ).upload(gcsForm, ciphertext);
+            fail("Expected IOException for a Location outside the Signal upload hosts");
+        } catch (IOException expected) {
+        }
+        assertEquals(1, hijacked.size());
+
+        try {
+            SignalAttachmentCdnClient.parseUploadForm(
+                0,
+                new JSONObject().put("key", "legacy").put("policy", "p").put("signature", "s")
+            );
+            fail("Expected IOException for a form without a resumable upload location");
+        } catch (IOException expected) {
+        }
+    }
+
+    @Test
     public void engineMockCdnUploadIngestVerifiedDownloadAndTamperRejection() throws Exception {
         store.saveAccount(new SignalEncryptedStore.AccountState(
             "11111111-1111-4111-8111-111111111111",
@@ -422,7 +495,6 @@ public final class SignalAttachmentMediaTest {
                     "mock-cdn3-key-1",
                     0L,
                     "https://cdn3.signal.org/upload/mock-1",
-                    Map.of(),
                     Map.of()
                 )
             );
@@ -611,6 +683,69 @@ public final class SignalAttachmentMediaTest {
             String body = split >= 0 ? full.substring(split + 4) : "";
             int status = Integer.parseInt(head.split("\r\n")[0].split(" ")[1]);
             return new RawReply(status, body);
+        }
+    }
+
+    private static final class FakeCdnConnection extends java.net.HttpURLConnection {
+        private final int status;
+        private final String location;
+        private final ByteArrayOutputStream sent = new ByteArrayOutputStream();
+
+        private FakeCdnConnection(java.net.URL url, int status, String location) {
+            super(url);
+            this.status = status;
+            this.location = location;
+        }
+
+        static FakeCdnConnection record(List<FakeCdnConnection> exchange, java.net.URL url, int status, String location) {
+            FakeCdnConnection conn = new FakeCdnConnection(url, status, location);
+            exchange.add(conn);
+            return conn;
+        }
+
+        static List<String> summaries(List<FakeCdnConnection> exchange, String... headers) {
+            List<String> out = new java.util.ArrayList<>();
+            for (FakeCdnConnection conn : exchange) {
+                StringBuilder line = new StringBuilder(conn.method + " " + conn.url);
+                for (String header : headers) {
+                    line.append(' ').append(conn.getRequestProperty(header));
+                }
+                out.add(line.toString());
+            }
+            return out;
+        }
+
+        @Override
+        public void setRequestMethod(String requestMethod) {
+            method = requestMethod;
+        }
+
+        @Override
+        public OutputStream getOutputStream() {
+            return sent;
+        }
+
+        @Override
+        public int getResponseCode() {
+            return status;
+        }
+
+        @Override
+        public String getHeaderField(String name) {
+            return "Location".equalsIgnoreCase(name) ? location : null;
+        }
+
+        @Override
+        public void connect() {
+        }
+
+        @Override
+        public void disconnect() {
+        }
+
+        @Override
+        public boolean usingProxy() {
+            return false;
         }
     }
 

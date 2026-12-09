@@ -547,7 +547,7 @@ class SignalAppTest {
             localId = "over",
             contentType = "application/octet-stream",
             fileName = "huge.bin",
-            bytes = ByteArray(SignalStore.MAX_ATTACHMENT_BYTES + 1) { 1 },
+            bytes = ByteArray(SignalStore.MAX_MESSAGE_ATTACHMENT_BYTES + 1) { 1 },
         )
         assertFalse(store.addPendingAttachment(oversized))
         assertNotNull(store.uiState.value.errorBanner)
@@ -589,6 +589,19 @@ class SignalAppTest {
             ),
         )
         assertTrue(SignalStore.isSensitiveThread("aci:maya", listOf(otpAttachmentMsg)))
+
+        val chunk = SignalStore.MAX_CACHED_ATTACHMENT_BYTES.toInt() / 3
+        val capped = (1..4).fold(store.uiState.value.attachmentPayloads) { cached, n ->
+            val att = SignalAttachment(id = "att_big_$n", contentType = "image/jpeg", sizeBytes = chunk)
+            SignalStore.withCachedPayload(cached, att.id, SignalAttachmentPayload(att, ByteArray(chunk)))
+        }
+        assertEquals(listOf("att_big_2", "att_big_3", "att_big_4"), capped.keys.toList())
+        assertTrue(capped.values.sumOf { it.bytes.size.toLong() } <= SignalStore.MAX_CACHED_ATTACHMENT_BYTES)
+
+        store.closeChat()
+        assertTrue(store.uiState.value.attachmentPayloads.isEmpty())
+        store.openChat("aci:maya")
+        assertTrue(store.loadAttachment("att_photo_1"))
 
         assertTrue(store.unlinkDevice(wipe = true))
         assertTrue(store.uiState.value.attachmentPayloads.isEmpty())

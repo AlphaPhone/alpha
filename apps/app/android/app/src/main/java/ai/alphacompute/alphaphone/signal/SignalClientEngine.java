@@ -883,12 +883,9 @@ public final class SignalClientEngine {
                 if (item == null || item.data() == null || item.data().length == 0) {
                     throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Attachment payload must not be empty");
                 }
-                if (item.data().length > SignalAttachmentCrypto.MAX_UPLOAD_PLAINTEXT_BYTES) {
-                    throw new BridgeException(413, "Payload Too Large", "PAYLOAD_TOO_LARGE", "Attachment exceeds 4 MiB upload cap");
-                }
                 totalRawBytes += item.data().length;
-                if (totalRawBytes > SignalAttachmentCrypto.MAX_UPLOAD_PLAINTEXT_BYTES) {
-                    throw new BridgeException(413, "Payload Too Large", "PAYLOAD_TOO_LARGE", "Total attachment payload exceeds 4 MiB upload cap");
+                if (totalRawBytes > SignalAttachmentCrypto.MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES) {
+                    throw new BridgeException(413, "Payload Too Large", "PAYLOAD_TOO_LARGE", "Attachments in one message exceed the 4 MiB total");
                 }
             }
 

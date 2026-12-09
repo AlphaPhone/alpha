@@ -199,8 +199,8 @@ export const SIGNAL_MAX_MESSAGE_CHARS = 4096;
 /** Maximum number of attachments sent in a single Signal media message. */
 export const SIGNAL_MAX_ATTACHMENTS_PER_MESSAGE = 4;
 
-/** Maximum raw attachment bytes accepted in a single Signal media send. */
-export const SIGNAL_MAX_MEDIA_RAW_BYTES = 4 * 1024 * 1024;
+/** Maximum raw bytes of all attachments together in one Signal media message. */
+export const SIGNAL_MAX_MESSAGE_MEDIA_RAW_BYTES = 4 * 1024 * 1024;
 
 /** Maximum JSON body size accepted by `/api/signal/account/send-media` (6 MiB). */
 export const SIGNAL_MAX_MEDIA_BODY_BYTES = 6 * 1024 * 1024;
@@ -289,8 +289,8 @@ export function requireMediaSendInputs(
       throw new SignalError(400, "INVALID_ARGUMENT", "Attachment data must not be empty.");
     }
     totalRawBytes += rawBytes.length;
-    if (rawBytes.length > SIGNAL_MAX_MEDIA_RAW_BYTES || totalRawBytes > SIGNAL_MAX_MEDIA_RAW_BYTES) {
-      throw new SignalError(413, "PAYLOAD_TOO_LARGE", "Attachment payload exceeds the 4 MiB limit.");
+    if (totalRawBytes > SIGNAL_MAX_MESSAGE_MEDIA_RAW_BYTES) {
+      throw new SignalError(413, "PAYLOAD_TOO_LARGE", "Attachments in one message exceed the 4 MiB total.");
     }
     const fileName = typeof item.fileName === "string" && item.fileName.trim() !== "" ? item.fileName.trim().slice(0, 180) : null;
     const caption = typeof item.caption === "string" && item.caption.trim() !== "" ? item.caption.trim().slice(0, SIGNAL_MAX_MESSAGE_CHARS) : null;

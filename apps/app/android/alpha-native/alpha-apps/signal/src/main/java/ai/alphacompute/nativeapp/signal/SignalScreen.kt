@@ -977,7 +977,7 @@ private fun SignalMessageAttachmentsFooter(
 
             if (att.isImage) {
                 LaunchedEffect(att.id) {
-                    if (payload == null && !loading && error == null) {
+                    if (payload == null && !loading && error == null && att.sizeBytes in 1..SignalStore.AUTO_LOAD_IMAGE_MAX_BYTES) {
                         onLoadAttachment(att.id)
                     }
                 }

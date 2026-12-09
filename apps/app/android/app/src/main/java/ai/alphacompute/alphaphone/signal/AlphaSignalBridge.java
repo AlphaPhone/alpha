@@ -609,13 +609,12 @@ public final class AlphaSignalBridge {
                 throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Attachment data must not be empty");
             }
             totalBytes += decoded.length;
-            if (decoded.length > SignalAttachmentCrypto.MAX_UPLOAD_PLAINTEXT_BYTES
-                || totalBytes > SignalAttachmentCrypto.MAX_UPLOAD_PLAINTEXT_BYTES) {
+            if (totalBytes > SignalAttachmentCrypto.MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES) {
                 throw new SignalClientEngine.BridgeException(
                     413,
                     "Payload Too Large",
                     "PAYLOAD_TOO_LARGE",
-                    "Attachment payload exceeds 4 MiB limit"
+                    "Attachments in one message exceed the 4 MiB total"
                 );
             }
             int width = Math.max(0, item.optInt("width", 0));

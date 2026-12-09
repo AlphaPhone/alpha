@@ -26,8 +26,8 @@ public final class SignalAttachmentCrypto {
     public static final int DIGEST_BYTES = 32;
     public static final int AES_BLOCK_BYTES = 16;
 
-    /** Maximum raw plaintext bytes accepted for outbound attachment upload over the bridge. */
-    public static final int MAX_UPLOAD_PLAINTEXT_BYTES = 4 * 1024 * 1024;
+    /** Maximum raw plaintext bytes of all attachments together in one outbound message. */
+    public static final int MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES = 4 * 1024 * 1024;
     /** Maximum raw plaintext bytes accepted when downloading and decrypting an inbound attachment. */
     public static final int MAX_DOWNLOAD_PLAINTEXT_BYTES = 8 * 1024 * 1024;
     /** Maximum encrypted Signal CDN attachment payload size accepted during download. */
@@ -69,13 +69,13 @@ public final class SignalAttachmentCrypto {
         byte[] iv16 = new byte[IV_BYTES];
         SECURE_RANDOM.nextBytes(key64);
         SECURE_RANDOM.nextBytes(iv16);
-        return encrypt(plaintext, key64, iv16, MAX_UPLOAD_PLAINTEXT_BYTES);
+        return encrypt(plaintext, key64, iv16, MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES);
     }
 
     /** Encrypts {@code plaintext} using caller-supplied 64-byte key and 16-byte IV (for deterministic verification). */
     public static EncryptedAttachment encrypt(byte[] plaintext, byte[] key64, byte[] iv16)
         throws GeneralSecurityException {
-        return encrypt(plaintext, key64, iv16, MAX_UPLOAD_PLAINTEXT_BYTES);
+        return encrypt(plaintext, key64, iv16, MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES);
     }
 
     static EncryptedAttachment encrypt(byte[] plaintext, byte[] key64, byte[] iv16, int maxPlaintextBytes)

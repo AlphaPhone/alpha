@@ -283,7 +283,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
             } else {
                 "attachment"
             }
-            val limit = SignalStore.MAX_ATTACHMENT_BYTES
+            val limit = SignalStore.MAX_MESSAGE_ATTACHMENT_BYTES
             val bytes = contentResolver.openInputStream(uri)?.use { input ->
                 val out = ByteArrayOutputStream()
                 val buf = ByteArray(8_192)
@@ -293,7 +293,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     if (read < 0) break
                     total += read
                     if (total > limit) {
-                        error("Selected file exceeds the 4 MB Signal attachment limit.")
+                        error("Selected file exceeds the 4 MiB Signal message limit.")
                     }
                     out.write(buf, 0, read)
                 }

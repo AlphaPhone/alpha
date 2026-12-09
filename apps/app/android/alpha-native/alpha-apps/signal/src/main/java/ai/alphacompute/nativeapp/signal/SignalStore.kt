@@ -297,6 +297,9 @@ class SignalStore(
                 inChatSearchResults = emptyList(),
                 composerText = prefillDraft?.trim() ?: "",
                 pendingAttachments = emptyList(),
+                attachmentPayloads = emptyMap(),
+                loadingAttachmentIds = emptySet(),
+                attachmentErrors = emptyMap(),
                 statusMessage = null,
                 errorBanner = null,
             )
@@ -315,6 +318,9 @@ class SignalStore(
                 inChatSearchResults = emptyList(),
                 composerText = "",
                 pendingAttachments = emptyList(),
+                attachmentPayloads = emptyMap(),
+                loadingAttachmentIds = emptySet(),
+                attachmentErrors = emptyMap(),
                 statusMessage = null,
             )
         }
@@ -336,8 +342,8 @@ class SignalStore(
             return false
         }
         val currentBytes = current.sumOf { it.sizeBytes.toLong() }
-        if (attachment.sizeBytes > MAX_ATTACHMENT_BYTES || currentBytes + attachment.sizeBytes > MAX_ATTACHMENT_BYTES) {
-            _uiState.update { it.copy(errorBanner = "Attachments cannot exceed 4 MB per message.") }
+        if (currentBytes + attachment.sizeBytes > MAX_MESSAGE_ATTACHMENT_BYTES) {
+            _uiState.update { it.copy(errorBanner = "Attachments in one message cannot exceed 4 MiB in total.") }
             return false
         }
         _uiState.update { state ->
@@ -372,6 +378,7 @@ class SignalStore(
         val snapshot = _uiState.value
         if (snapshot.attachmentPayloads.containsKey(safeId)) return true
         if (snapshot.loadingAttachmentIds.contains(safeId)) return false
+        val chatId = snapshot.activeChatId
         _uiState.update { state ->
             state.copy(
                 loadingAttachmentIds = state.loadingAttachmentIds + safeId,
@@ -381,11 +388,15 @@ class SignalStore(
         return when (val res = api.getAttachment(safeId)) {
             is SignalApiResult.Ok -> {
                 _uiState.update { state ->
-                    state.copy(
-                        attachmentPayloads = state.attachmentPayloads + (safeId to res.value),
-                        loadingAttachmentIds = state.loadingAttachmentIds - safeId,
-                        attachmentErrors = state.attachmentErrors - safeId,
-                    )
+                    if (state.activeChatId != chatId) {
+                        state
+                    } else {
+                        state.copy(
+                            attachmentPayloads = withCachedPayload(state.attachmentPayloads, safeId, res.value),
+                            loadingAttachmentIds = state.loadingAttachmentIds - safeId,
+                            attachmentErrors = state.attachmentErrors - safeId,
+                        )
+                    }
                 }
                 true
             }
@@ -446,12 +457,13 @@ class SignalStore(
                             row
                         }
                     }
-                    val nextPayloads = current.attachmentPayloads.toMutableMap()
-                    if (attachments.size == sent.attachments.size) {
-                        for (i in sent.attachments.indices) {
+                    val nextPayloads = if (attachments.size == sent.attachments.size) {
+                        sent.attachments.indices.fold(current.attachmentPayloads) { cached, i ->
                             val remoteAtt = sent.attachments[i]
-                            nextPayloads[remoteAtt.id] = SignalAttachmentPayload(remoteAtt, attachments[i].bytes)
+                            withCachedPayload(cached, remoteAtt.id, SignalAttachmentPayload(remoteAtt, attachments[i].bytes))
                         }
+                    } else {
+                        current.attachmentPayloads
                     }
                     current.copy(
                         messages = merged,
@@ -641,7 +653,27 @@ class SignalStore(
 
     companion object {
         const val MAX_PENDING_ATTACHMENTS = 4
-        const val MAX_ATTACHMENT_BYTES = 4 * 1024 * 1024
+        const val MAX_MESSAGE_ATTACHMENT_BYTES = 4 * 1024 * 1024
+        const val MAX_CACHED_ATTACHMENT_BYTES = 16L * 1024 * 1024
+        const val AUTO_LOAD_IMAGE_MAX_BYTES = 1024 * 1024
+
+        fun withCachedPayload(
+            payloads: Map<String, SignalAttachmentPayload>,
+            attachmentId: String,
+            payload: SignalAttachmentPayload,
+        ): Map<String, SignalAttachmentPayload> {
+            val kept = LinkedHashMap(payloads - attachmentId)
+            kept[attachmentId] = payload
+            var total = kept.values.sumOf { it.bytes.size.toLong() }
+            val oldest = kept.keys.iterator()
+            while (total > MAX_CACHED_ATTACHMENT_BYTES && oldest.hasNext()) {
+                val id = oldest.next()
+                if (id == attachmentId) continue
+                total -= kept.getValue(id).bytes.size
+                oldest.remove()
+            }
+            return kept
+        }
 
         fun sortChats(chats: List<SignalChat>): List<SignalChat> =
             chats.sortedWith(

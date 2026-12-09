@@ -9,16 +9,20 @@ import java.net.URI;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Base64;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.UUID;
 import org.json.JSONObject;
 
 /**
  * Signal CDN2/CDN3 attachment upload and download transport seam.
+ *
+ * <p>An upload is resumable on both CDNs: a POST to the form's {@code signedUploadLocation}
+ * creates the upload and answers with its {@code Location}; the ciphertext then goes there as a
+ * TUS {@code PATCH} (CDN3) or a Google Cloud Storage resumable {@code PUT} (CDN2).
  *
  * <p>Enforces an explicit HTTPS host allowlist for Signal CDNs, disables cross-host redirects,
  * and enforces streaming byte bounds on every download so untrusted servers cannot exhaust memory.
@@ -30,8 +34,7 @@ public interface SignalAttachmentCdnClient {
         String cdnKey,
         long cdnId,
         String signedUploadLocation,
-        Map<String, String> headers,
-        Map<String, String> formFields
+        Map<String, String> headers
     ) {}
 
     /** Result of uploading an encrypted attachment blob to Signal CDN. */
@@ -54,9 +57,17 @@ public interface SignalAttachmentCdnClient {
             throw new IOException("Attachment upload form is empty");
         }
         int cdnNumber = json.has("cdn") ? json.optInt("cdn", defaultCdnNumber) : defaultCdnNumber;
+        if (cdnNumber != 2 && cdnNumber != 3) {
+            throw new IOException("Unsupported Signal upload CDN: " + cdnNumber);
+        }
         String cdnKey = optNonBlank(json, "key");
-        long cdnId = json.optLong("cdnId", json.optLong("id", 0L));
         String signedUploadLocation = optNonBlank(json, "signedUploadLocation");
+        if (signedUploadLocation == null) {
+            throw new IOException("Attachment upload form missing signedUploadLocation");
+        }
+        if (cdnKey == null) {
+            throw new IOException("Attachment upload form missing attachment key");
+        }
 
         Map<String, String> headers = new LinkedHashMap<>();
         JSONObject headersObj = json.optJSONObject("headers");
@@ -69,22 +80,7 @@ public interface SignalAttachmentCdnClient {
                 }
             }
         }
-
-        Map<String, String> formFields = new LinkedHashMap<>();
-        for (String field : new String[] { "key", "credential", "acl", "algorithm", "date", "policy", "signature" }) {
-            String v = optNonBlank(json, field);
-            if (v != null) {
-                formFields.put(field, v);
-            }
-        }
-
-        if (signedUploadLocation == null && formFields.isEmpty()) {
-            throw new IOException("Attachment upload form missing upload target");
-        }
-        if (cdnKey == null && cdnId <= 0L) {
-            throw new IOException("Attachment upload form missing attachment key");
-        }
-        return new UploadForm(cdnNumber, cdnKey, cdnId, signedUploadLocation, headers, formFields);
+        return new UploadForm(cdnNumber, cdnKey, 0L, signedUploadLocation, headers);
     }
 
     private static String optNonBlank(JSONObject json, String key) {
@@ -103,6 +99,27 @@ public interface SignalAttachmentCdnClient {
             "cdn2.signal.org",
             "cdn3.signal.org"
         );
+        private static final Set<String> ALLOWED_UPLOAD_HOSTS = Set.of(
+            "cdn2.signal.org",
+            "cdn3.signal.org",
+            "storage.googleapis.com"
+        );
+
+        /** Opens the connection for one request; the production opener is {@link URL#openConnection()}. */
+        @FunctionalInterface
+        interface ConnectionOpener {
+            HttpURLConnection open(URL url) throws IOException;
+        }
+
+        private final ConnectionOpener opener;
+
+        public HttpSignalAttachmentCdnClient() {
+            this(url -> (HttpURLConnection) url.openConnection());
+        }
+
+        HttpSignalAttachmentCdnClient(ConnectionOpener opener) {
+            this.opener = opener;
+        }
 
         @Override
         public UploadResult upload(UploadForm form, byte[] ciphertext) throws IOException {
@@ -112,10 +129,13 @@ public interface SignalAttachmentCdnClient {
             if (ciphertext == null || ciphertext.length == 0) {
                 throw new IOException("Attachment ciphertext is empty");
             }
-            if (form.signedUploadLocation() != null && !form.signedUploadLocation().isBlank()) {
-                return uploadTusOrPut(form, ciphertext);
+            String uploadLocation = createResumableUpload(form, ciphertext.length);
+            if (form.cdnNumber() == 3) {
+                sendTusPatch(form, uploadLocation, ciphertext);
+            } else {
+                sendGcsPut(uploadLocation, ciphertext);
             }
-            return uploadMultipartCdn2(form, ciphertext);
+            return new UploadResult(form.cdnNumber(), form.cdnKey(), form.cdnId(), System.currentTimeMillis());
         }
 
         @Override
@@ -167,6 +187,14 @@ public interface SignalAttachmentCdnClient {
         }
 
         static void validateAllowedCdnUrl(String rawUrl) throws IOException {
+            validateHttpsHost(rawUrl, ALLOWED_CDN_HOSTS);
+        }
+
+        static void validateAllowedUploadUrl(String rawUrl) throws IOException {
+            validateHttpsHost(rawUrl, ALLOWED_UPLOAD_HOSTS);
+        }
+
+        private static void validateHttpsHost(String rawUrl, Set<String> allowedHosts) throws IOException {
             URI uri;
             try {
                 uri = URI.create(rawUrl);
@@ -175,7 +203,7 @@ public interface SignalAttachmentCdnClient {
             }
             String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
             String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
-            if (!"https".equals(scheme) || !ALLOWED_CDN_HOSTS.contains(host)) {
+            if (!"https".equals(scheme) || !allowedHosts.contains(host)) {
                 throw new IOException("Signal CDN URL host is not allowlisted");
             }
             if (uri.getUserInfo() != null) {
@@ -183,16 +211,78 @@ public interface SignalAttachmentCdnClient {
             }
         }
 
-        private UploadResult uploadTusOrPut(UploadForm form, byte[] ciphertext) throws IOException {
-            String targetUrl = form.signedUploadLocation();
-            validateAllowedCdnUrl(targetUrl);
-
-            HttpURLConnection conn = openConnection(targetUrl, "PATCH");
+        private String createResumableUpload(UploadForm form, int length) throws IOException {
+            String signedLocation = form.signedUploadLocation();
+            validateAllowedUploadUrl(signedLocation);
+            HttpURLConnection conn = openConnection(signedLocation, "POST");
             conn.setDoOutput(true);
+            applyFormHeaders(conn, form);
+            if (form.cdnNumber() == 3) {
+                conn.setRequestProperty("Tus-Resumable", "1.0.0");
+                conn.setRequestProperty("Upload-Length", String.valueOf(length));
+                conn.setRequestProperty(
+                    "Upload-Metadata",
+                    "filename " + Base64.getEncoder().encodeToString(form.cdnKey().getBytes(StandardCharsets.UTF_8))
+                );
+            } else {
+                conn.setRequestProperty("Content-Type", "application/octet-stream");
+            }
+            conn.setFixedLengthStreamingMode(0);
+            try {
+                conn.getOutputStream().close();
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    throw new IOException("Signal CDN" + form.cdnNumber() + " upload creation failed with HTTP " + status);
+                }
+                String location = conn.getHeaderField("Location");
+                if (location == null || location.isBlank()) {
+                    throw new IOException("Signal CDN" + form.cdnNumber() + " upload creation returned no Location");
+                }
+                String resolved;
+                try {
+                    resolved = URI.create(signedLocation).resolve(location.trim()).toString();
+                } catch (IllegalArgumentException invalid) {
+                    throw new IOException("Malformed Signal CDN upload Location", invalid);
+                }
+                validateAllowedUploadUrl(resolved);
+                return resolved;
+            } finally {
+                conn.disconnect();
+            }
+        }
+
+        private void sendTusPatch(UploadForm form, String uploadLocation, byte[] ciphertext) throws IOException {
+            HttpURLConnection conn = openConnection(uploadLocation, "PATCH");
+            applyFormHeaders(conn, form);
             conn.setRequestProperty("Tus-Resumable", "1.0.0");
             conn.setRequestProperty("Upload-Offset", "0");
             conn.setRequestProperty("Content-Type", "application/offset+octet-stream");
-            conn.setFixedLengthStreamingMode(ciphertext.length);
+            sendBody(conn, ciphertext, "Signal CDN3 upload");
+        }
+
+        private void sendGcsPut(String uploadLocation, byte[] ciphertext) throws IOException {
+            HttpURLConnection conn = openConnection(uploadLocation, "PUT");
+            conn.setRequestProperty("Content-Range", "bytes 0-" + (ciphertext.length - 1) + "/" + ciphertext.length);
+            sendBody(conn, ciphertext, "Signal CDN2 upload");
+        }
+
+        private static void sendBody(HttpURLConnection conn, byte[] body, String what) throws IOException {
+            conn.setDoOutput(true);
+            conn.setFixedLengthStreamingMode(body.length);
+            try {
+                try (OutputStream out = conn.getOutputStream()) {
+                    out.write(body);
+                }
+                int status = conn.getResponseCode();
+                if (status < 200 || status >= 300) {
+                    throw new IOException(what + " failed with HTTP " + status);
+                }
+            } finally {
+                conn.disconnect();
+            }
+        }
+
+        private static void applyFormHeaders(HttpURLConnection conn, UploadForm form) {
             for (Map.Entry<String, String> entry : form.headers().entrySet()) {
                 String headerKey = entry.getKey();
                 if (headerKey == null || headerKey.isBlank()) continue;
@@ -200,67 +290,10 @@ public interface SignalAttachmentCdnClient {
                 if ("host".equals(lower) || "content-length".equals(lower)) continue;
                 conn.setRequestProperty(headerKey, entry.getValue());
             }
-            try {
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(ciphertext);
-                    out.flush();
-                }
-                int status = conn.getResponseCode();
-                if (status < 200 || status >= 300) {
-                    throw new IOException("Signal CDN upload failed with HTTP " + status);
-                }
-                return new UploadResult(form.cdnNumber(), form.cdnKey(), form.cdnId(), System.currentTimeMillis());
-            } finally {
-                conn.disconnect();
-            }
         }
 
-        private UploadResult uploadMultipartCdn2(UploadForm form, byte[] ciphertext) throws IOException {
-            String host = form.cdnNumber() == 3 ? "cdn3.signal.org" : "cdn2.signal.org";
-            String targetUrl = "https://" + host + "/";
-            validateAllowedCdnUrl(targetUrl);
-
-            String boundary = "----AlphaSignalBoundary" + UUID.randomUUID().toString().replace("-", "");
-            ByteArrayOutputStream body = new ByteArrayOutputStream(ciphertext.length + 1024);
-            for (Map.Entry<String, String> field : form.formFields().entrySet()) {
-                writeMultipartField(body, boundary, field.getKey(), field.getValue());
-            }
-            body.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
-            body.write("Content-Disposition: form-data; name=\"file\"; filename=\"attachment\"\r\n".getBytes(StandardCharsets.US_ASCII));
-            body.write("Content-Type: application/octet-stream\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
-            body.write(ciphertext);
-            body.write(("\r\n--" + boundary + "--\r\n").getBytes(StandardCharsets.US_ASCII));
-            byte[] payload = body.toByteArray();
-
-            HttpURLConnection conn = openConnection(targetUrl, "POST");
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-            conn.setFixedLengthStreamingMode(payload.length);
-            try {
-                try (OutputStream out = conn.getOutputStream()) {
-                    out.write(payload);
-                    out.flush();
-                }
-                int status = conn.getResponseCode();
-                if (status < 200 || status >= 300) {
-                    throw new IOException("Signal CDN2 multipart upload failed with HTTP " + status);
-                }
-                return new UploadResult(form.cdnNumber(), form.cdnKey(), form.cdnId(), System.currentTimeMillis());
-            } finally {
-                conn.disconnect();
-            }
-        }
-
-        private static void writeMultipartField(ByteArrayOutputStream out, String boundary, String name, String value)
-            throws IOException {
-            out.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.US_ASCII));
-            out.write(("Content-Disposition: form-data; name=\"" + name + "\"\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-            out.write(value.getBytes(StandardCharsets.UTF_8));
-            out.write("\r\n".getBytes(StandardCharsets.US_ASCII));
-        }
-
-        private static HttpURLConnection openConnection(String rawUrl, String method) throws IOException {
-            HttpURLConnection conn = (HttpURLConnection) new URL(rawUrl).openConnection();
+        private HttpURLConnection openConnection(String rawUrl, String method) throws IOException {
+            HttpURLConnection conn = opener.open(new URL(rawUrl));
             conn.setRequestMethod(method);
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
