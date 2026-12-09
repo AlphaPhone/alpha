@@ -64,7 +64,16 @@ function formatChatLine(chat: SignalChat): string {
 
 function formatMessageLine(msg: SignalMessage): string {
   const who = msg.direction === "outbound" ? "Owner" : msg.senderName;
-  return `${who} (${new Date(msg.timestamp).toISOString()}) [${msg.id}]: ${msg.text === "" ? "(no text)" : msg.text}`;
+  let content = msg.text;
+  if (content === "" && msg.attachments !== undefined && msg.attachments.length > 0) {
+    const labels = msg.attachments.map((att) =>
+      att.contentType.toLowerCase().startsWith("image/")
+        ? "[Photo]"
+        : (att.fileName !== null && att.fileName !== "" ? `[File: ${att.fileName}]` : "[File]"),
+    );
+    content = labels.join(" ");
+  }
+  return `${who} (${new Date(msg.timestamp).toISOString()}) [${msg.id}]: ${content === "" ? "(no text)" : content}`;
 }
 
 async function ensureConnected(coordinator: SignalCoordinator) {

@@ -48,6 +48,35 @@ export interface SignalChat {
   readonly unreadCount: number;
 }
 
+/** Public metadata for an end-to-end encrypted Signal attachment (never exposes raw keys). */
+export interface SignalAttachment {
+  readonly id: string;
+  readonly contentType: string;
+  readonly fileName: string | null;
+  readonly size: number;
+  readonly width: number;
+  readonly height: number;
+  readonly caption: string | null;
+  readonly cdnNumber: number;
+  readonly cached: boolean;
+}
+
+/** Outbound media attachment payload submitted to `/api/signal/account/send-media`. */
+export interface SignalOutboundAttachment {
+  readonly contentType: string;
+  readonly fileName?: string | null;
+  readonly dataBase64: string;
+  readonly width?: number;
+  readonly height?: number;
+  readonly caption?: string | null;
+}
+
+/** Decrypted Signal attachment metadata plus Base64 bytes returned by `/api/signal/account/media`. */
+export interface SignalAttachmentData {
+  readonly attachment: SignalAttachment;
+  readonly dataBase64: string;
+}
+
 /** Single Signal message in a conversation history or send receipt. */
 export interface SignalMessage {
   readonly id: string;
@@ -58,6 +87,7 @@ export interface SignalMessage {
   readonly text: string;
   readonly timestamp: number;
   readonly read: boolean;
+  readonly attachments?: readonly SignalAttachment[];
 }
 
 /** Message search hit returned by Signal search. */
@@ -136,6 +166,13 @@ export interface SignalBackend {
   getMessages(chatId: string, options?: SignalMessagesOptions, signal?: AbortSignal): Promise<readonly SignalMessage[]>;
   searchMessages(query: string, options?: SignalLimitOptions, signal?: AbortSignal): Promise<readonly SignalSearchResult[]>;
   sendMessage(chatId: string, text: string, signal?: AbortSignal): Promise<SignalSendResult>;
+  sendMediaMessage?(
+    chatId: string,
+    text: string,
+    attachments: readonly SignalOutboundAttachment[],
+    signal?: AbortSignal,
+  ): Promise<SignalSendResult>;
+  getAttachment?(attachmentId: string, signal?: AbortSignal): Promise<SignalAttachmentData>;
   disconnect(options?: SignalDisconnectOptions, signal?: AbortSignal): Promise<SignalDisconnectResult>;
   dispose(): Promise<void>;
 }
@@ -159,8 +196,19 @@ export const SIGNAL_MAX_READ_LIMIT = 50;
 /** Maximum UTF-16 length of an outbound Signal text message. */
 export const SIGNAL_MAX_MESSAGE_CHARS = 4096;
 
+/** Maximum number of attachments sent in a single Signal media message. */
+export const SIGNAL_MAX_ATTACHMENTS_PER_MESSAGE = 4;
+
+/** Maximum raw attachment bytes accepted in a single Signal media send. */
+export const SIGNAL_MAX_MEDIA_RAW_BYTES = 4 * 1024 * 1024;
+
+/** Maximum JSON body size accepted by `/api/signal/account/send-media` (6 MiB). */
+export const SIGNAL_MAX_MEDIA_BODY_BYTES = 6 * 1024 * 1024;
+
 /** Default linked device name shown in the primary Signal app. */
 export const SIGNAL_DEFAULT_DEVICE_NAME = "Alpha Phone";
+
+const SAFE_ATTACHMENT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/;
 
 /** Validate and clamp a requested positive integer limit into `[1, max]`. */
 export function clampLimit(value: number | undefined, fallback: number, max: number = SIGNAL_MAX_READ_LIMIT): number {
@@ -189,6 +237,75 @@ export function requireSendInputs(chatId: string, text: string): { readonly chat
     throw new SignalError(400, "MESSAGE_TOO_LONG", `Signal messages cannot exceed ${SIGNAL_MAX_MESSAGE_CHARS} characters.`);
   }
   return { chatId: trimmedChat, text: trimmedText };
+}
+
+/** Validate a Signal attachment identifier against strict safe characters (no path traversal). */
+export function requireAttachmentId(raw: string): string {
+  const trimmed = raw.trim();
+  if (!SAFE_ATTACHMENT_ID_PATTERN.test(trimmed)) {
+    throw new SignalError(400, "INVALID_ARGUMENT", "A valid attachment id is required.");
+  }
+  return trimmed;
+}
+
+/** Validate outbound Signal media send inputs and decoded byte bounds. */
+export function requireMediaSendInputs(
+  chatId: string,
+  text: string,
+  attachments: readonly SignalOutboundAttachment[],
+): {
+  readonly chatId: string;
+  readonly text: string;
+  readonly attachments: readonly SignalOutboundAttachment[];
+} {
+  const trimmedChat = chatId.trim();
+  const trimmedText = text.trim();
+  if (trimmedChat === "") {
+    throw new SignalError(400, "INVALID_ARGUMENT", "chatId is required.");
+  }
+  if (trimmedText.length > SIGNAL_MAX_MESSAGE_CHARS) {
+    throw new SignalError(400, "MESSAGE_TOO_LONG", `Signal captions cannot exceed ${SIGNAL_MAX_MESSAGE_CHARS} characters.`);
+  }
+  if (attachments.length === 0 || attachments.length > SIGNAL_MAX_ATTACHMENTS_PER_MESSAGE) {
+    throw new SignalError(
+      400,
+      "INVALID_ARGUMENT",
+      `attachments must include between 1 and ${SIGNAL_MAX_ATTACHMENTS_PER_MESSAGE} items.`,
+    );
+  }
+  let totalRawBytes = 0;
+  const normalized: SignalOutboundAttachment[] = [];
+  for (const item of attachments) {
+    const contentType = item.contentType.trim();
+    if (contentType === "" || contentType.length > 128) {
+      throw new SignalError(400, "INVALID_ARGUMENT", "Attachment contentType is invalid.");
+    }
+    const dataBase64 = item.dataBase64.trim();
+    if (dataBase64 === "" || !/^[A-Za-z0-9+/=\r\n]+$/.test(dataBase64)) {
+      throw new SignalError(400, "INVALID_ARGUMENT", "Attachment dataBase64 is invalid.");
+    }
+    const rawBytes = Buffer.from(dataBase64, "base64");
+    if (rawBytes.length === 0) {
+      throw new SignalError(400, "INVALID_ARGUMENT", "Attachment data must not be empty.");
+    }
+    totalRawBytes += rawBytes.length;
+    if (rawBytes.length > SIGNAL_MAX_MEDIA_RAW_BYTES || totalRawBytes > SIGNAL_MAX_MEDIA_RAW_BYTES) {
+      throw new SignalError(413, "PAYLOAD_TOO_LARGE", "Attachment payload exceeds the 4 MiB limit.");
+    }
+    const fileName = typeof item.fileName === "string" && item.fileName.trim() !== "" ? item.fileName.trim().slice(0, 180) : null;
+    const caption = typeof item.caption === "string" && item.caption.trim() !== "" ? item.caption.trim().slice(0, SIGNAL_MAX_MESSAGE_CHARS) : null;
+    const width = typeof item.width === "number" && Number.isFinite(item.width) && item.width > 0 ? Math.trunc(item.width) : 0;
+    const height = typeof item.height === "number" && Number.isFinite(item.height) && item.height > 0 ? Math.trunc(item.height) : 0;
+    normalized.push({
+      contentType,
+      fileName,
+      dataBase64: rawBytes.toString("base64"),
+      width,
+      height,
+      caption,
+    });
+  }
+  return { chatId: trimmedChat, text: trimmedText, attachments: normalized };
 }
 
 /** Create a canonical disconnected SignalStatus snapshot. */

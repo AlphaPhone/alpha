@@ -320,52 +320,52 @@
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
         "e9b4c2868127",
-        "874228603524"
+        "c1d7e8f4a1da"
       ],
       "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin": [
         "7c2c69d7a621",
-        "eeaf29300808",
-        "88173c85c590"
+        "0db06e4d8922",
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
         "ff98bb9d4aff",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
         "429cf7e30424",
         "a4c446b61f97",
-        "cbf7f53581cf"
+        "52a607529efc"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "a0e6594c1123",
         "bcd1b83a0537",
-        "bf1872961ddb"
+        "bf2c936bb75c"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "33ff433ecf2d"
+        "57d2e5ebe2a6"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
-        "484e9c1a508f",
-        "fd74962ed0f6",
-        "88173c85c590"
+        "b5c51c14bbe7",
+        "7772dfc0daf5",
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",

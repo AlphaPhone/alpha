@@ -4,6 +4,7 @@ import { AndroidLoopbackSignalBackend } from "./android-loopback.ts";
 import { LibsignalNodeBackend, type LibsignalModule } from "./libsignal-node.ts";
 import {
   SIGNAL_MAX_READ_LIMIT,
+  type SignalAttachmentData,
   type SignalBackend,
   type SignalChat,
   type SignalDisconnectOptions,
@@ -14,6 +15,7 @@ import {
   type SignalLinkStartResult,
   type SignalMessage,
   type SignalMessagesOptions,
+  type SignalOutboundAttachment,
   type SignalProposalDecision,
   type SignalSearchResult,
   type SignalSendProposal,
@@ -22,6 +24,8 @@ import {
   clampLimit,
   disconnectedStatus,
   normalizePhone,
+  requireAttachmentId,
+  requireMediaSendInputs,
   requireSendInputs,
 } from "./types.ts";
 
@@ -77,6 +81,14 @@ class UnavailableSignalBackend implements SignalBackend {
   }
 
   sendMessage(): Promise<SignalSendResult> {
+    return this.unavailable();
+  }
+
+  sendMediaMessage(): Promise<SignalSendResult> {
+    return this.unavailable();
+  }
+
+  getAttachment(): Promise<SignalAttachmentData> {
     return this.unavailable();
   }
 
@@ -191,6 +203,29 @@ export class SignalCoordinator {
   sendDirect(chatId: string, text: string, signal?: AbortSignal): Promise<SignalSendResult> {
     const validated = requireSendInputs(chatId, text);
     return this.backend.sendMessage(validated.chatId, validated.text, signal);
+  }
+
+  /** Send a Signal message with encrypted media attachments on behalf of the owner using the Signal UI. */
+  sendDirectMedia(
+    chatId: string,
+    text: string,
+    attachments: readonly SignalOutboundAttachment[],
+    signal?: AbortSignal,
+  ): Promise<SignalSendResult> {
+    const validated = requireMediaSendInputs(chatId, text, attachments);
+    if (this.backend.sendMediaMessage === undefined) {
+      return Promise.reject(new SignalError(501, "SIGNAL_MEDIA_UNSUPPORTED", "Signal media attachments are not supported by this backend."));
+    }
+    return this.backend.sendMediaMessage(validated.chatId, validated.text, validated.attachments, signal);
+  }
+
+  /** Fetch and decrypt a stored Signal attachment by its validated attachment identifier. */
+  getAttachment(attachmentId: string, signal?: AbortSignal): Promise<SignalAttachmentData> {
+    const safeId = requireAttachmentId(attachmentId);
+    if (this.backend.getAttachment === undefined) {
+      return Promise.reject(new SignalError(501, "SIGNAL_MEDIA_UNSUPPORTED", "Signal media attachments are not supported by this backend."));
+    }
+    return this.backend.getAttachment(safeId, signal);
   }
 
   /** Disconnect Signal and immediately drop any pending send proposal. */

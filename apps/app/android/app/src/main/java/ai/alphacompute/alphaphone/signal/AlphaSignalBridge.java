@@ -13,7 +13,10 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.Base64;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
@@ -21,6 +24,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -41,6 +45,10 @@ public final class AlphaSignalBridge {
     static final int MAX_HEADER_BYTES = 8_192;
     static final int MAX_HEADERS = 32;
     static final int MAX_BODY_BYTES = 65_536;
+    static final int MAX_MEDIA_BODY_BYTES = 6 * 1024 * 1024;
+    private static final int MAX_ATTACHMENTS_PER_MESSAGE = 4;
+    private static final int MAX_FILENAME_CHARS = 180;
+    private static final int MAX_CONTENT_TYPE_CHARS = 128;
     private static final int SOCKET_TIMEOUT_MS = 25_000;
     private static final int MAX_TEXT_CHARS = 8_192;
     private static final int MAX_DEVICE_NAME_CHARS = 64;
@@ -337,6 +345,16 @@ public final class AlphaSignalBridge {
             return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Only GET and POST are supported");
         }
 
+        int qMark = target.indexOf('?');
+        String rawPath = qMark >= 0 ? target.substring(0, qMark) : target;
+        String rawQuery = qMark >= 0 ? target.substring(qMark + 1) : "";
+        if (rawPath.contains("..")) {
+            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Invalid request path");
+        }
+
+        int allowedBodyBytes = ("POST".equals(method) && "/send-media".equals(rawPath))
+            ? MAX_MEDIA_BODY_BYTES
+            : MAX_BODY_BYTES;
         int bodyLength = 0;
         String cl = headers.get("content-length");
         if (cl != null) {
@@ -344,8 +362,13 @@ public final class AlphaSignalBridge {
             if (parsed < 0L) {
                 return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Invalid Content-Length");
             }
-            if (parsed > MAX_BODY_BYTES) {
-                return Reply.fail(413, "Payload Too Large", "PAYLOAD_TOO_LARGE", "Body exceeds 64 KiB limit");
+            if (parsed > allowedBodyBytes) {
+                return Reply.fail(
+                    413,
+                    "Payload Too Large",
+                    "PAYLOAD_TOO_LARGE",
+                    allowedBodyBytes == MAX_MEDIA_BODY_BYTES ? "Media body exceeds 6 MiB limit" : "Body exceeds 64 KiB limit"
+                );
             }
             bodyLength = (int) parsed;
         }
@@ -358,12 +381,6 @@ public final class AlphaSignalBridge {
             return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Truncated request body");
         }
 
-        int qMark = target.indexOf('?');
-        String rawPath = qMark >= 0 ? target.substring(0, qMark) : target;
-        String rawQuery = qMark >= 0 ? target.substring(qMark + 1) : "";
-        if (rawPath.contains("..")) {
-            return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Invalid request path");
-        }
         Map<String, String> query = parseQueryParams(rawQuery);
         return dispatch(method, rawPath, query, payload);
     }
@@ -439,6 +456,42 @@ public final class AlphaSignalBridge {
                 }
                 return Reply.ok(backend.sendMessage(chatId, text));
             }
+            if ("/send-media".equals(path)) {
+                if (!"POST".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
+                }
+                JSONObject req = parseRequiredJson(body);
+                if (req == null) {
+                    return Reply.fail(400, "Bad Request", "MALFORMED_JSON", "JSON object body required");
+                }
+                String chatId = firstNonBlank(req.optString("chatId", ""), req.optString("to", ""), req.optString("recipientAci", ""));
+                if (chatId.isEmpty() || containsControlChar(chatId)) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "chatId is required");
+                }
+                String text = req.isNull("text") ? "" : req.optString("text", "");
+                if (text.length() > MAX_TEXT_CHARS || text.indexOf('\0') >= 0) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "text must be <= 8192 non-null characters");
+                }
+                List<SignalClientEngine.OutboundAttachment> attachments = parseOutboundAttachments(req);
+                if (attachments == null || attachments.isEmpty()) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "At least one valid attachment is required");
+                }
+                return Reply.ok(backend.sendMediaMessage(chatId, text.trim(), attachments));
+            }
+            if (path.startsWith("/attachments/")) {
+                if (!"GET".equals(method)) {
+                    return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected GET");
+                }
+                String encodedId = path.substring("/attachments/".length());
+                if (encodedId.isEmpty() || encodedId.contains("/")) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Missing attachment id");
+                }
+                String attachmentId = decodePathSegment(encodedId).trim();
+                if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) {
+                    return Reply.fail(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment id");
+                }
+                return Reply.ok(backend.getAttachment(attachmentId));
+            }
             if ("/disconnect".equals(path)) {
                 if (!"POST".equals(method)) {
                     return Reply.fail(405, "Method Not Allowed", "METHOD_NOT_ALLOWED", "Expected POST");
@@ -497,8 +550,79 @@ public final class AlphaSignalBridge {
         try {
             return Long.parseLong(raw);
         } catch (NumberFormatException overflow) {
-            return MAX_BODY_BYTES + 1L;
+            return MAX_MEDIA_BODY_BYTES + 1L;
         }
+    }
+
+    private static List<SignalClientEngine.OutboundAttachment> parseOutboundAttachments(JSONObject req)
+        throws SignalClientEngine.BridgeException {
+        List<JSONObject> items = new ArrayList<>();
+        JSONArray arr = req.optJSONArray("attachments");
+        if (arr != null) {
+            if (arr.length() == 0 || arr.length() > MAX_ATTACHMENTS_PER_MESSAGE) {
+                throw new SignalClientEngine.BridgeException(
+                    400,
+                    "Bad Request",
+                    "INVALID_ARGUMENT",
+                    "attachments must contain 1.." + MAX_ATTACHMENTS_PER_MESSAGE + " entries"
+                );
+            }
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject obj = arr.optJSONObject(i);
+                if (obj == null) {
+                    throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Malformed attachment entry");
+                }
+                items.add(obj);
+            }
+        } else if (req.has("dataBase64")) {
+            items.add(req);
+        } else {
+            return List.of();
+        }
+
+        List<SignalClientEngine.OutboundAttachment> out = new ArrayList<>(items.size());
+        long totalBytes = 0L;
+        for (JSONObject item : items) {
+            String contentType = item.optString("contentType", "application/octet-stream").trim();
+            if (contentType.isEmpty() || contentType.length() > MAX_CONTENT_TYPE_CHARS || containsControlChar(contentType)) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment contentType");
+            }
+            String fileName = item.isNull("fileName") ? null : item.optString("fileName", "").trim();
+            if (fileName != null && (fileName.length() > MAX_FILENAME_CHARS || containsControlChar(fileName))) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment fileName");
+            }
+            String caption = item.isNull("caption") ? null : item.optString("caption", "").trim();
+            if (caption != null && (caption.length() > MAX_TEXT_CHARS || caption.indexOf('\0') >= 0)) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment caption");
+            }
+            String dataB64 = item.optString("dataBase64", "").trim();
+            if (dataB64.isEmpty()) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Attachment dataBase64 is required");
+            }
+            byte[] decoded;
+            try {
+                decoded = Base64.getDecoder().decode(dataB64);
+            } catch (IllegalArgumentException badBase64) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Attachment dataBase64 is invalid");
+            }
+            if (decoded.length == 0) {
+                throw new SignalClientEngine.BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Attachment data must not be empty");
+            }
+            totalBytes += decoded.length;
+            if (decoded.length > SignalAttachmentCrypto.MAX_UPLOAD_PLAINTEXT_BYTES
+                || totalBytes > SignalAttachmentCrypto.MAX_UPLOAD_PLAINTEXT_BYTES) {
+                throw new SignalClientEngine.BridgeException(
+                    413,
+                    "Payload Too Large",
+                    "PAYLOAD_TOO_LARGE",
+                    "Attachment payload exceeds 4 MiB limit"
+                );
+            }
+            int width = Math.max(0, item.optInt("width", 0));
+            int height = Math.max(0, item.optInt("height", 0));
+            out.add(new SignalClientEngine.OutboundAttachment(contentType, fileName, decoded, width, height, caption));
+        }
+        return out;
     }
 
     private static String readCrLfLine(InputStream in, int[] budget) throws IOException {
