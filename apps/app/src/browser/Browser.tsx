@@ -207,7 +207,7 @@ function captureRetainedTab(source: RetainedTabSource, button: HTMLButtonElement
   const ordinary = (live: State) => live.hydrated && live.erasing === "Kept" && live.restore.ticket === tabs.restore.ticket
     && live.issued === tabs.issued && live.open.length === tabs.open.length && live.open.every((one, at) => one === tabs.open[at])
     && live.privates.length === tabs.privates.length && live.privates.every((one) => tabs.privates.includes(one))
-    && runtime.runSync(browserInFront) && review.held === undefined
+    && runtime.runSync(browserInFront()) && review.held === undefined
     && !runtime.runSync(Effect.flatMap(ShareMachine, (share) => share.get())).handoff.showing;
   const guard = (live: State) => ordinary(live) && live.layer === "Switcher" && live.selected === current.number
     && live.open[position] === target.number && canPick(live, target.number)
