@@ -224,6 +224,35 @@ describe("emulate/polyglot audit & comment stripping", () => {
     expect(audit.warnings).toHaveLength(4);
   });
 
+  it("discovers nested Rust workspace members under owner dirs and multiline Python imports", () => {
+    const root = makeTempDir("vs-emu-nested-multiline-");
+    writeFiles(root, {
+      "vibestack.json": JSON.stringify({
+        spec: {
+          owners: {
+            api: { dir: "apps/api", lang: "rust" },
+            ml: { dir: "services/ml", lang: "python" },
+          },
+        },
+      }),
+      "apps/api/Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+      "apps/api/crates/worker/Cargo.toml": '[package]\nname = "worker"\nversion = "0.1.0"\n',
+      "apps/api/crates/worker/src/lib.rs": "use async_openai::Client;\n",
+      "services/ml/pyproject.toml": '[project]\nname = "ml"\n',
+      "services/ml/src/client.py": [
+        "from google import (",
+        "    genai,",
+        ")",
+        "from openai import \\",
+        "    OpenAI",
+      ].join("\n"),
+    });
+
+    const audit = auditExternalServices(root);
+    expect(audit.scannedFiles).toBe(2);
+    expect(audit.uncovered.map((s) => s.service).sort()).toEqual(["google-ai", "openai"]);
+  });
+
   it("rejects symlinks escaping project root in computeContractHash", () => {
     const outside = makeTempDir("vs-emu-outside-");
     const secretFile = path.join(outside, "secret.txt");

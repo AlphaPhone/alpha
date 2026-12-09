@@ -44,6 +44,7 @@ async function compileAndLoad(specs: Spec[]): Promise<{ models: Map<string, Mode
     module: ts.ModuleKind.NodeNext,
     moduleResolution: ts.ModuleResolutionKind.NodeNext,
     strict: true,
+    noUncheckedIndexedAccess: true,
     noEmit: true,
     allowImportingTsExtensions: true,
     skipLibCheck: true,
@@ -490,7 +491,7 @@ pure def getEntryOr(s: State, key: str, fallback: int): int =
 
     fs.symlinkSync(path.resolve(import.meta.dirname, "../../../node_modules"), path.join(genDir, "node_modules"), "junction");
     fs.writeFileSync(path.join(genDir, "tsconfig.json"), JSON.stringify({
-      compilerOptions: { target: "es2023", module: "nodenext", strict: true, noEmit: true, rewriteRelativeImportExtensions: true, skipLibCheck: true },
+      compilerOptions: { target: "es2023", module: "nodenext", strict: true, noUncheckedIndexedAccess: true, noEmit: true, rewriteRelativeImportExtensions: true, skipLibCheck: true },
       include: ["*.ts", "*.vibe"],
     }));
     fs.writeFileSync(path.join(genDir, "registry.effect-ts.ts"), effectAdapterTs("registry", "spec/registry.md", model.ts, "registry-test"));

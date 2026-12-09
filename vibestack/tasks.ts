@@ -52,7 +52,7 @@ function bareTask(spec: string): string {
 function isFormalTask(spec: string): boolean {
   const name = bareTask(spec);
   return name === "check" || name === "verify" || name === "test:models"
-    || (name.startsWith("selftest") && name !== "selftest:docs");
+    || (name.startsWith("selftest") && name !== "selftest:docs" && name !== "selftest:diff-fuzz" && !name.startsWith("selftest:targets:"));
 }
 
 function isRuntimeToolchainTask(spec: string): boolean {

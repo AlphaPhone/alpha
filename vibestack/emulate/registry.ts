@@ -820,6 +820,20 @@ function discoverSrcDirs(root: string, ignoreDirs: readonly string[]): string[] 
     candidate(`${prefix}src/main/java`);
     candidate(`${prefix}src/main`);
 
+    if (fs.existsSync(path.join(absBase, "Cargo.toml"))) {
+      try {
+        const cargoText = fs.readFileSync(path.join(absBase, "Cargo.toml"), "utf8");
+        const members = parseTomlStringArray(cargoText, /^\[workspace\]$/i, "members");
+        for (const pat of members) {
+          for (const memberDir of expandWorkspacePattern(absBase, pat)) {
+            const relMember = `${prefix}${memberDir}`;
+            if (isIgnoredDir(relMember, ignoreDirs)) continue;
+            candidate(`${relMember}/src`);
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
     if (fs.existsSync(path.join(absBase, "pyproject.toml"))) {
       try {
         const pyText = fs.readFileSync(path.join(absBase, "pyproject.toml"), "utf8");
@@ -855,20 +869,6 @@ function discoverSrcDirs(root: string, ignoreDirs: readonly string[]): string[] 
       addPolyglotDirCandidates(ownerDir);
     }
   } catch { /* ignore invalid vibestack.json during audit */ }
-
-  const cargoPath = path.join(root, "Cargo.toml");
-  if (fs.existsSync(cargoPath)) {
-    try {
-      const cargoText = fs.readFileSync(cargoPath, "utf8");
-      const members = parseTomlStringArray(cargoText, /^\[workspace\]$/i, "members");
-      for (const pat of members) {
-        for (const memberDir of expandWorkspacePattern(root, pat)) {
-          if (isIgnoredDir(memberDir, ignoreDirs)) continue;
-          candidate(`${memberDir}/src`);
-        }
-      }
-    } catch { /* ignore */ }
-  }
 
   for (const gradleMod of parseGradleIncludedModules(root)) {
     candidate(`${gradleMod}/src/main`);
@@ -1490,7 +1490,23 @@ export function auditExternalServices(root: string, options?: AuditExternalServi
           }
         }
       } else if (ext === ".py") {
-        const fromMatch = PY_FROM_IMPORT_RE.exec(line);
+        let effectiveLine = line;
+        if (/^\s*(?:from\s+[A-Za-z0-9_.]+\s+import\b|import\s+)/.test(line)) {
+          let openParens = (line.match(/\(/g)?.length ?? 0) - (line.match(/\)/g)?.length ?? 0);
+          let needsContinuation = openParens > 0 || line.trimEnd().endsWith("\\");
+          let nextIdx = i;
+          const joinedParts = [line.trimEnd().replace(/\\$/, "")];
+          while (needsContinuation && nextIdx + 1 < lines.length) {
+            nextIdx += 1;
+            const cont = lines[nextIdx]!;
+            openParens += (cont.match(/\(/g)?.length ?? 0) - (cont.match(/\)/g)?.length ?? 0);
+            joinedParts.push(cont.trim().replace(/\\$/, ""));
+            needsContinuation = openParens > 0 || cont.trimEnd().endsWith("\\");
+          }
+          effectiveLine = joinedParts.join(" ").replace(/[()]/g, " ");
+          i = nextIdx;
+        }
+        const fromMatch = PY_FROM_IMPORT_RE.exec(effectiveLine);
         if (fromMatch) {
           const modPath = fromMatch[1]!;
           const imported = fromMatch[2]!;
@@ -1502,7 +1518,7 @@ export function auditExternalServices(root: string, options?: AuditExternalServi
           const pyClient = inferPythonOutboundClient(modPath, imported);
           if (pyClient) recordHttpClient(pyClient, modPath, relFile, lineNo);
         } else {
-          const impMatch = PY_IMPORT_RE.exec(line);
+          const impMatch = PY_IMPORT_RE.exec(effectiveLine);
           if (impMatch) {
             for (const rawPart of impMatch[1]!.split(",")) {
               const modPath = rawPart.trim().split(/\s+as\s+/i, 1)[0]?.trim();

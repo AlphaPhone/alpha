@@ -255,6 +255,40 @@ fun AssistSheetScreen(
         val currentOnDismissMessageActions by rememberUpdatedState(onDismissMessageActions)
         val currentOnAttachSheetOpenChange by rememberUpdatedState(onAttachSheetOpenChange)
 
+        var searchOpen by remember { mutableStateOf(false) }
+        var searchQuery by remember { mutableStateOf("") }
+        var searchMatchIndex by remember { mutableStateOf(0) }
+        val searchMatchTurnIndices = remember(state.turns, searchQuery) {
+            val needle = searchQuery.trim()
+            if (needle.isEmpty()) {
+                emptyList()
+            } else {
+                state.turns.mapIndexedNotNull { idx, turn ->
+                    val matchesPrompt = turn.userPrompt.contains(needle, ignoreCase = true)
+                    val matchesReply = turn.answer.contains(needle, ignoreCase = true)
+                    if (matchesPrompt || matchesReply) idx else null
+                }
+            }
+        }
+        LaunchedEffect(searchMatchTurnIndices) {
+            if (searchMatchTurnIndices.isEmpty()) {
+                searchMatchIndex = 0
+            } else if (searchMatchIndex >= searchMatchTurnIndices.size) {
+                searchMatchIndex = 0
+            }
+        }
+        val activeSearchTurnIndex = searchMatchTurnIndices.getOrNull(searchMatchIndex)
+        LaunchedEffect(searchOpen, activeSearchTurnIndex) {
+            if (searchOpen && activeSearchTurnIndex != null) {
+                listState.animateScrollToItem(activeSearchTurnIndex)
+            }
+        }
+        BackHandler(enabled = searchOpen) {
+            searchOpen = false
+            searchQuery = ""
+            searchMatchIndex = 0
+        }
+
         fun dismissSmoothly() {
             if (dismissed) return
             dismissed = true
@@ -394,6 +428,33 @@ fun AssistSheetScreen(
                         modifier = dragZoneModifier,
                     )
 
+                    if (searchOpen) {
+                        AssistSheetInlineSearchBar(
+                            query = searchQuery,
+                            matchCount = searchMatchTurnIndices.size,
+                            activeIndex = searchMatchIndex,
+                            onQueryChange = {
+                                searchQuery = it
+                                searchMatchIndex = 0
+                            },
+                            onPrevious = {
+                                if (searchMatchTurnIndices.isNotEmpty()) {
+                                    searchMatchIndex = (searchMatchIndex - 1 + searchMatchTurnIndices.size) % searchMatchTurnIndices.size
+                                }
+                            },
+                            onNext = {
+                                if (searchMatchTurnIndices.isNotEmpty()) {
+                                    searchMatchIndex = (searchMatchIndex + 1) % searchMatchTurnIndices.size
+                                }
+                            },
+                            onClose = {
+                                searchOpen = false
+                                searchQuery = ""
+                                searchMatchIndex = 0
+                            },
+                        )
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -421,7 +482,24 @@ fun AssistSheetScreen(
                                 verticalArrangement = Arrangement.spacedBy(16.dp),
                                 contentPadding = PaddingValues(top = 6.dp, bottom = 10.dp),
                             ) {
-                                items(state.turns, key = { it.id }) { turn ->
+                                items(state.turns.indices.toList(), key = { idx -> state.turns[idx].id }) { idx ->
+                                    val turn = state.turns[idx]
+                                    val isSearchMatch = searchOpen && searchMatchTurnIndices.contains(idx)
+                                    val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
+                                    val matchMod = when {
+                                        isActiveSearchMatch -> Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(tokens.alphaBlue.copy(alpha = 0.14f))
+                                            .padding(6.dp)
+                                        isSearchMatch -> Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(tokens.composerSurface.copy(alpha = 0.7f))
+                                            .padding(6.dp)
+                                        else -> Modifier.fillMaxWidth()
+                                    }
+                                    Box(modifier = matchMod) {
                                     AssistTurnSection(
                                         turn = turn,
                                         reducedMotion = reducedMotion,
@@ -436,6 +514,7 @@ fun AssistSheetScreen(
                                         onOpenCard = onOpenCard,
                                         onSelectChoice = onSelectChoice,
                                     )
+                                    }
                                 }
                                 if (showVoiceInterim) {
                                     item(key = "og-voice-interim") {
@@ -529,8 +608,6 @@ fun AssistSheetScreen(
 
             if (state.attachSheetOpen) {
                 AttachMediaOverlaySheet(
-                    attachedCount = state.attachedScreenshots.size,
-                    maxCount = ScreenshotAttachmentCodec.MAX_ATTACHMENTS,
                     canCaptureScreenshot = state.seeScreenEnabled && state.activeContext?.isSensitive != true,
                     screenshotDisabledReason = when {
                         state.activeContext?.isSensitive == true -> "Private screen"
@@ -553,6 +630,10 @@ fun AssistSheetScreen(
                     onCaptureScreenshot = {
                         onAttachSheetOpenChange(false)
                         onCaptureScreenshot()
+                    },
+                    onSearchChat = {
+                        onAttachSheetOpenChange(false)
+                        searchOpen = true
                     },
                 )
             }
@@ -995,7 +1076,6 @@ private fun AssistTurnSection(
                     onCopy = { onCopy(turn.userPrompt) },
                     onEdit = { onEdit(turn.id) },
                     onReadAloud = null,
-                    onFork = { onFork(turn.id, false) },
                 )
             }
         }
@@ -1162,7 +1242,6 @@ private fun AssistTurnSection(
                         onCopy = { onCopy(cleanAssistantText) },
                         onEdit = null,
                         onReadAloud = if (!turn.isError) ({ onReadAloud(turn.id) }) else null,
-                        onFork = { onFork(turn.id, true) },
                     )
                 }
             }
@@ -1300,10 +1379,8 @@ private fun MessageActionsRow(
     onCopy: () -> Unit,
     onEdit: (() -> Unit)?,
     onReadAloud: (() -> Unit)?,
-    onFork: () -> Unit,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
-    var showMore by remember { mutableStateOf(false) }
 
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -1315,56 +1392,33 @@ private fun MessageActionsRow(
             horizontalArrangement = Arrangement.spacedBy(2.dp, if (isOwner) Alignment.End else Alignment.Start),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (showMore) {
+            ActionPillItem(
+                icon = AlphaLucideIcons.CornerUpLeft,
+                label = "Reply",
+                tint = tokens.ink,
+                onClick = onReply,
+            )
+            ActionPillItem(
+                icon = AlphaLucideIcons.Copy,
+                label = "Copy",
+                tint = tokens.ink,
+                onClick = onCopy,
+            )
+            if (onEdit != null) {
                 ActionPillItem(
-                    icon = AlphaLucideIcons.GitBranch,
-                    label = "New chat from here",
+                    icon = AlphaLucideIcons.Pencil,
+                    label = "Edit",
                     tint = tokens.ink,
-                    onClick = onFork,
+                    onClick = onEdit,
                 )
+            }
+            if (onReadAloud != null) {
                 ActionPillItem(
-                    icon = AlphaLucideIcons.ArrowLeft,
-                    label = null,
-                    contentDesc = "Back to message actions",
-                    tint = tokens.muted,
-                    onClick = { showMore = false },
-                )
-            } else {
-                ActionPillItem(
-                    icon = AlphaLucideIcons.CornerUpLeft,
-                    label = "Reply",
-                    tint = tokens.ink,
-                    onClick = onReply,
-                )
-                ActionPillItem(
-                    icon = AlphaLucideIcons.Copy,
-                    label = "Copy",
-                    tint = tokens.ink,
-                    onClick = onCopy,
-                )
-                if (onEdit != null) {
-                    ActionPillItem(
-                        icon = AlphaLucideIcons.Pencil,
-                        label = "Edit",
-                        tint = tokens.ink,
-                        onClick = onEdit,
-                    )
-                }
-                if (onReadAloud != null) {
-                    ActionPillItem(
-                        icon = if (readAloudActive) AlphaLucideIcons.SquareFilled else AlphaLucideIcons.AudioLines,
-                        label = if (readAloudActive) "Stop" else "Read aloud",
-                        contentDesc = if (readAloudActive) "Stop reading" else "Read aloud",
-                        tint = tokens.accent,
-                        onClick = onReadAloud,
-                    )
-                }
-                ActionPillItem(
-                    icon = AlphaLucideIcons.Ellipsis,
-                    label = null,
-                    contentDesc = "More message actions",
-                    tint = tokens.muted,
-                    onClick = { showMore = true },
+                    icon = if (readAloudActive) AlphaLucideIcons.SquareFilled else AlphaLucideIcons.AudioLines,
+                    label = if (readAloudActive) "Stop" else "Read aloud",
+                    contentDesc = if (readAloudActive) "Stop reading" else "Read aloud",
+                    tint = tokens.accent,
+                    onClick = onReadAloud,
                 )
             }
         }
@@ -1407,9 +1461,108 @@ private fun ActionPillItem(
 }
 
 @Composable
+private fun AssistSheetInlineSearchBar(
+    query: String,
+    matchCount: Int,
+    activeIndex: Int,
+    onQueryChange: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    val tokens = LocalAlphaOverlayDockTokens.current
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = tokens.composerSurface,
+        border = BorderStroke(1.dp, tokens.border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 8.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = AlphaLucideIcons.Search,
+                contentDescription = null,
+                tint = tokens.muted,
+                modifier = Modifier.size(16.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search messages...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.muted,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = tokens.ink),
+                    cursorBrush = SolidColor(tokens.alphaBlue),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotBlank()) {
+                Text(
+                    text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.muted,
+                )
+            }
+            IconButton(
+                onClick = onPrevious,
+                enabled = matchCount > 0,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = AlphaLucideIcons.ChevronUp,
+                    contentDescription = "Previous match",
+                    tint = if (matchCount > 0) tokens.ink else tokens.muted.copy(alpha = 0.4f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = onNext,
+                enabled = matchCount > 0,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = AlphaLucideIcons.ChevronDown,
+                    contentDescription = "Next match",
+                    tint = if (matchCount > 0) tokens.ink else tokens.muted.copy(alpha = 0.4f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = AlphaLucideIcons.Close,
+                    contentDescription = "Close search",
+                    tint = tokens.muted,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AttachMediaOverlaySheet(
-    attachedCount: Int,
-    maxCount: Int,
     canCaptureScreenshot: Boolean,
     screenshotDisabledReason: String?,
     onDismiss: () -> Unit,
@@ -1417,6 +1570,7 @@ private fun AttachMediaOverlaySheet(
     onTakePhoto: () -> Unit,
     onFiles: () -> Unit,
     onCaptureScreenshot: () -> Unit,
+    onSearchChat: () -> Unit,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
     val statusColors = LocalAlphaOverlayStatusColors.current
@@ -1459,18 +1613,11 @@ private fun AttachMediaOverlaySheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Column {
-                        Text(
-                            text = "Attach media",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = tokens.ink,
-                        )
-                        Text(
-                            text = "$attachedCount of $maxCount attached",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.muted,
-                        )
-                    }
+                    Text(
+                        text = "Actions",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = tokens.ink,
+                    )
                     IconButton(
                         onClick = onDismiss,
                         modifier = Modifier.size(34.dp),
@@ -1513,6 +1660,13 @@ private fun AttachMediaOverlaySheet(
                     subtitle = screenshotDisabledReason ?: "Attach a screenshot to this chat",
                     enabled = canCaptureScreenshot,
                     onClick = onCaptureScreenshot,
+                )
+                AttachMediaActionRow(
+                    icon = AlphaLucideIcons.Search,
+                    title = "Search chat",
+                    subtitle = "Find messages in this conversation",
+                    enabled = true,
+                    onClick = onSearchChat,
                 )
             }
         }

@@ -538,6 +538,12 @@ function parseRawConfig(raw: unknown, source: string): VibestackConfig {
   return parsed;
 }
 
+const EXPLICIT_PROBE_RAW_FALSE = Symbol("explicitProbeRawFalse");
+
+export function isProbeRawExplicitlyDisabled(cfg: ResolvedDriverConfig): boolean {
+  return Boolean((cfg as ResolvedDriverConfig & { [EXPLICIT_PROBE_RAW_FALSE]?: boolean })[EXPLICIT_PROBE_RAW_FALSE]);
+}
+
 function resolveDrivers(entries: Record<string, OwnerDriverEntry> | undefined): Record<string, ResolvedDriverConfig> {
   if (!entries) return {};
   const resolved: Record<string, ResolvedDriverConfig> = {};
@@ -551,7 +557,7 @@ function resolveDrivers(entries: Record<string, OwnerDriverEntry> | undefined): 
         cwd: ".",
       };
     } else {
-      resolved[name] = {
+      const cfg: ResolvedDriverConfig = {
         command: entry.command,
         timeoutMs: entry.timeoutMs ?? DEFAULT_DRIVER_TIMEOUT_MS,
         cache: entry.cache ?? true,
@@ -559,6 +565,10 @@ function resolveDrivers(entries: Record<string, OwnerDriverEntry> | undefined): 
         probeRaw: entry.probeRaw ?? false,
         cwd: entry.cwd ?? ".",
       };
+      if (entry.probeRaw === false) {
+        Object.defineProperty(cfg, EXPLICIT_PROBE_RAW_FALSE, { value: true, enumerable: false });
+      }
+      resolved[name] = cfg;
     }
   }
   return resolved;

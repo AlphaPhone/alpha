@@ -27,4 +27,10 @@
     <item type="id" name="alpha_overlay_voice_mute" />
     <item type="id" name="alpha_overlay_voice_pause" />
     <item type="id" name="alpha_overlay_voice_stop" />
+    <item type="id" name="alpha_overlay_search_bar" />
+    <item type="id" name="alpha_overlay_search_input" />
+    <item type="id" name="alpha_overlay_search_count" />
+    <item type="id" name="alpha_overlay_search_prev" />
+    <item type="id" name="alpha_overlay_search_next" />
+    <item type="id" name="alpha_overlay_search_close" />
 </resources>

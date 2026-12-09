@@ -436,7 +436,18 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(4, messages.getChildCount());
 
                 View talk = root.findViewById(R.id.alpha_overlay_mic);
+                View pillWaveform = root.findViewById(R.id.alpha_overlay_waveform);
+                View dockStop = root.findViewById(R.id.alpha_overlay_cancel_control);
                 assertTrue(talk.performClick());
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, overlay.currentMode());
+                assertTrue(pillWaveform.isShown());
+                assertFalse(sheetVoiceBar.isShown());
+                assertTrue(dockStop.performClick());
+                shadowOf(Looper.getMainLooper()).idle();
+                assertEquals(AlphaFloatingOverlayController.Mode.PILL, overlay.currentMode());
+
+                overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.TALK, null);
                 shadowOf(Looper.getMainLooper()).idle();
                 assertTrue(sheetVoiceBar.isShown());
                 callInstanceMethod(overlay, "toggleCurrentVoice");

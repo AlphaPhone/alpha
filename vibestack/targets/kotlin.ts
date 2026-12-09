@@ -3,6 +3,7 @@ import path from "node:path";
 import { entry, recall, store } from "../cache.ts";
 import { cacheDirectory } from "../config.ts";
 import { SENDER } from "../gen/classify.ts";
+import { policyLintStageFailure } from "../lint-polyglot.ts";
 import { writeWhole } from "../run.ts";
 import type { TestProfile } from "../testing/profile.ts";
 import { digest, fileDigestIfExists } from "../util.ts";
@@ -14,13 +15,16 @@ import {
   probeToolVersion,
 } from "./shared.ts";
 import {
+  collectUserNativeFiles,
   deriveNativeNames,
   executeNativeReplayBinary,
   extractNativeModuleSpec,
   formatRuleChecks,
+  nativeIntBounds,
   nativeMissingToolOutcome,
   prepareNativeReplayContext,
   runNativeExecOutcome,
+  runNativeSelfTestBatch,
   runOwnerCustomTestCommand,
   selectEmittableNativeModels,
   toNativePascal,
@@ -118,7 +122,7 @@ function ktEncodeExpr(t: NativeType, expr: string): string {
     case "map":
       return `(${expr}).entries.joinToString(",", "{", "}") { (_k, _v) -> "\${_jsonStr(_k.toString())}:\${${ktEncodeExpr(t.value, "_v")}}" }`;
     case "named":
-      if (t.target === "enum") return `_jsonStr((${expr}).name)`;
+      if (t.target === "enum") return `_jsonStr((${expr}).wireName)`;
       return `_encode_${t.name}(${expr})`;
   }
 }
@@ -126,7 +130,15 @@ function ktEncodeExpr(t: NativeType, expr: string): string {
 function ktDecodeExpr(t: NativeType, expr: string): string {
   switch (t.kind) {
     case "bool": return `(${expr} as? Boolean ?: return null)`;
-    case "int64": return `(_asLong(${expr}) ?: return null)`;
+    case "int64": {
+      const bounds = nativeIntBounds(t.numericKind);
+      if (bounds) {
+        const minLit = bounds[0] === -(1n << 63n) ? "Long.MIN_VALUE" : `${bounds[0]}L`;
+        const maxLit = bounds[1] === (1n << 63n) - 1n ? "Long.MAX_VALUE" : `${bounds[1]}L`;
+        return `(_asLong(${expr})?.takeIf { it in ${minLit}..${maxLit} } ?: return null)`;
+      }
+      return `(_asLong(${expr}) ?: return null)`;
+    }
     case "string": return `(${expr} as? String ?: return null)`;
     case "list":
       return `((${expr} as? List<*>)?.map { _it -> ${ktDecodeExpr(t.elem, "_it")} } ?: return null)`;
@@ -135,7 +147,7 @@ function ktDecodeExpr(t: NativeType, expr: string): string {
     case "map":
       return `((${expr} as? Map<*, *>)?.entries?.associate { (_k, _v) -> (${ktDecodeExpr(t.key, "_k")}) to (${ktDecodeExpr(t.value, "_v")}) } ?: return null)`;
     case "named":
-      if (t.target === "enum") return `((${expr} as? String)?.let { _s -> ${t.name}.entries.firstOrNull { it.name == _s } } ?: return null)`;
+      if (t.target === "enum") return `((${expr} as? String)?.let { _s -> ${t.name}.entries.firstOrNull { it.wireName == _s || it.name == _s } } ?: return null)`;
       return `(_decode_${t.name}(${expr}) ?: return null)`;
   }
 }
@@ -178,10 +190,13 @@ function emitKtStdlibJsonCodec(): string[] {
     "    private fun _asLong(raw: Any?): Long? = when (raw) {",
     "        is Long -> raw",
     "        is Int -> raw.toLong()",
+    "        is Double -> if (raw.isFinite() && raw % 1.0 == 0.0 && raw >= Long.MIN_VALUE.toDouble() && raw <= Long.MAX_VALUE.toDouble()) raw.toLong() else null",
     "        is Number -> raw.toLong()",
     "        is String -> raw.toLongOrNull()",
     "        else -> null",
     "    }",
+    "",
+    "    internal fun _parseJson(json: String): Any? = _JsonParser(json).parseRoot()",
     "",
     "    private class _JsonParser(private val src: String) {",
     "        private var pos = 0",
@@ -210,20 +225,47 @@ function emitKtStdlibJsonCodec(): string[] {
     "                if (c == '\\\\' && pos < src.length) {",
     "                    when (val esc = src[pos++]) {",
     "                        '\"', '\\\\', '/' -> sb.append(esc)",
+    "                        'b' -> sb.append('\\b')",
+    "                        'f' -> sb.append('\\u000C')",
     "                        'n' -> sb.append('\\n')",
     "                        'r' -> sb.append('\\r')",
     "                        't' -> sb.append('\\t')",
+    "                        'u' -> {",
+    "                            if (pos + 4 > src.length) return null",
+    "                            val code = src.substring(pos, pos + 4).toIntOrNull(16) ?: return null",
+    "                            sb.append(code.toChar())",
+    "                            pos += 4",
+    "                        }",
     "                        else -> sb.append(esc)",
     "                    }",
     "                } else sb.append(c)",
     "            }",
     "            return null",
     "        }",
-    "        private fun parseNum(): Long? {",
+    "        private fun parseNum(): Number? {",
     "            val start = pos",
     "            if (pos < src.length && src[pos] == '-') pos++",
+    "            val digitsStart = pos",
     "            while (pos < src.length && src[pos].isDigit()) pos++",
-    "            return if (pos > start) src.substring(start, pos).toLongOrNull() else null",
+    "            if (pos == digitsStart) return null",
+    "            var isFloat = false",
+    "            if (pos < src.length && src[pos] == '.') {",
+    "                isFloat = true",
+    "                pos++",
+    "                val fracStart = pos",
+    "                while (pos < src.length && src[pos].isDigit()) pos++",
+    "                if (pos == fracStart) return null",
+    "            }",
+    "            if (pos < src.length && (src[pos] == 'e' || src[pos] == 'E')) {",
+    "                isFloat = true",
+    "                pos++",
+    "                if (pos < src.length && (src[pos] == '+' || src[pos] == '-')) pos++",
+    "                val expStart = pos",
+    "                while (pos < src.length && src[pos].isDigit()) pos++",
+    "                if (pos == expStart) return null",
+    "            }",
+    "            val token = src.substring(start, pos)",
+    "            return if (isFloat) token.toDoubleOrNull() else token.toLongOrNull()",
     "        }",
     "        private fun parseArr(): List<Any?>? {",
     "            pos++",
@@ -285,8 +327,8 @@ function emitKtEventEncDec(spec: NativeModuleSpec, eventTy: string): string[] {
   lines.push(
     "    }",
     "",
-    `    fun parseEvent(json: String): ${eventTy}? {`,
-    "        val obj = _JsonParser(json).parseRoot() as? Map<*, *> ?: return null",
+    `    internal fun _decodeEventRaw(raw: Any?): ${eventTy}? {`,
+    "        val obj = raw as? Map<*, *> ?: return null",
     '        val typeName = obj["type"] as? String ?: return null',
     "        return when (typeName) {",
   );
@@ -299,7 +341,14 @@ function emitKtEventEncDec(spec: NativeModuleSpec, eventTy: string): string[] {
       lines.push(`            ${JSON.stringify(t.name)} -> ${eventTy}.${vName}`);
     }
   }
-  lines.push("            else -> null", "        }", "    }", "");
+  lines.push(
+    "            else -> null",
+    "        }",
+    "    }",
+    "",
+    `    fun parseEvent(json: String): ${eventTy}? = _decodeEventRaw(_JsonParser(json).parseRoot())`,
+    "",
+  );
   return lines;
 }
 
@@ -332,8 +381,8 @@ export function emitKotlinModule(ir: ModuleIR): {
   for (const e of spec.enums) {
     lines.push(
       "@Serializable",
-      `enum class ${e.name} {`,
-      `    ${e.variants.map((v) => toNativePascal(v)).join(", ")};`,
+      `enum class ${e.name}(val wireName: String) {`,
+      `    ${e.variants.map((v) => `${toNativePascal(v)}(${JSON.stringify(v)})`).join(", ")};`,
       "}",
       "",
     );
@@ -470,12 +519,24 @@ export function emitKotlinModule(ir: ModuleIR): {
   lines.push(
     `    fun encodeState(state: ${stateTy}): String = ${ktEncodeExpr(stateTypeNode, "state")}`,
     "",
-    `    fun parseState(json: String): ${stateTy}? {`,
-    "        val root = _JsonParser(json).parseRoot() ?: return null",
-    `        val decoded = ${ktDecodeExpr(stateTypeNode, "root")}`,
+    `    internal fun _decodeStateRaw(raw: Any?): ${stateTy}? {`,
+    `        val decoded = ${ktDecodeExpr(stateTypeNode, "raw")}`,
     "        return if (inv(decoded)) decoded else null",
     "    }",
     "",
+    `    fun parseState(json: String): ${stateTy}? {`,
+    "        val root = _JsonParser(json).parseRoot() ?: return null",
+    "        return _decodeStateRaw(root)",
+    "    }",
+    "",
+    ...(spec.senderType
+      ? [
+          `    internal fun _decodeSenderRaw(raw: Any?): ${ktTypeStr(spec.senderType)}? {`,
+          `        return ${ktDecodeExpr(spec.senderType, "raw")}`,
+          "    }",
+          "",
+        ]
+      : []),
     ...emitKtEventEncDec(spec, eventTy),
     "}",
     "",
@@ -611,13 +672,42 @@ function ensureKotlinSerializableStub(root: string): string {
   return stubFile;
 }
 
+function isKotlinTestPath(relPosixPath: string): boolean {
+  return /(?:^|\/)(?:test|androidTest)\/.*\.kt$/.test(relPosixPath) || /Test\.kt$/.test(relPosixPath);
+}
+
+function cleanStaleGradleJunitXml(ownerDir: string): void {
+  const dirsToCheck = [path.join(ownerDir, "build", "test-results", "test")];
+  try {
+    for (const item of fs.readdirSync(ownerDir, { withFileTypes: true })) {
+      if (!item.isDirectory() || item.name.startsWith(".") || item.name === "build") continue;
+      dirsToCheck.push(path.join(ownerDir, item.name, "build", "test-results", "test"));
+    }
+  } catch { /* ignore */ }
+  for (const dir of dirsToCheck) {
+    if (!fs.existsSync(dir)) continue;
+    try {
+      for (const item of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (item.isFile() && /^TEST-.*\.xml$/.test(item.name)) {
+          fs.rmSync(path.join(dir, item.name), { force: true });
+        }
+      }
+    } catch { /* ignore */ }
+  }
+}
+
 async function typecheckKotlinOwner(req: TypecheckRequest): Promise<StageOutcome | undefined> {
   const hasGradleManifest = KOTLIN_MANIFESTS.some((m) => fs.existsSync(path.join(req.ownerDir, m)));
   const genDir = path.join(req.ownerDir, "gen");
   const bridgeFiles = fs.existsSync(genDir)
     ? fs.readdirSync(genDir).filter((f) => f.endsWith("Bridge.kt")).sort().map((f) => path.join(genDir, f))
     : [];
-  if (!hasGradleManifest && !bridgeFiles.length) return undefined;
+  const allKotlinFiles = collectKotlinFiles(req.ownerDir);
+  const userKtFiles = collectUserNativeFiles(req.ownerDir, allKotlinFiles, ".kt", isKotlinTestPath);
+  if (!hasGradleManifest && !bridgeFiles.length && !userKtFiles.length) return undefined;
+
+  const policyFailure = await policyLintStageFailure(req.ownerDir, "kotlin");
+  if (policyFailure) return policyFailure;
 
   const gradleExe = hasGradleManifest ? findGradleExecutable(req.ownerDir) : undefined;
   const kotlincExe = findBinaryIn("kotlinc");
@@ -628,10 +718,10 @@ async function typecheckKotlinOwner(req: TypecheckRequest): Promise<StageOutcome
   const fp = await fingerprintKotlin(req.ownerDir);
   const inputs = kotlinInputFingerprint(req.ownerDir, "types", "normal");
   const kept = inputs
-    ? await entry(req.root, "types", req.dirPrefix, { format: "kotlin-types-v1", fp: JSON.stringify(fp), inputs })
+    ? await entry(req.root, "types", req.dirPrefix, { format: "kotlin-types-v2", fp: JSON.stringify(fp), inputs })
     : undefined;
   if (kept && recall<boolean>(req.memory, kept)) {
-    return { ok: true, summary: "Kotlin targets pass typecheck (cached)", detail: "", cacheable: true };
+    return { ok: true, summary: "Kotlin targets pass policy lint and typecheck (cached)", detail: "", cacheable: true };
   }
 
   if (gradleExe) {
@@ -644,13 +734,13 @@ async function typecheckKotlinOwner(req: TypecheckRequest): Promise<StageOutcome
       signal: req.memory.actionSignal,
     });
     if (!res.ok) return res;
-  } else if (kotlincExe && bridgeFiles.length) {
+  } else if (kotlincExe && (bridgeFiles.length || userKtFiles.length)) {
     const stubFile = ensureKotlinSerializableStub(req.root);
     const outJar = path.join(cacheDirectory(req.root), `kotlin-types-${digest(req.ownerDir).slice(0, 8)}.jar`);
     fs.mkdirSync(path.dirname(outJar), { recursive: true });
     const res = await runNativeExecOutcome({
       exe: kotlincExe,
-      args: [stubFile, ...bridgeFiles, "-d", outJar],
+      args: [stubFile, ...bridgeFiles, ...userKtFiles, "-d", outJar],
       cwd: req.ownerDir,
       okSummary: "",
       failSummary: "Kotlin typecheck failed via kotlinc",
@@ -660,11 +750,13 @@ async function typecheckKotlinOwner(req: TypecheckRequest): Promise<StageOutcome
   }
 
   if (kept) store(req.memory, kept, true);
-  return { ok: true, summary: "Kotlin targets pass typecheck", detail: "", cacheable: true };
+  return { ok: true, summary: "Kotlin targets pass policy lint and typecheck", detail: "", cacheable: true };
 }
 
-function buildKotlinReplayMain(spec: NativeModuleSpec): string {
+export function buildKotlinReplayMain(spec: NativeModuleSpec): string {
   const specTy = `${spec.pascalName}Spec`;
+  const byCall = spec.senderType ? ", by" : "";
+  const nextState = spec.hasOutput ? "nextRes.state" : "nextRes";
   return [
     "package vibestack.gen",
     "",
@@ -674,12 +766,39 @@ function buildKotlinReplayMain(spec: NativeModuleSpec): string {
     '    val tracePath = System.getenv("VIBESTACK_REPLAY_TRACES") ?: error("missing VIBESTACK_REPLAY_TRACES")',
     '    val wireRoundtrip = System.getenv("VIBESTACK_WIRE_ROUNDTRIP") == "1"',
     "    val lines = File(tracePath).readLines().filter { it.isNotBlank() }",
-    "    for (line in lines) {",
-    `        val initState = ${specTy}.initial()`,
-    `        check(${specTy}.inv(initState)) { "initial state violates inv" }`,
-    "        if (wireRoundtrip) {",
-    `            val enc = ${specTy}.encodeState(initState)`,
-    `            check(${specTy}.parseState(enc) == initState) { "state wire roundtrip mismatch" }`,
+    "    for ((lineNo, line) in lines.withIndex()) {",
+    `        val obj = ${specTy}._parseJson(line) as? Map<*, *> ?: error("line \${lineNo + 1}: invalid trace JSON")`,
+    '        val trace = obj["trace"] as? List<*> ?: error("line ${lineNo + 1}: missing trace array")',
+    `        var current = ${specTy}.initial()`,
+    `        check(${specTy}.inv(current)) { "line \${lineNo + 1}: initial state violates inv" }`,
+    "        for ((idx, rawStep) in trace.withIndex()) {",
+    '            val stepObj = rawStep as? Map<*, *> ?: error("step $idx: invalid step object")',
+    '            val evObj = stepObj["event"] as? Map<*, *>',
+    "            if (evObj != null) {",
+    `                val ev = ${specTy}._decodeEventRaw(evObj) ?: error("step $idx: parseEvent failed")`,
+    "                if (wireRoundtrip) {",
+    `                    val enc = ${specTy}.encodeEvent(ev)`,
+    `                    check(${specTy}.parseEvent(enc) == ev) { "step $idx: event wire roundtrip mismatch" }`,
+    "                }",
+    ...(spec.senderType
+      ? [`                val by = ${specTy}._decodeSenderRaw(evObj["by"]) ?: error("step $idx: invalid sender")`]
+      : []),
+    `                check(${specTy}.enabled(current, ev${byCall})) { "step $idx: Kotlin enabled() returned false" }`,
+    "                val before = current",
+    `                val nextRes = ${specTy}.step(current, ev${byCall})`,
+    `                current = ${nextState}`,
+    `                check(${specTy}.inv(current)) { "step $idx: inv violated" }`,
+    `                check(${specTy}.stepInv(before, current)) { "step $idx: stepInv violated" }`,
+    "            }",
+    '            val stRaw = stepObj["state"]',
+    "            if (stRaw != null) {",
+    `                val expected = ${specTy}._decodeStateRaw(stRaw) ?: error("step $idx: parseState failed")`,
+    '                check(current == expected) { "step $idx: state mismatch Kotlin=$current vs Quint=$expected" }',
+    "                if (wireRoundtrip) {",
+    `                    val enc = ${specTy}.encodeState(current)`,
+    `                    check(${specTy}.parseState(enc) == current) { "step $idx: state wire roundtrip mismatch" }`,
+    "                }",
+    "            }",
     "        }",
     "    }",
     "}",
@@ -756,6 +875,7 @@ async function testKotlinOwner(req: TestRequest): Promise<StageOutcome | undefin
   }
 
   if (gradleExe) {
+    cleanStaleGradleJunitXml(req.ownerDir);
     const res = await runNativeExecOutcome({
       exe: gradleExe,
       args: ["test"],
@@ -772,10 +892,10 @@ async function testKotlinOwner(req: TestRequest): Promise<StageOutcome | undefin
     const stubFile = ensureKotlinSerializableStub(req.root);
     const workDir = path.join(cacheDirectory(req.root), `kotlin-selftests-${digest(req.ownerDir).slice(0, 8)}`);
     fs.mkdirSync(workDir, { recursive: true });
-    for (const testFile of genTests) {
+    return runNativeSelfTestBatch(genTests, async (testFile): Promise<StageOutcome | undefined> => {
       const base = testFile.replace(/Test\.kt$/, "");
       const bridgeFile = path.join(req.ownerDir, "gen", `${base}Bridge.kt`);
-      if (!fs.existsSync(bridgeFile)) continue;
+      if (!fs.existsSync(bridgeFile)) return undefined;
       const runnerFile = path.join(workDir, `Run_${base}.kt`);
       const jarFile = path.join(workDir, `run_${base}.jar`);
       writeWhole(runnerFile, `package vibestack.gen\nfun main() { ${base}Test().runAll() }\n`);
@@ -788,7 +908,7 @@ async function testKotlinOwner(req: TestRequest): Promise<StageOutcome | undefin
         signal: req.memory.actionSignal,
       });
       if (!comp.ok) return comp;
-      const run = await runNativeExecOutcome({
+      return runNativeExecOutcome({
         exe: javaExe,
         args: ["-jar", jarFile],
         cwd: workDir,
@@ -796,10 +916,7 @@ async function testKotlinOwner(req: TestRequest): Promise<StageOutcome | undefin
         failSummary: `Kotlin self-tests failed (${testFile})`,
         signal: req.memory.actionSignal,
       });
-      if (!run.ok) return run;
-    }
-    if (kept) store(req.memory, kept, true);
-    return { ok: true, summary: "Kotlin self-tests pass", detail: "", cacheable: true };
+    }, "Kotlin self-tests pass", kept, req.memory);
   }
 
   return nativeMissingToolOutcome("Kotlin", "Install Gradle or kotlinc + JDK, or set owner testCommand.");
@@ -820,7 +937,5 @@ export const kotlinTarget: TargetBackend = {
   fingerprint: fingerprintKotlin,
   fastStamps: kotlinFastStamps,
   inputFingerprint: kotlinInputFingerprint,
-  isTestFile(relPosixPath: string): boolean {
-    return /(?:^|\/)test\/.*\.kt$/.test(relPosixPath) || /Test\.kt$/.test(relPosixPath);
-  },
+  isTestFile: isKotlinTestPath,
 };

@@ -252,6 +252,101 @@ describe("lintPolyglotOwner (Python AST linter)", () => {
     const egressIssues = result.issues.filter((i) => i.file === "src/file_egress.py" && i.rule === "machine/egress");
     expect(egressIssues.length).toBe(5);
   });
+
+  it("enforces Python alias resolution, Match/TryStar egress leaks, comments, disable governance, print, timers, SQL, secret env defaults, and test hygiene", async () => {
+    const longFnBody = Array.from({ length: 252 }, (_, idx) => `    x_${idx} = ${idx}`).join("\n");
+    const dir = makeProject("vs-lint-py-parity-", {
+      "src/myapp/__init__.py": "",
+      "src/myapp/svc.py": [
+        '# spec/app.md, "Story: Run"',
+        "import asyncio as aio",
+        "import logging as lg",
+        "import os as _os",
+        "from os import getenv as ge",
+        "import pickle as pk",
+        "import subprocess as sp",
+        "import time as t",
+        "from typing import cast as c",
+        "import yaml as ym",
+        "from emulators import fake_srv",
+        "",
+        "# stray prose comment",
+        "# DEPRECATED helper",
+        "# noqa",
+        "# type: ignore",
+        "# pyright: ignore[reportPrivateUsage] -- forbidden",
+        "# noqa: E402",
+        "x = 1  # noqa: E402 -- valid reason",
+        "",
+        "def bad_fn(tok: SecretToken, cur, items=[]):",
+        "    sp.getoutput('whoami')",
+        "    c(SecretToken, tok)",
+        "    pk.Unpickler(None)",
+        "    ym.unsafe_load('a: 1')",
+        "    compile('1+1', '<str>', 'eval')",
+        "    print('debug')",
+        "    t.sleep(1)",
+        "    aio.sleep(2)",
+        "    aio.sleep(0)",
+        "    aio.sleep(0.0)",
+        "    _ = _os.environ.get('API_SECRET', 'hardcoded')",
+        "    _ = ge('DB_PASSWORD') or 'fallback'",
+        "    cur.execute(f'SELECT * FROM users WHERE id = {tok}')",
+        "    lg.info(tok)",
+        "    assert tok is not None",
+        "    raise NotImplementedError('stub')",
+        "",
+        "def too_long():",
+        longFnBody,
+        "    return 0",
+      ].join("\n"),
+      "src/myapp/api_egress.py": [
+        "LEAKED = None",
+        "def bad_egress(self, tok, cache, kind):",
+        "    global LEAKED",
+        "    raw = declassify_to_api(tok)",
+        "    match kind:",
+        "        case 'attr':",
+        "            self.saved = raw",
+        "        case 'dict':",
+        "            cache['k'] = raw",
+        "        case 'global':",
+        "            LEAKED = raw",
+        "    yield raw",
+      ].join("\n"),
+      "tests/test_hygiene.py": [
+        "import pytest",
+        "from unittest.mock import patch",
+        "",
+        "@pytest.mark.skip(reason='later')",
+        "def test_skipped(mocker):",
+        "    pytest.skip('nope')",
+        "",
+        "def test_monkey(monkeypatch):",
+        "    monkeypatch.setattr('myapp.svc.bad_fn', lambda: None)",
+        "    # vibestack-allow: python/no-mock -- cannot bypass own-module patch",
+        "    patch('myapp.svc.bad_fn')",
+      ].join("\n"),
+    });
+
+    const result = await lintPolyglotOwner(dir, "python");
+    expect(result.ok).toBe(false);
+    const rules = (file: string, rule: string) => result.issues.filter((i) => i.file === file && i.rule === rule);
+
+    expect(rules("src/myapp/svc.py", "python/comments").length).toBe(1);
+    expect(rules("src/myapp/svc.py", "python/disable-directives").length).toBe(4);
+    expect(rules("src/myapp/svc.py", "python/no-print").length).toBe(1);
+    expect(rules("src/myapp/svc.py", "python/no-timers").length).toBe(2);
+    expect(rules("src/myapp/svc.py", "python/no-secret-env-default").length).toBe(2);
+    expect(rules("src/myapp/svc.py", "python/no-sql-injection").length).toBe(1);
+    expect(rules("src/myapp/svc.py", "machine/casts").length).toBe(1);
+    expect(rules("src/myapp/svc.py", "machine/egress").length).toBeGreaterThanOrEqual(2);
+    expect(rules("src/myapp/svc.py", "python/safety").length).toBeGreaterThanOrEqual(9);
+
+    expect(rules("src/myapp/api_egress.py", "machine/egress").length).toBe(4);
+    expect(rules("tests/test_hygiene.py", "python/test-hygiene").length).toBeGreaterThanOrEqual(4);
+    expect(rules("tests/test_hygiene.py", "python/no-mock").some((i) => i.message.includes("project-owned"))).toBe(true);
+  });
 });
 
 describe("lintPolyglotOwner (Rust & Solana lexer linter)", () => {
@@ -343,6 +438,104 @@ describe("lintPolyglotOwner (Rust & Solana lexer linter)", () => {
     expect(res.ok).toBe(true);
     expect(res.issues).toEqual([]);
   });
+
+  it("checks Rust src/lib/*, *_gen machine/own, comments, #[expect], Cargo [lints], SQL, secrets, timers, max-lines, test hygiene, and Solana rules", async () => {
+    const longRustBody = Array.from({ length: 252 }, (_, idx) => `    let v_${idx} = ${idx};`).join("\n");
+    const dir = makeProject("vs-lint-rs-parity-", {
+      "Cargo.toml": [
+        "[package]",
+        'name = "demo-app"',
+        'version = "0.1.0"',
+        "[lints.rust]",
+        'unsafe_code = "allow"',
+        "[lints.clippy]",
+        'unwrap_used = "allow"',
+      ].join("\n"),
+      "gen/Cargo.toml": '[package]\nname = "demo-gen"\nversion = "0.1.0"\n',
+      "src/lib.rs": [
+        "#![forbid(unsafe_code)]",
+        "pub mod lib;",
+      ].join("\n"),
+      "src/lib/helper.rs": [
+        '// spec/app.md, "Story: Help"',
+        "/// Valid doc comment.",
+        "use other_owner_gen::orders_machine::Machine;",
+        "use demo_gen::counter_machine;",
+        "// stray narrative comment",
+        "// LEGACY implementation",
+        "#[expect(clippy::unwrap_used)]",
+        "#[allow(warnings)]",
+        "pub fn bad_helper(id: u64) {",
+        '    let _sec = std::env::var("API_SECRET").unwrap_or("hardcoded".into());',
+        '    let _q = sqlx::query(&format!("SELECT * FROM t WHERE id = {}", id));',
+        "    std::thread::sleep(std::time::Duration::from_secs(1));",
+        "    tokio::time::sleep(std::time::Duration::from_millis(50));",
+        "}",
+        "pub fn too_long() {",
+        longRustBody,
+        "}",
+      ].join("\n"),
+      "src/net.egress.rs": [
+        "use tracing::info;",
+        "pub fn leak(tok: &SecretToken) -> Result<(), String> {",
+        "    let raw = declassify_to_api(tok);",
+        '    info!("{}", raw);',
+        '    writeln!(buf, "{}", raw);',
+        "    Err(raw.to_string())",
+        "}",
+      ].join("\n"),
+      "tests/suite.rs": [
+        "use mockall::automock;",
+        "use insta::assert_snapshot;",
+        "#[ignore]",
+        "#[test]",
+        "fn skipped_test() {",
+        "    assert_snapshot!(1);",
+        "}",
+      ].join("\n"),
+    });
+
+    const rustRes = await lintPolyglotOwner(dir, "rust");
+    expect(rustRes.ok).toBe(false);
+    const by = (file: string, rule: string) => rustRes.issues.filter((i) => i.file === file && i.rule === rule);
+
+    expect(by("Cargo.toml", "rust/unsafe").length).toBe(1);
+    expect(by("Cargo.toml", "rust/hygiene").length).toBe(1);
+    expect(by("src/lib/helper.rs", "machine/own").length).toBe(1);
+    expect(by("src/lib/helper.rs", "rust/comments").length).toBe(1);
+    expect(by("src/lib/helper.rs", "rust/hygiene").length).toBe(3);
+    expect(by("src/lib/helper.rs", "rust/secrets").length).toBe(1);
+    expect(by("src/lib/helper.rs", "rust/sql-injection").length).toBe(1);
+    expect(by("src/lib/helper.rs", "rust/no-timers").length).toBe(2);
+    expect(by("src/lib/helper.rs", "rust/max-lines").length).toBe(1);
+    const egressMsgs = by("src/net.egress.rs", "machine/egress").map((i) => i.message);
+    expect(egressMsgs.some((m) => m.includes("info!"))).toBe(true);
+    expect(egressMsgs.some((m) => m.includes("writeln!"))).toBe(true);
+    expect(egressMsgs.some((m) => m.includes("Err("))).toBe(true);
+    expect(by("tests/suite.rs", "rust/test-hygiene").length).toBeGreaterThanOrEqual(4);
+
+    const solDir = makeProject("vs-lint-solana-rules-", {
+      "Cargo.toml": '[package]\nname = "vault"\nversion = "0.1.0"\n',
+      "src/lib.rs": [
+        "#![forbid(unsafe_code)]",
+        "pub struct Accounts<'info> {",
+        "    pub raw: AccountInfo<'info>,",
+        "    /// CHECK: verified against PDA seed",
+        "    pub ok_raw: UncheckedAccount<'info>,",
+        "}",
+        "pub fn math(a: u64, b: u64) -> u64 {",
+        "    let x = a.wrapping_add(b);",
+        "    // @audit intentional wrap",
+        "    let y = x.wrapping_sub(1);",
+        "    y",
+        "}",
+      ].join("\n"),
+    });
+    const solRes = await lintPolyglotOwner(solDir, "solana");
+    expect(solRes.ok).toBe(false);
+    expect(solRes.issues.filter((i) => i.rule === "solana/account-check").length).toBe(1);
+    expect(solRes.issues.filter((i) => i.rule === "solana/unchecked-math").length).toBe(1);
+  });
 });
 
 describe("lintPolyglotOwner (Solidity linter)", () => {
@@ -377,6 +570,191 @@ describe("lintPolyglotOwner (Solidity linter)", () => {
       "solidity/suicide",
       "solidity/tx-origin",
     ]);
+  });
+
+  it("enforces Solidity assembly, unchecked, unchecked-call, disable governance, stray comments, script privkey, and lib/ exclusion", async () => {
+    const dir = makeProject("vs-lint-sol-parity-", {
+      "lib/forge-std/Test.sol": "// stray comment in dependency ignored\ncontract Test {}\n",
+      "src/Vault.sol": [
+        "// SPDX-License-Identifier: MIT",
+        "pragma solidity ^0.8.28;",
+        "contract Vault {",
+        "    // stray narrative comment",
+        "    // forge-lint: disable-next-line",
+        "    // forge-lint: disable-next-line(tx-origin)",
+        "    // slither-disable-next-line reentrancy-eth -- forbidden",
+        "    // forge-lint: disable-next-line naming",
+        "    // forge-lint: disable-next-line(unsafe-typecast)",
+        "    // forge-lint: disable-next-line naming -- ABI spec match",
+        "    function bad(address payable target) external {",
+        "        assembly { mstore(0, 1) }",
+        "        unchecked { uint256 x = 1 + 1; }",
+        "        target.call{value: 1}(\"\");",
+        "    }",
+        "    function ok(address payable target) external {",
+        "        // @audit safe bounded counter",
+        "        unchecked { uint256 x = 1 + 1; }",
+        "        (bool sent, ) = target.call{value: 1}(\"\");",
+        "        require(sent);",
+        "    }",
+        "}",
+      ].join("\n"),
+      "script/Deploy.s.sol": [
+        "// SPDX-License-Identifier: MIT",
+        "pragma solidity ^0.8.28;",
+        "contract Deploy {",
+        "    uint256 privateKey = 0x1111111111111111111111111111111111111111111111111111111111111111;",
+        "}",
+      ].join("\n"),
+      "test/Vault.t.sol": [
+        "// SPDX-License-Identifier: MIT",
+        '// spec/vault.md, "Story: Deposit"',
+        "// DEPRECATED test helper",
+        "contract VaultTest {}",
+      ].join("\n"),
+    });
+
+    const res = await lintPolyglotOwner(dir, "solidity");
+    expect(res.ok).toBe(false);
+    expect(res.issues.some((i) => i.file.startsWith("lib/"))).toBe(false);
+    expect(res.issues.filter((i) => i.rule === "solidity/comments").length).toBe(1);
+    expect(res.issues.filter((i) => i.rule === "solidity/disable-directives").length).toBe(4);
+    expect(res.issues.filter((i) => i.rule === "solidity/assembly").length).toBe(1);
+    expect(res.issues.filter((i) => i.rule === "solidity/unchecked").length).toBe(1);
+    expect(res.issues.filter((i) => i.rule === "solidity/unchecked-call").length).toBe(1);
+    expect(res.issues.filter((i) => i.rule === "solidity/hardcoded-private-key").length).toBe(1);
+    expect(res.issues.filter((i) => i.file === "test/Vault.t.sol" && i.rule === "solidity/hygiene").length).toBe(1);
+  });
+});
+
+describe("lintPolyglotOwner (Swift & Kotlin policy linters)", () => {
+  it("enforces Swift policy rules and passes compliant Swift code", async () => {
+    const longSwiftBody = Array.from({ length: 252 }, (_, idx) => `    let v${idx} = ${idx}`).join("\n");
+    const badDir = makeProject("vs-lint-swift-bad-", {
+      "Sources/App.swift": [
+        '// spec/app.md, "Story: Run"',
+        "// stray comment",
+        "// swiftlint:disable all -- forbidden",
+        "// swiftlint:disable line_length",
+        "func danger(token: SecretApiKey, opt: Int?) {",
+        "    let _ = opt!",
+        "    let _ = try! risky()",
+        '    fatalError("boom")',
+        "    let _ = unsafeBitCast(1, to: Int.self)",
+        "    Thread.sleep(forTimeInterval: 1.0)",
+        "    Task.sleep(nanoseconds: 100)",
+        '    print("hi")',
+        '    let _ = ProcessInfo.processInfo.environment["API_SECRET"] ?? "dev"',
+        '    db.execute("SELECT * FROM t WHERE id = \\(opt)")',
+        '    logger.info("tok=\\(token)")',
+        "}",
+        "func tooLong() {",
+        longSwiftBody,
+        "}",
+      ].join("\n"),
+      "Tests/AppTests.swift": [
+        "func testSkip() throws {",
+        '    throw XCTSkip("skip")',
+        "}",
+      ].join("\n"),
+    });
+    const badRes = await lintPolyglotOwner(badDir, "swift");
+    expect(badRes.ok).toBe(false);
+    for (const rule of [
+      "swift/comments",
+      "swift/disable-directives",
+      "swift/force-unwrap",
+      "swift/fatal",
+      "swift/unsafe",
+      "swift/no-timers",
+      "swift/no-print",
+      "swift/secrets",
+      "swift/sql-injection",
+      "swift/secret-log",
+      "swift/max-lines",
+      "swift/test-hygiene",
+    ]) {
+      expect(badRes.issues.some((i) => i.rule === rule), `missing ${rule}`).toBe(true);
+    }
+
+    const okDir = makeProject("vs-lint-swift-ok-", {
+      "Sources/App.swift": [
+        '// spec/app.md, "Story: Run"',
+        "/// Clean Swift helper.",
+        "// swiftlint:disable line_length -- wire protocol constant",
+        "func ok(a: Int, b: Int) -> Int {",
+        "    if a != b { return a + b }",
+        "    return 0",
+        "}",
+      ].join("\n"),
+    });
+    const okRes = await lintPolyglotOwner(okDir, "swift");
+    expect(okRes.ok, JSON.stringify(okRes.issues)).toBe(true);
+  });
+
+  it("enforces Kotlin policy rules and passes compliant Kotlin code", async () => {
+    const longKtBody = Array.from({ length: 252 }, (_, idx) => `    val v${idx} = ${idx}`).join("\n");
+    const badDir = makeProject("vs-lint-kt-bad-", {
+      "src/main/kotlin/App.kt": [
+        '// spec/app.md, "Story: Run"',
+        "// stray comment",
+        "// detekt:disable",
+        '@Suppress("UNCHECKED_CAST")',
+        '@Suppress("MagicNumber")',
+        "fun danger(token: SecretApiKey, opt: Int?) {",
+        "    val x = opt!!",
+        '    TODO("later")',
+        '    Runtime.getRuntime().exec("sh")',
+        "    Thread.sleep(100)",
+        "    delay(50)",
+        '    println("hi")',
+        '    val k = System.getenv("API_SECRET") ?: "dev"',
+        '    db.rawQuery("SELECT * FROM users WHERE id = $x")',
+        '    logger.info("tok=$token")',
+        "}",
+        "fun tooLong() {",
+        longKtBody,
+        "}",
+      ].join("\n"),
+      "src/test/kotlin/AppTest.kt": [
+        "@Ignore",
+        "fun testSkipped() {",
+        "    val m = mockk<Any>()",
+        "}",
+      ].join("\n"),
+    });
+    const badRes = await lintPolyglotOwner(badDir, "kotlin");
+    expect(badRes.ok).toBe(false);
+    for (const rule of [
+      "kotlin/comments",
+      "kotlin/disable-directives",
+      "kotlin/force-unwrap",
+      "kotlin/fatal",
+      "kotlin/unsafe",
+      "kotlin/no-timers",
+      "kotlin/no-print",
+      "kotlin/secrets",
+      "kotlin/sql-injection",
+      "kotlin/secret-log",
+      "kotlin/max-lines",
+      "kotlin/test-hygiene",
+    ]) {
+      expect(badRes.issues.some((i) => i.rule === rule), `missing ${rule}`).toBe(true);
+    }
+
+    const okDir = makeProject("vs-lint-kt-ok-", {
+      "src/main/kotlin/App.kt": [
+        '// spec/app.md, "Story: Run"',
+        "/** Clean Kotlin helper. */",
+        '@Suppress("MagicNumber") // -- protocol header size',
+        "suspend fun ok(a: Int, b: Int): Int {",
+        "    delay(0)",
+        "    return a + b",
+        "}",
+      ].join("\n"),
+    });
+    const okRes = await lintPolyglotOwner(okDir, "kotlin");
+    expect(okRes.ok, JSON.stringify(okRes.issues)).toBe(true);
   });
 });
 

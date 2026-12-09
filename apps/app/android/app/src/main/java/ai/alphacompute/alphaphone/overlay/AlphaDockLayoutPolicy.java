@@ -23,19 +23,50 @@ final class AlphaDockLayoutPolicy {
     static final int CAMERA_TOP_MARGIN_DP = 76;
     static final int DEFAULT_BOTTOM_MARGIN_DP = 8;
     static final int SWIPE_UP_THRESHOLD_DP = 36;
+    static final int SWIPE_DOWN_TUCK_THRESHOLD_DP = 28;
     static final int DRAG_SLOP_DP = 10;
+    static final int BUTTON_DRAG_SLOP_DP = 16;
+
+    private static final Set<String> HOME_LAUNCHER_PACKAGES = Set.of(
+        "ai.alphacompute.launcher",
+        "com.android.launcher3",
+        "com.android.launcher",
+        "com.google.android.apps.nexuslauncher"
+    );
+
+    private static final Set<String> BROWSER_PACKAGES = Set.of(
+        "ai.alphacompute.native.browser",
+        "ai.alphacompute.browser",
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "org.mozilla.firefox",
+        "org.mozilla.firefox_beta",
+        "org.mozilla.fenix",
+        "com.brave.browser",
+        "com.microsoft.emmx",
+        "com.duckduckgo.mobile.android",
+        "com.opera.browser",
+        "com.vivaldi.browser",
+        "com.sec.android.app.sbrowser"
+    );
 
     private static final Set<String> BOTTOM_NAV_PACKAGES = Set.of(
         "ai.alphacompute.native.clock",
         "ai.alphacompute.clock",
+        "com.google.android.deskclock",
+        "com.android.deskclock",
         "ai.alphacompute.native.photos",
         "ai.alphacompute.photos",
-        "ai.alphacompute.native.browser",
-        "ai.alphacompute.browser",
         "ai.alphacompute.native.phone",
         "ai.alphacompute.phone",
+        "com.google.android.dialer",
+        "com.android.dialer",
         "ai.alphacompute.native.messages",
-        "ai.alphacompute.messages"
+        "ai.alphacompute.messages",
+        "ai.alphacompute.native.telegram",
+        "ai.alphacompute.native.slack",
+        "ai.alphacompute.native.signal"
     );
 
     enum DockPlacement {
@@ -68,6 +99,25 @@ final class AlphaDockLayoutPolicy {
 
     private AlphaDockLayoutPolicy() {}
 
+    static boolean isHomeLauncherPackage(String packageName) {
+        if (packageName == null || packageName.isBlank()) return false;
+        String clean = packageName.trim().toLowerCase(Locale.ROOT);
+        return HOME_LAUNCHER_PACKAGES.contains(clean)
+            || clean.endsWith(".launcher")
+            || clean.contains("launcher3")
+            || clean.contains("nexuslauncher");
+    }
+
+    static boolean isBrowserPackage(String packageName) {
+        if (packageName == null || packageName.isBlank()) return false;
+        String clean = packageName.trim().toLowerCase(Locale.ROOT);
+        return BROWSER_PACKAGES.contains(clean) || clean.endsWith(".browser");
+    }
+
+    static boolean isHomeOrBrowserPackage(String packageName) {
+        return isHomeLauncherPackage(packageName) || isBrowserPackage(packageName);
+    }
+
     static boolean hasBottomNavBar(String packageName) {
         if (packageName == null || packageName.isBlank()) return false;
         return BOTTOM_NAV_PACKAGES.contains(packageName.trim().toLowerCase(Locale.ROOT));
@@ -78,6 +128,27 @@ final class AlphaDockLayoutPolicy {
         String packageName,
         boolean voiceOrControlActive,
         PersistedPosition customPosition
+    ) {
+        return resolvePlacement(appMode, packageName, voiceOrControlActive, customPosition, false, false);
+    }
+
+    static ResolvedPlacement resolvePlacement(
+        AlphaFloatingOverlayController.AppMode appMode,
+        String packageName,
+        boolean voiceOrControlActive,
+        PersistedPosition customPosition,
+        boolean pillTucked
+    ) {
+        return resolvePlacement(appMode, packageName, voiceOrControlActive, customPosition, pillTucked, false);
+    }
+
+    static ResolvedPlacement resolvePlacement(
+        AlphaFloatingOverlayController.AppMode appMode,
+        String packageName,
+        boolean voiceOrControlActive,
+        PersistedPosition customPosition,
+        boolean pillTucked,
+        boolean bottomInteractiveControls
     ) {
         if (voiceOrControlActive) {
             return new ResolvedPlacement(
@@ -114,7 +185,30 @@ final class AlphaDockLayoutPolicy {
                 false
             );
         }
-        if (hasBottomNavBar(packageName)) {
+        if (pillTucked) {
+            return new ResolvedPlacement(
+                DockPlacement.COMPACT_CENTER_PILL,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
+                0,
+                DEFAULT_BOTTOM_MARGIN_DP,
+                false,
+                true,
+                false
+            );
+        }
+        String cleanPkg = packageName == null ? "" : packageName.trim();
+        if (isHomeOrBrowserPackage(cleanPkg)) {
+            return new ResolvedPlacement(
+                DockPlacement.BOTTOM_WIDE_BAR,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
+                0,
+                DEFAULT_BOTTOM_MARGIN_DP,
+                true,
+                false,
+                false
+            );
+        }
+        if (hasBottomNavBar(cleanPkg) || bottomInteractiveControls) {
             return new ResolvedPlacement(
                 DockPlacement.BOTTOM_NAV_EDGE_PILL,
                 Gravity.BOTTOM | Gravity.END,
@@ -125,7 +219,7 @@ final class AlphaDockLayoutPolicy {
                 false
             );
         }
-        if (appMode != null && appMode.compactPill()) {
+        if (!cleanPkg.isEmpty() || (appMode != null && appMode.compactPill())) {
             return new ResolvedPlacement(
                 DockPlacement.COMPACT_CENTER_PILL,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
@@ -158,6 +252,10 @@ final class AlphaDockLayoutPolicy {
 
     static boolean isSwipeUpToOpenSheet(float deltaX, float deltaY, float thresholdPx) {
         return deltaY <= -thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.35f;
+    }
+
+    static boolean isSwipeDownToTuckPill(float deltaX, float deltaY, float thresholdPx) {
+        return deltaY >= thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.2f;
     }
 
     static PersistedPosition load(Context context) {
