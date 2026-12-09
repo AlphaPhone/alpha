@@ -59,6 +59,10 @@ object AlphaOverlayBrokerProtocol {
     const val INLINE_BODY_LIMIT_BYTES: Int = 65_536
     const val MAX_PFD_BODY_BYTES: Int = 16 * 1024 * 1024
     const val MAX_METADATA_BYTES: Int = 64 * 1024
+    const val NO_AI_ENGINE_MESSAGE: String =
+        "No AI engine configured. Sign in to Alpha Cloud or add an API key in Alpha Settings."
+    const val INSUFFICIENT_CREDITS_MESSAGE: String =
+        "Alpha Cloud balance is empty. Add credits or add an API key in Alpha Settings."
 
     private val HIDDEN_FORMAT_CHARS_REGEX = Regex("\\p{Cf}")
     private val ASCII_CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u001F\\u007F]")
@@ -400,6 +404,63 @@ object AlphaOverlayBrokerProtocol {
         if (cleanReply.isEmpty() && receipts.isEmpty()) return null
         BrokerChatReply(text = cleanReply, receipts = receipts)
     }.getOrNull()
+
+    /**
+     * Maps non-2xx chat responses or empty 2xx turns (e.g. `provider_issue` / `credential_invalid`
+     * / unconfigured local model) into a clear, actionable user-facing message.
+     */
+    fun formatChatFailureMessage(httpStatus: Int, bodyUtf8: String): String {
+        val parsed = runCatching { JSONObject(bodyUtf8) }.getOrNull()
+        val failureKind = parsed?.optString("failureKind", "").orEmpty().trim().lowercase(Locale.ROOT)
+        val planAction = parsed?.optString("planAction", "").orEmpty().trim().lowercase(Locale.ROOT)
+        val cloudCode = parsed?.optString("cloudCode", "").orEmpty().trim().lowercase(Locale.ROOT)
+        val rawDetail = firstNonBlank(
+            parsed?.optString("error", "").orEmpty(),
+            parsed?.optString("message", "").orEmpty(),
+            parsed?.optString("reason", "").orEmpty(),
+        )
+        val detailLower = rawDetail.lowercase(Locale.ROOT)
+
+        return when {
+            failureKind == "insufficient_credits" ||
+                planAction == "funding" ||
+                cloudCode == "insufficient_credits" ||
+                httpStatus == 402 ->
+                INSUFFICIENT_CREDITS_MESSAGE
+            failureKind == "rate_limited" || httpStatus == 429 ->
+                "AI provider is rate limited right now. Try again shortly."
+            failureKind == "timeout" ->
+                "Alpha timed out waiting for the AI provider. Try again."
+            failureKind == "aborted" ->
+                "Request was canceled."
+            failureKind in setOf(
+                "credential_invalid",
+                "provider_issue",
+                "no_provider",
+                "unauthenticated",
+                "missing_api_key",
+                "model_unavailable",
+            ) ||
+                planAction == "sign-in" ||
+                httpStatus == 401 ||
+                detailLower.contains("api key") ||
+                detailLower.contains("no provider") ||
+                detailLower.contains("provider_issue") ||
+                detailLower.contains("libelizainference") ||
+                detailLower.contains("unauthenticated") ||
+                detailLower.contains("not configured") ||
+                detailLower.contains("sign in") ->
+                NO_AI_ENGINE_MESSAGE
+            httpStatus in 200..299 ->
+                NO_AI_ENGINE_MESSAGE
+            rawDetail.isNotEmpty() && !RAW_ERROR_TOKEN_REGEX.matches(rawDetail) ->
+                rawDetail
+            httpStatus == 503 ->
+                "Alpha Core is starting up. Try again in a moment."
+            else ->
+                "Alpha Core returned HTTP $httpStatus."
+        }
+    }
 
     /** Extracts a Share Sheet draft and attachment list from `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. */
     fun extractSharedPrompt(
