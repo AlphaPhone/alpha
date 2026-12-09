@@ -108,6 +108,69 @@ it('Ask Alpha to edit and save an event (spec/app/calendar/editor.md, "Story: Wr
   expect(world.calendar.phoneEvents.map(({ id, title }) => [id, title])).toEqual([["1", title]]);
 });
 
+// spec/app/calendar/index.md, "Story: Let Calendar read my phone's calendar"
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask Alpha works an access-denied draft (spec/app/calendar/editor.md, "Story: Write an event")', async () => {
+  const draftTitle = "Synthetic Calendar draft";
+  const { alpha, world, review, assistantRuntime } = await openCalendarAssistant((sceneWorld) => {
+    sceneWorld.calendar.down = true;
+    sceneWorld.calendar.granted = false;
+    sceneWorld.calendar.denies = true;
+    return textReview(sceneWorld.notes.owner, "fill-denied-calendar-title", { type: "screen_fill", label: "Title", value: draftTitle });
+  });
+  await until(alpha, calendar.runtime(alpha), View, (state) => state.front && state.owner > 0 && !state.connected);
+  const newEvent = page.getByRole("button", { name: "New event", exact: true });
+  await newEvent.click();
+  const form = page.getByRole("group", { name: "Calendar draft", exact: true });
+  const title = form.getByRole("textbox", { name: "Title", exact: true });
+  const save = form.getByRole("button", { name: "Save event", exact: true });
+  await expect.element(form.getByText("No access", { exact: true })).toBeVisible();
+  await expect.element(title).toHaveValue("");
+  await expect.element(save).toHaveAttribute("aria-disabled", "true");
+  await until(alpha, assistantRuntime, Conversation, (state) => state.ready && state.observing && state.context.showing.tag === "App" && state.context.showing.view === "Calendar");
+
+  const openConversation = page.getByRole("button", { name: "Open conversation", exact: true });
+  const composer = page.getByRole("textbox", { name: "Message Alpha", exact: true });
+  const send = page.getByRole("button", { name: "Send", exact: true });
+  const ask = async (prompt: string) => {
+    const sent = (await assistantRuntime.runPromise(Conversation.use((machine) => machine.get()))).turn.send.id;
+    if (openConversation.query() !== null) await openConversation.click();
+    await composer.fill(prompt);
+    await send.click();
+    await until(alpha, assistantRuntime, Conversation, (state) => state.turn.send.id > sent && state.turn.reply === "Complete");
+  };
+
+  await ask("Describe the screen");
+  const reply = page.getByRole("log");
+  await expect.element(reply.getByText(/Title \(field\)/u)).toBeVisible();
+  await expect.element(reply.getByText(/Back to calendar/u)).toBeVisible();
+  await expect.element(reply.getByText(/Save event \(unavailable\)/u)).toBeVisible();
+  expect(world.ask.said).not.toContain("Describe the screen");
+
+  world.ask.nextReplyChunks = ["I’ve prepared that action."];
+  world.ask.nextActions = () => bindDirect(world, review);
+  await ask(`Fill Title with ${draftTitle}`);
+  await deviceReceipts(alpha, review).toEqual([expect.objectContaining({ operationId: "fill-denied-calendar-title", outcome: "applied" })]);
+  await expect.element(title).toHaveValue(draftTitle);
+  await expect.element(save).toHaveAttribute("aria-disabled", "true");
+
+  world.ask.nextReplyChunks = ["I’ve prepared that action."];
+  world.ask.nextActions = proposeDirect(world, review, "close-denied-calendar-draft", { type: "screen_press", label: "Back to calendar" });
+  await ask("Press Back to calendar");
+  await deviceReceipts(alpha, review).toEqual([
+    expect.objectContaining({ operationId: "fill-denied-calendar-title", outcome: "applied" }),
+    expect.objectContaining({ operationId: "close-denied-calendar-draft", outcome: "applied" }),
+  ]);
+  await expect.element(form).not.toBeInTheDocument();
+  await expect.element(page.getByRole("region", { name: "Calendar timeline", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Minimize chat", exact: true }).click();
+  await page.getByRole("button", { name: "Resume event draft", exact: true }).click();
+  await expect.element(title).toHaveValue(draftTitle);
+  await expect.element(save).toHaveAttribute("aria-disabled", "true");
+  expect([world.calendar.asked, world.calendar.granted, world.calendar.phoneEvents, world.calendar.phoneSaves, world.calendar.handedOff, world.calendar.writes])
+    .toEqual([1, false, [], 0, 0, []]);
+});
+
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Ask Alpha picks a month and day (spec/app/calendar/index.md, "Story: Move through the days")', async () => {
   const date = new Date(2026, 11, 8);
