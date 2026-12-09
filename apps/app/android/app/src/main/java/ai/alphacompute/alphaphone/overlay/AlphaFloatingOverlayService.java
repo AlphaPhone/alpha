@@ -15,6 +15,7 @@ import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.UserManager;
 import android.util.Log;
 
 /**
@@ -52,11 +53,42 @@ public final class AlphaFloatingOverlayService extends Service {
         return types;
     }
 
+    /**
+     * True only for the active foreground primary Android user; managed work profiles and
+     * background secondary users must not spawn duplicate Ask Alpha overlay services or notifications.
+     */
+    public static boolean isForegroundPrimaryUser(Context context) {
+        if (context == null) return false;
+        try {
+            UserManager users = context.getSystemService(UserManager.class);
+            if (users == null) return true;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && users.isManagedProfile()) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && users.isProfile()) {
+                return false;
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !users.isUserForeground()) {
+                return false;
+            }
+            return true;
+        } catch (RuntimeException unavailable) {
+            return true;
+        }
+    }
+
     /** Starts {@link AlphaFloatingOverlayService} in the foreground when running headless {@code core} flavor. */
     public static boolean start(Context context) {
         if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS) return false;
         Context appContext = context.getApplicationContext();
         Intent intent = new Intent(appContext, AlphaFloatingOverlayService.class);
+        if (!isForegroundPrimaryUser(appContext)) {
+            try {
+                appContext.stopService(intent);
+            } catch (RuntimeException ignored) {
+            }
+            return false;
+        }
         try {
             appContext.startForegroundService(intent);
             return true;
@@ -75,7 +107,7 @@ public final class AlphaFloatingOverlayService extends Service {
             service.postPromoteForeground();
             return;
         }
-        if ((micActive || playbackActive) && context != null) {
+        if ((micActive || playbackActive) && context != null && isForegroundPrimaryUser(context)) {
             start(context);
         }
     }
@@ -88,6 +120,12 @@ public final class AlphaFloatingOverlayService extends Service {
     @Override public void onCreate() {
         super.onCreate();
         mainHandler = new Handler(Looper.getMainLooper());
+        if (!isForegroundPrimaryUser(this)) {
+            promoteForeground();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return;
+        }
         activeInstance = this;
         promoteForeground();
         AlphaFloatingOverlayController.shared(this).attachFallbackService(this);
@@ -105,6 +143,12 @@ public final class AlphaFloatingOverlayService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!isForegroundPrimaryUser(this)) {
+            promoteForeground();
+            stopForeground(STOP_FOREGROUND_REMOVE);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
         activeInstance = this;
         promoteForeground();
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(this);
@@ -119,10 +163,10 @@ public final class AlphaFloatingOverlayService extends Service {
     @Override public void onDestroy() {
         if (activeInstance == this) {
             activeInstance = null;
+            voiceMicActive = false;
+            voicePlaybackActive = false;
+            AlphaFloatingOverlayController.shared(this).detachFallbackService(this);
         }
-        voiceMicActive = false;
-        voicePlaybackActive = false;
-        AlphaFloatingOverlayController.shared(this).detachFallbackService(this);
         super.onDestroy();
     }
 

@@ -986,6 +986,52 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void managedWorkProfileAndBackgroundUserNeverStartFloatingOverlayService() {
+        android.os.UserManager users = app.getSystemService(android.os.UserManager.class);
+        assertNotNull(users);
+        org.robolectric.shadows.ShadowUserManager shadowUsers = org.robolectric.Shadows.shadowOf(users);
+        shadowUsers.setUserForeground(true);
+        shadowUsers.setManagedProfile(false);
+        try {
+            assertTrue(AlphaFloatingOverlayService.isForegroundPrimaryUser(app));
+
+            shadowUsers.setUserForeground(false);
+            assertFalse(AlphaFloatingOverlayService.isForegroundPrimaryUser(app));
+            assertFalse(AlphaFloatingOverlayService.start(app));
+            assertNull(org.robolectric.Shadows.shadowOf(app).getNextStartedService());
+
+            org.robolectric.android.controller.ServiceController<AlphaFloatingOverlayService> bgController =
+                org.robolectric.Robolectric.buildService(AlphaFloatingOverlayService.class).create();
+            int bgStartMode = bgController.get().onStartCommand(
+                new android.content.Intent(app, AlphaFloatingOverlayService.class),
+                0,
+                7
+            );
+            assertEquals(android.app.Service.START_NOT_STICKY, bgStartMode);
+            bgController.destroy();
+
+            shadowUsers.setUserForeground(true);
+            shadowUsers.setManagedProfile(true);
+            assertFalse(AlphaFloatingOverlayService.isForegroundPrimaryUser(app));
+            assertFalse(AlphaFloatingOverlayService.start(app));
+            assertNull(org.robolectric.Shadows.shadowOf(app).getNextStartedService());
+
+            org.robolectric.android.controller.ServiceController<AlphaFloatingOverlayService> workController =
+                org.robolectric.Robolectric.buildService(AlphaFloatingOverlayService.class).create();
+            int workStartMode = workController.get().onStartCommand(
+                new android.content.Intent(app, AlphaFloatingOverlayService.class),
+                0,
+                8
+            );
+            assertEquals(android.app.Service.START_NOT_STICKY, workStartMode);
+            workController.destroy();
+        } finally {
+            shadowUsers.setManagedProfile(false);
+            shadowUsers.setUserForeground(true);
+        }
+    }
+
+    @Test
     public void floatingOverlayStaysVisibleOverNativeAppsHidesOverSensitivePackagesAndClassifiesModes() throws Exception {
         AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
         try {
