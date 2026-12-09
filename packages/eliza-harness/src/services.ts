@@ -87,7 +87,7 @@ const speechSettings = {
   baseUrl: "https://api.cartesia.ai",
   realtimeUrl: "wss://api.cartesia.ai",
   apiKeyEnv: "CARTESIA_API_KEY",
-  tts: { defaultVoiceId: DEFAULT_CARTESIA_VOICE_ID, defaultModelId: "sonic-3.5", voiceIds: [DEFAULT_CARTESIA_VOICE_ID], modelIds: ["sonic-3.5"], microsPerCharacter: 30 },
+  tts: { defaultVoiceId: DEFAULT_CARTESIA_VOICE_ID, defaultModelId: "sonic-3.6", voiceIds: [DEFAULT_CARTESIA_VOICE_ID], modelIds: ["sonic-3.6"], microsPerCharacter: 30 },
   stt: { languageCodes: ["en", "en-US"], microsPerSecond: 100 },
 } as const;
 

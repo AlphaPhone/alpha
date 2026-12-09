@@ -300,6 +300,9 @@ final class LauncherUpdateCoordinator {
    heldCode = version;
    heldDigest = sha;
    try {
+    if (!AlphaLocalAgentRunner.stopIfCreatedAndAwait(20_000)) {
+     throw new IOException("Local agent update shutdown unconfirmed");
+    }
     ai.eliza.os.agent.UpdateHold.holdForUpdate(context, version, sha);
     if (!ai.eliza.os.agent.UpdateHold.awaitHeld(context, version, sha, 20_000)) {
      throw new IOException("Update shutdown unconfirmed");
@@ -316,6 +319,14 @@ final class LauncherUpdateCoordinator {
   }
 
   static void committing(String id) throws Exception { store().committing(id); }
+
+  /** Starts the zero-cloud local agent {@link #stop} drained once no update pause or activation refuses starts. */
+  static void resumeLocalAgent() {
+   Context current = context;
+   if (current == null || !AlphaAgentService.shouldUseLocalRunner(current)) return;
+   try { AlphaAgentService.startAgent(current); }
+   catch (RuntimeException paused) {}
+  }
 
   static boolean binds(RuntimeUpdatePause.Record record, PackageInstaller.SessionInfo session) {
    if (session == null) return false;
@@ -1179,6 +1190,7 @@ final class LauncherUpdateCoordinator {
    settleUpdate(preparation.id, "failed");
   }
   BARRIER.clearActivationIf(preparation);
+  if (pauseOwned) UpdatePause.resumeLocalAgent();
  }
 
  private LauncherApkVariant installedVariant() throws Exception {
@@ -1254,6 +1266,7 @@ final class LauncherUpdateCoordinator {
      catch (IOException ignored) {}
     }
     settleUpdate(settled.id, installed ? "installed" : "canceled");
+    if (!installed) UpdatePause.resumeLocalAgent();
     return true;
    }
   } catch (Exception unavailable) {}

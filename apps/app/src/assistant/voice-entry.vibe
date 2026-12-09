@@ -37,6 +37,7 @@ export effect function beginTalk() {
   if (call || speaker.stage !== "Silent" || speaker.retiring
     || !(try (try Device).showing()) || !(try bridge.available()) || !Voice.canStartTalking(before, untimed)) return
   bridge.unlockAudio?.()
+  bridge.warmSocket?.()
   const page = try shell.get()
   if (Voice.talkRaisesTheSheet(page.assistant === "Typing", page.assistant === "Bar", Voice.onNetwork(before.route, untimed)) && Shell.canRaise(page, "Sheet")) {
     try contained(shell.send({ type: "raise", detent: "Sheet" }), "opening Ask Alpha for Talk")

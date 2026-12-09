@@ -168,21 +168,60 @@ class SandboxedPlayStateMachine(
         return syncFromAlphaPlayAudit(audit)
     }
 
+    /** Apply live HTTPS download and SHA-256 verification progress before Binder installation. */
+    fun onDownloadProgress(progress: SandboxedPlayDownloader.DownloadProgress): SandboxedPlayState {
+        val currentSteps = state.steps
+        val nextSteps = if (currentSteps.size == 3 && progress.activePackage != null) {
+            currentSteps.map { step ->
+                when {
+                    step.status == PlayStepStatus.INSTALLED -> step
+                    step.packageName == progress.activePackage -> step.copy(
+                        status = PlayStepStatus.IN_PROGRESS,
+                        liveDeviceStatus = progress.detail,
+                    )
+                    else -> step
+                }
+            }
+        } else {
+            currentSteps
+        }
+        state = state.copy(
+            phase = progress.phase,
+            progressDetail = progress.detail,
+            downloadProgressFraction = progress.fraction,
+            failureMessage = null,
+            steps = nextSteps,
+        )
+        return state
+    }
+
     /** Apply a live [AlphaPlayBridge.ProgressListener] phase update during real Binder installation. */
     fun onBridgePhase(phase: String, failureMessage: String? = null): SandboxedPlayState {
         state = when (phase) {
+            "verifying" -> state.copy(
+                phase = PlayInstallPhase.VERIFYING,
+                progressDetail = "Verifying staged split APKs and Google signatures...",
+                downloadProgressFraction = null,
+                failureMessage = null,
+            )
             "installing_gsf" -> state.copy(
                 phase = PlayInstallPhase.INSTALLING_GSF,
+                progressDetail = "Installing Google Services Framework into /data/app...",
+                downloadProgressFraction = null,
                 failureMessage = null,
                 steps = updateStepStatuses(PlayStepStatus.IN_PROGRESS, PlayStepStatus.PENDING, PlayStepStatus.PENDING),
             )
             "installing_gms" -> state.copy(
                 phase = PlayInstallPhase.INSTALLING_GMS,
+                progressDetail = "Installing Google Play Services splits into /data/app...",
+                downloadProgressFraction = null,
                 failureMessage = null,
                 steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.IN_PROGRESS, PlayStepStatus.PENDING),
             )
             "installing_store" -> state.copy(
                 phase = PlayInstallPhase.INSTALLING_STORE,
+                progressDetail = "Installing Google Play Store splits into /data/app...",
+                downloadProgressFraction = null,
                 failureMessage = null,
                 steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.INSTALLED, PlayStepStatus.IN_PROGRESS),
             )
@@ -191,11 +230,15 @@ class SandboxedPlayStateMachine(
                 privilegedGrantCount = 0,
                 installPartition = "/data/app",
                 officialGoogleSignerVerified = true,
+                progressDetail = null,
+                downloadProgressFraction = null,
                 failureMessage = null,
                 steps = updateStepStatuses(PlayStepStatus.INSTALLED, PlayStepStatus.INSTALLED, PlayStepStatus.INSTALLED),
             )
             "failed" -> state.copy(
                 phase = PlayInstallPhase.FAILED,
+                progressDetail = null,
+                downloadProgressFraction = null,
                 failureMessage = failureMessage ?: "Sandboxed Play install failed",
             )
             else -> state

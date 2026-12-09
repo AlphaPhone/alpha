@@ -54,8 +54,8 @@ export class TurnGap {
     this.#stopTimer();
   }
 
-  /** A final joins the utterance and restarts the gap, or reports an empty utterance when it holds no words. @throws {never} */
-  segment(text: string | null): void {
+  /** A final joins the utterance and restarts the gap (or sends at once when `immediate` is true), or reports an empty utterance when it holds no words. @throws {never} */
+  segment(text: string | null, immediate = false): void {
     if (this.#done) return;
     this.#speaking = false;
     this.#flushed = false;
@@ -65,6 +65,10 @@ export class TurnGap {
     if (this.#held === "") {
       if (this.#closed) this.#end("");
       else this.finish("");
+      return;
+    }
+    if (immediate || this.gapMs <= 0) {
+      this.#sendHeld();
       return;
     }
     this.#timer = this.clock.set(() => {

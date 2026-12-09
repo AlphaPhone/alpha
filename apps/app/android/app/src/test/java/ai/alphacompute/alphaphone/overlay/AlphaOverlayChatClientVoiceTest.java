@@ -1936,6 +1936,46 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    @Test
+    public void handleSpeechEventRelaysLiveCaptureFramesTranscriptsAndBargeIn() throws Exception {
+        List<Float> levels = new ArrayList<>();
+        List<String> partials = new ArrayList<>();
+        List<String> finals = new ArrayList<>();
+        List<String> speechCalls = new ArrayList<>();
+        AlphaOverlayChatClient.Listener listener = new AlphaOverlayChatClient.Listener() {
+            @Override public void onAssistantDelta(String accumulatedText) {}
+            @Override public void onAssistantDone(String finalText, boolean spoken) {}
+            @Override public void onAssistantError(String message) {}
+            @Override public void onVoiceState(boolean listening, String statusText) {}
+            @Override public void onVoicePartialTranscript(String partial) { partials.add(partial); }
+            @Override public void onVoiceTranscript(String transcript) { finals.add(transcript); }
+            @Override public void onVoiceLevelChanged(float normalizedLevel) { levels.add(normalizedLevel); }
+            @Override public void onLeaseRequested(String packageName, String appLabel) {}
+            @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+        };
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            speechCalls.add(plugin + "." + method);
+            return true;
+        })) {
+            client.handleSpeechEvent("liveCaptureFrames", new JSONObject().put("peak", 0.42d), 100L);
+            client.handleSpeechEvent(
+                "liveCaptureTranscript",
+                new JSONObject()
+                    .put("soFar", new JSONObject().put("text", "open cal"))
+                    .put("final", new JSONObject().put("text", "open calendar")),
+                120L
+            );
+            assertEquals(1, levels.size());
+            assertEquals(List.of("open cal"), partials);
+            assertEquals(List.of("open calendar"), finals);
+
+            client.speakText("Reading a long answer.");
+            client.handleSpeechEvent("liveCaptureBargeIn", new JSONObject().put("reason", "voiceOnset"), 200L);
+            assertTrue(speechCalls.contains("AlphaVoiceCloud.stopPlayback"));
+            assertTrue(speechCalls.contains("AlphaVoiceCloud.startRecording"));
+        }
+    }
+
     private static Set<String> pluginMethodNames(Class<?> pluginClass) {
         Set<String> names = new HashSet<>();
         for (Class<?> cursor = pluginClass; cursor != null && cursor != Object.class; cursor = cursor.getSuperclass()) {

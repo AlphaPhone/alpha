@@ -189,6 +189,14 @@ public final class AlphaQuickSettingsTileTest {
         assertEquals("false", toggleable.getAttributeNS(ANDROID_NS, "value"));
 
         assertNull(findService(parseXml(resolveAppFile("manifests/main/AndroidManifest.xml")), ".AlphaQuickSettingsTile"));
+
+        Element coreTile = findService(parseXml(resolveAppFile("manifests/core/AndroidManifest.xml")), ".AlphaQuickSettingsTile");
+        assertNotNull(coreTile);
+        assertEquals("false", coreTile.getAttributeNS(ANDROID_NS, "enabled"));
+        assertEquals("true", coreTile.getAttributeNS(ANDROID_NS, "exported"));
+        assertEquals("android.permission.BIND_QUICK_SETTINGS_TILE", coreTile.getAttributeNS(ANDROID_NS, "permission"));
+        assertEquals("@string/alpha_quick_settings_label", coreTile.getAttributeNS(ANDROID_NS, "label"));
+        assertEquals("@drawable/notification_icon", coreTile.getAttributeNS(ANDROID_NS, "icon"));
     }
 
     static File resolveAppFile(String relativePath) {

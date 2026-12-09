@@ -62,7 +62,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun binderLiveDispatchesRealChatControlNotificationsAndNotesRequests() = runTest {
+    fun binderLiveDispatchesRealChatAndControlRequestsWithoutCallingRemovedRoutes() = runTest {
         val probe = FakeBinderProbe(
             bindSucceeds = true,
             statusJson = """{"ready":true,"localModel":"Gemma 4 E2B (Q4)"}""",
@@ -71,17 +71,12 @@ class AlphaAgentTransportTest {
                     AlphaBinderContract.PATH_CHAT -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
-                        bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar · Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
+                        bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
                     )
                     AlphaBinderContract.PATH_CONTROL_STATE -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
                         bodyJson = """{"mode":"VirtualDisplay ready"}""",
-                    )
-                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
-                        callId = frame.callId,
-                        status = 200,
-                        bodyJson = """{"status":"Zero-GMS local summarizer active"}""",
                     )
                     AlphaBinderContract.PATH_NOTES_ASK -> BrokerResponseFrame(
                         callId = frame.callId,
@@ -99,7 +94,8 @@ class AlphaAgentTransportTest {
 
         transport.refreshRuntimeStatus()
         assertEquals("VirtualDisplay ready", transport.connectionState.value.controlBridgeStatus)
-        assertEquals("Zero-GMS local summarizer active", transport.connectionState.value.notificationsStatus)
+        assertEquals("Local privacy filter ready", transport.connectionState.value.notificationsStatus)
+        assertFalse(probe.capturedRequests.any { it.path == AlphaBinderContract.PATH_NOTIFICATIONS_STATUS })
 
         val chatReply = transport.sendAssistantPrompt("Move design sync", threadId = "thread-today")
         assertEquals("Moved sync to 4:30 PM on system calendar.", chatReply.text)
@@ -275,11 +271,6 @@ class AlphaAgentTransportTest {
                         status = 200,
                         bodyJson = """{"mode":"TierAccessibility"}""",
                     )
-                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
-                        callId = frame.callId,
-                        status = 200,
-                        bodyJson = """{"status":"Local privacy filter active"}""",
-                    )
                     else -> null
                 }
             }
@@ -296,11 +287,11 @@ class AlphaAgentTransportTest {
 
         transport.refreshRuntimeStatus()
         assertEquals(
-            listOf(AlphaBinderContract.PATH_CONTROL_STATE, AlphaBinderContract.PATH_NOTIFICATIONS_STATUS),
+            listOf(AlphaBinderContract.PATH_CONTROL_STATE),
             capturedPaths,
         )
         assertEquals("TierAccessibility", transport.connectionState.value.controlBridgeStatus)
-        assertEquals("Local privacy filter active", transport.connectionState.value.notificationsStatus)
+        assertEquals("Local privacy filter ready", transport.connectionState.value.notificationsStatus)
     }
 
     @Test

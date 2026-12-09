@@ -9,8 +9,11 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessLocationProvider;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentChannel;
+import android.content.Intent;
+import android.provider.Settings;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,11 +32,15 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         final List<String> agentOpenPayloads = new ArrayList<>();
         final List<Boolean> agentOpenHadCallback = new ArrayList<>();
         final List<String> settingsRoutes = new ArrayList<>();
+        final List<String> systemSettingsActions = new ArrayList<>();
+        final Set<String> refusedSystemSettingsActions = new HashSet<>();
         final List<String> launchedPackages = new ArrayList<>();
         final List<AlphaHeadlessViewOpenHandler.LauncherAppEntry> launcherApps;
         boolean allowAgentOpen = true;
         Boolean callbackOutcome = Boolean.TRUE;
+        AlphaHeadlessViewOpenHandler.ActionOpenReceipt nextReceipt;
         boolean allowSettingsRoute = true;
+        boolean allowSystemSettings = true;
         boolean allowLaunchPackage = true;
         boolean allowHome = true;
         boolean allowBack = true;
@@ -75,9 +82,43 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             return true;
         }
 
+        @Override public boolean launchAgentOpenWithReceipt(
+            String packageName,
+            String rawUri,
+            String claimId,
+            String payloadJson,
+            Consumer<AlphaHeadlessViewOpenHandler.ActionOpenReceipt> onReceipt
+        ) {
+            if (!allowAgentOpen) return false;
+            agentOpenPackages.add(packageName);
+            agentOpenUris.add(rawUri);
+            agentOpenPayloads.add(payloadJson == null ? "" : payloadJson);
+            agentOpenHadCallback.add(onReceipt != null);
+            if (onReceipt != null) {
+                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt = nextReceipt;
+                if (receipt != null) {
+                    nextReceipt = null;
+                    onReceipt.accept(receipt);
+                } else if (callbackOutcome != null) {
+                    onReceipt.accept(new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+                        Boolean.TRUE.equals(callbackOutcome),
+                        null,
+                        null
+                    ));
+                }
+            }
+            return true;
+        }
+
         @Override public boolean launchSettingsRoute(String packageName, String route) {
             if (!allowSettingsRoute) return false;
             settingsRoutes.add(packageName + ":" + route);
+            return true;
+        }
+
+        @Override public boolean launchSystemSettings(String action) {
+            if (!allowSystemSettings || refusedSystemSettingsActions.contains(action)) return false;
+            systemSettingsActions.add(action);
             return true;
         }
 
@@ -888,6 +929,426 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("4", selected.getString("revision"));
         assertEquals(clientId, meta.getString("viewClientId"));
         assertEquals("America/Los_Angeles", meta.getJSONObject("voiceUi").getString("uiTimeZone"));
+    }
+
+    @Test public void viewsAuditFixesRouteAssistantChatsSystemSettingsAndFilesTrash() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        List<String> full = AlphaHeadlessViewOpenHandler.computeAvailableUiViews(policy, pkg -> true);
+        assertTrue(full.contains("assistant"));
+        assertTrue(full.contains("chats"));
+        assertTrue(full.contains("files-trash"));
+
+        List<String> onlySettings = AlphaHeadlessViewOpenHandler.computeAvailableUiViews(
+            policy,
+            Set.of(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE)::contains
+        );
+        assertFalse(onlySettings.contains("assistant"));
+        assertFalse(onlySettings.contains("chats"));
+        assertTrue(onlySettings.contains("settings"));
+
+        List<String> onlyAssistant = AlphaHeadlessViewOpenHandler.computeAvailableUiViews(
+            policy,
+            Set.of("ai.alphacompute.native.assistant")::contains
+        );
+        assertEquals(List.of("home", "assistant", "chats"), onlyAssistant);
+
+        assertEquals("alpha://assistant/", AlphaHeadlessViewOpenHandler.resolveViewRoute("chats").buildAlphaUri());
+        assertEquals("assistant", AlphaHeadlessViewOpenHandler.resolveAppKeyForView("chats"));
+        assertEquals("alpha://files/trash", AlphaHeadlessViewOpenHandler.resolveViewRoute("files-trash").buildAlphaUri());
+        assertEquals("alpha://files/trash", AlphaHeadlessViewOpenHandler.resolveViewRoute("trash").buildAlphaUri());
+
+        RecordingExecutor sysExec = new RecordingExecutor(Set.of(
+            "ai.alphacompute.native.assistant",
+            "ai.alphacompute.native.files",
+            AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE
+        ));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "chats", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "files-trash", null, false, null));
+        assertEquals(List.of("ai.alphacompute.native.assistant", "ai.alphacompute.native.files"), sysExec.agentOpenPackages);
+        assertEquals(List.of("alpha://assistant/", "alpha://files/trash"), sysExec.agentOpenUris);
+
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "general", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "sound", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "battery", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "display", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "privacy", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "permissions", null, false, null));
+        assertEquals(
+            List.of(
+                Settings.ACTION_SETTINGS,
+                Settings.ACTION_SOUND_SETTINGS,
+                Intent.ACTION_POWER_USAGE_SUMMARY,
+                Settings.ACTION_DISPLAY_SETTINGS,
+                Settings.ACTION_PRIVACY_SETTINGS,
+                Settings.ACTION_APPLICATION_SETTINGS
+            ),
+            sysExec.systemSettingsActions
+        );
+        assertTrue(sysExec.settingsRoutes.isEmpty());
+
+        sysExec.systemSettingsActions.clear();
+        sysExec.refusedSystemSettingsActions.add(Intent.ACTION_POWER_USAGE_SUMMARY);
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, sysExec, "battery", null, false, null));
+        assertEquals(List.of(Settings.ACTION_BATTERY_SAVER_SETTINGS), sysExec.systemSettingsActions);
+
+        RecordingExecutor fallbackExec = new RecordingExecutor(Set.of(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE));
+        fallbackExec.allowSystemSettings = false;
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, fallbackExec, "general", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, fallbackExec, "sound", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, fallbackExec, "battery", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, fallbackExec, "display", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, fallbackExec, "privacy", null, false, null));
+        assertTrue(AlphaHeadlessViewOpenHandler.launchView(policy, fallbackExec, "permissions", null, false, null));
+        assertEquals(
+            List.of(
+                AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE + ":hub",
+                AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE + ":hub",
+                AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE + ":hub",
+                AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE + ":themes",
+                AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE + ":phone-use",
+                AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE + ":phone-use"
+            ),
+            fallbackExec.settingsRoutes
+        );
+    }
+
+    @Test public void extractsAndExecutesMapsNavigationStartAndMapsSelectHandoffs() throws Exception {
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+
+        JSONObject navEntry = new JSONObject()
+            .put("action", "MAPS_NAVIGATION_START")
+            .put("data", new JSONObject()
+                .put("state", "handoff")
+                .put("travelMode", "walk")
+                .put("destination", new JSONObject()
+                    .put("provider", "google-places")
+                    .put("providerPlaceId", "place-tartine")
+                    .put("name", "Tartine Bakery")
+                    .put("formattedAddress", "600 Guerrero St, San Francisco, CA")
+                    .put("coordinates", new JSONObject()
+                        .put("latitude", 37.7614)
+                        .put("longitude", -122.4241))));
+        JSONArray navResults = new JSONArray().put(navEntry);
+
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff navHandoff =
+            AlphaHeadlessViewOpenHandler.extractPreparedMapsHandoff(navResults, clientId, "msg-1");
+        assertNotNull(navHandoff);
+        assertTrue(navHandoff.startNavigation());
+        assertEquals("walk", navHandoff.travelMode());
+        String navUri = navHandoff.buildAlphaUri();
+        assertTrue(navUri.startsWith("alpha://maps/navigate?"));
+        assertTrue(navUri.contains("lat=37.7614"));
+        assertTrue(navUri.contains("lng=-122.4241"));
+        assertTrue(navUri.contains("name=Tartine%20Bakery"));
+        assertTrue(navUri.contains("mode=walk"));
+
+        AlphaHeadlessViewOpenHandler.PreparedView wrappedNav =
+            AlphaHeadlessViewOpenHandler.extractPreparedView(navResults, clientId, "msg-1");
+        assertNotNull(wrappedNav);
+        assertTrue(wrappedNav.isMapsHandoff());
+
+        RecordingExecutor mapsExec = new RecordingExecutor(Set.of("ai.alphacompute.native.maps"));
+        List<String> rpcPaths = new ArrayList<>();
+        AlphaHeadlessViewOpenHandler.AgentRpc trackingRpc = (method, path, body) -> {
+            rpcPaths.add(path);
+            return CompletableFuture.completedFuture(
+                new AgentChannel.Response(200, "{\"claimId\":\"c-maps\"}".getBytes(StandardCharsets.UTF_8))
+            );
+        };
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(wrappedNav, policy, mapsExec, trackingRpc));
+        assertTrue(rpcPaths.isEmpty());
+        assertEquals(List.of("ai.alphacompute.native.maps"), mapsExec.agentOpenPackages);
+        assertEquals(List.of(navUri), mapsExec.agentOpenUris);
+        assertEquals(1, mapsExec.collapseCalls);
+
+        JSONObject alreadyDispatchedNav = new JSONObject()
+            .put("action", "MAPS_NAVIGATION_START")
+            .put("data", new JSONObject()
+                .put("status", "dispatched")
+                .put("destination", new JSONObject()
+                    .put("name", "Tartine Bakery")
+                    .put("coordinates", new JSONObject().put("latitude", 37.7614).put("longitude", -122.4241))));
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedMapsHandoff(
+            new JSONArray().put(alreadyDispatchedNav),
+            clientId,
+            "msg-2"
+        ));
+
+        JSONObject selectEntry = new JSONObject()
+            .put("action", "MAPS_SELECT")
+            .put("data", new JSONObject()
+                .put("place", new JSONObject()
+                    .put("name", "Ferry Building")
+                    .put("formattedAddress", "1 Ferry Bldg, San Francisco, CA")));
+        AlphaHeadlessViewOpenHandler.PreparedMapsHandoff selectHandoff =
+            AlphaHeadlessViewOpenHandler.extractPreparedMapsHandoff(
+                new JSONArray().put(selectEntry),
+                clientId,
+                "msg-3"
+            );
+        assertNotNull(selectHandoff);
+        assertFalse(selectHandoff.startNavigation());
+        assertEquals("alpha://maps/place?q=Ferry%20Building", selectHandoff.buildAlphaUri());
+        assertTrue(AlphaHeadlessViewOpenHandler.executeMapsHandoff(selectHandoff, policy, mapsExec));
+        assertEquals("alpha://maps/place?q=Ferry%20Building", mapsExec.agentOpenUris.get(1));
+
+        JSONArray combined = new JSONArray()
+            .put(viewsResult("req-maps-1", clientId, "maps", null))
+            .put(navEntry);
+        AlphaHeadlessViewOpenHandler.PreparedView combinedView =
+            AlphaHeadlessViewOpenHandler.extractPreparedView(combined, clientId, "msg-4");
+        assertNotNull(combinedView);
+        assertFalse(combinedView.isMapsHandoff());
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(combinedView, policy, mapsExec, trackingRpc));
+        assertEquals(List.of("/api/views/interact-claim", "/api/views/interact-result"), rpcPaths);
+        assertEquals(navUri, mapsExec.agentOpenUris.get(2));
+
+        AlphaHeadlessViewOpenHandler.SseViewScanner scanner = new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId);
+        String sse = "data: " + new JSONObject().put("messageId", "m-sse-maps").put("actionResults", navResults) + "\n\n";
+        scanner.acceptChunk(sse.getBytes(StandardCharsets.UTF_8));
+        scanner.finish();
+        assertNotNull(scanner.latestMapsHandoff());
+        assertEquals(navUri, scanner.latestMapsHandoff().buildAlphaUri());
+        assertNotNull(scanner.latest());
+        assertTrue(scanner.latest().isMapsHandoff());
+    }
+
+    @Test public void extractsAndExecutesBrowserInteractCommandsAndActionHandoffs() throws Exception {
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+
+        JSONObject backFrame = new JSONObject()
+            .put("type", "view:interact")
+            .put("requestId", "req-br-back")
+            .put("clientId", clientId)
+            .put("viewId", "browser")
+            .put("viewType", "gui")
+            .put("installationId", "alpha")
+            .put("capability", "browser-command")
+            .put("params", new JSONObject().put("command", new JSONObject().put("subaction", "back")));
+
+        AlphaHeadlessViewOpenHandler.PreparedBrowserCommand backCmd =
+            AlphaHeadlessViewOpenHandler.extractBrowserCommandInteract(backFrame, clientId);
+        assertNotNull(backCmd);
+        assertEquals("back", backCmd.subaction());
+        assertTrue(backCmd.interactFrame());
+        assertNull(AlphaHeadlessViewOpenHandler.extractBrowserCommandInteract(backFrame, "other-client"));
+
+        JSONObject refreshFrame = new JSONObject(backFrame.toString());
+        refreshFrame.put("requestId", "req-br-reload");
+        refreshFrame.getJSONObject("params").getJSONObject("command").put("subaction", "refresh");
+        AlphaHeadlessViewOpenHandler.PreparedBrowserCommand reloadCmd =
+            AlphaHeadlessViewOpenHandler.extractBrowserCommandInteract(refreshFrame, clientId);
+        assertNotNull(reloadCmd);
+        assertEquals("reload", reloadCmd.subaction());
+
+        JSONObject unsupportedFrame = new JSONObject(backFrame.toString());
+        unsupportedFrame.getJSONObject("params").getJSONObject("command").put("subaction", "click");
+        assertNull(AlphaHeadlessViewOpenHandler.extractBrowserCommandInteract(unsupportedFrame, clientId));
+
+        RecordingExecutor browserExec = new RecordingExecutor(Set.of("ai.alphacompute.native.browser"));
+        List<JSONObject> rpcBodies = new ArrayList<>();
+        List<String> rpcPaths = new ArrayList<>();
+        AlphaHeadlessViewOpenHandler.AgentRpc rpc = (method, path, body) -> {
+            rpcPaths.add(path);
+            try {
+                rpcBodies.add(new JSONObject(new String(body, StandardCharsets.UTF_8)));
+            } catch (Exception ignored) {
+            }
+            return CompletableFuture.completedFuture(
+                new AgentChannel.Response(200, "{\"claimId\":\"claim-br-1\"}".getBytes(StandardCharsets.UTF_8))
+            );
+        };
+
+        assertTrue(AlphaHeadlessViewOpenHandler.executeBrowserInteractFrame(backCmd, policy, browserExec, rpc));
+        assertEquals(List.of("/api/views/interact-claim", "/api/views/interact-result"), rpcPaths);
+        assertEquals(List.of("ai.alphacompute.native.browser"), browserExec.agentOpenPackages);
+        assertEquals(List.of("alpha://browser/back"), browserExec.agentOpenUris);
+        assertEquals(List.of(true), browserExec.agentOpenHadCallback);
+        JSONObject resultPayload = rpcBodies.get(1);
+        assertTrue(resultPayload.getBoolean("success"));
+        JSONObject receipt = resultPayload.getJSONObject("result");
+        assertTrue(receipt.getBoolean("ok"));
+        assertTrue(receipt.getJSONObject("data").getBoolean("dispatched"));
+        assertFalse(receipt.getJSONObject("data").getBoolean("completed"));
+        assertFalse(receipt.getJSONObject("data").getBoolean("requiresReadback"));
+
+        browserExec.callbackOutcome = Boolean.FALSE;
+        rpcBodies.clear();
+        rpcPaths.clear();
+        assertFalse(AlphaHeadlessViewOpenHandler.executeBrowserInteractFrame(reloadCmd, policy, browserExec, rpc));
+        assertEquals(List.of("/api/views/interact-claim", "/api/views/interact-result"), rpcPaths);
+        assertEquals("alpha://browser/reload", browserExec.agentOpenUris.get(1));
+        assertFalse(rpcBodies.get(1).getBoolean("success"));
+        assertFalse(rpcBodies.get(1).optString("error", "").isEmpty());
+
+        JSONArray alreadyExecuted = new JSONArray().put(
+            new JSONObject()
+                .put("action", "BROWSER_BACK")
+                .put("data", new JSONObject().put("ok", true).put("data", new JSONObject().put("dispatched", true)))
+        );
+        assertNull(AlphaHeadlessViewOpenHandler.extractPreparedBrowserCommand(alreadyExecuted, clientId, "turn-1"));
+
+        JSONArray forwardHandoff = new JSONArray().put(
+            new JSONObject()
+                .put("action", "BROWSER_FORWARD")
+                .put("data", new JSONObject().put("state", "handoff").put("clientId", clientId))
+        );
+        AlphaHeadlessViewOpenHandler.PreparedView forwardView =
+            AlphaHeadlessViewOpenHandler.extractPreparedView(forwardHandoff, clientId, "turn-2");
+        assertNotNull(forwardView);
+        assertTrue(forwardView.isBrowserCommand());
+        browserExec.callbackOutcome = Boolean.TRUE;
+        rpcPaths.clear();
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(forwardView, policy, browserExec, rpc));
+        assertTrue(rpcPaths.isEmpty());
+        assertEquals("alpha://browser/forward", browserExec.agentOpenUris.get(2));
+    }
+
+    @Test public void mapsNavigationOperationSupportsRerouteStopStartAndSelectReceipts() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor mapsExec = new RecordingExecutor(Set.of("ai.alphacompute.native.maps"));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true,
+            "{\"view\":\"maps\",\"action\":\"reroute\",\"state\":\"navigating\"}",
+            null
+        );
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteOk =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNotNull(rerouteOk.status());
+        assertEquals("navigating", rerouteOk.status().getString("state"));
+        assertEquals("alpha://maps/reroute", mapsExec.agentOpenUris.get(0));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            false,
+            "{\"view\":\"maps\",\"action\":\"reroute\",\"state\":\"awaiting-location\"}",
+            "LocationUnavailable"
+        );
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteNoLoc =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNotNull(rerouteNoLoc.status());
+        assertEquals("awaiting-location", rerouteNoLoc.status().getString("state"));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "NotNavigating");
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteIdle =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNull(rerouteIdle.status());
+        assertEquals("MAPS_DEVICE_UNAVAILABLE", rerouteIdle.failureCode());
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "NotFound");
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteNotFound =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNull(rerouteNotFound.status());
+        assertEquals("MAPS_NOT_FOUND", rerouteNotFound.failureCode());
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true,
+            "{\"view\":\"maps\",\"action\":\"stop\",\"state\":\"stopped\"}",
+            null
+        );
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome stopOk =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "stop"),
+                policy,
+                mapsExec
+            );
+        assertNotNull(stopOk.status());
+        assertEquals("stopped", stopOk.status().getString("state"));
+        assertEquals("alpha://maps/stop", mapsExec.agentOpenUris.get(4));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Unavailable");
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteUnavailable =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNull(rerouteUnavailable.status());
+        assertEquals("MAPS_DEVICE_UNAVAILABLE", rerouteUnavailable.failureCode());
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "NotNavigating");
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome stopIdle =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "stop"),
+                policy,
+                mapsExec
+            );
+        assertNull(stopIdle.status());
+        assertEquals("MAPS_DEVICE_UNAVAILABLE", stopIdle.failureCode());
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true,
+            "{\"view\":\"maps\",\"action\":\"navigate\",\"state\":\"awaiting-confirmation\"}",
+            null
+        );
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome startOk =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject()
+                    .put("kind", "start")
+                    .put("request", new JSONObject()
+                        .put("travelMode", "walk")
+                        .put("destination", new JSONObject()
+                            .put("name", "Ferry Building")
+                            .put("coordinates", new JSONObject().put("latitude", 37.7955).put("longitude", -122.3937)))),
+                policy,
+                mapsExec
+            );
+        assertNotNull(startOk.status());
+        assertEquals("awaiting-confirmation", startOk.status().getString("state"));
+        assertEquals("walk", startOk.status().getString("travelMode"));
+        assertEquals("Ferry Building", startOk.status().getString("placeName"));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(true, "{\"view\":\"maps\"}", null);
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome selectOk =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject()
+                    .put("kind", "select")
+                    .put("place", new JSONObject()
+                        .put("name", "Tartine Bakery")
+                        .put("coordinates", new JSONObject().put("latitude", 37.7614).put("longitude", -122.4241))),
+                policy,
+                mapsExec
+            );
+        assertNotNull(selectOk.status());
+        assertEquals("selected", selectOk.status().getString("state"));
+        assertEquals("Tartine Bakery", selectOk.status().getString("placeName"));
+
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome invalidOp =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "unknown"),
+                policy,
+                mapsExec
+            );
+        assertNull(invalidOp.status());
+        assertEquals("MAPS_INVALID_INPUT", invalidOp.failureCode());
+
+        RecordingExecutor uninstalled = new RecordingExecutor(Set.of());
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome missingApp =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "stop"),
+                policy,
+                uninstalled
+            );
+        assertNull(missingApp.status());
+        assertEquals("MAPS_DEVICE_UNAVAILABLE", missingApp.failureCode());
     }
 
     private static JSONObject browserOpenResult(

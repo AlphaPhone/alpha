@@ -1,6 +1,8 @@
 package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
@@ -464,6 +466,175 @@ class BrowserLogicTest {
 
         assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult("null"))
         assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult(""))
+    }
+
+    @Test
+    fun agentOpenBackForwardAndReloadDispatchCommandsAndRefusePrivateOrBlankTabs() {
+        val store = createStore()
+        var blankErr: String? = null
+        val blankReload = VerifiedAgentOpen(
+            uri = "alpha://browser/reload",
+            claimId = "br-blank",
+            ticket = 1,
+            nonce = "n-blank",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> blankErr = err },
+        )
+        assertFalse(BrowserAgentOpenHandler.apply(store, blankReload))
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, blankErr)
+
+        assertTrue(store.navigateActiveTab("https://example.org/docs"))
+        store.setActiveSheet(BrowserSheet.HISTORY)
+
+        var backReply: String? = null
+        val backOpen = VerifiedAgentOpen(
+            uri = "alpha://browser/back",
+            claimId = "br-back",
+            ticket = 2,
+            nonce = "n-back",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, res, _ -> backReply = res },
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, backOpen))
+        assertEquals(BrowserNavAction.GoBack, store.uiState.value.activeTab?.lastCommand?.action)
+        assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
+        assertTrue(backReply.orEmpty().contains(""""action":"back""""))
+
+        val forwardOpen = VerifiedAgentOpen(
+            uri = "alpha://browser/forward",
+            claimId = "br-fwd",
+            ticket = 3,
+            nonce = "n-fwd",
+            payload = null,
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, forwardOpen))
+        assertEquals(BrowserNavAction.GoForward, store.uiState.value.activeTab?.lastCommand?.action)
+
+        val reloadOpen = VerifiedAgentOpen(
+            uri = "alpha://browser/reload",
+            claimId = "br-reload",
+            ticket = 4,
+            nonce = "n-reload",
+            payload = null,
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, reloadOpen))
+        assertEquals(BrowserNavAction.Reload, store.uiState.value.activeTab?.lastCommand?.action)
+
+        val refreshOpen = VerifiedAgentOpen(
+            uri = "alpha://browser/refresh",
+            claimId = "br-refresh",
+            ticket = 5,
+            nonce = "n-refresh",
+            payload = null,
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, refreshOpen))
+        assertEquals(BrowserNavAction.Reload, store.uiState.value.activeTab?.lastCommand?.action)
+
+        store.openNewTab(isPrivate = true)
+        assertTrue(store.navigateActiveTab("https://private.example.org"))
+        val commandBeforeRefusal = store.uiState.value.activeTab?.lastCommand
+        var refusedErr: String? = null
+        val privateBack = VerifiedAgentOpen(
+            uri = "alpha://browser/back",
+            claimId = "br-priv",
+            ticket = 6,
+            nonce = "n-priv",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> refusedErr = err },
+        )
+        assertFalse(BrowserAgentOpenHandler.apply(store, privateBack))
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
+        assertEquals(commandBeforeRefusal, store.uiState.value.activeTab?.lastCommand)
+    }
+
+    @Test
+    fun mobileUserAgentSanitizerStripsWebViewTokensForGoogleOAuth() {
+        val pixelWebViewUa =
+            "Mozilla/5.0 (Linux; Android 16; Pixel 10a Build/BP2A.250605.031; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/136.0.7103.60 Mobile Safari/537.36"
+        val sanitized = BrowserUrlEngine.sanitizeMobileUserAgent(pixelWebViewUa)
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 16; Pixel 10a Build/BP2A.250605.031) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.7103.60 Mobile Safari/537.36",
+            sanitized,
+        )
+        assertFalse(sanitized.contains("; wv", ignoreCase = true))
+        assertFalse(sanitized.contains("Version/4.0"))
+
+        val midTokenWv =
+            "Mozilla/5.0 (Linux; Android 15; WV; Pixel) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 15; Pixel) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36",
+            BrowserUrlEngine.sanitizeMobileUserAgent(midTokenWv),
+        )
+
+        val cleanChrome =
+            "Mozilla/5.0 (Linux; Android 16; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
+        assertEquals(cleanChrome, BrowserUrlEngine.sanitizeMobileUserAgent(cleanChrome))
+        assertEquals(BrowserUrlEngine.MOBILE_FALLBACK_USER_AGENT, BrowserUrlEngine.sanitizeMobileUserAgent(""))
+        assertEquals(BrowserUrlEngine.MOBILE_FALLBACK_USER_AGENT, BrowserUrlEngine.sanitizeMobileUserAgent(null))
+        assertFalse(BrowserUrlEngine.MOBILE_FALLBACK_USER_AGENT.contains("; wv", ignoreCase = true))
+    }
+
+    @Test
+    fun verifiedAlphaAppLinksAndOAuthSchemesHandOffWhileDangerousTargetsStayBlocked() {
+        val authCallback = "https://cloud.alphaphone.dev/alphaphone/auth/callback?code=4/0AeanS0Z&state=abc123"
+        val connectReturn = "https://cloud.alphaphone.dev/alphaphone/connect/return?status=connected"
+        val billingReturn = "https://cloud.alphaphone.dev/alphaphone/billing/return?session_id=cs_123"
+        val stagingCallback = "https://cloud-staging.alphaphone.dev/alphaphone/auth/callback?code=xyz&state=s1"
+
+        for (url in listOf(authCallback, connectReturn, billingReturn, stagingCallback)) {
+            assertTrue(url, BrowserUrlEngine.isAlphaAppLinkCallback(url))
+            assertEquals(url, WebNavigationPolicy.EXTERNAL_HANDOFF, BrowserUrlEngine.classifyNavigationUrl(url))
+            assertEquals(url, AlphaBinderContract.CORE_PACKAGE, BrowserUrlEngine.targetPackageForExternalHandoff(url))
+            assertTrue(url, BrowserUrlEngine.isSensitivePageUrl(url))
+            assertFalse(url, BrowserUrlEngine.isEligibleForPageTextExtraction(url))
+        }
+
+        val nonCallbackHttps = listOf(
+            "https://cloud.alphaphone.dev/docs",
+            "https://cloud.alphaphone.dev/alphaphone/other",
+            "https://cloud.alphaphone.dev/alphaphone/auth/callback/extra",
+            "https://cloud.alphaphone.dev:8443/alphaphone/auth/callback",
+            "http://cloud.alphaphone.dev/alphaphone/auth/callback?code=plain",
+            "https://cloud.alphaphone.dev.evil.example/alphaphone/auth/callback",
+            "https://evil-cloud.alphaphone.dev/alphaphone/auth/callback",
+        )
+        for (url in nonCallbackHttps) {
+            assertFalse(url, BrowserUrlEngine.isAlphaAppLinkCallback(url))
+            assertEquals(url, WebNavigationPolicy.ALLOW_IN_WEBVIEW, BrowserUrlEngine.classifyNavigationUrl(url))
+            assertNull(url, BrowserUrlEngine.targetPackageForExternalHandoff(url))
+        }
+
+        val allowedCustomSchemes = listOf(
+            "alphaphone://slack/oauth/standalone?code=xyz&state=state_123456",
+            "alphaphone://slack/oauth/callback?code=xyz&state=state_123456",
+            "alphaphone://slack/open",
+            "slack://channel?team=T1&id=C1",
+            "slack://open",
+        )
+        for (uri in allowedCustomSchemes) {
+            assertEquals(uri, WebNavigationPolicy.EXTERNAL_HANDOFF, BrowserUrlEngine.classifyNavigationUrl(uri))
+            assertNull(uri, BrowserUrlEngine.targetPackageForExternalHandoff(uri))
+            assertTrue(uri, BrowserUrlEngine.resolveOmniboxInput(uri) is OmniboxResolution.Rejected)
+        }
+
+        val blockedTargets = listOf(
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "intent://scan/#Intent;scheme=zxing;package=com.example;end",
+            "android-app://ai.alphacompute.alphaphone",
+            "data:text/html,<script>alert(1)</script>",
+            "content://ai.alphacompute.alphaphone.preferences/settings",
+            "vbscript:msgbox(1)",
+            "unknownscheme://launch/payload",
+            "alphaphone:",
+            "alphaphone://user:secret@slack/oauth/standalone",
+            "slack://user:secret@channel?id=C1",
+            "https://user:secret@cloud.alphaphone.dev/alphaphone/auth/callback",
+        )
+        for (uri in blockedTargets) {
+            assertEquals(uri, WebNavigationPolicy.BLOCK, BrowserUrlEngine.classifyNavigationUrl(uri))
+            assertFalse(uri, BrowserUrlEngine.isAlphaAppLinkCallback(uri))
+        }
     }
 
     private fun BrowserStore.bookmarksIsEmpty(state: BrowserUiState): Boolean = state.bookmarks.isEmpty()

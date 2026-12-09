@@ -16,6 +16,7 @@ class RelaySocket extends EventTarget {
   static all: RelaySocket[] = [];
   static holdReady = false;
   static holdUnified = false;
+  static failUnifiedCold = false;
   readonly sentFrames: Array<{ readonly t?: string; readonly id?: string; readonly turnId?: string; readonly text?: string }> = [];
   readonly sentBinary: Uint8Array[] = [];
   readonly wireLog: Array<string> = [];
@@ -30,7 +31,12 @@ class RelaySocket extends EventTarget {
     super();
     if (!url.includes("/api/v1/alpha/voice/stream")) RelaySocket.last = this;
     RelaySocket.all.push(this);
-    const held = url.includes("/api/v1/alpha/voice/stream") ? (RelaySocket.holdReady || RelaySocket.holdUnified) : RelaySocket.holdReady;
+    const isUnified = url.includes("/api/v1/alpha/voice/stream");
+    if (isUnified && RelaySocket.failUnifiedCold) {
+      void Promise.resolve().then(() => this.dropConnection());
+      return;
+    }
+    const held = isUnified ? (RelaySocket.holdReady || RelaySocket.holdUnified) : RelaySocket.holdReady;
     if (!held) {
       void Promise.resolve().then(() => this.openNow());
     }
@@ -45,7 +51,6 @@ class RelaySocket extends EventTarget {
     this.readyState = RelaySocket.OPEN;
     const event = new Event("open");
     this.dispatchEvent(event);
-    this.onopen?.(event);
   }
   /** @throws {never} */
   markReady() {
@@ -71,20 +76,17 @@ class RelaySocket extends EventTarget {
   frame(frame: unknown) {
     const event = Object.assign(new Event("message"), { data: JSON.stringify(frame) }) as MessageEvent;
     this.dispatchEvent(event);
-    this.onmessage?.(event);
   }
   /** @throws {never} */
   binary(data: ArrayBuffer) {
     const event = Object.assign(new Event("message"), { data }) as MessageEvent;
     this.dispatchEvent(event);
-    this.onmessage?.(event);
   }
   /** @throws {never} */
   dropConnection() {
     this.readyState = 3;
     const event = new Event("close");
     this.dispatchEvent(event);
-    this.onclose?.(event);
   }
   /** @throws {never} */
   close() {
@@ -192,6 +194,7 @@ function binaryAudioFrame(turnId: string, pcm: Uint8Array): ArrayBuffer {
 beforeEach(() => {
   RelaySocket.holdReady = false;
   RelaySocket.holdUnified = false;
+  RelaySocket.failUnifiedCold = false;
   RelaySocket.all = [];
   PageAudio.sources = [];
   PageAudio.autoFinishPlayback = true;
@@ -218,6 +221,7 @@ afterEach(async () => {
   RelaySocket.all = [];
   RelaySocket.holdReady = false;
   RelaySocket.holdUnified = false;
+  RelaySocket.failUnifiedCold = false;
   PageUplink.last = undefined;
   PageAudio.sources = [];
   fetchOverride = undefined;
@@ -228,20 +232,36 @@ afterEach(async () => {
 
 const pause = (ms: number) => Effect.runPromise(Effect.sleep(ms));
 
+async function waitForSocket(fragment: string): Promise<RelaySocket> {
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    const socket = RelaySocket.byUrl(fragment);
+    if (socket !== undefined) return socket;
+    await pause(0);
+  }
+  const socket = RelaySocket.byUrl(fragment);
+  if (socket === undefined) throw new Error(`expected socket matching ${fragment}`);
+  return socket;
+}
+
 /** The relay's turn events for what the owner says, on the socket the page opened. */
 const relay = {
   speechStarts: () => RelaySocket.last?.frame({ t: "stt", event: { type: "start-of-turn" } }),
   speechEnds: (transcript: string) => RelaySocket.last?.frame({ t: "stt", event: { type: "end-of-turn", transcript } }),
 };
 
+async function attachBridgeEvents<R, E>(runtime: ManagedRuntime.ManagedRuntime<R, E>) {
+  const events: VoiceEvent[] = [];
+  const bridge = await runtime.runPromise(Effect.map(VoiceBridge, (service) => service) as Effect.Effect<VoiceBridge.Shape, never, R>);
+  const fiber = runtime.runFork(Stream.runForEach(bridge.events, (event) => Effect.sync(() => void events.push(event))));
+  await pause(0);
+  return { bridge, events, fiber };
+}
+
 /** The page's voice bridge over its own relay, and every turn it sends from now on. */
 async function pageBridge() {
   const runtime = ManagedRuntime.make(browserVoiceBridge);
   opened.push(runtime);
-  const events: VoiceEvent[] = [];
-  const bridge = await runtime.runPromise(Effect.map(VoiceBridge, (service) => service));
-  const fiber = runtime.runFork(Stream.runForEach(bridge.events, (event) => Effect.sync(() => void events.push(event))));
-  await pause(0);
+  const { bridge, events, fiber } = await attachBridgeEvents(runtime);
   const run = <A>(work: Effect.Effect<A, unknown, unknown>) => runtime.runPromise(work as Effect.Effect<A>);
   return {
     events: () => events,
@@ -250,6 +270,7 @@ async function pageBridge() {
     closeMic: (session: number, keep: boolean, immediate?: boolean) => run(bridge.closeMic(session, keep, immediate)),
     flushTurn: (session: number) => run(bridge.flushTurn?.(session) ?? Effect.void),
     hasBufferedAudio: (session: number) => bridge.hasBufferedAudio?.(session) ?? false,
+    armUnifiedContext: (session: number, turnId: string) => run(bridge.armUnifiedContext!(session, { turnId, messages: [], tts: true })),
     streamUnifiedTurn: (input: UnifiedTurnInput) => run(bridge.streamUnifiedTurn!(input)),
     playSentence: (session: number, turn: number, text: string) => run(bridge.playSentence(session, turn, text, false)),
     playCue: (session: number, turn: number, text: string) => run(bridge.playCue(session, turn, text, () => undefined)),
@@ -274,37 +295,43 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
   }
 
   async function speakAndCloseInGap(keep: boolean) {
+    RelaySocket.failUnifiedCold = true;
     const page = await pageBridge();
     await page.openMic(1);
+    await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
     relay.speechStarts();
     relay.speechEnds(asked);
-    await pause(100);
+    await pause(60);
     await page.closeMic(1, keep);
     return page;
   }
 
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
   it("closing with keep=true (non-immediate) within the gap still sends the finished sentence once when the gap ends", async () => {
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
     const page = await speakAndCloseInGap(true);
     await expectSentOnce(page);
   });
 
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
   it("Mute and then Unmute within the gap drop the page's finished sentence, so nothing is sent", async () => {
     const page = await speakAndCloseInGap(false);
-    await pause(50);
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": Mute is how the owner takes back what they said, and speech after Unmute starts a new turn.
+    await pause(30);
     await page.openMic(1);
     await pause(CLOUD_TURN_GAP_MS * 2);
     expect(page.sent()).toEqual([]);
     await page.stop();
   });
 
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
   it("closing with keep=true while the owner is still speaking keeps what the page heard, and sends it once when the gap after its final ends", async () => {
+    RelaySocket.failUnifiedCold = true;
     const page = await pageBridge();
     await page.openMic(1);
+    await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
     relay.speechStarts();
-    await pause(50);
-    // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": the relay gives its final as the microphone shuts.
+    await pause(30);
     const closing = page.closeMic(1, true);
     await pause(0);
     relay.speechEnds(asked);
@@ -314,8 +341,11 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
 
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
   it("flushTurn and immediate closeMic flush held speech with zero TurnGap wait", async () => {
+    RelaySocket.failUnifiedCold = true;
     const page = await pageBridge();
     await page.openMic(1);
+    await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
     relay.speechStarts();
     relay.speechEnds(asked);
     await page.flushTurn(1);
@@ -329,39 +359,39 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
   it("scopes page hush to the active playback turn and cancels all concurrent speech on that turn", async () => {
     const page = await pageBridge();
     await page.openMic(1);
-    const socket = RelaySocket.last;
-    expect(socket).toBeDefined();
+    expect(RelaySocket.byUrl("/api/v1/voice/speech/ws")).toBeUndefined();
 
     const turnTwo = page.playSentence(1, 2, "Turn two reply.");
-    await pause(10);
-    const turnTwoId = socket?.sentFrames.find((frame) => frame.t === "tts" && frame.text === "Turn two reply.")?.id;
+    const socket = await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
+    const turnTwoId = socket.sentFrames.find((frame) => frame.t === "tts" && frame.text === "Turn two reply.")?.id;
     expect(turnTwoId).toBeDefined();
 
     await page.hush(1);
-    await pause(10);
-    expect(socket?.sentFrames.filter((frame) => frame.t === "cancel")).toEqual([]);
+    await pause(0);
+    expect(socket.sentFrames.filter((frame) => frame.t === "cancel")).toEqual([]);
 
     await page.hush(2);
     await turnTwo.catch(() => undefined);
-    expect(socket?.sentFrames.filter((frame) => frame.t === "cancel").map((frame) => frame.id)).toEqual([turnTwoId]);
+    expect(socket.sentFrames.filter((frame) => frame.t === "cancel").map((frame) => frame.id)).toEqual([turnTwoId]);
 
     const cue = page.playCue(1, 3, "Checking.");
     const reply = page.playSentence(1, 3, "Done.");
-    await pause(10);
-    const turnThreeIds = socket?.sentFrames
+    await pause(0);
+    const turnThreeIds = socket.sentFrames
       .filter((frame) => frame.t === "tts" && (frame.text === "Checking." || frame.text === "Done."))
       .map((frame) => frame.id);
-    expect(turnThreeIds?.length).toBe(2);
+    expect(turnThreeIds.length).toBe(2);
 
     await page.hush(3);
     await Promise.allSettled([cue, reply]);
-    const cancelled = socket?.sentFrames.filter((frame) => frame.t === "cancel").map((frame) => frame.id);
-    expect(cancelled).toEqual(expect.arrayContaining(turnThreeIds ?? []));
+    const cancelled = socket.sentFrames.filter((frame) => frame.t === "cancel").map((frame) => frame.id);
+    expect(cancelled).toEqual(expect.arrayContaining(turnThreeIds));
     await page.stop();
   });
 
   // spec/app/voice/index.md, "The microphone opens for the current session only, and a microphone that cannot open fails the conversation"
-  it("opens the microphone immediately before Cloud WS readiness, ring-buffers 32 ms PCM16 frames FIFO, flushes on ready, and reports late connection drops", async () => {
+  it("opens the microphone immediately before Cloud WS readiness, ring-buffers 32 ms PCM16 frames FIFO, flushes on ready, and falls back on cold pre-ready drop", async () => {
     RelaySocket.holdReady = true;
     const page = await pageBridge();
     const duplex = await page.openMic(1);
@@ -374,28 +404,36 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     PageUplink.last?.pushFrame(frameB);
     expect(page.hasBufferedAudio(1)).toBe(true);
 
-    await pause(10);
-    const socket = RelaySocket.byUrl("/api/v1/voice/speech/ws");
-    expect(socket?.readyState).toBe(RelaySocket.CONNECTING);
-    expect(socket?.sentBinary.length).toBe(0);
+    const unified = await waitForSocket("/api/v1/alpha/voice/stream");
+    expect(RelaySocket.byUrl("/api/v1/voice/speech/ws")).toBeUndefined();
+    expect(unified.readyState).toBe(RelaySocket.CONNECTING);
+    expect(unified.sentBinary.length).toBe(0);
 
-    socket?.openNow();
-    expect(socket?.sentFrames.some((frame) => frame.t === "hello")).toBe(true);
-    socket?.markReady();
-    expect(socket?.sentBinary.length).toBe(2);
-    const sentA = socket?.sentBinary[0];
-    const sentB = socket?.sentBinary[1];
+    unified.openNow();
+    expect(unified.sentFrames.some((frame) => frame.t === "hello")).toBe(true);
+    unified.markReady();
+    expect(unified.sentBinary.length).toBe(2);
+    const sentA = unified.sentBinary[0];
+    const sentB = unified.sentBinary[1];
     expect(sentA?.byteLength).toBe(VOICE_FRAME_BYTES);
     expect(sentB?.byteLength).toBe(VOICE_FRAME_BYTES);
     if (sentA === undefined || sentB === undefined) throw new Error("expected two flushed binary frames");
     const firstSampleA = new DataView(sentA.buffer).getInt16(0, true);
     const firstSampleB = new DataView(sentB.buffer).getInt16(0, true);
     expect(firstSampleB).toBeGreaterThan(firstSampleA);
-
-    socket?.dropConnection();
-    await pause(0);
-    expect(page.events().some((event) => event.kind === "ended" && event.session === 1)).toBe(true);
     await page.stop();
+
+    const page2 = await pageBridge();
+    await page2.openMic(2);
+    PageUplink.last?.pushFrame(frameA);
+    const unified2 = await waitForSocket("/api/v1/alpha/voice/stream");
+    unified2.dropConnection();
+    const legacyFallback = await waitForSocket("/api/v1/voice/speech/ws");
+    expect(legacyFallback.readyState).toBe(RelaySocket.CONNECTING);
+    legacyFallback.dropConnection();
+    await pause(0);
+    expect(page2.events().some((event) => event.kind === "ended" && event.session === 2)).toBe(true);
+    await page2.stop();
   });
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
@@ -531,11 +569,11 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     PageAudio.autoFinishPlayback = false;
     const page = await pageBridge();
     await page.openMic(1);
-    const socket = RelaySocket.last!;
-    await pause(10);
 
     const playing = page.playSentence(1, 1, "Once there was a lighthouse on a rocky coast.");
-    await pause(10);
+    const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
+    const socket = await waitForSocket("/api/v1/voice/speech/ws");
+    await pause(0);
     const utteranceId = socket.sentFrames.find((frame) => frame.t === "tts")?.id;
     expect(typeof utteranceId).toBe("string");
     const idBytes = new TextEncoder().encode(typeof utteranceId === "string" ? utteranceId : "");
@@ -553,16 +591,92 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     expect(page.events().some((event) => event.kind === "bargeIn")).toBe(false);
     expect(PageAudio.sources[0]?.stopped).toBe(false);
 
-    const binaryBefore = socket.sentBinary.length;
+    const binaryBefore = unifiedWs.sentBinary.length;
     for (let i = 0; i < 4; i += 1) PageUplink.last?.pushFrame(speechToneFrame(0.45));
     await pause(0);
     expect(PageAudio.sources[0]?.stopped).toBe(true);
     expect(socket.sentFrames.some((frame) => frame.t === "cancel" && frame.id === utteranceId)).toBe(true);
-    expect(socket.sentBinary.length).toBeGreaterThan(binaryBefore);
+    expect(unifiedWs.sentBinary.length).toBeGreaterThan(binaryBefore);
     expect(page.events()).toContainEqual({ kind: "bargeIn", session: 1, heard: "VoiceDetected" });
 
     await page.hush(1);
     await Promise.allSettled([playing]);
+    await page.stop();
+  });
+
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
+  it("adopts 0-RTT auto-committed browser turns without duplicate commit, survives rapid barge-in cascades, and surfaces idle insufficient_credits", async () => {
+    PageAudio.autoFinishPlayback = false;
+    const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
+    new DataView(pcmChunk.buffer).setInt16(0, 5000, true);
+    const page = await pageBridge();
+    await page.openMic(1);
+    const unifiedWs = await waitForSocket("/api/v1/alpha/voice/stream");
+    await pause(0);
+
+    expect(await page.armUnifiedContext(1, "auto-turn-1")).toBe(true);
+    expect(unifiedWs.sentFrames.some((frame) => frame.t === "context" && frame.turnId === "auto-turn-1")).toBe(true);
+
+    unifiedWs.frame({ t: "stt_final", text: "Hello Alpha", turnId: "auto-turn-1", endOfTurn: true, autoCommitted: true });
+    unifiedWs.frame({ t: "llm_delta", turnId: "auto-turn-1", delta: "Hey there." });
+    unifiedWs.binary(binaryAudioFrame("auto-turn-1", pcmChunk));
+    unifiedWs.frame({ t: "turn_done", turnId: "auto-turn-1", transcript: "Hello Alpha", text: "Hey there.", audioChunks: 1 });
+    await pause(0);
+    expect(page.events()).toContainEqual({ kind: "speechEnd", session: 1, text: "Hello Alpha", turnId: "auto-turn-1", autoCommitted: true });
+
+    PageAudio.autoFinishPlayback = true;
+    const commitsBefore = unifiedWs.sentFrames.filter((frame) => frame.t === "commit").length;
+    const adoptedDeltas: string[] = [];
+    const adopted = await page.streamUnifiedTurn({
+      session: 1,
+      turn: 1,
+      turnId: "auto-turn-1",
+      text: "Hello Alpha",
+      messages: [],
+      tts: true,
+      onTextDelta: (delta) => adoptedDeltas.push(delta),
+    });
+    expect(adopted).toEqual({ transcript: "Hello Alpha", text: "Hey there.", playedAudio: true });
+    expect(adoptedDeltas).toEqual(["Hey there."]);
+    expect(unifiedWs.sentFrames.filter((frame) => frame.t === "commit").length).toBe(commitsBefore);
+
+    PageAudio.autoFinishPlayback = false;
+    for (const turnId of ["cascade-1", "cascade-2"]) {
+      const active = page.streamUnifiedTurn({
+        session: 1,
+        turn: turnId === "cascade-1" ? 2 : 3,
+        turnId,
+        text: `Prompt ${turnId}`,
+        messages: [],
+        tts: true,
+        onTextDelta: () => undefined,
+      }).catch((err: unknown) => err);
+      await pause(0);
+      unifiedWs.binary(binaryAudioFrame(turnId, pcmChunk));
+      for (let i = 0; i < 4; i += 1) PageUplink.last?.pushFrame(speechToneFrame(0.45));
+      await pause(0);
+      expect(await active).toBeInstanceOf(Error);
+    }
+    PageAudio.autoFinishPlayback = true;
+    const finalTurn = page.streamUnifiedTurn({
+      session: 1,
+      turn: 4,
+      turnId: "cascade-3",
+      text: "Final prompt",
+      messages: [],
+      tts: true,
+      onTextDelta: () => undefined,
+    });
+    await pause(0);
+    unifiedWs.frame({ t: "llm_delta", turnId: "cascade-3", delta: "All clear." });
+    unifiedWs.binary(binaryAudioFrame("cascade-3", pcmChunk));
+    unifiedWs.frame({ t: "turn_done", turnId: "cascade-3", transcript: "Final prompt", text: "All clear.", audioChunks: 1 });
+    expect(await finalTurn).toEqual({ transcript: "Final prompt", text: "All clear.", playedAudio: true });
+    expect(page.events().filter((event) => event.kind === "bargeIn" && event.heard === "VoiceDetected").length).toBe(2);
+
+    unifiedWs.frame({ t: "error", code: "insufficient_credits", message: "Out of credits" });
+    await pause(0);
+    expect(page.events().some((event) => event.kind === "ended" && event.session === 1 && event.reason === "insufficient_credits")).toBe(true);
     await page.stop();
   });
 
@@ -649,15 +763,26 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
 });
 
 describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/index.md, \"Story: Hold a spoken conversation\"; spec/app/voice/index.md, \"Only admitted speech interrupts Alpha's thinking or spoken reply\")", () => {
-  it("starts recording immediately on startUnifiedVoice, streams llmDelta before audioStart, and fires VoiceDetected on native bargeIn", async () => {
+  async function openAndroidUnifiedBridge() {
     const world = { ...scene(), phone: true, signedIn: true };
     world.voice.unifiedCloud = true;
     const runtime = ManagedRuntime.make(Layer.provideMerge(phoneVoiceBridge, fakeWorld(world)));
-    const events: VoiceEvent[] = [];
+    const { bridge, events, fiber } = await attachBridgeEvents(runtime);
+    return {
+      world,
+      runtime,
+      bridge,
+      events,
+      dispose: async () => {
+        await runtime.runPromise(Fiber.interrupt(fiber));
+        await runtime.dispose();
+      },
+    };
+  }
+
+  it("starts recording immediately on startUnifiedVoice, streams llmDelta before audioStart, and fires VoiceDetected on native bargeIn", async () => {
+    const { world, runtime, bridge, events, dispose } = await openAndroidUnifiedBridge();
     try {
-      const bridge = await runtime.runPromise(Effect.map(VoiceBridge, (service) => service));
-      const fiber = runtime.runFork(Stream.runForEach(bridge.events, (event) => Effect.sync(() => void events.push(event))));
-      await pause(0);
 
       const duplex = await runtime.runPromise(bridge.openMic(1, true));
       expect(duplex).toBe(true);
@@ -733,9 +858,8 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
 
       expect(await runtime.runPromise(bridge.shut(1))).toBe(true);
       expect(world.voice.unifiedStops).toEqual([sessionId]);
-      await runtime.runPromise(Fiber.interrupt(fiber));
     } finally {
-      await runtime.dispose();
+      await dispose();
     }
   });
 
@@ -784,6 +908,58 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
       expect(await cancelledTextTurn).toBeInstanceOf(Error);
     } finally {
       await runtime.dispose();
+    }
+  });
+
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
+  it("handles Android 0-RTT auto-commit adoption, endpoint/interim/resume events, idle insufficient_credits, and toPhone teardown", async () => {
+    const { world, runtime, bridge, events, dispose } = await openAndroidUnifiedBridge();
+    const previews: string[] = [];
+    const preview = { retired: new AbortController().signal, show: (text: string) => { previews.push(text); }, clear: () => undefined, retire: () => undefined };
+    try {
+
+      await runtime.runPromise(bridge.openMic(1, true, preview));
+      const sessionId = world.voice.activeMicSession!;
+      expect(await runtime.runPromise(bridge.armUnifiedContext!(1, { turnId: "android-auto-1", messages: [], tts: true }))).toBe(true);
+      expect(world.voice.unifiedContexts).toEqual([{ sessionId, turnId: "android-auto-1", tts: true, messages: [] }]);
+
+      world.voice.emitUnified?.({ sessionId, type: "sttInterim", text: "Check weather" });
+      world.voice.emitUnified?.({ sessionId, type: "sttResume" });
+      world.voice.emitUnified?.({ sessionId, type: "endpoint" });
+      await pause(0);
+      expect(previews).toContain("Check weather");
+      expect(events).toContainEqual({ kind: "audioEndpoint", session: 1 });
+
+      world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: "android-auto-1", text: "Check weather", endOfTurn: true, autoCommitted: true });
+      world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: "android-auto-1", delta: "Sunny today." });
+      world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: "android-auto-1" });
+      world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId: "android-auto-1" });
+      world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: "android-auto-1", transcript: "Check weather", text: "Sunny today." });
+      await pause(0);
+      expect(events).toContainEqual({ kind: "speechEnd", session: 1, text: "Check weather", turnId: "android-auto-1", autoCommitted: true });
+
+      const adoptedDeltas: string[] = [];
+      const adopted = await runtime.runPromise(bridge.streamUnifiedTurn!({
+        session: 1,
+        turn: 1,
+        turnId: "android-auto-1",
+        text: "Check weather",
+        messages: [],
+        tts: true,
+        onTextDelta: (delta) => adoptedDeltas.push(delta),
+      }));
+      expect(adopted).toEqual({ transcript: "Check weather", text: "Sunny today.", playedAudio: true });
+      expect(adoptedDeltas).toEqual(["Sunny today."]);
+      expect(world.voice.unifiedCommits).toEqual([]);
+
+      world.voice.emitUnified?.({ sessionId, type: "error", code: "insufficient_credits", message: "No credits" });
+      await pause(0);
+      expect(events.some((event) => event.kind === "ended" && event.session === 1 && event.reason === "insufficient_credits")).toBe(true);
+
+      await runtime.runPromise(bridge.toPhone(1, false));
+      expect(world.voice.unifiedStops).toEqual([sessionId]);
+    } finally {
+      await dispose();
     }
   });
 });

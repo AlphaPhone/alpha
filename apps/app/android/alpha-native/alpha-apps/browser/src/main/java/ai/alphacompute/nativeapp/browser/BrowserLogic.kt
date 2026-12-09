@@ -308,6 +308,13 @@ class BrowserStore(
 
     fun goForward() = dispatchActiveCommand(BrowserNavAction.GoForward)
 
+    fun reloadActiveTab(): Boolean {
+        val active = _uiState.value.activeTab ?: return false
+        if (active.isPrivate || active.isBlank) return false
+        dispatchActiveCommand(BrowserNavAction.Reload)
+        return true
+    }
+
     fun reloadOrStop() {
         val active = _uiState.value.activeTab ?: return
         if (active.isLoading) {
@@ -893,6 +900,34 @@ object BrowserAgentOpenHandler {
             "history" -> {
                 store.setActiveSheet(BrowserSheet.HISTORY)
                 verified.reply(true, """{"view":"browser","sheet":"history"}""", null)
+                return true
+            }
+            "back", "forward", "reload", "refresh" -> {
+                val active = store.uiState.value.activeTab
+                if (active == null || active.isPrivate) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                if (active.isBlank) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return false
+                }
+                store.setActiveSheet(BrowserSheet.NONE)
+                val canonicalAction = when (segment) {
+                    "back" -> {
+                        store.goBack()
+                        "back"
+                    }
+                    "forward" -> {
+                        store.goForward()
+                        "forward"
+                    }
+                    else -> {
+                        store.reloadActiveTab()
+                        "reload"
+                    }
+                }
+                verified.reply(true, """{"view":"browser","action":"$canonicalAction","dispatched":true}""", null)
                 return true
             }
             "open", "go", null -> {

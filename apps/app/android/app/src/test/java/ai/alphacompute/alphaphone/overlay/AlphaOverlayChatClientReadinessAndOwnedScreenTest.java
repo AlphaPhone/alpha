@@ -7,8 +7,10 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
@@ -583,6 +585,120 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         assertFalse(AlphaOverlayChatClient.isNotReadyFailure(broken));
         assertFalse(AlphaOverlayChatClient.isNotReadyFailure(new IOException("network error")));
         assertFalse(AlphaOverlayChatClient.isNotReadyFailure(null));
+    }
+
+    @Test
+    public void queryAskBeforeActingEnabledReadsCoresAskFirstChoice() {
+        String key = AlphaIpcContract.KEY_PREFERENCES;
+        AlphaPreferencesProvider.removeForCore(app, key);
+        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "{\"askFirst\":false,\"images\":true,\"shares\":[]}"));
+        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "{\"askFirst\":true,\"images\":false,\"shares\":[]}"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "{\"images\":true}"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "[false]"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "{askFirst"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+        assertTrue(AlphaPreferencesProvider.removeForCore(app, key));
+    }
+
+    @Test
+    public void attachAskBeforeActingMetadataSetsFlagWhenEnabledAndOmitsWhenDisabled() throws Exception {
+        JSONObject createdMeta = new JSONObject().put("text", "Delete grocery note");
+        AlphaOverlayChatClient.attachAskBeforeActingMetadata(createdMeta, true);
+        assertTrue(createdMeta.getJSONObject("metadata").getBoolean("askBeforeActing"));
+
+        AlphaOverlayChatClient.attachAskBeforeActingMetadata(createdMeta, false);
+        assertFalse(createdMeta.getJSONObject("metadata").has("askBeforeActing"));
+
+        JSONObject noMetaWhenOff = new JSONObject().put("text", "Hello");
+        AlphaOverlayChatClient.attachAskBeforeActingMetadata(noMetaWhenOff, false);
+        assertFalse(noMetaWhenOff.has("metadata"));
+    }
+
+    @Test
+    public void sendPromptPropagatesAskBeforeActingMetadataInStreamedTurnBody() throws Exception {
+        List<JSONObject> sentTurnPayloads = new CopyOnWriteArrayList<>();
+        ChannelPolicy policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(
+            ChannelPolicy.CallerKind.RENDERER,
+            "[{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-ask/messages/stream\",\"stream\":true}]"
+        ));
+        AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
+            private final ByteArrayOutputStream request = new ByteArrayOutputStream();
+
+            @Override public OutputStream output() {
+                return request;
+            }
+
+            @Override public InputStream input() throws IOException {
+                try {
+                    JSONObject req = new JSONObject(request.toString(StandardCharsets.UTF_8));
+                    String id = req.getString("id");
+                    JSONObject payload = req.getJSONObject("payload");
+                    String reqPath = payload.getString("path");
+                    if ("/api/conversations".equals(reqPath)) {
+                        String body = "{\"conversation\":{\"id\":\"conv-ask\",\"roomId\":\"room-ask\"}}";
+                        JSONObject result = new JSONObject()
+                            .put("status", 200)
+                            .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
+                        String frame = new JSONObject().put("id", id).put("ok", true).put("result", result) + "\n";
+                        return new ByteArrayInputStream(frame.getBytes(StandardCharsets.UTF_8));
+                    }
+                    String bodyB64 = payload.optString("bodyBase64", "");
+                    if (!bodyB64.isEmpty()) {
+                        String decoded = new String(Base64.getDecoder().decode(bodyB64), StandardCharsets.UTF_8);
+                        sentTurnPayloads.add(new JSONObject(decoded));
+                    }
+                    String sse = "data: " + new JSONObject().put("type", "done").put("fullText", "Ack") + "\n\n";
+                    String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200) + "\n"
+                        + new JSONObject().put("id", id).put("stream", "chunk")
+                            .put("dataBase64", Base64.getEncoder().encodeToString(sse.getBytes(StandardCharsets.UTF_8))) + "\n"
+                        + new JSONObject().put("id", id).put("stream", "end") + "\n";
+                    return new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8));
+                } catch (JSONException invalid) {
+                    throw new IOException(invalid);
+                }
+            }
+
+            @Override public void close() {}
+        }, System::nanoTime);
+
+        AgentChannel channel = new AgentChannel(policy, socket);
+        assertTrue(channel.open(1L, "ask-token", Path.of("/tmp/ask.sock")));
+        RecordingListener listener = new RecordingListener();
+        AtomicReference<Boolean> askFirst = new AtomicReference<>(true);
+
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 3_000L, 30L);
+            client.setAskBeforeActingSupplierForTest(askFirst::get);
+
+            client.sendPrompt("Delete my test note", null, false, false, null, null);
+            assertTrue(listener.settled.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch secondDone = new CountDownLatch(1);
+            listener.nextSettled.set(secondDone);
+            askFirst.set(false);
+            client.sendPrompt("Delete my test note without confirmation", null, false, false, null, null);
+            assertTrue(secondDone.await(5, TimeUnit.SECONDS));
+        }
+
+        assertEquals(2, sentTurnPayloads.size());
+        JSONObject firstMeta = sentTurnPayloads.get(0).optJSONObject("metadata");
+        assertNotNull(firstMeta);
+        assertTrue(firstMeta.optBoolean("askBeforeActing", false));
+
+        JSONObject secondMeta = sentTurnPayloads.get(1).optJSONObject("metadata");
+        assertFalse(secondMeta != null && secondMeta.has("askBeforeActing"));
     }
 
     private static AgentChannel newTestChannel(String replyText) {

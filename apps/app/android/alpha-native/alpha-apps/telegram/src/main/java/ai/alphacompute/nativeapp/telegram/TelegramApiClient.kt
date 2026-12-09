@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftTurn
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.UrlQueryCodec
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import java.util.UUID
 
 sealed interface TelegramApiResult<out T> {
@@ -39,19 +40,19 @@ class TelegramApiClient(
         }
 
     suspend fun submitPhone(phone: String): TelegramApiResult<TelegramAccountStatus> =
-        postStatus("$ROOT/sign-in/phone", JsonWriter.obj { put("phone", phone) })
+        postStatus("$ROOT/sign-in/phone", JsonWriter.obj { put("phone", phone) }, SIGN_IN_TIMEOUT_MS)
 
     suspend fun submitCode(code: String): TelegramApiResult<TelegramAccountStatus> =
-        postStatus("$ROOT/sign-in/code", JsonWriter.obj { put("code", code) })
+        postStatus("$ROOT/sign-in/code", JsonWriter.obj { put("code", code) }, SIGN_IN_TIMEOUT_MS)
 
     suspend fun resendCode(): TelegramApiResult<TelegramAccountStatus> =
-        postStatus("$ROOT/sign-in/resend", "{}")
+        postStatus("$ROOT/sign-in/resend", "{}", SIGN_IN_TIMEOUT_MS)
 
     suspend fun submitPassword(password: String): TelegramApiResult<TelegramAccountStatus> =
-        postStatus("$ROOT/sign-in/password", JsonWriter.obj { put("password", password) })
+        postStatus("$ROOT/sign-in/password", JsonWriter.obj { put("password", password) }, SIGN_IN_TIMEOUT_MS)
 
     suspend fun startQrSignIn(): TelegramApiResult<TelegramAccountStatus> =
-        postStatus("$ROOT/sign-in/qr", "{}")
+        postStatus("$ROOT/sign-in/qr", "{}", SIGN_IN_TIMEOUT_MS)
 
     suspend fun backToPhone(): TelegramApiResult<TelegramAccountStatus> =
         postStatus("$ROOT/sign-in/back", "{}")
@@ -254,8 +255,12 @@ class TelegramApiClient(
         )
     }
 
-    private suspend fun postStatus(path: String, bodyJson: String): TelegramApiResult<TelegramAccountStatus> =
-        when (val res = agent.post(path, bodyJson)) {
+    private suspend fun postStatus(
+        path: String,
+        bodyJson: String,
+        timeoutMs: Long = AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS,
+    ): TelegramApiResult<TelegramAccountStatus> =
+        when (val res = agent.post(path, bodyJson, timeoutMs)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return TelegramApiResult.Error("Malformed Telegram auth response.")
                 TelegramApiResult.Ok(parseStatus(json))
@@ -269,6 +274,7 @@ class TelegramApiClient(
 
     companion object {
         const val ROOT = "/api/telegram/account"
+        const val SIGN_IN_TIMEOUT_MS = 20_000L
 
         internal fun parseStatus(json: JsonObject): TelegramAccountStatus {
             val authObj = json.objectOrNull("auth")

@@ -263,6 +263,15 @@ public final class AlphaKeyboardDictationTest {
                 AlphaQuickSettingsTileTest.resolveAppFile("manifests/main/AndroidManifest.xml"));
         assertNull(AlphaQuickSettingsTileTest.findService(mainManifest, ".AlphaKeyboardDictationService"));
 
+        Document coreManifest = AlphaQuickSettingsTileTest.parseXml(
+                AlphaQuickSettingsTileTest.resolveAppFile("manifests/core/AndroidManifest.xml"));
+        Element coreImeService = AlphaQuickSettingsTileTest.findService(coreManifest, ".AlphaKeyboardDictationService");
+        assertNotNull(coreImeService);
+        assertEquals("true", coreImeService.getAttributeNS(androidNs, "exported"));
+        assertEquals("", coreImeService.getAttributeNS(androidNs, "enabled"));
+        assertEquals("android.permission.BIND_INPUT_METHOD", coreImeService.getAttributeNS(androidNs, "permission"));
+        assertEquals("@string/alpha_keyboard_dictation_name", coreImeService.getAttributeNS(androidNs, "label"));
+
         Document stringsDoc = AlphaQuickSettingsTileTest.parseXml(
                 AlphaQuickSettingsTileTest.resolveAppFile("src/launcher/res/values/alpha_keyboard_dictation.xml"));
         Element label = (Element) stringsDoc.getElementsByTagName("string").item(0);
