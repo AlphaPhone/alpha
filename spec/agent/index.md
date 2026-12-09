@@ -323,8 +323,8 @@ answer names those days and when the alarm next rings. For an enabled
 one-time alarm, Clock's confirmation gives the scheduled time and says
 today or tomorrow on the phone's clock. Ask Alpha shows that confirmation
 in Clock's words. A new alarm and a new timer are made at once with no
-review, and each tells the model to show its
-Clock view beside it. The Clock action and its context use the turn's observed
+review, and each safe Clock change ends the turn in one step without
+opening a view. The Clock action and its context use the turn's observed
 time zone, or its voice time zone, ahead of the agent's launch time zone.
 `REMINDERS_MANAGE` reads a new reminder's day as a
 date, today, tomorrow, a weekday or a month and day, in the owner's zone,
@@ -332,8 +332,8 @@ dates a time given with no day at the next time it comes, and saves nothing
 from a day it cannot read or with no title; its answer names the weekday,
 date and time the reminder is due. `CLOCK_STOPWATCH` starts, stops, laps
 and resets the stopwatch Clock shows without a review. Reset clears its
-elapsed time and laps. The action tells the model to show the Stopwatch
-view beside it and answers with the stopwatch it left: running, paused
+elapsed time and laps. Each change ends the turn in one step without
+opening a view and answers with the stopwatch it left: running, paused
 or reset, and its elapsed time. `DEVICE_CONTROL` lets the agent observe and act inside
 an owner-approved third-party app within the lease and screen-safety rules
 of `spec/app/control/index.md`. `MEMORY_GRAPH` searches unified Safari
