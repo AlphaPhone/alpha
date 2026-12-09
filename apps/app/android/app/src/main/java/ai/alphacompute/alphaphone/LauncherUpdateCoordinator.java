@@ -904,10 +904,16 @@ final class LauncherUpdateCoordinator {
    + "/" + signer + "/" + updateBoot() + installedVariant().sessionIntent + (automatic ? "/automatic" : "");
  }
 
- private PackageInstaller.SessionInfo findPendingSession(PackageInstaller installer) throws Exception {
+ PackageInstaller.SessionInfo findPendingSession(PackageInstaller installer) throws Exception {
   long installedCode = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode();
   for (PackageInstaller.SessionInfo listed : installer.getMySessions()) {
    Matcher binding = updateBinding(listed);
+   if (binding != null && !listed.isSealed() && installedVariant() == LauncherApkVariant.CORE
+     && LauncherApkVariant.LAUNCHER.sessionIntent.equals(binding.group(5))
+     && context.getPackageName().equals(listed.getInstallerPackageName()) && UpdatePause.store().read() == null) {
+    installer.abandonSession(listed.getSessionId());
+    continue;
+   }
    if (binding != null && !listed.isSealed()
      && (!binding.group(4).equals(String.valueOf(updateBoot()))
       || binding.group(5) != null && "REL".equals(Build.VERSION.CODENAME)
@@ -922,10 +928,8 @@ final class LauncherUpdateCoordinator {
 
  private Matcher updateBinding(PackageInstaller.SessionInfo session) throws Exception {
   Matcher binding = LauncherUpdatePolicy.UPDATE_BINDING.matcher(String.valueOf(session.getReferrerUri()));
-  if (!binding.matches() || !context.getPackageName().equals(binding.group(1)) || !binding.group(3).equals(appSigner(context))) return null;
-  LauncherApkVariant variant = installedVariant();
-  String intent = binding.group(5);
-  return variant.sessionIntent.equals(intent) || intent == null && variant == LauncherApkVariant.LAUNCHER ? binding : null;
+  return binding.matches() && context.getPackageName().equals(binding.group(1))
+   && binding.group(3).equals(appSigner(context)) ? binding : null;
  }
 
  private int updateBoot() throws Settings.SettingNotFoundException {
@@ -999,7 +1003,8 @@ final class LauncherUpdateCoordinator {
    try {
     PackageInstaller.SessionInfo session = context.getPackageManager().getPackageInstaller().getSessionInfo(id);
     Matcher binding = session == null ? null : updateBinding(session);
-    if (binding != null && binding.group(4).equals(String.valueOf(updateBoot()))) {
+    if (binding != null && installedVariant().admitsSessionIntent(binding.group(5))
+      && binding.group(4).equals(String.valueOf(updateBoot()))) {
      BridgeClient candidate = pickLiveBridge();
      if (candidate != null) {
       synchronized (uiLock) {

@@ -20,6 +20,10 @@ enum LauncherApkVariant {
   this.sessionIntent = sessionIntent;
  }
 
+ boolean admitsSessionIntent(String intent) {
+  return sessionIntent.equals(intent) || this == LAUNCHER && intent == null;
+ }
+
  static LauncherApkVariant installed(Context context) throws PackageManager.NameNotFoundException {
   return fromPackage(context.getPackageManager().getPackageInfo(context.getPackageName(), PACKAGE_FLAGS));
  }

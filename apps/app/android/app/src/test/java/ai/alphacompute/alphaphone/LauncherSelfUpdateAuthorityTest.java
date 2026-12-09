@@ -113,10 +113,26 @@ public final class LauncherSelfUpdateAuthorityTest {
   assertTrue(LauncherUpdatePolicy.UPDATE_BINDING.matcher(legacy + "/core/automatic").matches());
   ReflectionHelpers.setField(session, "referrerUri", Uri.parse(legacy + "/automatic"));
   assertFalse(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
+  ReflectionHelpers.setField(session, "sealed", true);
   LauncherUpdateCoordinator.UpdatePause.store().acquire(record);
   assertNull(LauncherUpdateCoordinator.UpdatePause.reconcile());
   assertNull(installer.getSessionInfo(sessionId));
   assertEquals(record.id, LauncherUpdateCoordinator.UpdatePause.store().read().id);
+ }
+
+ @Test public void coreRemovesAnUnsealedLegacySessionThatNeverAcquiredRuntimeOwnership() throws Exception {
+  Application app = RuntimeEnvironment.getApplication();
+  shadowOf(app.getPackageManager()).installPackage(variantPackage(app, LauncherApkVariant.CORE, 2));
+  var coordinator = LauncherUpdateCoordinator.get(app);
+  var installer = app.getPackageManager().getPackageInstaller();
+  int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+  var session = installer.getSessionInfo(id);
+  String signer = LauncherUpdateCoordinator.appSigner(app);
+  String referrer = "alpha-update://" + app.getPackageName() + "/3/" + "3".repeat(64) + "/" + signer + "/4/intent";
+  ReflectionHelpers.setField(session, "installerPackageName", app.getPackageName());
+  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(referrer));
+  assertNull(coordinator.findPendingSession(installer));
+  assertNull(installer.getSessionInfo(id));
  }
 
  private static LauncherUpdateCoordinator.ParsedOffer offer(JSONObject manifest, LauncherApkVariant variant, String signer) throws Exception {
