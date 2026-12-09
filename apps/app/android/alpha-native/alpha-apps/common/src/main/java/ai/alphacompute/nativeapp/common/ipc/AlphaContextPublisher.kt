@@ -8,7 +8,9 @@ import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
 import android.os.RemoteException
+import java.net.URI
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -24,6 +26,9 @@ object AlphaContextContract {
     const val DESCRIPTOR: String = "ai.alphacompute.ipc.IAlphaContextRegistry"
 
     const val MAX_SNAPSHOT_BYTES: Int = 32_768
+    const val MAX_BROWSER_PAGE_URL_CHARS: Int = 2_048
+    const val MAX_BROWSER_PAGE_TITLE_CHARS: Int = 300
+    const val MAX_BROWSER_PAGE_TEXT_CHARS: Int = 4_000
     const val MIN_LEASE_MS: Long = 1_000L
     const val DEFAULT_LEASE_MS: Long = 120_000L
     const val MAX_LEASE_MS: Long = 300_000L
@@ -52,9 +57,120 @@ object AlphaContextContract {
             }
         }.trim()
         if (cleaned.length <= maxChars) return cleaned
-        return cleaned.take(maxChars).trimEnd()
+        return trimTrailingHighSurrogate(cleaned.take(maxChars)).trimEnd()
+    }
+
+    fun sanitizeMultilineText(
+        raw: String,
+        maxChars: Int = MAX_BROWSER_PAGE_TEXT_CHARS,
+    ): Pair<String, Boolean> {
+        if (raw.isEmpty() || maxChars <= 0) return "" to false
+        val normalized = StringBuilder(raw.length.coerceAtMost(maxChars + 64))
+        var i = 0
+        while (i < raw.length) {
+            val ch = raw[i]
+            when {
+                ch == '\r' -> {
+                    normalized.append('\n')
+                    if (i + 1 < raw.length && raw[i + 1] == '\n') i += 1
+                }
+                ch == '\u2028' || ch == '\u2029' -> normalized.append('\n')
+                isInvisibleOrBidi(ch) -> Unit
+                ch == '\n' -> normalized.append('\n')
+                ch.code < 0x20 || ch.code in 0x7F..0x9F -> normalized.append(' ')
+                else -> normalized.append(ch)
+            }
+            i += 1
+        }
+        val lines = ArrayList<String>()
+        for (rawLine in normalized.toString().split('\n')) {
+            val collapsed = buildString(rawLine.length) {
+                var lastWasSpace = true
+                for (ch in rawLine) {
+                    if (ch.isWhitespace()) {
+                        if (!lastWasSpace) {
+                            append(' ')
+                            lastWasSpace = true
+                        }
+                    } else {
+                        append(ch)
+                        lastWasSpace = false
+                    }
+                }
+            }.trim()
+            if (collapsed.isEmpty()) continue
+            if (lines.isNotEmpty() && lines.last() == collapsed) continue
+            lines.add(collapsed)
+        }
+        val joined = lines.joinToString("\n")
+        if (joined.length <= maxChars) {
+            return joined to false
+        }
+        val cut = trimTrailingHighSurrogate(joined.take(maxChars)).trimEnd()
+        return cut to true
+    }
+
+    fun canonicalHttpUrl(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > MAX_BROWSER_PAGE_URL_CHARS * 2) return null
+        if (trimmed.any { it.code < 0x20 || it.code in 0x7F..0x9F || isInvisibleOrBidi(it) }) return null
+        val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return null
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        if (!parsed.rawUserInfo.isNullOrEmpty()) return null
+        val rawAuthority = parsed.rawAuthority.orEmpty()
+        if (rawAuthority.isEmpty() || rawAuthority.contains('@')) return null
+        val host = parsed.host?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isEmpty()) return null
+        val port = parsed.port
+        if (port != -1 && (port < 1 || port > 65_535)) return null
+        val defaultPort = (scheme == "https" && port == 443) || (scheme == "http" && port == 80)
+        val authority = if (port == -1 || defaultPort) host else "$host:$port"
+        val rawPath = parsed.rawPath.orEmpty().ifEmpty { "/" }
+        val base = runCatching {
+            URI(scheme, authority, null, null, null).toASCIIString()
+        }.getOrNull() ?: return null
+        val withPath = buildString {
+            append(base)
+            append(if (rawPath.startsWith('/')) rawPath else "/$rawPath")
+            val rawQuery = parsed.rawQuery
+            if (rawQuery != null) {
+                append('?')
+                append(rawQuery)
+            }
+        }
+        return withPath.takeIf { it.length <= MAX_BROWSER_PAGE_URL_CHARS }
+    }
+
+    private fun isInvisibleOrBidi(ch: Char): Boolean {
+        val code = ch.code
+        return code in 0x200B..0x200D ||
+            code == 0x2060 ||
+            code == 0xFEFF ||
+            code == 0x00AD ||
+            code in 0x202A..0x202E ||
+            code in 0x2066..0x2069
+    }
+
+    private fun trimTrailingHighSurrogate(value: String): String {
+        if (value.isEmpty()) return value
+        return if (Character.isHighSurrogate(value.last())) {
+            value.substring(0, value.length - 1)
+        } else {
+            value
+        }
     }
 }
+
+data class BrowserPageContext(
+    val tabId: String,
+    val revision: String = "1",
+    val url: String,
+    val title: String = "",
+    val text: String = "",
+    val truncated: Boolean = false,
+    val capturedAtMs: Long = 0L,
+)
 
 /**
  * Bounded, privacy-screened foreground UI context snapshot published to AlphaCore's
@@ -70,6 +186,7 @@ data class ForegroundContextSnapshot(
     val sensitive: Boolean = false,
     val leaseMs: Long = AlphaContextContract.DEFAULT_LEASE_MS,
     val metadata: Map<String, String> = emptyMap(),
+    val browserPage: BrowserPageContext? = null,
 ) {
     fun toBoundedSnapshotJson(): String {
         val cleanScreen = AlphaContextContract.sanitizeSummary(screen, 48)
@@ -78,7 +195,62 @@ data class ForegroundContextSnapshot(
             ?.let { AlphaContextContract.sanitizeSummary(it, 128) }
             ?.takeIf { it.isNotEmpty() }
 
-        val full = buildString {
+        val safeBrowserPage = if (sensitive) null else sanitizeBrowserPage(browserPage)
+
+        val full = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, safeBrowserPage)
+        if (full.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
+            return full
+        }
+        if (safeBrowserPage != null) {
+            val reducedText = AlphaContextContract.sanitizeMultilineText(safeBrowserPage.text, 1_500).first
+            val shrunk = encodeSnapshotJson(
+                cleanScreen,
+                cleanEntityId,
+                cleanSummary,
+                safeBrowserPage.copy(text = reducedText, truncated = true),
+            )
+            if (shrunk.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
+                return shrunk
+            }
+            val withoutPage = encodeSnapshotJson(cleanScreen, cleanEntityId, cleanSummary, null)
+            if (withoutPage.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
+                return withoutPage
+            }
+        }
+        return """{"source":"native","screen":"${BinderJsonCodec.escape(cleanScreen)}"}"""
+    }
+
+    private fun sanitizeBrowserPage(page: BrowserPageContext?): BrowserPageContext? {
+        if (page == null) return null
+        val safeUrl = AlphaContextContract.canonicalHttpUrl(page.url) ?: return null
+        val safeTabId = AlphaContextContract.sanitizeSummary(page.tabId, 128).ifEmpty { "tab" }
+        val safeRevision = AlphaContextContract.sanitizeSummary(page.revision, 32).ifEmpty { "1" }
+        val safeTitle = AlphaContextContract.sanitizeSummary(
+            page.title,
+            AlphaContextContract.MAX_BROWSER_PAGE_TITLE_CHARS,
+        )
+        val (safeText, didCut) = AlphaContextContract.sanitizeMultilineText(
+            page.text,
+            AlphaContextContract.MAX_BROWSER_PAGE_TEXT_CHARS,
+        )
+        return BrowserPageContext(
+            tabId = safeTabId,
+            revision = safeRevision,
+            url = safeUrl,
+            title = safeTitle,
+            text = safeText,
+            truncated = page.truncated || didCut,
+            capturedAtMs = page.capturedAtMs.coerceAtLeast(0L),
+        )
+    }
+
+    private fun encodeSnapshotJson(
+        cleanScreen: String,
+        cleanEntityId: String?,
+        cleanSummary: String,
+        safeBrowserPage: BrowserPageContext?,
+    ): String {
+        return buildString {
             append("""{"source":"native","screen":"""")
             append(BinderJsonCodec.escape(cleanScreen))
             append('"')
@@ -109,12 +281,25 @@ data class ForegroundContextSnapshot(
                 }
                 append('}')
             }
+            if (safeBrowserPage != null) {
+                append(""","browserPage":{"tabId":"""")
+                append(BinderJsonCodec.escape(safeBrowserPage.tabId))
+                append("""","revision":"""")
+                append(BinderJsonCodec.escape(safeBrowserPage.revision))
+                append("""","url":"""")
+                append(BinderJsonCodec.escape(safeBrowserPage.url))
+                append("""","title":"""")
+                append(BinderJsonCodec.escape(safeBrowserPage.title))
+                append("""","text":"""")
+                append(BinderJsonCodec.escape(safeBrowserPage.text))
+                append("""","truncated":""")
+                append(if (safeBrowserPage.truncated) "true" else "false")
+                append(""","capturedAt":""")
+                append(safeBrowserPage.capturedAtMs)
+                append('}')
+            }
             append('}')
         }
-        if (full.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES) {
-            return full
-        }
-        return """{"source":"native","screen":"${BinderJsonCodec.escape(cleanScreen)}"}"""
     }
 }
 

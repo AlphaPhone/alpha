@@ -56,6 +56,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onNavigationError = store::onWebNavigationError,
             onFindMatches = store::onFindMatchesUpdated,
             onExternalScheme = { uri -> BrowserWebViewPool.launchSafeExternalScheme(this, uri) },
+            onPageTextExtracted = store::onWebPageTextExtracted,
         )
 
         handleIncomingIntent(intent)

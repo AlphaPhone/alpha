@@ -1,11 +1,13 @@
 package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -282,6 +284,152 @@ class BrowserLogicTest {
         store.closeTab(privId)
         assertEquals(beforeClear + 1, store.uiState.value.privateDataClearNonce)
         assertTrue(store.uiState.value.privateTabs.isEmpty())
+    }
+
+    @Test
+    fun nonPrivateTabPublishesBoundedPageTextFullUrlAndTitleAndClearsOnNavigationOrPrivateSwitch() {
+        var now = 1_765_240_000_000L
+        val store = createStore(clock = { now += 1_000L; now })
+        assertTrue(store.navigateActiveTab("https://example.com"))
+        val normalId = store.uiState.value.activeTabId
+        store.onWebPageFinished(normalId, "https://example.com", "Example Domain", false, false)
+
+        val longBody = "Example Domain\n\nThis domain is for use in illustrative examples. Code 482910.\n" + "word ".repeat(1_200)
+        store.onWebPageTextExtracted(
+            tabId = normalId,
+            url = "https://example.com/",
+            rawText = longBody,
+            truncated = false,
+            sensitiveWithheld = false,
+        )
+
+        val normalContext = BrowserContextBuilder.fromState(store.uiState.value)
+        assertFalse(normalContext.sensitive)
+        val page = requireNotNull(normalContext.browserPage)
+        assertEquals(normalId, page.tabId)
+        assertEquals("https://example.com/", page.url)
+        assertEquals("Example Domain", page.title)
+        assertTrue(page.text.length <= AlphaContextContract.MAX_BROWSER_PAGE_TEXT_CHARS)
+        assertTrue(page.truncated)
+        assertTrue(page.text.contains("[number]"))
+        assertFalse(page.text.contains("482910"))
+        val normalJson = normalContext.toBoundedSnapshotJson()
+        assertTrue(normalJson.toByteArray(StandardCharsets.UTF_8).size <= AlphaContextContract.MAX_SNAPSHOT_BYTES)
+        assertTrue(normalJson.contains(""""browserPage":{"""))
+        assertTrue(normalJson.contains(""""url":"https://example.com/""""))
+        assertTrue(normalJson.contains(""""title":"Example Domain""""))
+
+        val privateId = store.openNewTab(isPrivate = true)
+        assertTrue(store.navigateActiveTab("https://secret-article.example.org/story"))
+        store.onWebPageFinished(privateId, "https://secret-article.example.org/story", "Secret Story", false, false)
+        store.onWebPageTextExtracted(
+            tabId = privateId,
+            url = "https://secret-article.example.org/story",
+            rawText = "Private page contents that must never leak",
+            truncated = false,
+            sensitiveWithheld = false,
+        )
+
+        val privateContext = BrowserContextBuilder.fromState(store.uiState.value)
+        assertTrue(privateContext.sensitive)
+        assertNull(privateContext.browserPage)
+        val privateJson = privateContext.toBoundedSnapshotJson()
+        assertFalse(privateJson.contains("browserPage"))
+        assertFalse(privateJson.contains("secret-article.example.org"))
+        assertFalse(privateJson.contains("Secret Story"))
+        assertFalse(privateJson.contains("Private page contents"))
+        assertFalse(privateJson.contains("Example Domain"))
+        assertEquals("", store.uiState.value.activeTab?.pageText)
+
+        store.selectTab(normalId)
+        store.onWebPageStarted(normalId, "https://kotlinlang.org/docs/home.html")
+        assertEquals("", store.uiState.value.activeTab?.pageText)
+        store.onWebPageTextExtracted(
+            tabId = normalId,
+            url = "https://example.com/",
+            rawText = "Stale previous page text",
+            truncated = false,
+            sensitiveWithheld = false,
+        )
+        assertEquals("", store.uiState.value.activeTab?.pageText)
+    }
+
+    @Test
+    fun sensitivePagesUnsafeSchemesAndCredentialContentAreStrictlyWithheld() {
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("file:///etc/passwd"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("content://media/external/file/1"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("javascript:alert(1)"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("about:blank"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("https://accounts.google.com/v3/signin"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("https://vault.bitwarden.com/"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("https://shop.example.com/checkout"))
+        assertFalse(BrowserUrlEngine.isEligibleForPageTextExtraction("https://auth.example.com/start"))
+        assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("https://example.com/taco-night"))
+        assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("https://id.wikipedia.org/wiki/Taco"))
+        assertTrue(BrowserUrlEngine.isEligibleForPageTextExtraction("http://example.com/recipe"))
+
+        val store = createStore()
+        assertTrue(store.navigateActiveTab("https://accounts.google.com/signin"))
+        val tabId = store.uiState.value.activeTabId
+        store.onWebPageFinished(tabId, "https://accounts.google.com/signin", "Sign in", false, false)
+        store.onWebPageTextExtracted(tabId, "https://accounts.google.com/signin", "Sign in to Google", false, false)
+        val authCtx = BrowserContextBuilder.fromState(store.uiState.value)
+        assertTrue(authCtx.sensitive)
+        assertNull(authCtx.browserPage)
+        assertFalse(authCtx.toBoundedSnapshotJson().contains("accounts.google.com"))
+
+        assertTrue(store.navigateActiveTab("https://portal.example.org/home"))
+        store.onWebPageFinished(tabId, "https://portal.example.org/home", "Portal", false, false)
+        store.onWebPageTextExtracted(tabId, "https://portal.example.org/home", "", false, true)
+        val domSensitiveCtx = BrowserContextBuilder.fromState(store.uiState.value)
+        assertTrue(domSensitiveCtx.sensitive)
+        assertNull(domSensitiveCtx.browserPage)
+
+        assertTrue(store.navigateActiveTab("https://docs.example.org/guide"))
+        store.onWebPageFinished(tabId, "https://docs.example.org/guide", "Guide", false, false)
+        store.onWebPageTextExtracted(
+            tabId,
+            "https://docs.example.org/guide",
+            "My token is api_key: sk_live_1234567890abcdef",
+            false,
+            false,
+        )
+        val secretCtx = BrowserContextBuilder.fromState(store.uiState.value)
+        assertTrue(secretCtx.sensitive)
+        assertNull(secretCtx.browserPage)
+        assertFalse(secretCtx.toBoundedSnapshotJson().contains("sk_live_"))
+    }
+
+    @Test
+    fun pageExtractionCodecParsesDirectAndStringEncodedPayloadsAndSensitiveWithhold() {
+        val direct = requireNotNull(
+            BrowserPageExtractionCodec.parseEvaluateJavascriptResult(
+                """{"text":"Hello\n\"Taco\" Night","truncated":false}""",
+            ),
+        )
+        assertEquals("Hello\n\"Taco\" Night", direct.text)
+        assertFalse(direct.truncated)
+        assertFalse(direct.sensitiveWithheld)
+
+        val wrapped = requireNotNull(
+            BrowserPageExtractionCodec.parseEvaluateJavascriptResult(
+                """"{\"text\":\"Line 1\\nLine 2\",\"truncated\":true}"""",
+            ),
+        )
+        assertEquals("Line 1\nLine 2", wrapped.text)
+        assertTrue(wrapped.truncated)
+        assertFalse(wrapped.sensitiveWithheld)
+
+        val withheld = requireNotNull(
+            BrowserPageExtractionCodec.parseEvaluateJavascriptResult(
+                """{"withheld":"sensitive-page"}""",
+            ),
+        )
+        assertTrue(withheld.sensitiveWithheld)
+        assertEquals("", withheld.text)
+
+        assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult("null"))
+        assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult(""))
     }
 
     private fun BrowserStore.bookmarksIsEmpty(state: BrowserUiState): Boolean = state.bookmarks.isEmpty()
