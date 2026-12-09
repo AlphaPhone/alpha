@@ -349,12 +349,12 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(Gravity.TOP | Gravity.END, controller.currentWindowGravity());
 
             controller.onForegroundWindowChanged("ai.alphacompute.native.clock", "ClockActivity", false, false);
-            drainFrame();
+            drainPlacementSettle();
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, controller.currentPlacement().placement());
             assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
 
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
-            drainFrame();
+            drainPlacementSettle();
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
             assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
 
@@ -962,7 +962,7 @@ public final class AlphaOgOverlayDockTest {
             controller.attachFallbackService(app);
             drainFrame();
             controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
-            drainFrame();
+            drainPlacementSettle();
 
             View dock = controller.debugDockView();
             View pill = dock.findViewById(R.id.alpha_floating_pill);
@@ -1041,7 +1041,7 @@ public final class AlphaOgOverlayDockTest {
             controller.attachFallbackService(app);
             drainFrame();
             controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
-            drainFrame();
+            drainPlacementSettle();
 
             View dock = controller.debugDockView();
             View pill = dock.findViewById(R.id.alpha_floating_pill);
@@ -1110,7 +1110,7 @@ public final class AlphaOgOverlayDockTest {
             controller.attachFallbackService(app);
             drainFrame();
             controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
-            drainFrame();
+            drainPlacementSettle();
 
             View dock = controller.debugDockView();
             View pill = dock.findViewById(R.id.alpha_floating_pill);
@@ -1174,7 +1174,7 @@ public final class AlphaOgOverlayDockTest {
             controller.attachFallbackService(app);
             drainFrame();
             controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
-            drainFrame();
+            drainPlacementSettle();
 
             View dock = controller.debugDockView();
             controller.expandFromAssist("launcher", "", false);
@@ -1244,7 +1244,7 @@ public final class AlphaOgOverlayDockTest {
             controller.attachFallbackService(app);
             drainFrame();
             controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
-            drainFrame();
+            drainPlacementSettle();
 
             controller.expandFromAssist("launcher", "", false);
             drainFrame();
@@ -1315,7 +1315,7 @@ public final class AlphaOgOverlayDockTest {
             controller.attachFallbackService(app);
             drainFrame();
             controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
-            drainFrame();
+            drainPlacementSettle();
 
             controller.expandFromAssist("launcher", "", false);
             drainFrame();
@@ -1402,5 +1402,11 @@ public final class AlphaOgOverlayDockTest {
     private static void drainFrame() {
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+    }
+
+    private static void drainPlacementSettle() {
+        for (int step = 0; step < 30; step++) {
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+        }
     }
 }

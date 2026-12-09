@@ -156,10 +156,10 @@ function scratch(files: Record<string, string>): string {
   }
   return root;
 }
-/** `root`, starting with its own copies of the tool runs earlier selftests kept, each as old as its last use, and leaving its own for later ones: only for a test that does not observe a tool running. */
-function shared(root: string): string {
-  sharing.add(root);
-  keepRuns(STORE, path.join(root, ".spec-cache"), SHARED_BACKDATE_MS);
+/** A scratch project with copies of the store's tool runs. Projects using the suite store leave their own runs for later tests. Only for tests that do not observe a tool running. */
+function shared(root: string, store = STORE): string {
+  if (store === STORE) sharing.add(root);
+  keepRuns(store, path.join(root, ".spec-cache"), SHARED_BACKDATE_MS);
   return root;
 }
 /** A scratch project whose specs are the named fixtures, with their proof files, each changed by `edit` if it is given. */
@@ -1013,6 +1013,20 @@ pure def sometimesMarked(n: int): bool = n == -1`);
     assert.deepEqual(alive(), [], "no worker outlives the process that started it");
   });
 
+  test("a program in the only command slot can start its child while the next worker waits", { skip: process.platform !== "linux" }, async () => {
+    const root = scratch({
+      "run.ts": read("vibestack/run.ts").replace(/^const SLOTS = .*;$/m, "const SLOTS = 1;"),
+      "memory.ts": read("vibestack/memory.ts").replace('limitedLevels(read("/proc/self/cgroup") ?? "", read)', 'limitedLevels("0::/", read, path.join(import.meta.dirname, "group"))'),
+      "remote/project.ts": read("vibestack/remote/project.ts"),
+      "scenario.mjs": read("vibestack/fixtures/nested-memory.mjs"),
+      "group/memory.max": String(1536 * 1024 ** 2),
+      "group/memory.current": "0",
+      "memory/peaks.json": JSON.stringify({ parent: 16 * 1024 ** 2, queued: 520 * 1024 ** 2, child: 520 * 1024 ** 2 }),
+    });
+    const result = await exec(process.execPath, ["scenario.mjs"], root, { ...process.env, VIBESTACK_MEMORY_DIR: path.join(root, "memory"), XDG_CACHE_HOME: path.join(root, "cache") });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+
   test("a check that is interrupted, or that exits, ends each tool it started and what the tool started, in its process group or out of it, as it ends a tool that writes too much", { skip: process.platform === "win32" }, async () => {
     const root = scratch({
       "short-watchdog.ts": read("vibestack/run.ts")
@@ -1384,7 +1398,7 @@ pure def sometimesSubmitted(j: Job): bool = j.stage == Pending`);
   });
 
   test("a run of a tool is remembered under the version of what it holds, recorded with the digest of the code that decides it", () => {
-    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "24d25143f01bf3422dd5be6a7fec5ed27c79fffdee169dc052f74ecea3417c1c" },
+    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "982daf7785186e3735c3d173deb2eb3f18caf4be05745e3d5463674c72d71285" },
       "the code that decides what a kept run of a tool holds changed (cache.ts, `answeringCode`): raise ANSWERS in action.ts if what a kept run holds changed, and either way record its digest here");
   });
 }
@@ -1751,6 +1765,7 @@ function eachCheckD() {
     `], left.root);
     assert.equal(publication.status, 0, publication.stderr);
     const hardlinked = install("first");
+    fs.symlinkSync("cli.cjs", path.join(hardlinked.root, "node_modules/@informalsystems/quint/linked-cli.cjs"));
     const managerFile = path.join(hardlinked.root, "node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js");
     fs.mkdirSync(path.dirname(managerFile), { recursive: true });
     fs.writeFileSync(managerFile, 'export const QUINT_EVALUATOR_VERSION = "0.1.0";\n');
@@ -1764,7 +1779,9 @@ function eachCheckD() {
         import fs from "node:fs";
         import path from "node:path";
         import { entry, installedProgram, recall, steady, store } from "./vibestack/cache.ts";
-        import { installedEvaluator } from "./vibestack/installed.ts";
+        import { installedEvaluator, stampsMatchRestored } from "./vibestack/installed.ts";
+        import { formatStamp } from "./vibestack/run.ts";
+        import { sameFiles } from "./vibestack/toolchain.ts";
         const memory = { root: ".", fresh: false, used: new Set() };
         const source = fs.realpathSync("node_modules/@informalsystems/quint/cli.cjs");
         const manager = fs.realpathSync("node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js");
@@ -1784,19 +1801,38 @@ function eachCheckD() {
         });
         assert.equal(recall(memory, item), ${JSON.stringify(`ok-${pass}`)}, "a hardlink ctime bump on a pnpm store file keeps the program certified");
         if (${JSON.stringify(pass)} === "warm") {
+          const original = installedProgram(".", "quint");
+          assert.ok(original.id);
+          const previous = fs.statSync(source, { bigint: true });
           const peerCli = path.join(peerDir, "peer-cli-tamper.cjs");
           fs.linkSync(source, peerCli);
           await assert.rejects(steady(async () => {
             installedProgram(".", "quint");
             fs.chmodSync(source, 0o700);
           }), /tool installation changed/);
-          fs.chmodSync(source, 0o644);
+          const current = fs.statSync(source, { bigint: true });
+          const sameTick = formatStamp({ ...current, mode: previous.mode });
+          assert.equal(sameFiles([[source, sameTick]], []), false, "a mode change is observed even within one filesystem timestamp");
+          const actual = formatStamp(current);
+          const restored = { ...current, ino: current.ino + 1n };
+          assert.equal(stampsMatchRestored(formatStamp(restored), actual), true);
+          assert.equal(stampsMatchRestored(formatStamp({ ...restored, mode: previous.mode }), actual), false);
+          assert.equal(sameFiles([[source, actual.split(":").slice(0, 5).join(":")]], []), false, "historical stamps must reobserve permissions");
+          const executable = installedProgram(".", "quint");
+          assert.ok(executable.id);
+          assert.notEqual(executable.id, original.id, "a changed source mode selects a new installation");
+          assert.equal(fs.statSync(executable.isolated.entry).mode & 0o700, 0o700);
+          const linked = path.join(path.dirname(executable.isolated.entry), "linked-cli.cjs");
+          assert.equal(fs.realpathSync(linked), fs.realpathSync(executable.isolated.entry));
+          assert.equal(fs.statSync(linked).mode & 0o700, 0o700);
+          fs.chmodSync(source, Number(previous.mode & 0o777n));
+          assert.equal(installedProgram(".", "quint").id, original.id);
           const eval2 = installedEvaluator(".");
           assert.ok(eval2);
           fs.appendFileSync(manager, "// edited\\n");
           assert.equal(eval2.unchanged(), false, "editing binaryManager.js invalidates the evaluator");
         }
-      `], hardlinked.root, { ...process.env, QUINT_HOME: quintHome, XDG_CACHE_HOME: xdgCache });
+      `], hardlinked.root, { ...process.env, CI: "true", QUINT_HOME: quintHome, XDG_CACHE_HOME: xdgCache });
       assert.equal(linkRun.status, 0, linkRun.stderr);
     }
     const results = [];
@@ -6050,12 +6086,13 @@ pure def lawOwn(own: int): bool = shadowOwn(own) == own`));
 
   test("a shared scratch project starts with the tool runs an earlier one kept and runs none of them again, and the copies of the order project carry only the runs it used", async () => {
     const began = Date.now() - 1000;
-    const first = shared(fixtures(["door"]));
+    const first = fixtures(["door"]);
+    const store = path.join(first, "shared-tool-runs");
     assert.deepEqual((await runIsolated(first)).failed, ["review"]);
-    keepRuns(path.join(first, ".spec-cache"), STORE);
-    const second = shared(fixtures(["door"]));
+    keepRuns(path.join(first, ".spec-cache"), store);
+    const second = shared(fixtures(["door"]), store);
     const runs = toolRuns(path.join(first, ".spec-cache")).filter((f) => !unused(first, began).includes(f));
-    assert.ok(runs.length > 0 && runs.every((f) => fs.readFileSync(path.join(second, ".spec-cache", f)).equals(fs.readFileSync(path.join(STORE, f)))), runs.join());
+    assert.ok(runs.length > 0 && runs.every((f) => fs.readFileSync(path.join(second, ".spec-cache", f)).equals(fs.readFileSync(path.join(first, ".spec-cache", f)))), runs.join());
     const again = await runIsolated(second);
     assert.deepEqual(again.failed, ["review"], again.text);
     assert.ok(!fs.existsSync(path.join(second, "gen/traces")) && !["gen", "check", "verify", "audit"].some((ran) => fs.existsSync(path.join(second, "gen/proof/door", ran))), again.text);

@@ -297,4 +297,41 @@ class FilesLogicTest {
         assertEquals(true, actions.perform("caller", store.uiState.value, scanBtn.id, ScreenInput.Press))
         assertEquals(2, scanLaunchedCount)
     }
+
+    @Test
+    fun trashSectionWireAliasesAndAgentOpenRoutePublishTrashContext() {
+        assertEquals(FilesSection.TRASH, FilesSection.fromWire("trash"))
+        assertEquals(FilesSection.TRASH, FilesSection.fromWire("files-trash"))
+        assertEquals(FilesSection.TRASH, FilesSection.fromWire("FILES_TRASH"))
+
+        val store = FilesStore()
+        var replyResult: String? = null
+        val trashOpen = VerifiedAgentOpen(
+            uri = "alpha://files/trash",
+            claimId = "trash-1",
+            ticket = 1,
+            nonce = "n-trash-1",
+            payload = null,
+            replySink = { _, _, result, _ -> replyResult = result },
+        )
+        assertTrue(FilesAgentOpenHandler.apply(store, trashOpen))
+        assertEquals(FilesSection.TRASH, store.uiState.value.section)
+        assertTrue(replyResult.orEmpty().contains(""""section":"trash""""))
+
+        val ctx = FilesContextBuilder.fromState(store.uiState.value)
+        assertEquals("files", ctx.view)
+        assertEquals("/files/trash", ctx.route)
+        assertEquals("trash", ctx.screen)
+
+        store.selectSection(FilesSection.DOWNLOADS)
+        val aliasOpen = VerifiedAgentOpen(
+            uri = "alpha://files/files-trash",
+            claimId = "trash-2",
+            ticket = 2,
+            nonce = "n-trash-2",
+            payload = null,
+        )
+        assertTrue(FilesAgentOpenHandler.apply(store, aliasOpen))
+        assertEquals(FilesSection.TRASH, store.uiState.value.section)
+    }
 }
