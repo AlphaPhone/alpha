@@ -1023,12 +1023,7 @@ own consent or operation: the body of an email, the bubbles of a
 conversation and the previews of conversations and emails, the call log,
 voicemail and the launcher keypad, and every Call and Send control of a
 call, text, email or chat, so a call or a message goes only through its own reviewed
-operation; a code the owner types for an account is marked secret. On
-Android, Ask Alpha never captures a picture of an Alpha app's screen on its
-own, and a turn from one carries neither its pixels nor its name; the
-owner's own Screen attachment, chosen in the composer on a screen that is
-neither secure nor a protected target, is that owner's consent, and only
-that one picture goes with the turn. A
+operation; a code the owner types for an account is marked secret. A
 question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
 Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1
@@ -1137,6 +1132,30 @@ pure def lawAnUntoldTurnDescribesNothing(sensitive: bool, shown: ScreenView, pee
 pure def statesSensitive(sensitive: bool, shown: ScreenView): bool = sensitive or shown == WithheldView
 
 pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensitive(sensitive, WithheldView)
+```
+
+### The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear
+
+The overlay never adds an Alpha app's picture or identifies that app from its
+screenshot context on its own. The owner can choose Screen in the composer to
+attach a picture. Android must observe the same clear, unblocked app before
+and after taking it. If either observation is missing, the target changes or
+capture returns no usable picture, no picture is attached. A successful
+choice adds just that picture from this source, without the app's name.
+Other attachments already chosen stay in the draft.
+
+```quint
+type OwnedScreenSource = ImplicitScreen | ComposerScreen
+type OwnedScreenPart = NoOwnedScreen | ChosenPictureWithoutAppName
+
+pure def ownedScreenPart(source: OwnedScreenSource, sameClearBefore: bool, captured: bool, sameClearAfter: bool): OwnedScreenPart =
+  if (source == ComposerScreen and sameClearBefore and captured and sameClearAfter) ChosenPictureWithoutAppName else NoOwnedScreen
+
+pure def lawAnOwnedScreenAddsNothingImplicitly(before: bool, captured: bool, after: bool): bool =
+  ownedScreenPart(ImplicitScreen, before, captured, after) == NoOwnedScreen
+
+pure def lawAnOwnedScreenChoiceSendsOnlyItsCapturedPicture(before: bool, captured: bool, after: bool): bool =
+  (ownedScreenPart(ComposerScreen, before, captured, after) == ChosenPictureWithoutAppName) == (before and captured and after)
 ```
 
 ### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review
