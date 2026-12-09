@@ -122,6 +122,7 @@ data class InboxUiState(
     val pendingAuthUrl: String? = null,
     val lastSyncedAtMs: Long? = null,
     val loadRemoteImages: Boolean = false,
+    val shownImageMessageIds: Set<String> = emptySet(),
 ) {
     val activeAccount: GoogleMailAccount?
         get() = accounts.firstOrNull { it.connectionId == activeAccountId } ?: accounts.firstOrNull()

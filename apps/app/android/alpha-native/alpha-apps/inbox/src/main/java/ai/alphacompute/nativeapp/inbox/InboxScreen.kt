@@ -47,7 +47,6 @@ import androidx.compose.material.icons.outlined.MarkEmailUnread
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.MailOutline
-import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.Button
@@ -69,8 +68,6 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -103,7 +100,7 @@ internal fun InboxScreen(
     onSelectAccount: (String) -> Unit,
     onSelectFolder: (MailFolder) -> Unit,
     onToggleUnreadOnly: () -> Unit,
-    onSetLoadRemoteImages: (Boolean) -> Unit,
+    onShowImages: (String) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenMessage: (String) -> Unit,
@@ -155,7 +152,7 @@ internal fun InboxScreen(
                 onTrash = onTrash,
                 onToggleStar = onToggleStar,
                 onMarkUnread = onMarkUnread,
-                onSetLoadRemoteImages = onSetLoadRemoteImages,
+                onShowImages = onShowImages,
                 onAskAlpha = onAskAlphaAboutMessage,
             )
         }
@@ -168,7 +165,6 @@ internal fun InboxScreen(
                 onSelectAccount = onSelectAccount,
                 onSelectFolder = onSelectFolder,
                 onToggleUnreadOnly = onToggleUnreadOnly,
-                onSetLoadRemoteImages = onSetLoadRemoteImages,
                 onRefresh = onRefresh,
                 onLoadMore = onLoadMore,
                 onOpenMessage = onOpenMessage,
@@ -190,7 +186,6 @@ private fun InboxListView(
     onSelectAccount: (String) -> Unit,
     onSelectFolder: (MailFolder) -> Unit,
     onToggleUnreadOnly: () -> Unit,
-    onSetLoadRemoteImages: (Boolean) -> Unit,
     onRefresh: () -> Unit,
     onLoadMore: () -> Unit,
     onOpenMessage: (String) -> Unit,
@@ -200,7 +195,6 @@ private fun InboxListView(
     onOpenSettings: () -> Unit,
 ) {
     var accountMenuOpen by remember { mutableStateOf(false) }
-    var optionsMenuOpen by remember { mutableStateOf(false) }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -308,66 +302,6 @@ private fun InboxListView(
                         contentDescription = "Refresh mail",
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-
-                Box {
-                    IconButton(onClick = { optionsMenuOpen = true }) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Inbox privacy options",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    DropdownMenu(
-                        expanded = optionsMenuOpen,
-                        onDismissRequest = { optionsMenuOpen = false },
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    ) {
-                        DropdownMenuItem(
-                            text = {
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = "Load remote images",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                    )
-                                    Text(
-                                        text = if (uiState.loadRemoteImages) {
-                                            "HTTPS images in messages"
-                                        } else {
-                                            "Blocked by default for privacy"
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            },
-                            trailingIcon = {
-                                Switch(
-                                    checked = uiState.loadRemoteImages,
-                                    onCheckedChange = { checked -> onSetLoadRemoteImages(checked) },
-                                    colors = SwitchDefaults.colors(
-                                        checkedThumbColor = Color.White,
-                                        checkedTrackColor = AlphaBrandBlue,
-                                    ),
-                                )
-                            },
-                            onClick = { onSetLoadRemoteImages(!uiState.loadRemoteImages) },
-                        )
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = "Alpha Settings",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            },
-                            onClick = {
-                                optionsMenuOpen = false
-                                onOpenSettings()
-                            },
-                        )
-                    }
                 }
             }
 
@@ -764,7 +698,7 @@ private fun InboxMessageViewer(
     onTrash: (String) -> Unit,
     onToggleStar: (String) -> Unit,
     onMarkUnread: (String) -> Unit,
-    onSetLoadRemoteImages: (Boolean) -> Unit,
+    onShowImages: (String) -> Unit,
     onAskAlpha: (MailSummary) -> Unit,
 ) {
     val activeSummary = uiState.threadMessages.lastOrNull()?.summary
@@ -886,9 +820,9 @@ private fun InboxMessageViewer(
                 items(uiState.threadMessages, key = { it.summary.id }) { msg ->
                     MessageBodyCard(
                         msg = msg,
-                        loadRemoteImages = uiState.loadRemoteImages,
+                        loadRemoteImages = uiState.loadRemoteImages || msg.summary.id in uiState.shownImageMessageIds,
                         remoteImageLoader = remoteImageLoader,
-                        onSetLoadRemoteImages = onSetLoadRemoteImages,
+                        onShowImages = { onShowImages(msg.summary.id) },
                     )
                 }
             }
@@ -901,7 +835,7 @@ private fun MessageBodyCard(
     msg: MailFullMessage,
     loadRemoteImages: Boolean,
     remoteImageLoader: InboxRemoteImageLoader,
-    onSetLoadRemoteImages: (Boolean) -> Unit,
+    onShowImages: () -> Unit,
 ) {
     val senderName = remember(msg.summary.from) { MailTextUtils.senderDisplayName(msg.summary.from) }
     val dateLabel = remember(msg.summary.receivedAt) { MailTextUtils.formatFullTimestamp(msg.summary.receivedAt) }
@@ -970,7 +904,7 @@ private fun MessageBodyCard(
                     images = remoteImages,
                     loadRemoteImages = loadRemoteImages,
                     remoteImageLoader = remoteImageLoader,
-                    onSetLoadRemoteImages = onSetLoadRemoteImages,
+                    onShowImages = onShowImages,
                 )
             }
 
@@ -1023,7 +957,7 @@ private fun RemoteImagesSection(
     images: List<MailRemoteImage>,
     loadRemoteImages: Boolean,
     remoteImageLoader: InboxRemoteImageLoader,
-    onSetLoadRemoteImages: (Boolean) -> Unit,
+    onShowImages: () -> Unit,
 ) {
     if (!loadRemoteImages) {
         Surface(
@@ -1057,8 +991,8 @@ private fun RemoteImagesSection(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                OutlinedButton(onClick = { onSetLoadRemoteImages(true) }) {
-                    Text("Load remote images", color = AlphaAccentLight)
+                OutlinedButton(onClick = onShowImages) {
+                    Text("Show images", color = AlphaAccentLight)
                 }
             }
         }
@@ -1083,9 +1017,6 @@ private fun RemoteImagesSection(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.weight(1f),
             )
-            TextButton(onClick = { onSetLoadRemoteImages(false) }) {
-                Text("Hide images", color = AlphaAccentLight)
-            }
         }
         images.forEach { img ->
             RemoteMessageImageItem(

@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.inbox
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
@@ -282,33 +283,6 @@ class InboxLogicTest {
     }
 
     @Test
-    fun loadRemoteImagesDefaultsOffPersistsAndStaysOwnerOnly() = runTest {
-        val probe = FakeCloudProbe(isConnected = false) { null }
-        val prefs = InMemoryInboxPreferences()
-        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence(), prefs)
-        assertFalse(store.uiState.value.loadRemoteImages)
-        assertFalse(prefs.loadRemoteImages())
-
-        val actions = ScreenActions<Any, InboxScreenFrame>(store::inboxScreenSurface)
-        val frames = InboxScreenFrames()
-        val listOffer = requireNotNull(actions.offer(Any(), frames.capture(store.uiState.value)))
-        assertTrue(listOffer.targets.none { it.label.contains("remote image", ignoreCase = true) })
-
-        store.setLoadRemoteImages(true)
-        assertTrue(store.uiState.value.loadRemoteImages)
-        assertTrue(prefs.loadRemoteImages())
-        assertEquals("Remote images enabled", store.uiState.value.statusNotice)
-
-        val reloadedStore = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence(), prefs)
-        assertTrue(reloadedStore.uiState.value.loadRemoteImages)
-
-        reloadedStore.toggleLoadRemoteImages()
-        assertFalse(reloadedStore.uiState.value.loadRemoteImages)
-        assertFalse(prefs.loadRemoteImages())
-        assertEquals("Remote images hidden", reloadedStore.uiState.value.statusNotice)
-    }
-
-    @Test
     fun remoteImageParserExtractsSafeHttpsAndBlocksUnsafeOrTrackingImages() {
         val html = """
             <div>
@@ -353,16 +327,21 @@ class InboxLogicTest {
         assertTrue(MailRemoteImageParser.extractRemoteImages(null).isEmpty())
     }
 
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
-    fun remoteImageLoaderMimeCheckAndOfflineHtmlCacheWorkCleanly() = runTest {
+    fun showImagesIsPerMessageUnsavedAndNeverOfferedForASavedCopy() = runTest {
         assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/png"))
-        assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/jpeg"))
         assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/webp"))
         assertFalse(InboxRemoteImageLoader.isAllowedRasterMime("image/svg+xml"))
         assertFalse(InboxRemoteImageLoader.isAllowedRasterMime("text/html"))
 
+        assertTrue(AlphaShareChoices.imagesAllowed("""{"askFirst":false,"images":true,"shares":[]}"""))
+        assertFalse(AlphaShareChoices.imagesAllowed("""{"askFirst":true,"images":false,"shares":[]}"""))
+        assertFalse(AlphaShareChoices.imagesAllowed("not json"))
+        assertTrue(AlphaShareChoices.imagesAllowed(null))
+
+        val html = """<p>Weekly digest</p><img src="https://cdn.alpha.example/hero.png" alt="Hero" />"""
         val cache = InMemoryInboxCachePersistence()
-        val account = GoogleMailAccount("grant-1", "you@gmail.example", true, listOf("google.gmail.triage"))
         val summary = MailSummary(
             id = "g8",
             threadId = "t8",
@@ -375,16 +354,45 @@ class InboxLogicTest {
             isUnread = false,
             isStarred = false,
         )
-        val html = """<p>Weekly digest</p><img src="https://cdn.alpha.example/hero.png" alt="Hero" />"""
-        cache.saveAccounts(listOf(account))
+        cache.saveAccounts(listOf(GoogleMailAccount("grant-1", "you@gmail.example", true, listOf("google.gmail.triage"))))
         cache.saveFolderMessages("grant-1", MailFolder.INBOX, listOf(summary))
-        cache.saveMessageBody("grant-1", "g8", "Weekly digest", emptyList(), bodyHtml = html)
+        val gmail = FakeCloudProbe { frame ->
+            if (frame.path != AlphaCloudBrokerContract.PATH_GMAIL_THREAD) return@FakeCloudProbe CloudResponseFrame(frame.callId, 404, "{}")
+            CloudResponseFrame(
+                frame.callId,
+                200,
+                """
+                    {"version":1,"threadId":"t8","historyId":"1","messages":[{"message":{"id":"g8","threadId":"t8",
+                     "subject":"Newsletter","from":"Alpha Weekly <news@alpha.example>","to":["you@gmail.example"],
+                     "snippet":"Weekly digest","receivedAt":"2026-12-09T12:00:00Z","labels":["INBOX"],"isUnread":false,
+                     "metadata":{"historyId":"1"}},"bodyText":"Weekly digest",
+                     "bodyHtml":"<p>Weekly digest</p><img src=\"https://cdn.alpha.example/hero.png\" alt=\"Hero\" />",
+                     "attachments":[]}]}
+                """.trimIndent(),
+            )
+        }
+        val store = InboxStore(InboxCloudClient(gmail), cache)
+        assertFalse(store.uiState.value.loadRemoteImages)
 
-        val offlineProbe = FakeCloudProbe(isConnected = false) { null }
-        val store = InboxStore(InboxCloudClient(offlineProbe), cache)
-        assertFalse(store.openMessage("g8"))
-        val loaded = store.uiState.value.threadMessages.single()
-        assertEquals(html, loaded.bodyHtml)
-        assertEquals(1, MailRemoteImageParser.extractRemoteImages(loaded.bodyHtml).size)
+        assertTrue(store.openMessage("g8"))
+        assertEquals(html, store.uiState.value.threadMessages.single().bodyHtml)
+        assertTrue(store.uiState.value.shownImageMessageIds.isEmpty())
+
+        store.showImages("g8")
+        assertEquals(setOf("g8"), store.uiState.value.shownImageMessageIds)
+        assertFalse(store.uiState.value.loadRemoteImages)
+
+        store.closeMessage()
+        assertTrue(store.uiState.value.shownImageMessageIds.isEmpty())
+
+        val offline = InboxStore(InboxCloudClient(FakeCloudProbe(isConnected = false) { null }), cache)
+        offline.readSettingsImages(true)
+        assertFalse(offline.openMessage("g8"))
+        val savedCopy = offline.uiState.value.threadMessages.single()
+        assertEquals("Weekly digest", savedCopy.bodyText)
+        assertNull(savedCopy.bodyHtml)
+        assertTrue(MailRemoteImageParser.extractRemoteImages(savedCopy.bodyHtml).isEmpty())
+        offline.showImages("g8")
+        assertTrue(offline.uiState.value.shownImageMessageIds.isEmpty())
     }
 }

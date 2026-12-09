@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -24,7 +25,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private lateinit var agentTransport: AlphaAgentTransport
@@ -49,7 +52,6 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         store = InboxStore(
             cloudClient = InboxCloudClient(cloudProbe),
             cache = SqliteInboxCachePersistence(cacheDb),
-            preferences = SharedPrefsInboxPreferences(applicationContext),
         )
         handleIncomingIntent(intent)
 
@@ -92,10 +94,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         store.toggleUnreadOnly()
                         lifecycleScope.launch { store.refreshFolderList() }
                     },
-                    onSetLoadRemoteImages = { enabled ->
-                        if (!enabled) remoteImageLoader.clear()
-                        store.setLoadRemoteImages(enabled)
-                    },
+                    onShowImages = store::showImages,
                     onRefresh = { lifecycleScope.launch { store.refreshAll() } },
                     onLoadMore = { lifecycleScope.launch { store.refreshFolderList(loadMore = true) } },
                     onOpenMessage = { id -> lifecycleScope.launch { store.openMessage(id) } },
@@ -160,6 +159,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        lifecycleScope.launch {
+            val allowed = withContext(Dispatchers.IO) { AlphaShareChoices.readImagesAllowed(applicationContext) }
+            if (!allowed) remoteImageLoader.clear()
+            store.readSettingsImages(allowed)
+        }
         if (cloudProbe.isConnected) {
             lifecycleScope.launch { store.refreshAll() }
         }

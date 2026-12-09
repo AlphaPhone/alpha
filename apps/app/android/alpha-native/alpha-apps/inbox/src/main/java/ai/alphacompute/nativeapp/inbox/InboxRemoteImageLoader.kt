@@ -4,12 +4,17 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.LruCache
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.Proxy
+import java.net.Socket
 import java.net.URI
 import java.net.URL
 import java.util.Locale
+import java.util.concurrent.atomic.AtomicInteger
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocketFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -20,20 +25,29 @@ internal class InboxRemoteImageLoader(
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1_024).coerceAtLeast(1)
     }
 
+    private val generation = AtomicInteger()
+
     suspend fun loadBitmap(url: String): Bitmap? {
         if (!MailRemoteImageParser.isSafeHttpsImageUrl(url)) return null
         cache.get(url)?.let { return it }
+        val started = generation.get()
         return withContext(Dispatchers.IO) {
             cache.get(url)?.let { return@withContext it }
             val bytes = fetchSafeHttpsImageBytes(url) ?: return@withContext null
             val bitmap = decodeBoundedBitmap(bytes, MAX_DIMENSION_PX) ?: return@withContext null
-            cache.put(url, bitmap)
+            synchronized(cache) {
+                if (generation.get() != started) return@withContext null
+                cache.put(url, bitmap)
+            }
             bitmap
         }
     }
 
     fun clear() {
-        cache.evictAll()
+        synchronized(cache) {
+            generation.incrementAndGet()
+            cache.evictAll()
+        }
     }
 
     private fun fetchSafeHttpsImageBytes(initialUrl: String): ByteArray? {
@@ -41,11 +55,10 @@ internal class InboxRemoteImageLoader(
         for (hop in 0..MAX_REDIRECTS) {
             if (!MailRemoteImageParser.isSafeHttpsImageUrl(currentUrl)) return null
             val uri = runCatching { URI(currentUrl) }.getOrNull() ?: return null
-            val host = uri.host ?: return null
-            if (!isPublicResolvedHost(host)) return null
-
-            val conn = runCatching { URL(currentUrl).openConnection() as HttpURLConnection }.getOrNull() ?: return null
+            val conn = runCatching { URL(currentUrl).openConnection(Proxy.NO_PROXY) as HttpsURLConnection }.getOrNull()
+                ?: return null
             try {
+                conn.sslSocketFactory = publicPeerSockets
                 conn.instanceFollowRedirects = false
                 conn.connectTimeout = TIMEOUT_MS
                 conn.readTimeout = TIMEOUT_MS
@@ -74,9 +87,31 @@ internal class InboxRemoteImageLoader(
         return null
     }
 
-    private fun isPublicResolvedHost(host: String): Boolean = runCatching {
-        val addresses = InetAddress.getAllByName(host)
-        addresses.isNotEmpty() && addresses.none { addr ->
+    private val publicPeerSockets = PublicPeerSocketFactory(HttpsURLConnection.getDefaultSSLSocketFactory())
+
+    /** Refuses, before the TLS handshake, any connection whose peer is not a public address, whatever DNS answered. */
+    private inner class PublicPeerSocketFactory(private val delegate: SSLSocketFactory) : SSLSocketFactory() {
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+        override fun createSocket(socket: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+            delegate.createSocket(requirePublicPeer(socket), host, port, autoClose)
+        override fun createSocket(host: String, port: Int): Socket = requirePublicPeer(delegate.createSocket(host, port))
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            requirePublicPeer(delegate.createSocket(host, port, localHost, localPort))
+        override fun createSocket(host: InetAddress, port: Int): Socket = requirePublicPeer(delegate.createSocket(host, port))
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            requirePublicPeer(delegate.createSocket(address, port, localAddress, localPort))
+    }
+
+    private fun requirePublicPeer(socket: Socket): Socket {
+        val peer = socket.inetAddress
+        if (peer != null && isPublicAddress(peer)) return socket
+        socket.close()
+        throw IOException("Remote image host is not a public address")
+    }
+
+    private fun isPublicAddress(addr: InetAddress): Boolean =
+        !(
             addr.isAnyLocalAddress ||
                 addr.isLoopbackAddress ||
                 addr.isLinkLocalAddress ||
@@ -84,8 +119,7 @@ internal class InboxRemoteImageLoader(
                 addr.isMulticastAddress ||
                 isCarrierGradeNat(addr.address) ||
                 isUniqueLocalIpv6(addr.address)
-        }
-    }.getOrDefault(false)
+            )
 
     private fun isCarrierGradeNat(bytes: ByteArray): Boolean {
         if (bytes.size != 4) return false
