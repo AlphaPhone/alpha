@@ -59,6 +59,16 @@ const SUITE_LAUNCHER_DIR = "launcher";
 const SUITE_LAUNCHER_POLICY_DIR = "launcher-features";
 const ALPHA_NEXT_ROLES_OVERLAY_MODULE = "AlphaNextRolesOverlay";
 const ALPHA_SUITE_PRIVAPP_PERMISSIONS_MODULE = "AlphaSuitePrivappPermissions";
+const ALPHA_NATIVE_PHONE_PACKAGE = "ai.alphacompute.native.phone";
+const ALPHA_NATIVE_MESSAGES_PACKAGE = "ai.alphacompute.native.messages";
+const NATIVE_SUITE_MARKERS = [
+  "native-suite/native-suite.mk",
+  "alpha-next-suite/native-suite/native-suite.mk",
+] as const;
+const NATIVE_TELEPHONY_DEFAULTS = [
+  { key: "config_defaultDialer", resource: "string/config_defaultDialer", expected: ALPHA_NATIVE_PHONE_PACKAGE },
+  { key: "config_defaultSms", resource: "string/config_defaultSms", expected: ALPHA_NATIVE_MESSAGES_PACKAGE },
+] as const;
 const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.browser",
   NOTES: "ai.alphacompute.notes",
@@ -66,6 +76,8 @@ const ALPHA_NEXT_DEFAULT_ROLES: Readonly<Record<string, string>> = {
 const ALPHA_NEXT_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   BROWSER: "ai.alphacompute.native.browser",
   NOTES: "ai.alphacompute.native.notes",
+  DIALER: ALPHA_NATIVE_PHONE_PACKAGE,
+  SMS: ALPHA_NATIVE_MESSAGES_PACKAGE,
 };
 const NATIVE_SUITE_REPLACED_THIN_IDS = new Set([
   "phone",
@@ -756,29 +768,63 @@ const launcherProvisioning = (listener: boolean) => ({
   lockScreen: "SystemOwnsLockScreen" as const,
 });
 
-/** Writes, beside a staged launcher, the image feature, its notification, Do Not Disturb and power-save access, and Android's default dialer and SMS app; both staging commands call it. */
-const writeLauncherPolicy = (features: string, packageName: string, tree: string) => Effect.gen(function* () {
+/** Writes, beside a staged launcher, the image feature, its notification, Do Not Disturb and power-save access, and Android's default dialer and SMS app unless native telephony owns those roles. */
+const writeLauncherPolicy = (
+  features: string,
+  packageName: string,
+  tree: string,
+  options: { readonly telephonyDefaults?: boolean } = {},
+) => Effect.gen(function* () {
   yield* writeImageCapability(features, packageName);
   yield* writeLauncherAccess(features, packageName, tree, { listener: `${packageName}.AlphaNotificationListener`, dndAccess: true, powerSaveExempt: true });
-  yield* attempt(() => writeTelephonyDefaults(features, packageName));
+  if (options.telephonyDefaults ?? true) yield* attempt(() => writeTelephonyDefaults(features, packageName));
 });
 
 const IMAGE_SDK = 36;
+const FRAMEWORK_RES = "system/framework/framework-res.apk";
 const SETTINGS_PROVIDER = "system/priv-app/SettingsProvider/SettingsProvider.apk";
 const LOCATION_MODE = "integer/def_location_mode";
 
+const hasStagedNativeSuite = (staged: string): boolean => NATIVE_SUITE_MARKERS.some((rel) => existsSync(join(staged, rel)));
+
+/** Verifies a staged native-UI suite names only Alpha's native Phone and Messages apps as Android's default dialer and SMS apps. */
+function stagedNativeTelephonyProblems(staged: string): string[] {
+  const uncommented = walkFiles(staged)
+    .filter((file) => file.endsWith(".xml"))
+    .map((file) => readFileSync(file, "utf8").replace(/<!--[\s\S]*?-->/g, ""));
+  const problems: string[] = [];
+  for (const { key, expected } of NATIVE_TELEPHONY_DEFAULTS) {
+    const pattern = new RegExp(`<string name="${key}"[^>]*>([^<]*)</string>`, "g");
+    const values = uncommented.flatMap((text) => [...text.matchAll(pattern)].map(([, value = ""]) => value.trim()));
+    if (values.length === 0) problems.push(`the staged native-UI suite is missing ${key} (${expected})`);
+    else if (values.some((value) => value !== expected)) problems.push(`the staged native-UI suite sets ${key} to ${JSON.stringify(values)}, expected only ${expected}`);
+  }
+  return problems;
+}
+
 /** Eliza's check of a staged launcher with Alpha's policy, every access an Alpha image gives and installing other apps left to the owner, and Alpha's own allow-list and first-boot grants (spec/app/image/index.md). */
-const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly packageName: string; readonly core: CoreShape }) => Effect.gen(function* () {
-  const { core, ...launcher } = options;
-  const holdings = yield* launcherHoldings({ ...launcher, imageSdk: IMAGE_SDK, policy: { ownersChoices: [...ownersChoices], required: [...coreAccess(core)] } });
+const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly packageName: string; readonly core: CoreShape; readonly nativeSuite?: boolean }) => Effect.gen(function* () {
+  const { core, nativeSuite = false, ...launcher } = options;
+  const holdings = yield* launcherHoldings({ ...launcher, imageSdk: IMAGE_SDK, policy: { ownersChoices: [...ownersChoices], required: [...coreAccess(core, nativeSuite)] } });
   const alphas = launcherProblems({ held: holdings.problems.length === 0, allowList: [...holdings.allowList], grants: [...holdings.grants] }).filter((problem) => problem !== "HoldingRefused");
-  return { ...holdings, problems: [...holdings.problems, ...alphas] };
+  const nativeTelephony = core === "HeadlessCore" && nativeSuite ? yield* attempt(() => stagedNativeTelephonyProblems(launcher.staged)) : [];
+  return { ...holdings, problems: [...holdings.problems, ...alphas, ...nativeTelephony] };
 });
 
-/** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, and location on by default. */
-const builtLauncherProblems = (options: { readonly staged: string; readonly out: string; readonly apk: string; readonly aospSource: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
-  const { staged, out, apk, aospSource, aapt2, launcher, core } = options;
-  const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...coreAccess(core)] });
+/** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, native telephony role defaults where staged, and location on by default. */
+const builtLauncherProblems = (options: { readonly staged: string; readonly out: string; readonly apk: string; readonly aospSource: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape; readonly nativeSuite?: boolean }) => Effect.gen(function* () {
+  const { staged, out, apk, aospSource, aapt2, launcher, core, nativeSuite = false } = options;
+  const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...coreAccess(core, nativeSuite)] });
+  const nativeTelephonyProblems: string[] = [];
+  if (core === "HeadlessCore" && nativeSuite) {
+    const read = yield* appliedResources({ out, aapt2, target: "android", base: FRAMEWORK_RES, resources: NATIVE_TELEPHONY_DEFAULTS.map((entry) => entry.resource) });
+    for (const { resource, expected } of NATIVE_TELEPHONY_DEFAULTS) {
+      const found = read.applied[resource];
+      const value = found?.layers.at(-1)?.value ?? found?.base ?? "";
+      const from = found?.layers.at(-1)?.overlay ?? FRAMEWORK_RES;
+      if (value !== expected) nativeTelephonyProblems.push(`the built product's ${resource} is "${value}" from ${from}, not ${expected}`);
+    }
+  }
   const settings = yield* appliedResources({ out, aapt2, target: "com.android.providers.settings", base: SETTINGS_PROVIDER, resources: [LOCATION_MODE] });
   const location = settings.applied[LOCATION_MODE];
   const mode = location?.layers.at(-1)?.value ?? location?.base;
@@ -803,7 +849,7 @@ const builtLauncherProblems = (options: { readonly staged: string; readonly out:
     && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
   const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
   const uxDefaults = yield* builtKeyboardAndNavigationProblems(out, aapt2, yield* attempt(() => readsDefaultKeyboardTheme(aospSource)));
-  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
+  return [...built.problems.map(said), ...nativeTelephonyProblems, ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
 });
 
 /** Whether the source's LatinIME selects its theme from `config_default_keyboard_theme`, which only `alpha-latinime-default-theme.patch` makes it do. */
@@ -983,8 +1029,8 @@ const builtHomeProblems = (out: string, aapt2: string, packageName: string, core
 });
 
 /** Refuses a stage whose launcher would not be a privileged product app holding everything it asks for. */
-const refuseUnheldLauncher = (staged: string, apk: string, aospSource: string, aapt: string, packageName: string, core: CoreShape = "HomeCore") => Effect.gen(function* () {
-  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName, core });
+const refuseUnheldLauncher = (staged: string, apk: string, aospSource: string, aapt: string, packageName: string, core: CoreShape = "HomeCore", nativeSuite = false) => Effect.gen(function* () {
+  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName, core, nativeSuite });
   if (report.problems.length) return yield* new StageRefused({ problems: report.problems, message: `Refusing the staged launcher: ${report.problems.join(", ")}` });
   return report;
 });
@@ -995,9 +1041,10 @@ const launcherCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const launcher = yield* launcherOf("Pixel10a");
   const aapt = found.values.aapt ?? "aapt";
   const core = existsSync(join(staged, SUITE_LAUNCHER_POLICY_DIR, CORE_PROVISIONING_CONFIG)) ? coreShapeOf(yield* aaptManifestTree(apk, { aapt })) : "HomeCore";
-  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName: launcher.packageName, core });
+  const nativeSuite = hasStagedNativeSuite(staged);
+  const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName: launcher.packageName, core, nativeSuite });
   const out = found.values.out;
-  const built = out === undefined ? [] : yield* builtLauncherProblems({ staged, out, apk, aospSource, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
+  const built = out === undefined ? [] : yield* builtLauncherProblems({ staged, out, apk, aospSource, aapt2: found.values.aapt2 ?? "aapt2", launcher, core, nativeSuite });
   const problems = [...report.problems, ...built];
   if (problems.length) return yield* new StageRefused({ problems, message: `The launcher would not hold everything it asks for: ${problems.join("; ")}` });
   return { ...report, built: out !== undefined, claims: "staging and build-tree evidence only: not a boot, roles granted on a device or acceptance" };
@@ -1957,6 +2004,8 @@ function writeAlphaNextRolesOverlay(
     "<resources>",
     `    <string name="config_defaultBrowser" translatable="false">${effectiveRoles.BROWSER}</string>`,
     `    <string name="config_defaultNotes" translatable="false">${effectiveRoles.NOTES}</string>`,
+    ...(effectiveRoles.DIALER !== undefined ? [`    <string name="config_defaultDialer" translatable="false">${effectiveRoles.DIALER}</string>`] : []),
+    ...(effectiveRoles.SMS !== undefined ? [`    <string name="config_defaultSms" translatable="false">${effectiveRoles.SMS}</string>`] : []),
     "</resources>",
     "",
   ].join("\n");
@@ -2218,10 +2267,24 @@ const stageHeadlessCore = (options: {
   };
 });
 
-/** Stages Alpha's launcher into a suite as `pnpm aosp stage` does, with the same descriptor, provisioning and policy, or a headless core that keeps every access but Home when Launcher3 holds it, and refuses it unless it holds everything it asks for. */
+function effectiveSuiteApps<T extends { readonly id: string; readonly defaultRoles: readonly string[] }>(
+  stagedApps: readonly T[],
+  headlessCore: boolean,
+  withNativeUi: boolean,
+): readonly T[] {
+  const dropped = new Set([
+    ...(headlessCore ? ["ROLE_HOME"] : []),
+    ...(headlessCore && withNativeUi ? ["ROLE_DIALER", "ROLE_SMS"] : []),
+  ]);
+  return dropped.size > 0
+    ? stagedApps.map((app) => (app.id === "core" ? { ...app, defaultRoles: app.defaultRoles.filter((role) => !dropped.has(role)) } : app))
+    : stagedApps;
+}
+
+/** Stages Alpha's launcher into a suite as `pnpm aosp stage` does, with the same descriptor, provisioning and policy, or a headless core that keeps every access but Home (and delegates Dialer/SMS to native Phone/Messages when `--with-native-ui` is enabled), and refuses it unless it holds everything it asks for. */
 const stageSuiteLauncher = (options: {
   readonly output: string; readonly apk: string; readonly aospSource: string; readonly aapt: string; readonly apksigner: string;
-  readonly target: Target; readonly moduleName: string; readonly packageName: string; readonly withLauncher3: boolean;
+  readonly target: Target; readonly moduleName: string; readonly packageName: string; readonly withLauncher3: boolean; readonly withNativeUi: boolean;
 }) => Effect.gen(function* () {
   const sourceTree = yield* aaptManifestTree(options.apk, { aapt: options.aapt });
   const core = coreShapeOf(sourceTree);
@@ -2236,9 +2299,10 @@ const stageSuiteLauncher = (options: {
   return yield* Effect.ensuring(Effect.gen(function* () {
     const launcherDir = join(options.output, SUITE_LAUNCHER_DIR);
     const policyDir = join(options.output, SUITE_LAUNCHER_POLICY_DIR);
+    const nativeTelephony = core === "HeadlessCore" && options.withNativeUi;
     const writePolicy = Effect.gen(function* () {
       yield* attempt(() => { mkdirSync(policyDir); writeFileSync(join(policyDir, "product.mk"), "", { flag: "wx" }); });
-      yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }));
+      yield* writeLauncherPolicy(policyDir, options.packageName, yield* aaptManifestTree(join(launcherDir, "Launcher.apk"), { aapt: options.aapt }), { telephonyDefaults: !nativeTelephony });
     });
     const evidence = core === "HeadlessCore"
       ? yield* Effect.gen(function* () {
@@ -2257,7 +2321,7 @@ const stageSuiteLauncher = (options: {
         yield* writePolicy;
         return staged.evidence;
       });
-    const report = yield* refuseUnheldLauncher(options.output, options.apk, options.aospSource, options.aapt, options.packageName, core);
+    const report = yield* refuseUnheldLauncher(options.output, options.apk, options.aospSource, options.aapt, options.packageName, core, options.withNativeUi);
     return { evidence, apkSha256: descriptor.apkSha256, headlessCore: core === "HeadlessCore", ...report };
   }), Effect.sync(() => rmSync(scratch, { recursive: true, force: true })));
 });
@@ -2534,11 +2598,9 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         const productFiles = target === "Cuttlefish" ? writeCuttlefishProductFiles(output) : null;
         return { roles, permissionFiles, overlayConfigFile, productFiles };
       });
-      const launcher = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled });
+      const launcher = yield* stageSuiteLauncher({ output, apk: coreApk, aospSource, aapt, apksigner, target, moduleName: "AlphaPhone", packageName: checked.registry.corePackage, withLauncher3: checked.modules.launcher3.enabled, withNativeUi });
       stagedDirs.push(SUITE_LAUNCHER_DIR, SUITE_LAUNCHER_POLICY_DIR);
-      const effectiveStagedApps = launcher.headlessCore
-        ? stagedApps.map((app) => (app.id === "core" ? { ...app, defaultRoles: app.defaultRoles.filter((role) => role !== "ROLE_HOME") } : app))
-        : stagedApps;
+      const effectiveStagedApps = effectiveSuiteApps(stagedApps, launcher.headlessCore, withNativeUi);
       const manifest = {
         schemaVersion: 1,
         target,
