@@ -13,9 +13,9 @@ import android.net.Uri
 
 /**
  * Read-only ContentProvider exposing the active [AlphaThemeMode] and shared overlay
- * preferences (such as `see_screen_enabled`) directly from `alpha_os_settings_prefs`
- * so standalone native Alpha APKs and Core overlay services stay synchronized with
- * Alpha OS Settings without duplicating preference storage.
+ * preferences (such as `see_screen_enabled` and `ask_before_acting_enabled`) directly
+ * from `alpha_os_settings_prefs` so standalone native Alpha APKs and Core overlay
+ * services stay synchronized with Alpha OS Settings without duplicating preference storage.
  */
 class AlphaThemeProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
@@ -40,9 +40,15 @@ class AlphaThemeProvider : ContentProvider() {
         } else {
             DEFAULT_SEE_SCREEN_ENABLED
         }
+        val askBeforeActingEnabled = if (prefs != null) {
+            runCatching { resolvePersistedAskBeforeActingEnabled(prefs) }
+                .getOrDefault(DEFAULT_ASK_BEFORE_ACTING_ENABLED)
+        } else {
+            DEFAULT_ASK_BEFORE_ACTING_ENABLED
+        }
 
         val columns = resolveProjection(projection)
-        val row = buildRowValues(columns, mode, seeScreenEnabled)
+        val row = buildRowValues(columns, mode, seeScreenEnabled, askBeforeActingEnabled)
         return MatrixCursor(columns, 1).apply {
             addRow(row)
             val notifyUri = if (AlphaThemeContract.matchesActiveThemePath(uri.path)) {
@@ -87,6 +93,9 @@ class AlphaThemeProvider : ContentProvider() {
         const val COLUMN_SEE_SCREEN_ENABLED: String = "see_screen_enabled"
         const val PREF_KEY_SEE_SCREEN_ENABLED: String = "see_screen_enabled"
         const val DEFAULT_SEE_SCREEN_ENABLED: Boolean = true
+        const val COLUMN_ASK_BEFORE_ACTING_ENABLED: String = "ask_before_acting_enabled"
+        const val PREF_KEY_ASK_BEFORE_ACTING_ENABLED: String = "ask_before_acting_enabled"
+        const val DEFAULT_ASK_BEFORE_ACTING_ENABLED: Boolean = true
 
         val CURRENT_URI: Uri?
             get() = runCatching { Uri.parse(CURRENT_URI_STRING) }.getOrNull()
@@ -117,6 +126,21 @@ class AlphaThemeProvider : ContentProvider() {
 
         fun seeScreenColumnValue(enabled: Boolean): Int = if (enabled) 1 else 0
 
+        fun resolvePersistedAskBeforeActingEnabled(prefs: SettingsPreferenceStore): Boolean =
+            prefs.getBoolean(PREF_KEY_ASK_BEFORE_ACTING_ENABLED, DEFAULT_ASK_BEFORE_ACTING_ENABLED)
+
+        fun persistAskBeforeActingEnabled(
+            prefs: SettingsPreferenceStore,
+            enabled: Boolean,
+            onChanged: () -> Unit = {},
+        ): Boolean {
+            prefs.putBoolean(PREF_KEY_ASK_BEFORE_ACTING_ENABLED, enabled)
+            onChanged()
+            return enabled
+        }
+
+        fun askBeforeActingColumnValue(enabled: Boolean): Int = if (enabled) 1 else 0
+
         fun notifySettingsChanged(context: Context) {
             val resolver = context.applicationContext?.contentResolver ?: context.contentResolver
             AlphaThemeContract.ACTIVE_THEME_URI?.let { uri ->
@@ -129,7 +153,11 @@ class AlphaThemeProvider : ContentProvider() {
 
         fun resolveProjection(projection: Array<out String>?): Array<String> =
             if (projection.isNullOrEmpty()) {
-                arrayOf(AlphaThemeContract.COLUMN_THEME_MODE, COLUMN_SEE_SCREEN_ENABLED)
+                arrayOf(
+                    AlphaThemeContract.COLUMN_THEME_MODE,
+                    COLUMN_SEE_SCREEN_ENABLED,
+                    COLUMN_ASK_BEFORE_ACTING_ENABLED,
+                )
             } else {
                 Array(projection.size) { index -> projection[index] }
             }
@@ -138,11 +166,13 @@ class AlphaThemeProvider : ContentProvider() {
             columns: Array<String>,
             mode: AlphaThemeMode,
             seeScreenEnabled: Boolean = DEFAULT_SEE_SCREEN_ENABLED,
+            askBeforeActingEnabled: Boolean = DEFAULT_ASK_BEFORE_ACTING_ENABLED,
         ): Array<Any?> =
             Array(columns.size) { index ->
                 when (columns[index]) {
                     AlphaThemeContract.COLUMN_THEME_MODE -> mode.id
                     COLUMN_SEE_SCREEN_ENABLED -> seeScreenColumnValue(seeScreenEnabled)
+                    COLUMN_ASK_BEFORE_ACTING_ENABLED -> askBeforeActingColumnValue(askBeforeActingEnabled)
                     else -> null
                 }
             }

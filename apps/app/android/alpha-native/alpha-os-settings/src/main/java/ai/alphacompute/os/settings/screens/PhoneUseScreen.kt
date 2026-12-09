@@ -31,6 +31,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
@@ -74,8 +75,10 @@ private enum class ProfilePreview(val id: String, val title: String, val label: 
 internal fun PhoneUseScreen(
     state: PhoneUseState,
     seeScreenEnabled: Boolean = AlphaThemeProvider.DEFAULT_SEE_SCREEN_ENABLED,
+    askBeforeActingEnabled: Boolean = AlphaThemeProvider.DEFAULT_ASK_BEFORE_ACTING_ENABLED,
     onBack: () -> Unit,
     onSeeScreenToggle: (Boolean) -> Unit = {},
+    onAskBeforeActingToggle: (Boolean) -> Unit = {},
     onExecutionModeChange: (PhoneUseExecutionMode) -> Unit,
     onAccessibilityToggle: (Boolean) -> Unit,
     onPreviewProfile: (String, Boolean) -> ProfilePreviewState?,
@@ -156,6 +159,15 @@ internal fun PhoneUseScreen(
                         leadingIcon = Icons.Rounded.Visibility,
                         checked = seeScreenEnabled,
                         onCheckedChange = onSeeScreenToggle,
+                    )
+                }
+                item {
+                    SettingsSwitchRow(
+                        title = "Ask before Alpha acts",
+                        summary = "Ask before deleting items or acting on screen. Messages and wallet transfers always ask.",
+                        leadingIcon = Icons.Rounded.VerifiedUser,
+                        checked = askBeforeActingEnabled,
+                        onCheckedChange = onAskBeforeActingToggle,
                     )
                 }
                 item {

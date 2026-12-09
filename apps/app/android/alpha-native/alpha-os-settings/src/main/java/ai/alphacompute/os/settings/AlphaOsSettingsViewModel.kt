@@ -140,6 +140,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val _seeScreenEnabled = MutableStateFlow(
         AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs),
     )
+    private val _askBeforeActingEnabled = MutableStateFlow(
+        AlphaThemeProvider.resolvePersistedAskBeforeActingEnabled(settingsPrefs),
+    )
     private val _linuxClipboardFeedback = MutableStateFlow<String?>(null)
     private var copySetupJob: Job? = null
 
@@ -150,6 +153,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     val providerKeysState: StateFlow<ProviderKeysUiState> = providerKeysController.state
     val oobeState: StateFlow<OobeUiState> = oobeController.state
     val seeScreenEnabled: StateFlow<Boolean> = _seeScreenEnabled.asStateFlow()
+    val askBeforeActingEnabled: StateFlow<Boolean> = _askBeforeActingEnabled.asStateFlow()
     val linuxClipboardFeedback: StateFlow<String?> = _linuxClipboardFeedback.asStateFlow()
 
     init {
@@ -194,6 +198,14 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun setSeeScreenEnabled(enabled: Boolean) {
         _seeScreenEnabled.value = AlphaThemeProvider.persistSeeScreenEnabled(
+            prefs = settingsPrefs,
+            enabled = enabled,
+            onChanged = { AlphaThemeProvider.notifySettingsChanged(appContext) },
+        )
+    }
+
+    fun setAskBeforeActingEnabled(enabled: Boolean) {
+        _askBeforeActingEnabled.value = AlphaThemeProvider.persistAskBeforeActingEnabled(
             prefs = settingsPrefs,
             enabled = enabled,
             onChanged = { AlphaThemeProvider.notifySettingsChanged(appContext) },
@@ -290,6 +302,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun onSettingsResumed() {
         _seeScreenEnabled.value = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs)
+        _askBeforeActingEnabled.value = AlphaThemeProvider.resolvePersistedAskBeforeActingEnabled(settingsPrefs)
         accountController.onActivityResumed()
     }
 
