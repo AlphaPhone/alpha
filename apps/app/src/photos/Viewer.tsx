@@ -13,7 +13,8 @@ import { CropFrame, CropHeader, editFrame, editHeader, editTool } from "./CropFr
 import { trashDaysLabel, trashDaysLeft } from "./Grid.tsx";
 import { headingOf, shallow, useStore } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
-import { Device } from "../platform/index.vibe";
+import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
+import { useMachineSelector as useShellSelector } from "../../gen/app__shell.react.ts";
 import { fadeIn } from "../shell/ui.tsx";
 import { launcherInnerHeader, launcherTop } from "../shell/ui.tsx";
 import { From } from "../runtime/index.vibe";
@@ -119,6 +120,8 @@ function useScrub(videoRef: RefObject<HTMLVideoElement | null>) {
   return { to, landed, drop: () => { wantedRef.current = undefined; } };
 }
 
+const imageAdmitted = (shell: { readonly image: boolean } | undefined) => shell?.image === true;
+
 function imageTransform(zoom: number, pan: Pan): string {
   const axis = (name: string, offset: number, container: string) =>
     `calc(-50% + max(0px, (${zoom * 100}% - ${container}) / 2) * var(${name}, ${offset / panUnits}))`;
@@ -126,7 +129,7 @@ function imageTransform(zoom: number, pan: Pan): string {
 }
 
 interface Props {
-  readonly runtime: ManagedRuntime.ManagedRuntime<Machine | OpenedPhoto | Time | Device, unknown>;
+  readonly runtime: ManagedRuntime.ManagedRuntime<Machine | OpenedPhoto | Time | Shell, unknown>;
   readonly before?: number;
   readonly after?: number;
   readonly row?: Row;
@@ -697,8 +700,8 @@ function MediaViewerOpen({
     if (state?.kind === "Still") returnCropFocusRef.current = state.open;
     action(crop);
   }
-  const useInMessages = !inTrash && showing && allows({ type: "useInMessages" }) && photoMessageType(current.item) !== undefined
-    && runtime.runSync(Effect.flatMap(Device, (device) => device.capabilities())).image;
+  const image = useShellSelector(runtime, imageAdmitted);
+  const useInMessages = image && !inTrash && showing && allows({ type: "useInMessages" }) && photoMessageType(current.item) !== undefined;
   const photosMenu = buildViewerMenu({ inTrash, state, current, allows, action, useInMessages, before, after, onAddToAlbum, onRecover, onDelete });
   const control = (label: string, event: Event, icon: React.ReactNode, consequence?: "none") => allows(event) && (
     <Button variant="ghost" size="icon" aria-label={label} data-consequence={consequence} onClick={() => action(event)}>{icon}</Button>
