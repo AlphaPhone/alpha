@@ -5778,7 +5778,7 @@ describe("Browser hit-test", () => {
     const placeMap = placePane.parentElement;
     if (placeMap === null) throw new Error("Place details must be mounted in Maps");
     const resizePlace = savedPlace.getByRole("button", { name: "Resize place sheet", exact: true });
-    const placeHeight = () => placePane.getBoundingClientRect().height;
+    const placeHeight = () => Number.parseFloat(getComputedStyle(placePane).height);
     const placeSettled = () => Math.abs(placePane.getBoundingClientRect().bottom - placeMap.getBoundingClientRect().bottom) <= 1;
     await expect.poll(placeSettled).toBe(true);
     const halfPlace = placeHeight();
@@ -5863,7 +5863,7 @@ describe("Browser hit-test", () => {
     const positionedMap = pane.parentElement;
     if (positionedMap === null) throw new Error("Directions must be mounted in Maps");
     const resize = directions.getByRole("button", { name: "Resize directions sheet", exact: true });
-    const shownHeight = () => pane.getBoundingClientRect().height;
+    const shownHeight = () => Number.parseFloat(getComputedStyle(pane).height);
     const flushWithMap = () => Math.abs(pane.getBoundingClientRect().bottom - positionedMap.getBoundingClientRect().bottom) <= 1;
     const handle = () => thinOffer()?.controls.find(({ label }) => label === "Resize directions sheet")?.id;
     await expect.element(resize).toBeEnabled();
