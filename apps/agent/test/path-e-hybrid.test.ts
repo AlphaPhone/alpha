@@ -41,6 +41,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(character.system).toContain("you cannot clear it yourself");
     expect(character.system).not.toContain("alpha-updates");
     expect(character.system).not.toContain("# Cue & Tag Protocol");
+    expect(character.system).not.toMatch(/\b(?:password|passwd|secret|token|api[_-]?key)\s*[:=]/iu);
     expect(character.system).toContain("You are Alpha, made by Alpha Compute.");
     expect(character.system).toContain("mode=voice");
     expect(character.system).toContain("mode=typed");
