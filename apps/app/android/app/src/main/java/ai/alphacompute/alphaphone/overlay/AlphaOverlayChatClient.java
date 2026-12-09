@@ -21,6 +21,8 @@ import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
@@ -269,10 +271,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final Pattern BROWSER_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,255}$");
     private static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
     private static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
+    private static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
+    static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
+    static final String COLUMN_ASK_BEFORE_ACTING_ENABLED = "ask_before_acting_enabled";
 
     private volatile SpeechDispatch speechDispatchOverride;
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
     private final Supplier<byte[]> screenJpeg;
+    private volatile BooleanSupplier askBeforeActingSupplier;
     private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
     private volatile Runnable ensureAgentStarted;
     private volatile Function<Runnable, AutoCloseable> readySubscriber = AlphaAgentService::onReady;
@@ -315,6 +321,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return active != null ? active.captureScreenTarget() : null;
         };
         this.screenJpeg = screenJpeg != null ? screenJpeg : this::captureScreenJpeg;
+        this.askBeforeActingSupplier = this::queryAskBeforeActingEnabled;
         this.ensureAgentStarted = () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
         this.deviceActionClient = new AlphaHeadlessDeviceActionClient(this.appContext);
         this.reviewCoordinator = new AlphaHeadlessReviewCoordinator(this.appContext);
@@ -334,6 +341,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (previous != null && previous != coordinator) {
             previous.close();
         }
+    }
+
+    void setAskBeforeActingSupplierForTest(BooleanSupplier supplier) {
+        this.askBeforeActingSupplier = supplier != null ? supplier : this::queryAskBeforeActingEnabled;
     }
 
     AlphaHeadlessReviewCoordinator reviewCoordinator() {
@@ -1343,6 +1354,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     ? coordinator.captureSnapshot(false)
                     : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
             AlphaHeadlessReviewCoordinator.attachPendingReviewsMetadata(payload, preTurnReviews);
+            attachAskBeforeActingMetadata(payload, askBeforeActingSupplier.getAsBoolean());
             byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
             while (isTurnCurrent(turnGen)) {
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
@@ -1413,6 +1425,63 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         String text = applyQuoteAndForkContext(prompt, quotedText, forkContext);
         return new JSONObject().put("text", text).put("metadata", metaCopy);
+    }
+
+    static boolean parseAskBeforeActingEnabled(String rawValue, boolean fallback) {
+        if (rawValue == null) return fallback;
+        String clean = rawValue.trim().toLowerCase(Locale.ROOT);
+        if (clean.isEmpty()) return fallback;
+        if ("0".equals(clean) || "false".equals(clean) || "off".equals(clean) || "no".equals(clean)) {
+            return false;
+        }
+        if ("1".equals(clean) || "true".equals(clean) || "on".equals(clean) || "yes".equals(clean)) {
+            return true;
+        }
+        return fallback;
+    }
+
+    static boolean queryAskBeforeActingEnabled(Context context, BooleanSupplier signatureVerified) {
+        if (context == null || signatureVerified == null || !signatureVerified.getAsBoolean()) {
+            return true;
+        }
+        try (Cursor cursor = context.getContentResolver().query(
+            ACTIVE_THEME_URI,
+            new String[] { COLUMN_ASK_BEFORE_ACTING_ENABLED },
+            null,
+            null,
+            null
+        )) {
+            if (cursor == null || !cursor.moveToFirst()) return true;
+            int col = cursor.getColumnIndex(COLUMN_ASK_BEFORE_ACTING_ENABLED);
+            if (col < 0 || cursor.isNull(col)) return true;
+            if (cursor.getType(col) == Cursor.FIELD_TYPE_INTEGER) {
+                return cursor.getInt(col) != 0;
+            }
+            return parseAskBeforeActingEnabled(cursor.getString(col), true);
+        } catch (RuntimeException unavailable) {
+            return true;
+        }
+    }
+
+    private boolean queryAskBeforeActingEnabled() {
+        return queryAskBeforeActingEnabled(
+            appContext,
+            () -> AlphaIpcContract.hasCoreSignature(appContext, NATIVE_SETTINGS_PACKAGE)
+        );
+    }
+
+    static void attachAskBeforeActingMetadata(JSONObject payload, boolean askBeforeActing) throws JSONException {
+        if (payload == null) return;
+        JSONObject metadata = payload.optJSONObject("metadata");
+        if (askBeforeActing) {
+            if (metadata == null) {
+                metadata = new JSONObject();
+                payload.put("metadata", metadata);
+            }
+            metadata.put("askBeforeActing", true);
+        } else if (metadata != null) {
+            metadata.remove("askBeforeActing");
+        }
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
