@@ -12,8 +12,3 @@ interface Header {
 const early: readonly Header[] = ["ElizaSystem", "ElizaSense"].map((name) => ({ name, methods: [] }));
 
 (globalThis as { Capacitor?: { PluginHeaders?: readonly Header[] } }).Capacitor = { PluginHeaders: early };
-
-/** The methods the fake phone plugged in for each plugin declared before it loaded, so a plugin registered then answers like the rest. */
-export function declared(headers: readonly Header[]) {
-  for (const header of early) header.methods.splice(0, header.methods.length, ...(headers.find((one) => one.name === header.name)?.methods ?? []));
-}
