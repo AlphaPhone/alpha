@@ -200,7 +200,7 @@ export const SIGNAL_MAX_MESSAGE_CHARS = 4096;
 export const SIGNAL_MAX_ATTACHMENTS_PER_MESSAGE = 4;
 
 /** Maximum raw bytes of all attachments together in one Signal media message. */
-export const SIGNAL_MAX_MESSAGE_MEDIA_RAW_BYTES = 4 * 1024 * 1024;
+const SIGNAL_MAX_MESSAGE_MEDIA_RAW_BYTES = 4 * 1024 * 1024;
 
 /** Maximum JSON body size accepted by `/api/signal/account/send-media` (6 MiB). */
 export const SIGNAL_MAX_MEDIA_BODY_BYTES = 6 * 1024 * 1024;
