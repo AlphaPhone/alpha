@@ -371,11 +371,15 @@ read-only searches of the owner's phone contacts through the authenticated
 loopback Android contacts bridge, ranking exact and whole-word matches ahead of
 incidental substrings and failing closed when contacts permission or the bridge
 is unavailable or misconfigured. `WEATHER_LOOKUP` performs read-only live weather and forecast
-lookups by place name or coordinates through the Open-Meteo-shaped HTTPS service
-named by `ALPHA_WEATHER_BASE_URL`, which holds any provider key itself; the phone
-never calls Open-Meteo's free non-commercial API directly, and the action fails
-closed when no service is configured or location lookup or forecast retrieval
-fails. The policy names `alpha-apps` as its product plugin, loads exactly the pack's
+lookups by place name or coordinates. When `ALPHA_WEATHER_BASE_URL` is set, it
+queries that Open-Meteo-shaped HTTPS service (which holds any provider key
+itself) and fails closed if the configured URL is invalid. When
+`ALPHA_WEATHER_BASE_URL` is unset, it falls back to MET Norway Locationforecast
+2.0 (`api.met.no`, CC BY 4.0 / NLOD 2.0) with OpenStreetMap Nominatim place
+geocoding over HTTPS with an identifying `User-Agent` and bounded streaming
+responses. The phone never calls Open-Meteo's free non-commercial API directly,
+and the action fails closed when location lookup, forecast retrieval, or
+fallback configuration fails. The policy names `alpha-apps` as its product plugin, loads exactly the pack's
 plugins and the agent's modules in the order the plugin rule above lists
 them, and allows each action by name (including Signal's four actions,
 `CONTACTS_SEARCH`, and `WEATHER_LOOKUP`), so an

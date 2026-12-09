@@ -271,7 +271,7 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "b5b1186c36dd",
+        "6fd29d7523a1",
         "d8183bc3e375",
         "5c5599d3bc0d"
       ],

@@ -11,7 +11,12 @@ export const WEATHER_MAX_DAYS = 7;
 const WEATHER_CONTEXTS = ["general"];
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
+const DEFAULT_MET_ORIGIN = "https://api.met.no";
+const DEFAULT_NOMINATIM_ORIGIN = "https://nominatim.openstreetmap.org";
 const FAHRENHEIT_COUNTRIES = new Set(["US", "PR", "VI", "GU", "AS", "BS", "KY", "LR", "PW", "FM", "MH"]);
+
+/** Identifying User-Agent sent to MET Norway and OpenStreetMap Nominatim. */
+export const ALPHA_WEATHER_USER_AGENT = "AlphaPhone/1.0 (+https://alphacompute.ai)";
 
 const CITY_ALIASES: Readonly<Record<string, string>> = {
   sf: "San Francisco",
@@ -108,6 +113,58 @@ const WMO_WEATHER_DESCRIPTIONS: Readonly<Record<number, string>> = {
   99: "Thunderstorm with heavy hail",
 };
 
+interface MetSymbolMapping {
+  readonly weatherCode: number;
+  readonly condition: string;
+  readonly severity: number;
+}
+
+const MET_SYMBOL_MAPPINGS: Readonly<Record<string, MetSymbolMapping>> = {
+  clearsky: { weatherCode: 0, condition: "Clear sky", severity: 1 },
+  fair: { weatherCode: 1, condition: "Mainly clear", severity: 2 },
+  partlycloudy: { weatherCode: 2, condition: "Partly cloudy", severity: 3 },
+  cloudy: { weatherCode: 3, condition: "Overcast", severity: 4 },
+  fog: { weatherCode: 45, condition: "Fog", severity: 5 },
+  lightrainshowers: { weatherCode: 80, condition: "Light rain showers", severity: 6 },
+  lightrain: { weatherCode: 61, condition: "Light rain", severity: 7 },
+  rainshowers: { weatherCode: 81, condition: "Moderate rain showers", severity: 8 },
+  rain: { weatherCode: 63, condition: "Moderate rain", severity: 9 },
+  heavyrainshowers: { weatherCode: 82, condition: "Heavy rain showers", severity: 10 },
+  heavyrain: { weatherCode: 65, condition: "Heavy rain", severity: 11 },
+  lightsleetshowers: { weatherCode: 80, condition: "Light sleet showers", severity: 12 },
+  lightsleet: { weatherCode: 66, condition: "Light sleet", severity: 13 },
+  sleetshowers: { weatherCode: 81, condition: "Sleet showers", severity: 14 },
+  sleet: { weatherCode: 66, condition: "Sleet", severity: 15 },
+  heavysleetshowers: { weatherCode: 82, condition: "Heavy sleet showers", severity: 16 },
+  heavysleet: { weatherCode: 67, condition: "Heavy sleet", severity: 17 },
+  lightsnowshowers: { weatherCode: 85, condition: "Light snow showers", severity: 18 },
+  lightsnow: { weatherCode: 71, condition: "Light snow", severity: 19 },
+  snowshowers: { weatherCode: 85, condition: "Snow showers", severity: 20 },
+  snow: { weatherCode: 73, condition: "Moderate snow", severity: 21 },
+  heavysnowshowers: { weatherCode: 86, condition: "Heavy snow showers", severity: 22 },
+  heavysnow: { weatherCode: 75, condition: "Heavy snow", severity: 23 },
+  lightrainshowersandthunder: { weatherCode: 95, condition: "Light rain showers and thunder", severity: 24 },
+  lightrainandthunder: { weatherCode: 95, condition: "Light rain and thunder", severity: 25 },
+  rainshowersandthunder: { weatherCode: 95, condition: "Rain showers and thunder", severity: 26 },
+  rainandthunder: { weatherCode: 95, condition: "Rain and thunder", severity: 27 },
+  heavyrainshowersandthunder: { weatherCode: 95, condition: "Heavy rain showers and thunder", severity: 28 },
+  heavyrainandthunder: { weatherCode: 95, condition: "Heavy rain and thunder", severity: 29 },
+  lightssleetshowersandthunder: { weatherCode: 95, condition: "Light sleet showers and thunder", severity: 30 },
+  lightsleetshowersandthunder: { weatherCode: 95, condition: "Light sleet showers and thunder", severity: 30 },
+  lightsleetandthunder: { weatherCode: 95, condition: "Light sleet and thunder", severity: 31 },
+  sleetshowersandthunder: { weatherCode: 95, condition: "Sleet showers and thunder", severity: 32 },
+  sleetandthunder: { weatherCode: 95, condition: "Sleet and thunder", severity: 33 },
+  heavysleetshowersandthunder: { weatherCode: 95, condition: "Heavy sleet showers and thunder", severity: 34 },
+  heavysleetandthunder: { weatherCode: 95, condition: "Heavy sleet and thunder", severity: 35 },
+  lightssnowshowersandthunder: { weatherCode: 95, condition: "Light snow showers and thunder", severity: 36 },
+  lightsnowshowersandthunder: { weatherCode: 95, condition: "Light snow showers and thunder", severity: 36 },
+  lightsnowandthunder: { weatherCode: 95, condition: "Light snow and thunder", severity: 37 },
+  snowshowersandthunder: { weatherCode: 95, condition: "Snow showers and thunder", severity: 38 },
+  snowandthunder: { weatherCode: 95, condition: "Snow and thunder", severity: 39 },
+  heavysnowshowersandthunder: { weatherCode: 95, condition: "Heavy snow showers and thunder", severity: 40 },
+  heavysnowandthunder: { weatherCode: 95, condition: "Heavy snow and thunder", severity: 41 },
+};
+
 /** Temperature unit selection for weather reports. */
 export type WeatherUnits = "fahrenheit" | "celsius";
 
@@ -178,6 +235,21 @@ export function describeWmoWeatherCode(code: number): string {
   return WMO_WEATHER_DESCRIPTIONS[Math.trunc(code)] ?? "Conditions unavailable";
 }
 
+/** Map a MET Norway Locationforecast 2.0 symbol code to a WMO code and human-readable condition. */
+export function describeMetSymbolCode(symbolCode: string): { readonly weatherCode: number; readonly condition: string } {
+  const base = symbolCode.trim().toLowerCase().replace(/_(?:day|night|polartwilight)$/, "");
+  const mapped = MET_SYMBOL_MAPPINGS[base];
+  if (mapped === undefined) {
+    return { weatherCode: -1, condition: "Conditions unavailable" };
+  }
+  return { weatherCode: mapped.weatherCode, condition: mapped.condition };
+}
+
+function metSymbolSeverity(symbolCode: string): number {
+  const base = symbolCode.trim().toLowerCase().replace(/_(?:day|night|polartwilight)$/, "");
+  return MET_SYMBOL_MAPPINGS[base]?.severity ?? 0;
+}
+
 /** Parse a place query such as `"San Francisco, CA"` into a geocodable place name and optional region hint. */
 export function parseLocationQuery(raw: string): { readonly place: string; readonly regionHint?: string } {
   const cleaned = raw.trim().replace(/\s+/g, " ");
@@ -195,8 +267,53 @@ function toCelsius(fahrenheit: number): number {
   return Math.round(((fahrenheit - 32) * 5) / 9);
 }
 
+function toFahrenheit(celsius: number): number {
+  return Math.round((celsius * 9) / 5 + 32);
+}
+
 function toKmh(mph: number): number {
   return Math.round(mph * 1.60934);
+}
+
+function msToMph(metersPerSecond: number): number {
+  return Math.round(metersPerSecond * 2.23694);
+}
+
+function msToKmh(metersPerSecond: number): number {
+  return Math.round(metersPerSecond * 3.6);
+}
+
+function computeFeelsLikeCelsius(tempC: number, humidityPercent: number | undefined, windMs: number | undefined): number {
+  const tempF = (tempC * 9) / 5 + 32;
+  if (windMs !== undefined && tempF <= 50) {
+    const windMph = windMs * 2.23694;
+    if (windMph >= 3) {
+      const windPower = windMph ** 0.16;
+      const chillF = 35.74 + 0.6215 * tempF - 35.75 * windPower + 0.4275 * tempF * windPower;
+      return ((chillF - 32) * 5) / 9;
+    }
+  }
+  if (humidityPercent !== undefined && tempF >= 80 && humidityPercent >= 40) {
+    const t = tempF;
+    const rh = humidityPercent;
+    const heatIndexF =
+      -42.379
+      + 2.04901523 * t
+      + 10.14333127 * rh
+      - 0.22475541 * t * rh
+      - 0.00683783 * t * t
+      - 0.05481717 * rh * rh
+      + 0.00122874 * t * t * rh
+      + 0.00085282 * t * rh * rh
+      - 0.00000199 * t * t * rh * rh;
+    return ((heatIndexF - 32) * 5) / 9;
+  }
+  return tempC;
+}
+
+function formatMetCoordinate(value: number): string {
+  const rounded = Math.round(value * 10_000) / 10_000;
+  return String(Object.is(rounded, -0) ? 0 : rounded);
 }
 
 interface GeocodeHit {
@@ -256,18 +373,100 @@ export interface WeatherBackendOptions {
   readonly environment?: Readonly<Record<string, string | undefined>>;
 }
 
-function parseWeatherOrigin(raw: string): string {
+function parseWeatherOrigin(raw: string, envName = "ALPHA_WEATHER_BASE_URL"): string {
   let parsed: URL;
   try {
     parsed = new URL(raw);
   } catch {
-    throw new WeatherError("WEATHER_INVALID_URL", "ALPHA_WEATHER_BASE_URL must be an absolute URL.");
+    throw new WeatherError("WEATHER_INVALID_URL", `${envName} must be an absolute URL.`);
+  }
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new WeatherError("WEATHER_INVALID_URL", `${envName} must not embed credentials.`);
   }
   const loopback = parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
   if (parsed.protocol !== "https:" && !loopback) {
-    throw new WeatherError("WEATHER_INVALID_URL", "ALPHA_WEATHER_BASE_URL must use HTTPS.");
+    throw new WeatherError("WEATHER_INVALID_URL", `${envName} must use HTTPS.`);
   }
   return parsed.origin;
+}
+
+function assertAllowedResponseUrl(responseUrl: string): void {
+  if (responseUrl === "") return;
+  let parsed: URL;
+  try {
+    parsed = new URL(responseUrl);
+  } catch {
+    throw new WeatherError("WEATHER_INVALID_URL", "Weather service redirected to an invalid URL.");
+  }
+  const loopback = parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
+  if (parsed.protocol !== "https:" && !loopback) {
+    throw new WeatherError("WEATHER_INVALID_URL", "Weather service redirected to a non-HTTPS URL.");
+  }
+}
+
+async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+  const declaredLength = response.headers.get("content-length");
+  if (declaredLength !== null) {
+    const parsedLength = Number(declaredLength);
+    if (Number.isFinite(parsedLength) && parsedLength > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new WeatherError("WEATHER_RESPONSE_TOO_LARGE", "Weather service response exceeded size limit.");
+    }
+  }
+  if (response.body === null) return "";
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    for (;;) {
+      const next = await reader.read();
+      if (next.done) break;
+      const value: unknown = next.value;
+      if (!(value instanceof Uint8Array) || value.byteLength === 0) continue;
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new WeatherError("WEATHER_RESPONSE_TOO_LARGE", "Weather service response exceeded size limit.");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, totalBytes).toString("utf8");
+}
+
+async function fetchBoundedJson(
+  url: string,
+  headers: Readonly<Record<string, string>>,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<unknown> {
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  try {
+    const response = await fetch(url, {
+      signal: requestSignal,
+      headers,
+    });
+    assertAllowedResponseUrl(response.url);
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new WeatherError("WEATHER_UPSTREAM_ERROR", `Weather service returned HTTP ${response.status}.`);
+    }
+    const text = await readBoundedText(response, MAX_RESPONSE_BYTES);
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new WeatherError("WEATHER_INVALID_RESPONSE", "Weather service returned invalid JSON.");
+    }
+  } catch (error) {
+    if (error instanceof WeatherError) throw error;
+    if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
+      throw new WeatherError("WEATHER_TIMEOUT", "Weather lookup timed out.");
+    }
+    throw new WeatherError("WEATHER_UNREACHABLE", "Live weather service could not be reached.");
+  }
 }
 
 /**
@@ -279,39 +478,18 @@ class OpenMeteoWeatherBackend implements WeatherBackend {
   private readonly timeoutMs: number;
 
   constructor(options: { readonly baseUrl: string; readonly timeoutMs?: number }) {
-    this.origin = parseWeatherOrigin(options.baseUrl);
+    this.origin = parseWeatherOrigin(options.baseUrl, "ALPHA_WEATHER_BASE_URL");
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
   private async fetchJson(path: string, params: URLSearchParams, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
-    const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
-    try {
-      const response = await fetch(`${this.origin}${path}?${params.toString()}`, {
-        signal: requestSignal,
-        headers: { Accept: "application/json" },
-      });
-      if (!response.ok) {
-        throw new WeatherError("WEATHER_UPSTREAM_ERROR", `Weather service returned HTTP ${response.status}.`);
-      }
-      const text = await response.text();
-      if (Buffer.byteLength(text, "utf8") > MAX_RESPONSE_BYTES) {
-        throw new WeatherError("WEATHER_RESPONSE_TOO_LARGE", "Weather service response exceeded size limit.");
-      }
-      let decoded: unknown;
-      try {
-        decoded = JSON.parse(text);
-      } catch {
-        throw new WeatherError("WEATHER_INVALID_RESPONSE", "Weather service returned invalid JSON.");
-      }
-      return asRecord(decoded);
-    } catch (error) {
-      if (error instanceof WeatherError) throw error;
-      if (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError")) {
-        throw new WeatherError("WEATHER_TIMEOUT", "Weather lookup timed out.");
-      }
-      throw new WeatherError("WEATHER_UNREACHABLE", "Live weather service could not be reached.");
-    }
+    const decoded = await fetchBoundedJson(
+      `${this.origin}${path}?${params.toString()}`,
+      { Accept: "application/json" },
+      this.timeoutMs,
+      signal,
+    );
+    return asRecord(decoded);
   }
 
   private async geocode(rawLocation: string, signal?: AbortSignal): Promise<GeocodeHit> {
@@ -450,21 +628,312 @@ class OpenMeteoWeatherBackend implements WeatherBackend {
   }
 }
 
-/** Weather backend used when no weather service is configured: every lookup fails closed. */
+function extractMetPeriod(
+  data: Record<string, unknown>,
+  key: "next_1_hours" | "next_6_hours" | "next_12_hours",
+): { readonly symbolCode?: string; readonly precipitationProbability?: number } {
+  const period = asRecord(data[key]);
+  const summary = asRecord(period.summary);
+  const details = asRecord(period.details);
+  return {
+    symbolCode: readString(summary, "symbol_code"),
+    precipitationProbability: readNumber(details, "probability_of_precipitation"),
+  };
+}
+
+function readEntrySymbolCode(data: Record<string, unknown>, preference: readonly ("next_1_hours" | "next_6_hours" | "next_12_hours")[]): string {
+  for (const key of preference) {
+    const symbolCode = extractMetPeriod(data, key).symbolCode;
+    if (symbolCode !== undefined) return symbolCode;
+  }
+  return "";
+}
+
+function readEntryPrecipProbability(data: Record<string, unknown>): number | undefined {
+  for (const key of ["next_6_hours", "next_1_hours", "next_12_hours"] as const) {
+    const prob = extractMetPeriod(data, key).precipitationProbability;
+    if (prob !== undefined) return prob;
+  }
+  return undefined;
+}
+
+function parseFiniteCoord(rec: Record<string, unknown>, key: string): number | undefined {
+  const numeric = readNumber(rec, key);
+  if (numeric !== undefined) return numeric;
+  const text = readString(rec, key);
+  if (text === undefined) return undefined;
+  const parsed = Number(text);
+  return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * Commercial-safe, keyless live weather backend powered by MET Norway Locationforecast 2.0
+ * (CC BY 4.0 / NLOD 2.0) and OpenStreetMap Nominatim place geocoding.
+ */
+class MetNoWeatherBackend implements WeatherBackend {
+  private readonly forecastOrigin: string;
+  private readonly geocodeOrigin: string;
+  private readonly timeoutMs: number;
+
+  constructor(options: { readonly forecastBaseUrl?: string; readonly geocodeBaseUrl?: string; readonly timeoutMs?: number } = {}) {
+    this.forecastOrigin = parseWeatherOrigin(options.forecastBaseUrl ?? DEFAULT_MET_ORIGIN, "MET_BASE_URL");
+    this.geocodeOrigin = parseWeatherOrigin(options.geocodeBaseUrl ?? DEFAULT_NOMINATIM_ORIGIN, "NOMINATIM_BASE_URL");
+    this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  }
+
+  private async geocode(rawLocation: string, signal?: AbortSignal): Promise<GeocodeHit> {
+    const parsed = parseLocationQuery(rawLocation);
+    if (parsed.place === "") {
+      throw new WeatherError("LOCATION_NOT_FOUND", "No location was provided.");
+    }
+    const queryText = parsed.regionHint === undefined ? parsed.place : `${parsed.place}, ${parsed.regionHint}`;
+    const params = new URLSearchParams({
+      format: "jsonv2",
+      addressdetails: "1",
+      limit: "8",
+      q: queryText,
+    });
+    const decoded = await fetchBoundedJson(
+      `${this.geocodeOrigin}/search?${params.toString()}`,
+      {
+        Accept: "application/json",
+        "Accept-Language": "en",
+        "User-Agent": ALPHA_WEATHER_USER_AGENT,
+      },
+      this.timeoutMs,
+      signal,
+    );
+    if (!Array.isArray(decoded)) {
+      throw new WeatherError("WEATHER_INVALID_RESPONSE", "Geocoding service returned an unexpected payload.");
+    }
+    const hits: GeocodeHit[] = [];
+    for (const item of decoded) {
+      const rec = asRecord(item);
+      const latitude = parseFiniteCoord(rec, "lat");
+      const longitude = parseFiniteCoord(rec, "lon");
+      if (latitude === undefined || longitude === undefined) continue;
+      if (latitude < -90 || latitude > 90 || longitude < -180 || longitude > 180) continue;
+      const address = asRecord(rec.address);
+      const displayName = readString(rec, "display_name") ?? "";
+      const firstSegment = displayName.split(",")[0]?.trim() ?? "";
+      const name =
+        readString(rec, "name")
+        ?? readString(address, "city")
+        ?? readString(address, "town")
+        ?? readString(address, "village")
+        ?? firstSegment;
+      if (name === "") continue;
+      const admin1 = readString(address, "state") ?? readString(address, "region") ?? readString(address, "county") ?? "";
+      const country = readString(address, "country") ?? "";
+      const countryCode = (readString(address, "country_code") ?? "").toUpperCase();
+      const importance = readNumber(rec, "importance") ?? 0;
+      hits.push({
+        name,
+        admin1,
+        country,
+        countryCode,
+        latitude,
+        longitude,
+        population: Math.round(importance * 1_000_000),
+      });
+    }
+    const best = selectBestGeocodeHit(hits, parsed.regionHint);
+    if (best === undefined) {
+      throw new WeatherError("LOCATION_NOT_FOUND", `No matching location found for ${JSON.stringify(rawLocation)}.`);
+    }
+    return best;
+  }
+
+  async lookup(query: WeatherLookupQuery, signal?: AbortSignal): Promise<WeatherReport> {
+    let latitude: number;
+    let longitude: number;
+    let locationLabel: string;
+    let countryCode = "";
+
+    if (query.latitude !== undefined && query.longitude !== undefined) {
+      latitude = query.latitude;
+      longitude = query.longitude;
+      locationLabel = query.location?.trim() || `${latitude.toFixed(2)}, ${longitude.toFixed(2)}`;
+    } else if (query.location !== undefined && query.location.trim() !== "") {
+      const hit = await this.geocode(query.location, signal);
+      latitude = hit.latitude;
+      longitude = hit.longitude;
+      locationLabel = formatLocationLabel(hit);
+      countryCode = hit.countryCode;
+    } else {
+      throw new WeatherError("INVALID_LOCATION", "A location name or coordinates are required.");
+    }
+
+    const params = new URLSearchParams({
+      lat: formatMetCoordinate(latitude),
+      lon: formatMetCoordinate(longitude),
+    });
+    const decoded = await fetchBoundedJson(
+      `${this.forecastOrigin}/weatherapi/locationforecast/2.0/compact?${params.toString()}`,
+      {
+        Accept: "application/json",
+        "User-Agent": ALPHA_WEATHER_USER_AGENT,
+      },
+      this.timeoutMs,
+      signal,
+    );
+    const body = asRecord(decoded);
+    const properties = asRecord(body.properties);
+    const rawSeries = Array.isArray(properties.timeseries) ? properties.timeseries : [];
+
+    interface ParsedEntry {
+      readonly date: string;
+      readonly hourUtc: number;
+      readonly tempC: number;
+      readonly humidity: number | undefined;
+      readonly windMs: number | undefined;
+      readonly currentSymbol: string;
+      readonly dailySymbol: string;
+      readonly precipProb: number | undefined;
+    }
+
+    const entries: ParsedEntry[] = [];
+    for (const item of rawSeries) {
+      const rec = asRecord(item);
+      const timeRaw = readString(rec, "time") ?? "";
+      if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(timeRaw)) continue;
+      const data = asRecord(rec.data);
+      const instant = asRecord(data.instant);
+      const details = asRecord(instant.details);
+      const tempC = readNumber(details, "air_temperature");
+      if (tempC === undefined) continue;
+      entries.push({
+        date: timeRaw.slice(0, 10),
+        hourUtc: Number(timeRaw.slice(11, 13)),
+        tempC,
+        humidity: readNumber(details, "relative_humidity"),
+        windMs: readNumber(details, "wind_speed"),
+        currentSymbol: readEntrySymbolCode(data, ["next_1_hours", "next_6_hours", "next_12_hours"]),
+        dailySymbol: readEntrySymbolCode(data, ["next_6_hours", "next_12_hours", "next_1_hours"]),
+        precipProb: readEntryPrecipProbability(data),
+      });
+    }
+
+    const first = entries[0];
+    if (first === undefined) {
+      throw new WeatherError("WEATHER_INVALID_RESPONSE", "Weather forecast response was missing current conditions.");
+    }
+
+    const feelsC = computeFeelsLikeCelsius(first.tempC, first.humidity, first.windMs);
+    const currentSymbol = describeMetSymbolCode(first.currentSymbol);
+    const current: WeatherCurrent = {
+      temperatureF: toFahrenheit(first.tempC),
+      temperatureC: Math.round(first.tempC),
+      feelsLikeF: toFahrenheit(feelsC),
+      feelsLikeC: Math.round(feelsC),
+      humidityPercent: first.humidity === undefined ? null : Math.round(first.humidity),
+      windMph: first.windMs === undefined ? null : msToMph(first.windMs),
+      windKmh: first.windMs === undefined ? null : msToKmh(first.windMs),
+      weatherCode: currentSymbol.weatherCode,
+      condition: currentSymbol.condition,
+    };
+
+    const maxDays = Math.max(1, Math.min(Math.trunc(query.days), WEATHER_MAX_DAYS));
+    const dayBuckets = new Map<string, ParsedEntry[]>();
+    for (const entry of entries) {
+      let bucket = dayBuckets.get(entry.date);
+      if (bucket === undefined) {
+        if (dayBuckets.size >= maxDays) continue;
+        bucket = [];
+        dayBuckets.set(entry.date, bucket);
+      }
+      bucket.push(entry);
+    }
+
+    const daily: WeatherDayForecast[] = [];
+    for (const [date, bucket] of dayBuckets) {
+      const firstDayEntry = bucket[0];
+      if (firstDayEntry === undefined) continue;
+      let highC = firstDayEntry.tempC;
+      let lowC = firstDayEntry.tempC;
+      let bestSymbol = "";
+      let bestSeverity = -1;
+      let bestMiddayDist = 25;
+      let maxPrecipProb: number | null = null;
+      for (const item of bucket) {
+        if (item.tempC > highC) highC = item.tempC;
+        if (item.tempC < lowC) lowC = item.tempC;
+        if (item.precipProb !== undefined) {
+          const roundedProb = Math.round(item.precipProb);
+          maxPrecipProb = maxPrecipProb === null ? roundedProb : Math.max(maxPrecipProb, roundedProb);
+        }
+        const sym = item.dailySymbol || item.currentSymbol;
+        if (sym === "") continue;
+        const severity = metSymbolSeverity(sym);
+        const middayDist = Math.abs(item.hourUtc - 12);
+        const isPrecip = severity >= 6;
+        const bestIsPrecip = bestSeverity >= 6;
+        if (
+          bestSymbol === ""
+          || (isPrecip && (!bestIsPrecip || severity > bestSeverity))
+          || (!isPrecip && !bestIsPrecip && middayDist < bestMiddayDist)
+        ) {
+          bestSymbol = sym;
+          bestSeverity = severity;
+          bestMiddayDist = middayDist;
+        }
+      }
+      const mapped = describeMetSymbolCode(bestSymbol);
+      daily.push({
+        date,
+        highF: toFahrenheit(highC),
+        highC: Math.round(highC),
+        lowF: toFahrenheit(lowC),
+        lowC: Math.round(lowC),
+        precipitationProbabilityPercent: maxPrecipProb,
+        weatherCode: mapped.weatherCode,
+        condition: mapped.condition,
+      });
+    }
+
+    const preferredUnits: WeatherUnits = query.units
+      ?? (countryCode === "" || FAHRENHEIT_COUNTRIES.has(countryCode) ? "fahrenheit" : "celsius");
+
+    return {
+      locationLabel,
+      countryCode,
+      latitude,
+      longitude,
+      timeZone: "UTC",
+      preferredUnits,
+      current,
+      daily,
+    };
+  }
+}
+
+/** Weather backend used when a weather service configuration is invalid: every lookup fails closed. */
 class UnavailableWeatherBackend implements WeatherBackend {
   lookup(): Promise<WeatherReport> {
     return Promise.reject(new WeatherError("WEATHER_UNAVAILABLE", "Live weather is not configured on this device."));
   }
 }
 
-/** Select the weather backend: an injected one, the service at `ALPHA_WEATHER_BASE_URL`, or unavailable. */
+/** Select the weather backend: injected, `ALPHA_WEATHER_BASE_URL`, or commercial-safe MET Norway + Nominatim fallback. */
 export function selectWeatherBackend(options: WeatherBackendOptions = {}): WeatherBackend {
   if (options.backend !== undefined) return options.backend;
   const env = options.environment ?? process.env;
   const baseUrl = env.ALPHA_WEATHER_BASE_URL?.trim() ?? "";
-  if (baseUrl === "") return new UnavailableWeatherBackend();
+  if (baseUrl !== "") {
+    try {
+      return new OpenMeteoWeatherBackend({ baseUrl });
+    } catch (error) {
+      if (error instanceof WeatherError) return new UnavailableWeatherBackend();
+      throw error;
+    }
+  }
+  const metBaseUrl = env.MET_BASE_URL?.trim();
+  const nominatimBaseUrl = env.NOMINATIM_BASE_URL?.trim();
   try {
-    return new OpenMeteoWeatherBackend({ baseUrl });
+    return new MetNoWeatherBackend({
+      forecastBaseUrl: metBaseUrl === undefined || metBaseUrl === "" ? DEFAULT_MET_ORIGIN : metBaseUrl,
+      geocodeBaseUrl: nominatimBaseUrl === undefined || nominatimBaseUrl === "" ? DEFAULT_NOMINATIM_ORIGIN : nominatimBaseUrl,
+    });
   } catch (error) {
     if (error instanceof WeatherError) return new UnavailableWeatherBackend();
     throw error;
