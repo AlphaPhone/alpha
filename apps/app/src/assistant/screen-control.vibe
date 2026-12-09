@@ -259,19 +259,23 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
     if (owned !== undefined) {
       const dispatched = Effect.try(() => { owned.apply(); return true }) catch () => false
       if (!dispatched) return undefined
-      try sleep(Duration.millis(settleMillis))
-      const after = try conversation.get()
-      if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
-      const place = visit.place
-      const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review']") === place.root) catch () => false
-      if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview)) {
-        const latest = seeScreen(target.element.ownerDocument)
-        const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
-        if (latest?.root !== place.root || latest.layer !== place.layer || layerVisit(place.root) !== place.layerVisit
-          || !inside || isScreenTargetProtected(target.element)) return undefined
-      } else if (named(operation, visit)?.target.element !== target.element) return undefined
-      const confirmed = Effect.try(() => owned.confirmed()) catch () => false
-      return confirmed ? { kind: "applied" } as const : undefined
+      const checks = owned.waitForReadback ? 8 : 1
+      for (let check = 0; check < checks; check++) {
+        try sleep(Duration.millis(settleMillis))
+        const after = try conversation.get()
+        if (after.context.revision !== visit.revision || after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping) return undefined
+        const place = visit.place
+        const searchableReview = Effect.try(() => target.element.closest("[data-alpha-thin-layer='files-scan-searchable-review']") === place.root) catch () => false
+        if (owned.retainedField && (place.layer === walletPassDraftLayer || searchableReview)) {
+          const latest = seeScreen(target.element.ownerDocument)
+          const inside = Effect.try(() => place.root.contains(target.element)) catch () => false
+          if (latest?.root !== place.root || latest.layer !== place.layer || layerVisit(place.root) !== place.layerVisit
+            || !inside || isScreenTargetProtected(target.element)) return undefined
+        } else if (named(operation, visit)?.target.element !== target.element) return undefined
+        const confirmed = Effect.try(() => owned.confirmed()) catch () => false
+        if (confirmed) return { kind: "applied" } as const
+      }
+      return undefined
     }
     const choice = fillNamedChoice(target.element, operation.value)
     if (choice !== undefined) {
