@@ -130,3 +130,4 @@ export {
   type RegisteredCommand,
   type RunCliOptions,
 } from "./runner.ts";
+export { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "./commands/pixel-native-suite.ts";
