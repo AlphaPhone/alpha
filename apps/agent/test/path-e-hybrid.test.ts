@@ -21,11 +21,11 @@ import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
 
 const hostDir = path.resolve(import.meta.dirname, "../host");
 
-function actionOf(plugin: ReturnType<typeof createAlphaAppsPlugin>["plugin"], name: string): AgentAction {
-  const found = plugin.actions?.find((action) => action.name === name);
-  if (found === undefined) throw new Error(`Missing action ${name}`);
-  return found;
-}
+const requireAction = (actions: readonly AgentAction[] | undefined, target: string): AgentAction => {
+  const match = actions?.find(({ name }) => name === target);
+  if (match === undefined) throw new Error(`Expected action ${target}`);
+  return match;
+};
 
 describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
   it("keeps character.json compact, immutable, deduplicated, and admitted with all Alpha safety, clock, and mode rules", () => {
@@ -204,7 +204,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     const stubRuntime = { getService: () => null } as unknown as AgentRuntimeLike;
     const ownerMsg = { content: { text: "do it", metadata: { askBeforeActing: true } } } as unknown as Parameters<AgentAction["handler"]>[1];
 
-    const stopwatch = actionOf(plugin, "CLOCK_STOPWATCH");
+    const stopwatch = requireAction(plugin.actions, "CLOCK_STOPWATCH");
     expect(stopwatch.description).toContain("stops and resets to zero in one call");
     const started = await stopwatch.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "start" } });
     expect(started?.success).toBe(true);
@@ -214,7 +214,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(status?.success).toBe(true);
     expect(status?.turnComplete).toBeUndefined();
 
-    const timer = actionOf(plugin, "CLOCK_TIMER");
+    const timer = requireAction(plugin.actions, "CLOCK_TIMER");
     const timerStarted = await timer.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "start", durationSeconds: 300 } });
     expect(timerStarted?.success).toBe(true);
     expect(timerStarted?.turnComplete).toBe(true);
@@ -226,7 +226,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     const timerBlocked = await timer.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "cancel_all" } });
     expect(timerBlocked?.turnComplete).toBeUndefined();
 
-    const alarm = actionOf(plugin, "CLOCK_ALARM");
+    const alarm = requireAction(plugin.actions, "CLOCK_ALARM");
     const alarmSet = await alarm.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "set", hour: 7, minute: 0 } });
     expect(alarmSet?.success).toBe(true);
     expect(alarmSet?.turnComplete).toBe(true);
@@ -235,7 +235,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(alarmList?.success).toBe(true);
     expect(alarmList?.turnComplete).toBeUndefined();
 
-    const reminders = actionOf(plugin, "REMINDERS_MANAGE");
+    const reminders = requireAction(plugin.actions, "REMINDERS_MANAGE");
     const remCreated = await reminders.handler(stubRuntime, ownerMsg, undefined, { parameters: { op: "create", title: "Buy milk" } });
     expect(remCreated?.success).toBe(true);
     expect(remCreated?.turnComplete).toBe(true);
