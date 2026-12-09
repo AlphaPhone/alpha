@@ -521,7 +521,7 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    public void describingAnUnavailableScreenSettlesLocallyEvenWithoutAnAgent() throws Exception {
+    public void describingTheScreenUsesOnlyCurrentEvidenceEvenWithoutAnAgent() throws Exception {
         var hidden = new AlphaOverlayChatClient.ScreenSnapshot(
             "ai.alphacompute.inbox", "Inbox", null, false, true, "", 0);
         var visible = new AlphaOverlayChatClient.ScreenSnapshot(
@@ -537,6 +537,23 @@ public final class AlphaOverlayChatClientVoiceTest {
 
         assertScreenReadReply("Describe the screen", visible, true,
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+
+        var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
+        for (boolean currentOffer : new boolean[]{true, false}) {
+            RecordingListener listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                var screenAccess = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("A description cannot start a screen action"); }, () -> null);
+                client.sendPrompt("Describe the screen", browser, true, false,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(),
+                        "Find in page is open in Browser.", () -> current.getAsBoolean() && currentOffer)),
+                    screenAccess, () -> false, null);
+                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(currentOffer ? "Find in page is open in Browser."
+                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
+                assertTrue(listener.assistantErrors.isEmpty());
+            }
+        }
 
         try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
             var unobserved = new AlphaOverlayChatClient.ScreenSnapshot(

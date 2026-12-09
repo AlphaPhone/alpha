@@ -95,7 +95,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     @FunctionalInterface
     interface NotesReader {
-        void read(Consumer<AlphaNativeScreen.Description> reply);
+        void read(BooleanSupplier current, Consumer<AlphaNativeScreen.Description> reply);
     }
 
     record CoreScreenAccess(BooleanSupplier current, BooleanSupplier admittedOwnedApp, BooleanSupplier unsupportedAospHome,
@@ -687,15 +687,22 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 if (turnCurrent.getAsBoolean()) finishLocal(observed, speakReply);
                 return;
             }
+            if (readingScreen && notes != null) {
+                BooleanSupplier current = () -> !closed.get() && turnCurrent.getAsBoolean() && coreScreen != null
+                    && coreScreen.current().getAsBoolean() && coreScreen.admittedOwnedApp().getAsBoolean();
+                var shown = readNativeOffer(notes, current);
+                if (!closed.get() && turnCurrent.getAsBoolean()) {
+                    boolean visible = shown != null && current.getAsBoolean()
+                        && shown.current().getAsBoolean() && !shown.summary().isBlank();
+                    finishLocal(visible ? shown.summary() : SCREEN_UNAVAILABLE, speakReply);
+                }
+                return;
+            }
             AlphaVoiceInteractionService.ensureResidentAgentStarted(appContext);
             AgentChannel channel = AgentService.channel();
             long epoch = channel.policy().servingEpoch();
-            AlphaNativeScreen.Description description = seeScreen && notes != null ? readNotes(channel, epoch, notes) : null;
-            if (readingScreen && description != null && !description.summary().isBlank() && !closed.get()
-                && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
-                finishLocal(description.summary(), speakReply);
-                return;
-            }
+            AlphaNativeScreen.Description description = seeScreen && notes != null
+                ? readResidentNotes(channel, epoch, notes, turnCurrent) : null;
             if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 JSONObject shown = description.metadata().optJSONObject("screen");
                 JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
@@ -953,7 +960,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return new JSONObject().put("text", text).put("metadata", new JSONObject().put("overlayContext", meta));
     }
 
-    private AlphaNativeScreen.Description readNotes(AgentChannel channel, long epoch, NotesReader notes) throws InterruptedException {
+    private AlphaNativeScreen.Description readResidentNotes(AgentChannel channel, long epoch, NotesReader notes, BooleanSupplier current)
+        throws InterruptedException {
         if (epoch <= 0) return null;
         try {
             AgentChannel.Response status = channel.request(CallerKind.RENDERER, "GET", "/api/status", null)
@@ -961,8 +969,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (channel.policy().servingEpoch() != epoch || status == null || status.status() != 200 || status.body() == null
                 || !(new JSONObject(new String(status.body(), StandardCharsets.UTF_8)).opt("serverInstanceId") instanceof String instance)
                 || instance.isEmpty()) return null;
+            return readNativeOffer(notes, current);
+        } catch (InterruptedException interrupted) {
+            throw interrupted;
+        } catch (Exception unavailable) {
+            return null;
+        }
+    }
+
+    private AlphaNativeScreen.Description readNativeOffer(NotesReader notes, BooleanSupplier current) throws InterruptedException {
+        if (!current.getAsBoolean()) return null;
+        try {
             CompletableFuture<AlphaNativeScreen.Description> offered = new CompletableFuture<>();
-            notes.read(offered::complete);
+            notes.read(current, offered::complete);
             return offered.get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
         } catch (InterruptedException interrupted) {
             throw interrupted;

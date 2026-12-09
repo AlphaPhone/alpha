@@ -1012,7 +1012,9 @@ the active screen, Core requires visible text or labeled controls from the
 current visit, or a permitted visual description of that screen. An app name
 alone is insufficient. When a signed app has a current offer, Core answers
 an explicit screen read on the phone using the offer's visible text,
-labels and public control states. It keeps the values attached to field
+labels and public control states, including while the resident is unavailable.
+Named presses and fills still need the live resident and the current offer.
+Core keeps the values attached to field
 controls, Android action handles and the prompt out of the answer. In a
 supported external Android app, an explicit read briefly exposes the
 underlying app while **See screen** is on. Core reads the current visible
