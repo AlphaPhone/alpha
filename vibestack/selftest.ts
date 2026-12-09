@@ -156,10 +156,10 @@ function scratch(files: Record<string, string>): string {
   }
   return root;
 }
-/** `root`, starting with its own copies of the tool runs earlier selftests kept, each as old as its last use, and leaving its own for later ones: only for a test that does not observe a tool running. */
-function shared(root: string): string {
-  sharing.add(root);
-  keepRuns(STORE, path.join(root, ".spec-cache"), SHARED_BACKDATE_MS);
+/** A scratch project with copies of the store's tool runs. Projects using the suite store leave their own runs for later tests. Only for tests that do not observe a tool running. */
+function shared(root: string, store = STORE): string {
+  if (store === STORE) sharing.add(root);
+  keepRuns(store, path.join(root, ".spec-cache"), SHARED_BACKDATE_MS);
   return root;
 }
 /** A scratch project whose specs are the named fixtures, with their proof files, each changed by `edit` if it is given. */
@@ -6086,12 +6086,13 @@ pure def lawOwn(own: int): bool = shadowOwn(own) == own`));
 
   test("a shared scratch project starts with the tool runs an earlier one kept and runs none of them again, and the copies of the order project carry only the runs it used", async () => {
     const began = Date.now() - 1000;
-    const first = shared(fixtures(["door"]));
+    const first = fixtures(["door"]);
+    const store = path.join(first, "shared-tool-runs");
     assert.deepEqual((await runIsolated(first)).failed, ["review"]);
-    keepRuns(path.join(first, ".spec-cache"), STORE);
-    const second = shared(fixtures(["door"]));
+    keepRuns(path.join(first, ".spec-cache"), store);
+    const second = shared(fixtures(["door"]), store);
     const runs = toolRuns(path.join(first, ".spec-cache")).filter((f) => !unused(first, began).includes(f));
-    assert.ok(runs.length > 0 && runs.every((f) => fs.readFileSync(path.join(second, ".spec-cache", f)).equals(fs.readFileSync(path.join(STORE, f)))), runs.join());
+    assert.ok(runs.length > 0 && runs.every((f) => fs.readFileSync(path.join(second, ".spec-cache", f)).equals(fs.readFileSync(path.join(first, ".spec-cache", f)))), runs.join());
     const again = await runIsolated(second);
     assert.deepEqual(again.failed, ["review"], again.text);
     assert.ok(!fs.existsSync(path.join(second, "gen/traces")) && !["gen", "check", "verify", "audit"].some((ran) => fs.existsSync(path.join(second, "gen/proof/door", ran))), again.text);
