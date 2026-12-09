@@ -1,0 +1,1936 @@
+(() => {
+const P = window.AlphaProto;
+const { ui } = P;
+const { esc, fmtTime } = ui;
+
+const STEP_OPS = [
+  "Supplied text", "Selected notes", "Reminders", "Calendar",
+  "Check for text", "Compose text", "Draft with Alpha",
+  "Save a note", "Notify me", "Read aloud",
+];
+
+function initialNotesState() {
+  return {
+    subview: "List", // "List" | "Trash" | "Previous" | "Recording"
+    folder: "All",
+    folders: ["Work", "Ideas", "Personal"],
+    folderForm: null, // null | { mode: "add" | "rename", value }
+    searchQuery: "",
+    optionsOpen: false,
+    selectMode: false,
+    selectedIds: [],
+    openNoteId: null,
+    editorMoreOpen: false,
+    newItemText: "",
+    unsavedDraft: null, // null | { title, body }
+    transcriptReviewNoteId: null,
+    voicePlaying: false,
+    recorder: {
+      status: "Recording", // "Recording" | "Paused" | "MicUnavailable"
+      elapsedSec: 0,
+      discardConfirm: false,
+    },
+    proposal: {
+      id: "note-prop-1",
+      noteId: "note-1",
+      status: "Waiting", // "Waiting" | "Accepted" | "Declined"
+      summary: "Append EVT2 thermal findings from Hardware Standup",
+      removed: "Battery temp plateaued around 40C.",
+      added: "Battery temp plateaued at 38.4C after firmware thermal table update.",
+    },
+    notes: [
+      {
+        id: "note-1",
+        type: "text",
+        title: "EVT2 Hardware Notes",
+        body: "Camera ISP latency down to 18ms.\nBattery temp plateaued around 40C.\nNext: verify low-light auto-focus lock.",
+        folder: "Work",
+        pinned: true,
+        updated: "Today · 9:15 AM",
+        conflict: false,
+      },
+      {
+        id: "note-2",
+        type: "checklist",
+        title: "Launch Readiness Checklist",
+        items: [
+          { id: "ci-1", text: "Verify offline local LLM fallback", done: true },
+          { id: "ci-2", text: "Sign off calendar availability review", done: true },
+          { id: "ci-3", text: "Run full QA on Digest schedules", done: false },
+          { id: "ci-4", text: "Confirm Android 15 HOME role handoff", done: false },
+        ],
+        folder: "Work",
+        pinned: true,
+        updated: "Yesterday",
+        conflict: false,
+      },
+      {
+        id: "note-3",
+        type: "voice",
+        title: "Voice Memo · Product Walkthrough",
+        durationSec: 84,
+        transcriptState: "Ready", // "None" | "Review" | "Ready"
+        transcript: "Make sure the morning digest card stays separate from the workflows card on Home, and keep one-tap Ask Alpha follow-ups.",
+        folder: "Ideas",
+        pinned: false,
+        updated: "Dec 8 · 4:20 PM",
+      },
+      {
+        id: "note-4",
+        type: "link",
+        title: "WebGPU On-Device Inference Notes",
+        domain: "research.alpha.local",
+        url: "research.alpha.local/webgpu-quant",
+        excerpts: [
+          "4-bit group quantization reduces peak resident memory by 61% with <0.4% perplexity delta.",
+          "Pinned KV cache buffers cut first-token latency under 180ms.",
+        ],
+        folder: "Ideas",
+        pinned: false,
+        updated: "Dec 7",
+      },
+    ],
+    trash: [
+      {
+        id: "tr-1",
+        type: "text",
+        title: "Old Sprint Scratchpad",
+        body: "Superseded by v0.5 checklist.",
+        folder: "Work",
+        deletedOn: "Deleted Dec 6",
+        hasRecording: true,
+        recordingNeedsReview: true,
+      },
+    ],
+    previousNotes: [
+      { id: "prev-1", title: "Alpha Prototype v0.3 Architecture", body: "Archived before modular domain refactor.", date: "Nov 22, 2026" },
+      { id: "prev-2", title: "Tokyo Field Test Log", body: "GPS lock and offline maps validated in Shibuya.", date: "Nov 10, 2026" },
+    ],
+    openPrevId: null,
+    loadError: false,
+  };
+}
+
+function initialWorkflowsState() {
+  return {
+    screen: "List", // "List" | "Add" | "Builder" | "Detail" | "RunDetail" | "Digests" | "DigestResult" | "ClockHandoff"
+    filterSheetOpen: false,
+    filterType: "All", // "All" | "Reminders" | "Prompts" | "Workflows" | "Schedules"
+    filterStatus: "All", // "All" | "Active" | "Inactive" | "Removed"
+    addMoreOpen: false,
+    selectedId: null,
+    selectedRunId: null,
+    actionMenuOpen: false,
+    renaming: false,
+    renameInput: "",
+    editingAutomation: false,
+    confirmRunId: null,
+    runDetailsExpanded: false,
+    readingAloud: false,
+    recapGranted: false,
+    describeOpen: false,
+    describeInput: "",
+    describeDraftSteps: null,
+    builder: null, // { name, steps[], newOp, newText, schedule, time }
+    clockDialog: { action: "Set alarm", time: "07:00", label: "Morning run", snoozeMin: "10", reviewing: false, receipt: "" },
+    loadError: false,
+    freshness: "UpToDate", // "UpToDate" | "NotCurrent" | "Stale" | "SomeUnavailable"
+    items: [
+      {
+        id: "wf-1",
+        kind: "Workflow", // "Workflow" | "Prompt" | "Reminder" | "Schedule"
+        name: "Daily Morning Brief",
+        description: "Collects calendar events, overdue reminders, and priority inbox threads at 7:00 AM.",
+        schedule: "Every day · 7:00 AM",
+        status: "Active", // "Active" | "Paused" | "Waiting for you" | "Removed"
+        enabled: true,
+        steps: [
+          { op: "Calendar", detail: "From the run day (1 day)" },
+          { op: "Reminders", detail: "Due & overdue today" },
+          { op: "Draft with Alpha", detail: "Summarize schedule and top priorities" },
+          { op: "Notify me", detail: "Deliver Morning Brief notification" },
+        ],
+        runs: [
+          {
+            id: "run-102",
+            title: "Daily Morning Brief",
+            status: "Waiting for approval",
+            at: "Today · 7:02 AM",
+            version: "v4",
+            output: "Prepared summary of 4 meetings and 1 overdue reminder. Waiting to post summary to Notes.",
+            logs: [
+              { at: "7:00:01", text: "Run started" },
+              { at: "7:00:03", text: "Step 1 finished · Calendar (4 events)" },
+              { at: "7:00:04", text: "Step 2 finished · Reminders (1 overdue)" },
+              { at: "7:01:40", text: "Step 3 finished · Draft with Alpha" },
+              { at: "7:01:41", text: "Approval requested · Save in Notes" },
+            ],
+            approval: {
+              status: "Pending", // "Pending" | "Approved" | "Denied"
+              title: "Post morning brief to Slack #daily",
+              summary: "Share today's 3-bullet status update in #daily.",
+              meta: "Post message · #daily · alex@company.com",
+            },
+            deviceApproval: {
+              status: "Pending", // "Pending" | "Approved" | "Denied"
+              title: "Save in Notes",
+              summary: "Save generated Morning Brief into Work folder.",
+            },
+          },
+          {
+            id: "run-101",
+            title: "Daily Morning Brief",
+            status: "Finished",
+            at: "Yesterday · 7:01 AM",
+            version: "v4",
+            output: "3 meetings, zero overdue reminders. Hardware Standup moved to 10:00 AM.",
+            logs: [
+              { at: "7:00:00", text: "Run started" },
+              { at: "7:01:12", text: "Run finished" },
+            ],
+            approval: null,
+            deviceApproval: null,
+          },
+        ],
+      },
+      {
+        id: "wf-2",
+        kind: "Prompt",
+        name: "Evening Inbox Triage",
+        description: "Summarizes unread VIP emails and flags anything requiring a reply before tomorrow.",
+        schedule: "Weekdays · 6:00 PM",
+        status: "Active",
+        enabled: true,
+        instructions: "Review unread mail from engineering leads and draft short action items.",
+        lastDispatch: "The agent ran it.",
+        runs: [],
+      },
+      {
+        id: "wf-3",
+        kind: "Workflow",
+        name: "Receipt Note Archiver",
+        description: "Extracts receipt totals from recent notes into a weekly expense log.",
+        schedule: "Manual",
+        status: "Paused",
+        enabled: false,
+        steps: [
+          { op: "Selected notes", detail: "Work folder" },
+          { op: "Compose text", detail: "Format weekly CSV rows" },
+          { op: "Save a note", detail: "Weekly Expenses" },
+        ],
+        runs: [],
+      },
+      {
+        id: "wf-4",
+        kind: "Reminder",
+        name: "Take blood pressure reading",
+        description: "Agent reminder scheduled every morning.",
+        schedule: "Every day · 8:30 AM",
+        status: "Scheduled",
+        enabled: true,
+        instructions: "Remind owner and log result if replied.",
+        lastDispatch: "",
+        runs: [],
+      },
+      {
+        id: "wf-5",
+        kind: "Schedule",
+        name: "Weekly Backup Check",
+        description: "Checks encrypted device backup status every Sunday.",
+        schedule: "Sundays · 9:00 PM",
+        status: "Active",
+        enabled: true,
+        instructions: "Verify last backup timestamp.",
+        lastDispatch: "",
+        runs: [],
+      },
+    ],
+    // Full Scheduled Digests (spec/app/digests/* & apps/app/src/workflows/Digests.tsx)
+    digests: {
+      backgroundChecks: true,
+      notificationsEnabled: false,
+      selectedScheduleId: "dig-1",
+      editor: null, // null | { template: "Morning" | "Evening", time: "07:00", sourceId: "src-1" }
+      saveState: "Idle", // "Idle" | "Saving" | "Unconfirmed" | "NotSaved"
+      missedRunState: "Idle", // "Idle" | "Running" | "Unconfirmed"
+      selectedResultId: null,
+      loadState: "Loaded", // "Loaded" | "Unavailable" | "Failed" | "Partial"
+      schedules: [
+        { id: "dig-1", template: "Morning", localTime: "7:00 AM", timeZone: "PST", sourceLabel: "Calendar + Mail + Reminders", status: "Active", missed: false },
+        { id: "dig-2", template: "Evening", localTime: "6:30 PM", timeZone: "PST", sourceLabel: "Slack + Inbox", status: "Paused", missed: true },
+      ],
+      sources: [
+        { id: "src-1", label: "Calendar + Mail + Reminders", kind: "Phone & Agent", expiry: "Expires Jan 8, 2027", revoked: false },
+        { id: "src-2", label: "Slack + Inbox", kind: "Connected accounts", expiry: "Expires Jan 15, 2027", revoked: false },
+        { id: "src-3", label: "Old Telegram Feed", kind: "Messaging", expiry: "", revoked: true },
+      ],
+      results: [
+        {
+          id: "dres-1",
+          template: "Morning",
+          outcome: "Finished",
+          at: "Ran Today 7:02 AM",
+          shortAt: "7:02 AM",
+          summary: "Four events today including Hardware Standup (10:00 AM) and Q1 Firmware Demo invitation (2:00 PM). One overdue reminder: Send EVT2 battery report.",
+          fullText: "Good morning.\n\nSchedule: 4 meetings today. Design Review (10:15 AM) overlaps Hardware Standup (10:00 AM) — a reschedule proposal is waiting in Ask Alpha.\n\nReminders: 'Send EVT2 battery report' was due at 9:00 AM.\n\nInbox: 3 unread messages from Maya Lin and Release Bot.",
+        },
+        {
+          id: "dres-2",
+          template: "Evening",
+          outcome: "Finished",
+          at: "Ran Yesterday 6:31 PM",
+          shortAt: "Yesterday 6:31 PM",
+          summary: "All PR checks green on prototype branch; zero urgent messages pending.",
+          fullText: "Evening wrap-up.\n\nAll CI checks finished green. Two Slack threads mention tomorrow's EVT2 demo. No urgent emails left unanswered.",
+        },
+      ],
+    },
+  };
+}
+
+/* ============================================================================
+   Notes Rendering
+   ============================================================================ */
+function renderNoteDetail(nt, note) {
+  if (note.type === "voice") {
+    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-voice">
+      ${ui.header({
+        title: note.title,
+        detail: true,
+        back: true,
+        backAct: "note-close",
+        id: "note-voice-header",
+        actions: ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", id: "note-more-btn" }),
+      })}
+      <div class="screen-scroll">
+        <div class="prod-stack">
+          ${renderNoteMoreMenu(nt, note)}
+          <div class="note-voice-bar" data-proto-id="note-voice-player">
+            <div class="prod-row-between">
+              <div class="prod-row">
+                ${ui.iconBtn({ icon: nt.voicePlaying ? "pause" : "play", variant: "primary", ariaLabel: nt.voicePlaying ? "Stop playback" : "Play recording", act: "note-voice-play", id: "note-voice-play-btn" })}
+                <div>
+                  <strong style="font-size:var(--text-sm)">Voice recording</strong>
+                  <div class="prod-meta tabular">${esc(fmtTime(note.durationSec))} · ${esc(note.updated)}</div>
+                </div>
+              </div>
+              <span class="prod-pill">${esc(note.folder)}</span>
+            </div>
+            ${ui.progress({ value: nt.voicePlaying ? 45 : 0, max: 100, label: "Playback progress", id: "note-voice-prog" })}
+          </div>
+
+          <div class="prod-wrap">
+            ${ui.button({ label: note.transcriptState === "Ready" ? "Regenerate transcript" : "Generate transcript", size: "sm", variant: "secondary", icon: "audioLines", act: "note-gen-transcript", attrs: { "data-id": note.id }, id: "note-gen-tx-btn" })}
+            ${note.transcript ? ui.button({ label: "Copy transcript", size: "sm", variant: "secondary", icon: "copy", act: "toast-msg", attrs: { "data-text": "Transcript copied" }, id: "note-copy-tx-btn" }) : ""}
+            ${ui.button({ label: "Ask Alpha", size: "sm", variant: "secondary", icon: "sparkles", act: "note-ask-alpha", attrs: { "data-id": note.id }, id: "note-voice-ask-btn" })}
+          </div>
+
+          ${note.transcript ? ui.card({
+            id: "note-voice-transcript",
+            title: "Transcript",
+            body: `<p style="margin:0;font-size:var(--text-prose);line-height:var(--leading-relaxed)">${esc(note.transcript)}</p>`,
+          }) : ui.emptyState({ icon: "audioLines", title: "No transcript yet", detail: "Generate an on-device transcript to review and add.", id: "note-no-tx" })}
+        </div>
+      </div>
+      ${nt.transcriptReviewNoteId === note.id ? ui.sheet({
+        id: "note-tx-review-sheet",
+        title: "Review transcript",
+        description: "Check the generated transcript before adding it to this note.",
+        closeAct: "note-tx-cancel",
+        scrimAct: "note-tx-cancel",
+        body: `<div class="prod-inline-panel"><p style="margin:0;font-size:var(--text-sm)">"Make sure the morning digest card stays separate from the workflows card on Home, and keep one-tap Ask Alpha follow-ups."</p></div>`,
+        actions: [
+          ui.button({ label: "Cancel", variant: "secondary", act: "note-tx-cancel", id: "note-tx-cancel" }),
+          ui.button({ label: "Add to note", act: "note-tx-accept", attrs: { "data-id": note.id }, id: "note-tx-accept" }),
+        ].join(""),
+      }) : ""}
+    </div>`;
+  }
+
+  if (note.type === "link") {
+    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-link">
+      ${ui.header({
+        title: note.title,
+        detail: true,
+        back: true,
+        backAct: "note-close",
+        id: "note-link-header",
+        actions: ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", id: "note-more-btn" }),
+      })}
+      <div class="screen-scroll">
+        <div class="prod-stack">
+          ${renderNoteMoreMenu(nt, note)}
+          ${ui.listGroup({
+            id: "note-link-source",
+            rows: [
+              ui.listRow({
+                id: "note-link-visit",
+                title: esc(note.domain),
+                detail: esc(note.url),
+                leading: ui.icon("link", "ico-sm"),
+                trailing: ui.button({ label: "Visit page", size: "sm", variant: "secondary", act: "note-visit-link", id: "note-visit-btn" }),
+              }),
+            ],
+          })}
+          ${ui.card({
+            id: "note-link-excerpts",
+            title: "Clipped excerpts",
+            body: note.excerpts.map((ex) => `<p style="margin:0;font-size:var(--text-prose);line-height:var(--leading-relaxed);padding-left:0.75rem;border-left:2px solid var(--alpha)">${esc(ex)}</p>`).join(""),
+          })}
+          <div class="prod-row">
+            ${ui.button({ label: "Remove source", size: "sm", variant: "secondary", act: "note-remove-source", attrs: { "data-id": note.id }, id: "note-rm-source" })}
+            ${ui.button({ label: "Ask Alpha", size: "sm", variant: "secondary", icon: "sparkles", act: "note-ask-alpha", attrs: { "data-id": note.id }, id: "note-link-ask" })}
+          </div>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // Text or Checklist editor
+  const prop = nt.proposal && nt.proposal.noteId === note.id && nt.proposal.status === "Waiting" ? nt.proposal : null;
+  return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-editor">
+    ${ui.header({
+      title: note.title || "Untitled note",
+      detail: true,
+      back: true,
+      backAct: "note-close",
+      id: "note-ed-header",
+      actions: [
+        ui.iconBtn({ icon: "share", ariaLabel: "Share note", act: "note-share", attrs: { "data-id": note.id }, id: "note-ed-share" }),
+        ui.iconBtn({ icon: "more", ariaLabel: "Note options", act: "note-more-toggle", id: "note-more-btn" }),
+      ].join(""),
+    })}
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        ${renderNoteMoreMenu(nt, note)}
+
+        ${note.conflict ? ui.banner({
+          id: "note-ed-conflict",
+          variant: "warn",
+          text: "Note changed on another device",
+          action: `<div class="prod-row">
+            ${ui.button({ label: "Keep mine", size: "sm", act: "note-resolve-conflict", attrs: { "data-id": note.id }, id: "note-keep-mine" })}
+            ${ui.button({ label: "Use saved note", size: "sm", variant: "secondary", act: "note-resolve-conflict", attrs: { "data-id": note.id }, id: "note-use-saved" })}
+          </div>`,
+        }) : ""}
+
+        ${prop ? `<div class="decision-card" data-proto-id="note-diff-proposal">
+          <div class="decision-body">
+            <div class="prod-row-between">
+              <span class="decision-title">Alpha proposed edit</span>
+              ${ui.statusDot({ status: "warn", label: "Review diff" })}
+            </div>
+            <div class="decision-detail">${esc(prop.summary)}</div>
+            <div class="note-diff-box" style="margin-top:0.375rem">
+              <div class="note-diff-del">- ${esc(prop.removed)}</div>
+              <div class="note-diff-add">+ ${esc(prop.added)}</div>
+            </div>
+          </div>
+          <div class="decision-footer">
+            <button type="button" class="decision-decline-btn" data-act="note-prop-decline" data-proto-id="note-prop-decline">Decline</button>
+            ${ui.button({ label: "Accept", size: "sm", act: "note-prop-accept", id: "note-prop-accept" })}
+          </div>
+        </div>` : ""}
+
+        <div class="prod-row-between">
+          <span class="prod-pill">${esc(note.folder)}</span>
+          <span class="prod-meta">Saved · ${esc(note.updated)}</span>
+        </div>
+
+        <input class="field" style="font-weight:var(--weight-semibold)" placeholder="Note title" value="${esc(note.title)}" data-input="note-title" data-id="${esc(note.id)}" data-proto-id="note-ed-title" aria-label="Note title">
+
+        ${note.type === "checklist" ? `<div class="prod-inline-panel" data-proto-id="note-checklist-box">
+          ${note.items.map((it) => `<div class="note-check-item" data-proto-id="note-ci-${esc(it.id)}">
+            <button type="button" class="note-checkbox${it.done ? " checked" : ""}" data-act="note-ci-toggle" data-note="${esc(note.id)}" data-item="${esc(it.id)}" aria-label="Toggle ${esc(it.text)}" data-proto-id="note-ci-chk-${esc(it.id)}">
+              ${it.done ? ui.icon("check", "ico-xs") : ""}
+            </button>
+            <span style="flex:1;font-size:var(--text-sm)" class="${it.done ? "rem-row-done" : ""}">${esc(it.text)}</span>
+            ${ui.iconBtn({ icon: "x", ariaLabel: `Remove ${it.text}`, act: "note-ci-rm", attrs: { "data-note": note.id, "data-item": it.id }, id: `note-ci-rm-${it.id}` })}
+          </div>`).join("")}
+          <div class="prod-row" style="margin-top:0.25rem">
+            <input class="field" placeholder="New item" value="${esc(nt.newItemText)}" data-input="note-new-item" data-enter="note-ci-add" data-note="${esc(note.id)}" data-proto-id="note-ci-input" aria-label="New checklist item">
+            ${ui.button({ label: "Add", size: "sm", variant: "secondary", act: "note-ci-add", attrs: { "data-note": note.id }, id: "note-ci-add" })}
+          </div>
+        </div>` : `<textarea class="field" style="min-height:11rem" placeholder="Start writing…" data-input="note-body" data-id="${esc(note.id)}" data-proto-id="note-ed-body" aria-label="Note body">${esc(note.body)}</textarea>`}
+
+        <div class="prod-wrap">
+          ${ui.button({
+            label: note.type === "checklist" ? "Turn into text" : "Turn into checklist",
+            size: "sm",
+            variant: "secondary",
+            act: "note-toggle-format",
+            attrs: { "data-id": note.id },
+            id: "note-format-btn",
+          })}
+          ${ui.button({ label: "Ask Alpha", size: "sm", variant: "secondary", icon: "sparkles", act: "note-ask-alpha", attrs: { "data-id": note.id }, id: "note-ed-ask" })}
+          ${ui.button({ label: "Delete", size: "sm", variant: "destructive", icon: "trash", act: "note-delete", attrs: { "data-id": note.id }, id: "note-ed-delete" })}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderNoteMoreMenu(nt, note) {
+  if (!nt.editorMoreOpen) return "";
+  return `<div class="prod-menu-box" data-proto-id="note-more-menu">
+    ${ui.listRow({ title: note.pinned ? "Unpin" : "Pin", leading: ui.icon("pin", "ico-sm"), act: "note-pin", attrs: { "data-id": note.id }, id: "note-menu-pin" })}
+    ${ui.listRow({ title: "Share", leading: ui.icon("share", "ico-sm"), act: "note-share", attrs: { "data-id": note.id }, id: "note-menu-share" })}
+    ${nt.folders.filter((f) => f !== note.folder).map((f) => ui.listRow({
+      title: `Move to ${f}`,
+      leading: ui.icon("files", "ico-sm"),
+      act: "note-move-folder",
+      attrs: { "data-id": note.id, "data-folder": f },
+      id: `note-move-${f.toLowerCase()}`,
+    })).join("")}
+    ${ui.listRow({ title: "Delete", leading: ui.icon("trash", "ico-sm"), act: "note-delete", attrs: { "data-id": note.id }, id: "note-menu-delete" })}
+  </div>`;
+}
+
+function renderNotesView(S) {
+  const nt = S.nt;
+  if (nt.openNoteId) {
+    const note = nt.notes.find((n) => n.id === nt.openNoteId);
+    if (note) return renderNoteDetail(nt, note);
+  }
+
+  if (nt.subview === "Recording") {
+    const rec = nt.recorder;
+    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-note-recording">
+      ${ui.header({
+        title: "Voice note",
+        detail: true,
+        back: true,
+        backAct: "note-rec-ask-discard",
+        id: "note-rec-header",
+        actions: ui.button({ label: "Discard", size: "sm", variant: "ghost", act: "note-rec-ask-discard", id: "note-rec-discard-btn" }),
+      })}
+      <div class="screen-scroll">
+        <div class="prod-stack">
+          ${rec.discardConfirm ? ui.banner({
+            id: "note-rec-discard-bar",
+            variant: "warn",
+            text: "Discard this voice recording?",
+            action: `<div class="prod-row">
+              ${ui.button({ label: "Keep", size: "sm", variant: "secondary", act: "note-rec-keep", id: "note-rec-keep" })}
+              ${ui.button({ label: "Discard", size: "sm", variant: "destructive", act: "note-rec-discard", id: "note-rec-confirm-discard" })}
+            </div>`,
+          }) : ""}
+
+          ${rec.status === "MicUnavailable" ? ui.emptyState({
+            id: "note-mic-unavail",
+            icon: "micOff",
+            title: "Mic unavailable",
+            detail: "Allow Microphone permission to record voice notes.",
+            action: ui.button({ label: "Check again", size: "sm", act: "note-rec-resume", id: "note-mic-retry" }),
+          }) : `<div class="note-voice-bar" style="align-items:center;padding:1.75rem 1rem" data-proto-id="note-rec-panel">
+            <span class="prod-pill${rec.status === "Recording" ? " danger" : ""}">${rec.status === "Recording" ? "Recording…" : "Paused"}</span>
+            <div class="clk-hero-time">${esc(fmtTime(rec.elapsedSec))}</div>
+            <div class="note-wave" aria-hidden="true">
+              ${[0, 120, 240, 80, 310, 160, 40, 280, 100].map((d) => `<span class="note-wave-bar${rec.status !== "Recording" ? " paused" : ""}" style="animation-delay:${d}ms"></span>`).join("")}
+            </div>
+            <div class="prod-row" style="width:100%">
+              ${rec.status === "Recording"
+                ? ui.button({ label: "Pause", variant: "secondary", icon: "pause", act: "note-rec-pause", id: "note-rec-pause", full: true })
+                : ui.button({ label: "Resume", variant: "secondary", icon: "play", act: "note-rec-resume", id: "note-rec-resume", full: true })}
+              ${ui.button({ label: "Save recording", variant: "primary", icon: "check", act: "note-rec-save", id: "note-rec-save", full: true })}
+            </div>
+          </div>`}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (nt.subview === "Trash") {
+    const recReview = nt.trash.find((t) => t.recordingNeedsReview);
+    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes-trash">
+      ${ui.header({
+        title: "Recently deleted",
+        detail: true,
+        back: true,
+        backAct: "note-sub-list",
+        id: "note-trash-header",
+        actions: nt.trash.length ? ui.button({ label: "Empty", size: "sm", variant: "destructive", act: "note-trash-empty", id: "note-trash-empty" }) : "",
+      })}
+      <div class="screen-scroll">
+        <div class="prod-stack">
+          ${recReview ? ui.banner({
+            id: "note-trash-rec-review",
+            variant: "warn",
+            text: "Recording deletion needs review",
+            action: `<div class="prod-row">
+              ${ui.button({ label: "Keep recording", size: "sm", variant: "secondary", act: "note-trash-rec-decide", attrs: { "data-id": recReview.id, "data-op": "keep" }, id: "note-rec-keep-tr" })}
+              ${ui.button({ label: "Delete recording", size: "sm", variant: "destructive", act: "note-trash-rec-decide", attrs: { "data-id": recReview.id, "data-op": "delete" }, id: "note-rec-del-tr" })}
+            </div>`,
+          }) : ""}
+          ${nt.trash.length === 0 ? ui.emptyState({ icon: "trash", title: "No recently deleted notes", detail: "Deleted notes appear here before permanent removal.", id: "note-trash-empty-state" }) : ui.listGroup({
+            id: "note-trash-list",
+            rows: nt.trash.map((t) => ui.listRow({
+              id: `note-tr-${t.id}`,
+              title: esc(t.title),
+              detail: `${t.deletedOn} · ${t.folder}`,
+              trailing: `<div class="prod-row">
+                ${ui.button({ label: "Recover", size: "sm", variant: "secondary", act: "note-trash-recover", attrs: { "data-id": t.id }, id: `note-tr-rec-${t.id}` })}
+                ${ui.iconBtn({ icon: "trash", ariaLabel: "Delete permanently", act: "note-trash-purge", attrs: { "data-id": t.id }, id: `note-tr-del-${t.id}` })}
+              </div>`,
+            })),
+          })}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (nt.subview === "Previous") {
+    const prev = nt.openPrevId ? nt.previousNotes.find((p) => p.id === nt.openPrevId) : null;
+    return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes-previous">
+      ${ui.header({ title: prev ? prev.title : "Previous notes", detail: true, back: true, backAct: prev ? "note-prev-back" : "note-sub-list", id: "note-prev-header" })}
+      <div class="screen-scroll">
+        <div class="prod-stack">
+          ${prev ? ui.card({ id: "note-prev-detail", title: prev.date, body: `<p style="margin:0;font-size:var(--text-prose)">${esc(prev.body)}</p>` }) : ui.listGroup({
+            id: "note-prev-list",
+            heading: "Read-only archive",
+            rows: nt.previousNotes.map((p) => ui.listRow({
+              id: `note-prev-${p.id}`,
+              title: esc(p.title),
+              detail: p.date,
+              trailing: ui.icon("chevronRight", "ico-sm"),
+              act: "note-prev-open",
+              attrs: { "data-id": p.id },
+            })),
+          })}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  // Main Notes List
+  const q = nt.searchQuery.trim().toLowerCase();
+  const filtered = nt.notes.filter((n) => {
+    if (nt.folder !== "All" && n.folder !== nt.folder) return false;
+    if (!q) return true;
+    const text = `${n.title} ${n.body || ""} ${n.transcript || ""} ${(n.items || []).map((i) => i.text).join(" ")}`.toLowerCase();
+    return text.includes(q);
+  });
+  const pinned = filtered.filter((n) => n.pinned);
+  const others = filtered.filter((n) => !n.pinned);
+
+  const noteRow = (n) => {
+    const selected = nt.selectedIds.includes(n.id);
+    const typeIco = n.type === "voice" ? "mic" : n.type === "checklist" ? "reminders" : n.type === "link" ? "link" : "fileText";
+    const sub = n.type === "checklist"
+      ? `${n.items.filter((i) => i.done).length}/${n.items.length} checked · ${n.updated}`
+      : n.type === "voice"
+        ? `Voice · ${fmtTime(n.durationSec)} · ${n.updated}`
+        : n.type === "link"
+          ? `${n.domain} · ${n.updated}`
+          : `${n.body.split("\n")[0] || "Empty note"} · ${n.updated}`;
+    return ui.listRow({
+      id: `note-row-${n.id}`,
+      title: esc(n.title || "Untitled note"),
+      detail: esc(sub),
+      leading: nt.selectMode
+        ? `<span class="note-checkbox${selected ? " checked" : ""}">${selected ? ui.icon("check", "ico-xs") : ""}</span>`
+        : `<span class="list-row-icon">${ui.icon(typeIco, "ico-sm")}</span>`,
+      trailing: `<span class="prod-pill">${esc(n.folder)}</span>`,
+      act: nt.selectMode ? "note-sel-toggle" : "note-open",
+      attrs: { "data-id": n.id },
+      selected,
+    });
+  };
+
+  return `<div class="view-layer" data-alpha-view="Notes" data-proto-id="view-notes">
+    ${ui.header({
+      title: nt.selectMode ? `${nt.selectedIds.length} selected` : "Notes",
+      view: "Notes",
+      id: "note-header",
+      actions: nt.selectMode
+        ? [
+          ui.iconBtn({ icon: "trash", ariaLabel: "Delete selected notes", act: "note-sel-delete", disabled: nt.selectedIds.length === 0, id: "note-sel-del-btn" }),
+          ui.button({ label: "Done", size: "sm", variant: "secondary", act: "note-sel-exit", id: "note-sel-done" }),
+        ].join("")
+        : [
+          ui.iconBtn({ icon: "mic", ariaLabel: "Record voice note", act: "note-rec-start", id: "note-rec-btn" }),
+          ui.iconBtn({ icon: "plus", ariaLabel: "New note", act: "note-new", id: "note-new-btn" }),
+          ui.iconBtn({ icon: "more", ariaLabel: "Notes options", act: "note-options-toggle", id: "note-opt-btn" }),
+        ].join(""),
+    })}
+
+    <div class="search-wrap" data-proto-id="note-search-wrap">
+      <span class="search-ico">${ui.icon("search", "ico-sm")}</span>
+      <input class="search-input" placeholder="Search notes" value="${esc(nt.searchQuery)}" data-input="note-search" data-proto-id="note-search-input" aria-label="Search notes">
+    </div>
+
+    <nav class="chip-row" aria-label="Note folders" data-proto-id="note-folders-nav">
+      ${["All", ...nt.folders].map((f) => ui.chip({
+        label: f,
+        active: nt.folder === f,
+        act: "note-set-folder",
+        attrs: { "data-folder": f },
+        id: `note-fld-${f.toLowerCase().replace(/\s+/g, "-")}`,
+      })).join("")}
+      ${ui.chip({ label: `Trash (${nt.trash.length})`, icon: "trash", act: "note-sub-trash", id: "note-fld-trash" })}
+    </nav>
+
+    <div class="screen-scroll" data-proto-id="note-scroll">
+      <div class="prod-stack">
+        ${nt.optionsOpen ? `<div class="prod-menu-box" data-proto-id="note-options-menu">
+          ${ui.listRow({ title: "Select", leading: ui.icon("checkCircle", "ico-sm"), act: "note-sel-enter", id: "note-opt-select" })}
+          ${ui.listRow({ title: "New folder", leading: ui.icon("folderPlus", "ico-sm"), act: "note-folder-add-open", id: "note-opt-new-fld" })}
+          ${ui.listRow({ title: "Recently deleted", leading: ui.icon("trash", "ico-sm"), trailing: String(nt.trash.length), act: "note-sub-trash", id: "note-opt-trash" })}
+          ${ui.listRow({ title: "Previous notes", leading: ui.icon("history", "ico-sm"), act: "note-sub-prev", id: "note-opt-prev" })}
+        </div>` : ""}
+
+        ${nt.folderForm ? `<div class="prod-inline-panel" data-proto-id="note-folder-form">
+          <input class="field" placeholder="Folder name" value="${esc(nt.folderForm.value)}" data-input="note-folder-name" data-enter="note-folder-save" data-proto-id="note-fld-input" aria-label="Folder name">
+          <div class="prod-row">
+            ${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "note-folder-cancel", id: "note-fld-cancel" })}
+            ${ui.button({ label: "Save", size: "sm", act: "note-folder-save", disabled: !nt.folderForm.value.trim(), id: "note-fld-save" })}
+          </div>
+        </div>` : ""}
+
+        ${nt.loadError ? ui.banner({
+          id: "note-load-err",
+          variant: "destructive",
+          text: "Notes unavailable",
+          action: ui.button({ label: "Retry", size: "sm", variant: "secondary", act: "note-retry", id: "note-retry-btn" }),
+        }) : ""}
+
+        ${nt.unsavedDraft ? ui.banner({
+          id: "note-unsaved-banner",
+          variant: "info",
+          text: `Unsaved "${esc(nt.unsavedDraft.title || "draft")}"`,
+          action: `<div class="prod-row">
+            ${ui.button({ label: "Reopen", size: "sm", act: "note-draft-reopen", id: "note-draft-reopen" })}
+            ${ui.button({ label: "Discard", size: "sm", variant: "ghost", act: "note-draft-discard", id: "note-draft-discard" })}
+          </div>`,
+        }) : ""}
+
+        ${S.scenario === "loading" ? ui.loadingSkeleton({ rows: 4, id: "note-loading" }) : ""}
+
+        ${S.scenario !== "loading" && !nt.loadError && filtered.length === 0 ? ui.emptyState({
+          id: "note-empty",
+          icon: "notes",
+          title: q ? "No matching notes" : "No notes yet",
+          detail: "Write a text note, checklist, or voice recording.",
+          action: `<div class="prod-row">
+            ${ui.button({ label: "New note", size: "sm", icon: "plus", act: "note-new", id: "note-empty-new" })}
+            ${ui.button({ label: "Record voice", size: "sm", variant: "secondary", icon: "mic", act: "note-rec-start", id: "note-empty-rec" })}
+          </div>`,
+        }) : ""}
+
+        ${S.scenario !== "loading" && !nt.loadError && pinned.length > 0 ? ui.listGroup({ id: "note-pinned-grp", heading: "Pinned", rows: pinned.map(noteRow) }) : ""}
+        ${S.scenario !== "loading" && !nt.loadError && others.length > 0 ? ui.listGroup({ id: "note-others-grp", heading: pinned.length ? "Others" : "", rows: others.map(noteRow) }) : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
+/* ============================================================================
+   Workflows & Scheduled Digests Rendering
+   ============================================================================ */
+function kindIcon(kind) {
+  if (kind === "Reminder") return "bell";
+  if (kind === "Prompt") return "sparkles";
+  if (kind === "Schedule") return "calendar";
+  return "workflows";
+}
+
+function statusDotKind(status) {
+  if (status === "Active" || status === "Finished" || status === "Approved") return "ok";
+  if (status === "Waiting for you" || status === "Waiting for approval" || status === "Paused" || status === "Pending" || status === "Expired") return "warn";
+  if (status === "Failed" || status === "Revoked" || status === "Denied") return "error";
+  if (status === "Running") return "busy";
+  return "idle";
+}
+
+function renderDigestsScreen(wf) {
+  const dg = wf.digests;
+  const selSched = dg.schedules.find((s) => s.id === dg.selectedScheduleId) || dg.schedules[0];
+
+  if (wf.screen === "DigestResult" && dg.selectedResultId) {
+    const res = dg.results.find((r) => r.id === dg.selectedResultId);
+    if (res) {
+      return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-digest-result">
+        ${ui.header({ title: `${res.template} digest`, detail: true, back: true, backAct: "wf-dig-back", id: "wf-dres-header" })}
+        <div class="screen-scroll">
+          <div class="prod-stack">
+            <div class="prod-row-between">
+              ${ui.statusDot({ status: statusDotKind(res.outcome), label: res.outcome })}
+              <span class="prod-meta">${esc(res.at)}</span>
+            </div>
+            <div class="wf-digest-summary" data-proto-id="wf-dres-body">${esc(res.fullText)}</div>
+            ${ui.button({ label: "Ask Alpha", icon: "sparkles", act: "wf-dig-ask-alpha", attrs: { "data-id": res.id }, id: "wf-dres-ask", full: true })}
+          </div>
+        </div>
+      </div>`;
+    }
+  }
+
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-digests">
+    ${ui.header({
+      title: "Scheduled digests",
+      detail: true,
+      back: true,
+      backAct: "wf-back-list",
+      id: "wf-dig-header",
+      actions: ui.iconBtn({ icon: "plus", ariaLabel: "Schedule digest", act: "wf-dig-new", id: "wf-dig-add-btn" }),
+    })}
+    <div class="screen-scroll" data-proto-id="wf-dig-scroll">
+      <div class="prod-stack">
+        ${dg.loadState === "Failed" ? ui.banner({
+          id: "wf-dig-load-err",
+          variant: "destructive",
+          text: "Couldn't load digests",
+          action: ui.button({ label: "Retry", size: "sm", variant: "secondary", act: "wf-dig-retry", id: "wf-dig-retry" }),
+        }) : ""}
+        ${dg.loadState === "Partial" ? ui.alert({ variant: "warn", text: "Partially loaded — some digest sources did not respond.", id: "wf-dig-partial" }) : ""}
+        ${dg.loadState === "Unavailable" ? ui.alert({ variant: "info", text: "Digests unavailable while signed out.", id: "wf-dig-unavail" }) : ""}
+
+        <div class="prod-inline-panel" data-proto-id="wf-dig-delivery">
+          <div class="prod-row-between">
+            <div>
+              <div style="font-weight:var(--weight-medium)">${dg.backgroundChecks ? "Background checks" : "Live checks"}</div>
+              <div class="prod-meta">${dg.backgroundChecks ? "Delivers digests automatically on schedule." : "Checks only while Alpha is open."}</div>
+            </div>
+            ${ui.switchEl({ checked: dg.backgroundChecks, ariaLabel: "Toggle background checks", act: "wf-dig-bg-toggle", id: "wf-dig-bg-sw" })}
+          </div>
+          ${!dg.notificationsEnabled ? ui.button({ label: "Enable digest notifications", size: "sm", variant: "secondary", icon: "bell", act: "wf-dig-enable-notif", id: "wf-dig-notif-btn" }) : `<div class="prod-meta prod-ok">Digest notifications enabled</div>`}
+        </div>
+
+        ${dg.saveState === "Unconfirmed" ? ui.banner({
+          id: "wf-dig-unconfirmed",
+          variant: "warn",
+          text: "Change unconfirmed — Alpha did not receive a final receipt.",
+          action: `<div class="prod-row">
+            ${ui.button({ label: "Check change", size: "sm", act: "wf-dig-check-save", id: "wf-dig-check-save" })}
+            ${ui.button({ label: "Discard", size: "sm", variant: "ghost", act: "wf-dig-discard-save", id: "wf-dig-discard-save" })}
+          </div>`,
+        }) : ""}
+
+        ${dg.editor ? `<div class="card" data-proto-id="wf-dig-editor">
+          <h3 class="card-title">Schedule digest</h3>
+          <div class="prod-row">
+            ${["Morning", "Evening"].map((tpl) => ui.chip({
+              label: tpl,
+              active: dg.editor.template === tpl,
+              act: "wf-dig-ed-set",
+              attrs: { "data-field": "template", "data-val": tpl },
+              id: `wf-dig-tpl-${tpl.toLowerCase()}`,
+            })).join("")}
+          </div>
+          <div class="prod-field-group">
+            <label class="prod-field-label" for="wf-dig-time">Time in PST</label>
+            <input id="wf-dig-time" type="time" class="field" value="${esc(dg.editor.time)}" data-change="wf-dig-ed" data-field="time" data-proto-id="wf-dig-time-input">
+          </div>
+          <div class="prod-field-group">
+            <label class="prod-field-label" for="wf-dig-src">Source</label>
+            <select id="wf-dig-src" class="field" data-change="wf-dig-ed" data-field="sourceId" data-proto-id="wf-dig-src-select">
+              ${dg.sources.filter((s) => !s.revoked).map((s) => `<option value="${esc(s.id)}"${dg.editor.sourceId === s.id ? " selected" : ""}>${esc(s.label)}</option>`).join("")}
+            </select>
+          </div>
+          <div class="prod-row">
+            ${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "wf-dig-ed-cancel", id: "wf-dig-ed-cancel", full: true })}
+            ${ui.button({ label: "Review", size: "sm", act: "wf-dig-ed-review", id: "wf-dig-ed-review", full: true })}
+          </div>
+        </div>` : ""}
+
+        ${ui.listGroup({
+          id: "wf-dig-schedules",
+          heading: "Digest schedules",
+          rows: dg.schedules.length === 0
+            ? [ui.listRow({ title: "No digest schedules", detail: "Tap + to schedule a Morning or Evening brief.", id: "wf-dig-sched-empty" })]
+            : dg.schedules.map((s) => ui.listRow({
+              id: `wf-dig-sch-${s.id}`,
+              title: `${esc(s.template)} digest`,
+              detail: `${s.localTime} · ${s.timeZone} · ${s.sourceLabel}`,
+              leading: ui.icon(s.template === "Morning" ? "sun" : "moon", "ico-sm"),
+              trailing: ui.statusDot({ status: statusDotKind(s.status), label: s.status }),
+              selected: selSched && selSched.id === s.id,
+              act: "wf-dig-select",
+              attrs: { "data-id": s.id },
+            })),
+        })}
+
+        ${selSched ? `<div class="prod-wrap" data-proto-id="wf-dig-sched-actions">
+          ${selSched.status === "Active"
+            ? ui.button({ label: "Pause", size: "sm", variant: "secondary", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Pause" }, id: "wf-dig-pause-btn" })
+            : ui.button({ label: "Resume", size: "sm", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Resume" }, id: "wf-dig-resume-btn" })}
+          ${selSched.missed ? ui.button({ label: "Run missed digest", size: "sm", variant: "secondary", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Run missed" }, id: "wf-dig-missed-btn" }) : ""}
+          ${ui.button({ label: "Remove", size: "sm", variant: "destructive", act: "wf-dig-sched-op", attrs: { "data-id": selSched.id, "data-op": "Remove" }, id: "wf-dig-remove-btn" })}
+        </div>` : ""}
+
+        ${ui.listGroup({
+          id: "wf-dig-sources",
+          heading: "Digest sources",
+          rows: dg.sources.map((src) => ui.listRow({
+            id: `wf-dig-src-${src.id}`,
+            title: esc(src.label),
+            detail: `${src.kind}${src.expiry ? ` · ${src.expiry}` : ""}`,
+            trailing: src.revoked ? ui.statusDot({ status: "error", label: "Revoked" }) : ui.statusDot({ status: "ok", label: "Active" }),
+          })),
+        })}
+
+        ${ui.listGroup({
+          id: "wf-dig-results",
+          heading: "Digest results",
+          rows: dg.results.length === 0
+            ? [ui.listRow({ title: "No digests yet", detail: "Delivered briefs will appear here.", id: "wf-dig-res-empty" })]
+            : dg.results.map((r) => ui.listRow({
+              id: `wf-dig-res-${r.id}`,
+              title: `${esc(r.template)} brief`,
+              detail: `${r.at} · ${r.summary}`,
+              leading: ui.icon("fileText", "ico-sm"),
+              trailing: ui.icon("chevronRight", "ico-sm"),
+              act: "wf-dig-open-result",
+              attrs: { "data-id": r.id },
+            })),
+        })}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderWorkflowBuilder(wf) {
+  const b = wf.builder;
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-builder">
+    ${ui.header({
+      title: "New workflow",
+      detail: true,
+      back: true,
+      backAct: "wf-builder-cancel",
+      id: "wf-bld-header",
+      actions: ui.button({ label: "Describe to Alpha", size: "sm", variant: "secondary", icon: "sparkles", act: "wf-desc-open", id: "wf-bld-desc-btn" }),
+    })}
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        <div class="prod-field-group">
+          <label class="prod-field-label" for="wf-bld-name">Workflow name</label>
+          <input id="wf-bld-name" class="field" placeholder="e.g. Morning Standup Prep" value="${esc(b.name)}" data-input="wf-bld" data-field="name" data-proto-id="wf-bld-name">
+        </div>
+
+        <section class="list-section" data-proto-id="wf-bld-steps">
+          <div class="prod-row-between">
+            <h2 class="list-heading">Workflow steps (${b.steps.length})</h2>
+            ${b.steps.length > 0 ? ui.button({ label: "Remove last step", size: "sm", variant: "ghost", act: "wf-bld-rm-step", id: "wf-bld-rm-step" }) : ""}
+          </div>
+          <div class="wf-steps-list">
+            ${b.steps.length === 0 ? `<div class="prod-meta" style="padding:0.5rem">Add at least one step or tap Describe to Alpha.</div>` : b.steps.map((st, idx) => `<div class="wf-step-item" data-proto-id="wf-bld-step-${idx}">
+              <span class="wf-step-num">${idx + 1}</span>
+              <div>
+                <div style="font-size:var(--text-sm);font-weight:var(--weight-semibold)">${esc(st.op)}</div>
+                <div class="prod-meta">${esc(st.detail)}</div>
+              </div>
+            </div>`).join("")}
+          </div>
+        </section>
+
+        <div class="prod-inline-panel" data-proto-id="wf-bld-add-step">
+          <div class="prod-field-group">
+            <label class="prod-field-label" for="wf-bld-op">Add step</label>
+            <select id="wf-bld-op" class="field" data-change="wf-bld" data-field="newOp" data-proto-id="wf-bld-op">
+              ${STEP_OPS.map((op) => `<option value="${esc(op)}"${b.newOp === op ? " selected" : ""}>${esc(op)}</option>`).join("")}
+            </select>
+          </div>
+          <input class="field" placeholder="Step details or prompt" value="${esc(b.newText)}" data-input="wf-bld" data-field="newText" data-enter="wf-bld-add-step" data-proto-id="wf-bld-step-text" aria-label="Step details">
+          ${ui.button({ label: "Add step", size: "sm", variant: "secondary", icon: "plus", act: "wf-bld-add-step", id: "wf-bld-add-step-btn" })}
+        </div>
+
+        <div class="prod-field-group">
+          <span class="prod-field-label">Schedule</span>
+          <div class="prod-wrap" data-proto-id="wf-bld-sched">
+            ${["Manual", "Every day", "Weekdays", "Weekends", "Custom"].map((sc) => ui.chip({
+              label: sc,
+              active: b.schedule === sc,
+              act: "wf-bld-sched",
+              attrs: { "data-val": sc },
+              id: `wf-bld-sc-${sc.toLowerCase().replace(/\s+/g, "-")}`,
+            })).join("")}
+          </div>
+          ${b.schedule !== "Manual" ? `<input type="time" class="field" value="${esc(b.time)}" data-change="wf-bld" data-field="time" data-proto-id="wf-bld-time" aria-label="Schedule time">` : ""}
+        </div>
+
+        <div class="prod-row">
+          ${ui.button({ label: "Discard draft", variant: "secondary", act: "wf-builder-cancel", id: "wf-bld-discard", full: true })}
+          ${ui.button({ label: "Review workflow", act: "wf-bld-review", disabled: !b.name.trim() || b.steps.length === 0, id: "wf-bld-review", full: true })}
+        </div>
+      </div>
+    </div>
+
+    ${wf.describeOpen ? ui.sheet({
+      id: "wf-describe-sheet",
+      title: "Describe to Alpha",
+      description: "What should it do? Alpha drafts steps that start turned off.",
+      closeAct: "wf-desc-close",
+      scrimAct: "wf-desc-close",
+      body: `<div class="prod-stack" style="padding:0">
+        <textarea class="field" placeholder="e.g. Every weekday at 8 AM, check my calendar and save a prep note" data-input="wf-desc" data-proto-id="wf-desc-input" aria-label="Workflow description">${esc(wf.describeInput)}</textarea>
+        ${wf.describeDraftSteps ? `<div class="wf-steps-list" data-proto-id="wf-desc-preview">
+          ${wf.describeDraftSteps.map((s, i) => `<div class="wf-step-item"><span class="wf-step-num">${i + 1}</span><div><strong>${esc(s.op)}</strong><div class="prod-meta">${esc(s.detail)}</div></div></div>`).join("")}
+        </div>` : ""}
+      </div>`,
+      actions: wf.describeDraftSteps
+        ? [
+          ui.button({ label: "Discard", variant: "secondary", act: "wf-desc-discard", id: "wf-desc-discard" }),
+          ui.button({ label: "Use draft", act: "wf-desc-use", id: "wf-desc-use" }),
+        ].join("")
+        : ui.button({ label: "Draft workflow", act: "wf-desc-generate", disabled: !wf.describeInput.trim(), id: "wf-desc-gen" }),
+    }) : ""}
+  </div>`;
+}
+
+function renderRunDetail(wf, item, run) {
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-run">
+    ${ui.header({ title: run.title, detail: true, back: true, backAct: "wf-run-back", id: "wf-run-header" })}
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        <div class="prod-row-between">
+          ${ui.statusDot({ status: statusDotKind(run.status), label: run.status })}
+          <span class="prod-meta">${esc(run.at)} · ${esc(run.version)}</span>
+        </div>
+
+        ${run.approval ? `<div class="decision-card" data-proto-id="wf-run-approval">
+          <div class="decision-body">
+            <div class="prod-row-between">
+              <span class="decision-title">${esc(run.approval.title)}</span>
+              ${ui.statusDot({ status: statusDotKind(run.approval.status), label: run.approval.status })}
+            </div>
+            <div class="decision-detail">${esc(run.approval.summary)}
+${esc(run.approval.meta)}</div>
+          </div>
+          ${run.approval.status === "Pending" ? `<div class="decision-footer">
+            <button type="button" class="decision-decline-btn" data-act="wf-appr-decide" data-run="${esc(run.id)}" data-which="approval" data-val="Denied" data-proto-id="wf-appr-deny">Deny</button>
+            ${ui.button({ label: "Approve", size: "sm", act: "wf-appr-decide", attrs: { "data-run": run.id, "data-which": "approval", "data-val": "Approved" }, id: "wf-appr-approve" })}
+          </div>` : ""}
+        </div>` : ""}
+
+        ${run.deviceApproval ? `<div class="decision-card" data-proto-id="wf-run-dev-approval">
+          <div class="decision-body">
+            <div class="prod-row-between">
+              <span class="decision-title">${esc(run.deviceApproval.title)}</span>
+              ${ui.statusDot({ status: statusDotKind(run.deviceApproval.status), label: run.deviceApproval.status })}
+            </div>
+            <div class="decision-detail">${esc(run.deviceApproval.summary)}</div>
+          </div>
+          ${run.deviceApproval.status === "Pending" ? `<div class="decision-footer">
+            <button type="button" class="decision-decline-btn" data-act="wf-appr-decide" data-run="${esc(run.id)}" data-which="deviceApproval" data-val="Denied" data-proto-id="wf-dev-deny">Deny</button>
+            ${ui.button({ label: "Approve device action", size: "sm", act: "wf-appr-decide", attrs: { "data-run": run.id, "data-which": "deviceApproval", "data-val": "Approved" }, id: "wf-dev-approve" })}
+          </div>` : ""}
+        </div>` : ""}
+
+        ${ui.card({
+          id: "wf-run-output",
+          title: "Hosted output",
+          body: `<p style="margin:0;font-size:var(--text-sm);line-height:var(--leading-relaxed)">${esc(run.output || "No output")}</p>`,
+        })}
+
+        <div class="prod-inline-panel" data-proto-id="wf-run-details-box">
+          <button type="button" class="prod-row-between" style="width:100%" data-act="wf-run-toggle-details" data-proto-id="wf-run-details-toggle">
+            <strong style="font-size:var(--text-sm)">Details &amp; step log</strong>
+            ${ui.icon(wf.runDetailsExpanded ? "chevronUp" : "chevronDown", "ico-sm")}
+          </button>
+          ${wf.runDetailsExpanded ? `<div class="wf-log-list" data-proto-id="wf-run-logs">
+            ${run.logs.map((l) => `<div class="wf-log-row"><span>${esc(l.text)}</span><span class="prod-meta">${esc(l.at)}</span></div>`).join("")}
+          </div>` : ""}
+        </div>
+
+        <div class="prod-row">
+          ${ui.button({ label: "Ask Alpha", size: "sm", variant: "secondary", icon: "sparkles", act: "wf-run-ask", attrs: { "data-id": item.id }, id: "wf-run-ask", full: true })}
+          ${ui.button({ label: wf.readingAloud ? "Stop reading" : "Read aloud", size: "sm", variant: "secondary", icon: "volume", act: "wf-run-read", id: "wf-run-read", full: true })}
+        </div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderWorkflowDetail(wf, item) {
+  const isRoutine = item.kind === "Workflow";
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-detail">
+    ${ui.header({
+      title: item.name,
+      detail: true,
+      back: true,
+      backAct: "wf-back-list",
+      id: "wf-det-header",
+      actions: [
+        (isRoutine || item.kind === "Prompt") && item.status !== "Removed"
+          ? ui.switchEl({ checked: item.enabled, ariaLabel: `Toggle ${item.name}`, act: "wf-toggle-enable", attrs: { "data-id": item.id }, id: "wf-det-sw" })
+          : "",
+        ui.iconBtn({ icon: "more", ariaLabel: "Workflow actions", act: "wf-det-menu-toggle", id: "wf-det-menu-btn" }),
+      ].join(""),
+    })}
+    <div class="screen-scroll">
+      <div class="prod-stack">
+        ${wf.actionMenuOpen ? `<div class="prod-menu-box" data-proto-id="wf-det-menu">
+          ${ui.listRow({ title: isRoutine ? "Rename" : "Edit instructions", leading: ui.icon("pencil", "ico-sm"), act: "wf-det-rename-open", attrs: { "data-id": item.id }, id: "wf-menu-rename" })}
+          ${item.status === "Removed"
+            ? ui.listRow({ title: "Restore workflow", leading: ui.icon("undo", "ico-sm"), act: "wf-det-restore", attrs: { "data-id": item.id }, id: "wf-menu-restore" })
+            : ui.listRow({ title: "Remove workflow", leading: ui.icon("trash", "ico-sm"), act: "wf-det-remove", attrs: { "data-id": item.id }, id: "wf-menu-remove" })}
+        </div>` : ""}
+
+        ${wf.renaming ? `<div class="prod-inline-panel" data-proto-id="wf-rename-box">
+          <input class="field" value="${esc(wf.renameInput)}" data-input="wf-rename" data-enter="wf-rename-save" data-proto-id="wf-rename-input" aria-label="New workflow name">
+          <div class="prod-row">
+            ${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "wf-rename-cancel", id: "wf-ren-cancel" })}
+            ${ui.button({ label: "Review rename", size: "sm", act: "wf-rename-save", disabled: !wf.renameInput.trim(), id: "wf-ren-save" })}
+          </div>
+        </div>` : ""}
+
+        <div class="prod-row-between">
+          <span class="prod-pill">${esc(item.kind)} · ${esc(item.schedule)}</span>
+          ${ui.statusDot({ status: statusDotKind(item.status), label: item.status })}
+        </div>
+        <p class="prod-muted" style="margin:0;color:var(--foreground)">${esc(item.description)}</p>
+
+        ${item.status !== "Removed" ? `<div class="prod-row" data-proto-id="wf-run-controls">
+          ${wf.confirmRunId === item.id
+            ? [
+              ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "wf-run-cancel", id: "wf-run-cancel-btn", full: true }),
+              ui.button({ label: "Confirm run", size: "sm", icon: "play", act: "wf-run-confirm", attrs: { "data-id": item.id }, id: "wf-run-confirm-btn", full: true }),
+            ].join("")
+            : ui.button({ label: "Run now", size: "sm", icon: "play", act: "wf-run-ask-confirm", attrs: { "data-id": item.id }, id: "wf-run-now-btn", full: true })}
+        </div>` : ""}
+
+        ${item.lastDispatch ? ui.alert({ variant: "ok", text: esc(item.lastDispatch), id: "wf-dispatch-receipt" }) : ""}
+
+        ${item.kind === "Prompt" ? `<div class="prod-inline-panel" data-proto-id="wf-recap-card">
+          <div class="prod-row-between">
+            <div>
+              <strong style="font-size:var(--text-sm)">Phone Messages recap</strong>
+              <div class="prod-meta">${wf.recapGranted ? "Allowed for 30 days" : "Not granted"}</div>
+            </div>
+            ${ui.button({
+              label: wf.recapGranted ? "Stop Phone Messages" : "Allow Phone Messages",
+              size: "sm",
+              variant: wf.recapGranted ? "destructive" : "secondary",
+              act: "wf-recap-toggle",
+              id: "wf-recap-btn",
+            })}
+          </div>
+        </div>` : ""}
+
+        ${item.steps && item.steps.length ? `<section class="list-section" data-proto-id="wf-steps-section">
+          <h2 class="list-heading">Steps</h2>
+          <div class="wf-steps-list">
+            ${item.steps.map((s, i) => `<div class="wf-step-item" data-proto-id="wf-step-${i}">
+              <span class="wf-step-num">${i + 1}</span>
+              <div>
+                <div style="font-size:var(--text-sm);font-weight:var(--weight-semibold)">${esc(s.op)}</div>
+                <div class="prod-meta">${esc(s.detail)}</div>
+              </div>
+            </div>`).join("")}
+          </div>
+        </section>` : ""}
+
+        ${item.runs && item.runs.length ? ui.listGroup({
+          id: "wf-runs-list",
+          heading: "Run history",
+          rows: item.runs.map((r) => ui.listRow({
+            id: `wf-run-row-${r.id}`,
+            title: esc(r.at),
+            detail: esc(r.output),
+            trailing: `${ui.statusDot({ status: statusDotKind(r.status), label: r.status })}${ui.icon("chevronRight", "ico-sm")}`,
+            act: "wf-open-run",
+            attrs: { "data-id": item.id, "data-run": r.id },
+          })),
+        }) : ""}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderWorkflowsView(S) {
+  const wf = S.wf;
+  const signedOut = S.scenario === "signed-out";
+
+  if (wf.screen === "Digests" || wf.screen === "DigestResult") return renderDigestsScreen(wf);
+  if (wf.screen === "Builder" && wf.builder) return renderWorkflowBuilder(wf);
+
+  if (wf.screen === "Add") {
+    return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-add">
+      ${ui.header({ title: "Add to Workflows", detail: true, back: true, backAct: "wf-back-list", id: "wf-add-header" })}
+      <div class="screen-scroll">
+        <div class="prod-stack">
+          ${signedOut ? ui.alert({ variant: "warn", text: "Agent disconnected — sign in to add cloud automations or digests. Alarms and phone reminders stay available.", id: "wf-add-signedout" }) : ""}
+          ${ui.listGroup({
+            id: "wf-add-choices",
+            rows: [
+              ui.listRow({ title: "Automation", detail: "Prompt or scheduled routine", leading: ui.icon("sparkles", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "wf-start-builder", disabled: signedOut, id: "wf-add-auto" }),
+              ui.listRow({ title: "Scheduled digest", detail: "Morning or evening summary brief", leading: ui.icon("sun", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "wf-open-digests", disabled: signedOut, id: "wf-add-digest" }),
+              ui.listRow({ title: "Alarm", detail: "Clock alarms handoff", leading: ui.icon("alarm", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "wf-open-clock-handoff", id: "wf-add-alarm" }),
+              ...(wf.addMoreOpen ? [
+                ui.listRow({ title: "Steps", detail: "Build a multi-step device workflow", leading: ui.icon("workflows", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "wf-start-builder", disabled: signedOut, id: "wf-add-steps" }),
+                ui.listRow({ title: "Phone reminder", detail: "Create a reminder on this phone", leading: ui.icon("bell", "ico-sm"), trailing: ui.icon("chevronRight", "ico-sm"), act: "nav", attrs: { "data-view": "Reminders" }, id: "wf-add-phone-rem" }),
+              ] : []),
+            ],
+          })}
+          ${ui.button({ label: wf.addMoreOpen ? "Fewer options" : "More options", variant: "ghost", size: "sm", act: "wf-add-more", id: "wf-add-more-btn" })}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (wf.screen === "ClockHandoff") {
+    const cd = wf.clockDialog;
+    return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-wf-clock">
+      ${ui.header({ title: "Alarms", detail: true, back: true, backAct: "wf-back-list", id: "wf-clk-header" })}
+      <div class="screen-scroll">
+        <div class="prod-stack">
+          <div class="prod-wrap" data-proto-id="wf-clk-modes">
+            ${["Set alarm", "Show alarms", "Snooze", "Dismiss"].map((m) => ui.chip({
+              label: m,
+              active: cd.action === m,
+              act: "wf-clk-mode",
+              attrs: { "data-val": m },
+              id: `wf-clk-m-${m.toLowerCase().replace(/\s+/g, "-")}`,
+            })).join("")}
+          </div>
+          ${cd.action === "Set alarm" ? `<div class="prod-inline-panel">
+            <input type="time" class="field" value="${esc(cd.time)}" data-change="wf-clk" data-field="time" data-proto-id="wf-clk-time" aria-label="Alarm time">
+            <input class="field" placeholder="Label" value="${esc(cd.label)}" data-input="wf-clk" data-field="label" data-proto-id="wf-clk-label" aria-label="Alarm label">
+          </div>` : ""}
+          ${cd.reviewing ? `<div class="decision-card" data-proto-id="wf-clk-review">
+            <div class="decision-body">
+              <span class="decision-title">Clock review</span>
+              <span class="decision-detail">${esc(cd.action)}${cd.action === "Set alarm" ? ` · ${cd.time} · ${cd.label}` : ""}</span>
+            </div>
+            <div class="decision-footer">
+              <button type="button" class="decision-decline-btn" data-act="wf-clk-cancel" data-proto-id="wf-clk-cancel">Cancel</button>
+              ${ui.button({ label: "Open Clock", size: "sm", act: "wf-clk-open", id: "wf-clk-open" })}
+            </div>
+          </div>` : ui.button({ label: "Review", act: "wf-clk-review", id: "wf-clk-review-btn" })}
+          ${cd.receipt ? ui.alert({ variant: "ok", text: esc(cd.receipt), id: "wf-clk-receipt" }) : ""}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (wf.screen === "RunDetail" && wf.selectedId && wf.selectedRunId) {
+    const item = wf.items.find((i) => i.id === wf.selectedId);
+    const run = item && item.runs && item.runs.find((r) => r.id === wf.selectedRunId);
+    if (item && run) return renderRunDetail(wf, item, run);
+  }
+
+  if (wf.screen === "Detail" && wf.selectedId) {
+    const item = wf.items.find((i) => i.id === wf.selectedId);
+    if (item) return renderWorkflowDetail(wf, item);
+  }
+
+  // Main Workflows List
+  const filtered = wf.items.filter((i) => {
+    if (wf.filterType !== "All") {
+      const map = { Reminders: "Reminder", Prompts: "Prompt", Workflows: "Workflow", Schedules: "Schedule" };
+      if (i.kind !== map[wf.filterType]) return false;
+    }
+    if (wf.filterStatus === "Active") return i.status === "Active" || i.status === "Scheduled" || i.status === "Waiting for you";
+    if (wf.filterStatus === "Inactive") return i.status === "Paused";
+    if (wf.filterStatus === "Removed") return i.status === "Removed";
+    return i.status !== "Removed";
+  });
+  const filterLabel = wf.filterType === "All" && wf.filterStatus === "All"
+    ? `All workflows (${filtered.length})`
+    : `${wf.filterType} · ${wf.filterStatus} (${filtered.length})`;
+
+  return `<div class="view-layer" data-alpha-view="Workflows" data-proto-id="view-workflows">
+    ${ui.header({
+      title: "Workflows",
+      view: "Workflows",
+      id: "wf-header",
+      actions: ui.iconBtn({ icon: "plus", ariaLabel: "Add to Workflows", act: "wf-open-add", id: "wf-add-btn" }),
+    })}
+    <div class="screen-scroll" data-proto-id="wf-scroll">
+      <div class="prod-stack">
+        ${signedOut ? ui.alert({ variant: "warn", text: "Agent disconnected — sign in to manage cloud workflows.", id: "wf-signedout-alert" }) : ""}
+        ${wf.loadError ? ui.banner({
+          id: "wf-load-err",
+          variant: "destructive",
+          text: "Couldn't load workflows",
+          action: ui.button({ label: "Retry", size: "sm", variant: "secondary", act: "wf-retry", id: "wf-retry-btn" }),
+        }) : ""}
+
+        <div class="prod-row-between">
+          ${ui.chip({ label: filterLabel, icon: "filter", act: "wf-filter-open", id: "wf-filter-chip" })}
+          ${ui.button({ label: "Digests", size: "sm", variant: "secondary", icon: "sun", act: "wf-open-digests", id: "wf-digests-entry" })}
+        </div>
+
+        ${S.scenario === "loading" ? ui.loadingSkeleton({ rows: 4, id: "wf-loading" }) : ""}
+
+        ${S.scenario !== "loading" && !wf.loadError && filtered.length === 0 ? ui.emptyState({
+          id: "wf-empty",
+          icon: "workflows",
+          title: wf.filterStatus === "Removed" ? "No removed workflows" : wf.items.length ? "No matches" : "No workflows",
+          detail: "Tap + to add an automation, scheduled digest, or multi-step workflow.",
+          action: ui.button({ label: "Add to Workflows", size: "sm", icon: "plus", act: "wf-open-add", id: "wf-empty-add" }),
+        }) : ""}
+
+        ${S.scenario !== "loading" && !wf.loadError && filtered.length > 0 ? ui.listGroup({
+          id: "wf-items-list",
+          rows: filtered.map((item) => {
+            const hasPendingAppr = item.runs && item.runs.some((r) => (r.approval && r.approval.status === "Pending") || (r.deviceApproval && r.deviceApproval.status === "Pending"));
+            const displayStatus = hasPendingAppr ? "Waiting for you" : item.status;
+            // Spec rule: power switch ONLY on non-removed Routine (Workflow) and Prompt rows!
+            const showSwitch = item.status !== "Removed" && (item.kind === "Workflow" || item.kind === "Prompt");
+            return `<div class="list-row" data-proto-id="wf-row-${esc(item.id)}">
+              <button type="button" class="prod-row" style="flex:1;min-width:0;text-align:left;gap:0.75rem" data-act="wf-open-detail" data-id="${esc(item.id)}" data-proto-id="wf-open-${esc(item.id)}">
+                <span class="list-row-icon">${ui.icon(kindIcon(item.kind), "ico-sm")}</span>
+                <span class="list-row-body">
+                  <span class="list-row-title">${esc(item.name)}</span>
+                  <span class="list-row-sub">${esc(item.schedule)} · ${esc(displayStatus)}</span>
+                </span>
+              </button>
+              <div class="list-row-end">
+                ${showSwitch
+                  ? ui.switchEl({ checked: item.enabled, ariaLabel: `Toggle ${item.name}`, act: "wf-toggle-enable", attrs: { "data-id": item.id }, id: `wf-sw-${item.id}` })
+                  : ui.statusDot({ status: statusDotKind(displayStatus), label: displayStatus })}
+              </div>
+            </div>`;
+          }),
+        }) : ""}
+      </div>
+    </div>
+
+    ${wf.filterSheetOpen ? ui.sheet({
+      id: "wf-filter-sheet",
+      title: "Filter workflows",
+      closeAct: "wf-filter-close",
+      scrimAct: "wf-filter-close",
+      body: `<div class="prod-stack" style="padding:0">
+        <div class="prod-field-label">Type</div>
+        <div class="prod-wrap" data-proto-id="wf-filt-types">
+          ${["All", "Reminders", "Prompts", "Workflows", "Schedules"].map((t) => ui.chip({
+            label: t === "All" ? "All types" : t,
+            active: wf.filterType === t,
+            act: "wf-filt-set",
+            attrs: { "data-which": "filterType", "data-val": t },
+            id: `wf-ft-${t.toLowerCase()}`,
+          })).join("")}
+        </div>
+        <div class="prod-field-label">Status</div>
+        <div class="prod-wrap" data-proto-id="wf-filt-status">
+          ${["All", "Active", "Inactive", "Removed"].map((st) => ui.chip({
+            label: st,
+            active: wf.filterStatus === st,
+            act: "wf-filt-set",
+            attrs: { "data-which": "filterStatus", "data-val": st },
+            id: `wf-fs-${st.toLowerCase()}`,
+          })).join("")}
+        </div>
+      </div>`,
+      actions: [
+        ui.button({ label: "Refresh list", variant: "secondary", icon: "refresh", act: "wf-refresh", id: "wf-filt-refresh" }),
+        ui.button({ label: "Done", act: "wf-filter-close", id: "wf-filt-done" }),
+      ].join(""),
+    }) : ""}
+  </div>`;
+}
+
+P.registerDomain("notes-workflows", {
+  state: () => ({
+    nt: initialNotesState(),
+    wf: initialWorkflowsState(),
+  }),
+
+  views: {
+    Notes: (S) => renderNotesView(S),
+    Workflows: (S) => renderWorkflowsView(S),
+  },
+
+  slots: {
+    "home/card:WorkflowsCard": (S) => {
+      if (S.scenario === "empty") return "";
+      const enabled = S.wf.items.filter((i) => i.enabled && i.status !== "Removed");
+      if (enabled.length === 0) return "";
+      const firstTwo = enabled.slice(0, 2);
+      const more = Math.max(0, enabled.length - 2);
+      const freshLabels = { NotCurrent: "Not current", Stale: "Stale", SomeUnavailable: "Some unavailable" };
+      const fresh = freshLabels[S.wf.freshness];
+      const meta = fresh
+        ? { text: fresh, tone: "warn" }
+        : more > 0
+          ? { text: `+${more}`, tone: "quiet" }
+          : null;
+      return ui.homeCard({
+        iconLabel: "Workflows",
+        iconHtml: ui.icon("workflows", "home-card-ico"),
+        act: "nav",
+        attrs: { "data-view": "Workflows" },
+        id: "home-card-workflows",
+        body: ui.homeCardLines({ lines: firstTwo.map((w) => ({ title: w.name, detail: "" })), meta }),
+      });
+    },
+    "home/card:BriefOfToday": (S) => {
+      if (S.scenario === "empty") return "";
+      const latest = S.wf.digests.results[0];
+      if (!latest) return "";
+      const failed = latest.outcome === "RunFailed";
+      const status = failed ? `Failed ${latest.shortAt}` : `Ran ${latest.shortAt}`;
+      const body = ui.homeCardLines({
+        lines: [{ title: "Latest brief", detail: "" }],
+        meta: { text: status, tone: failed ? "strong" : "quiet" },
+      }) + `<span class="home-card-text">
+        <span class="home-brief-summary">${esc(latest.summary || "Didn't run")}</span>
+      </span>`;
+      return ui.homeCard({
+        iconLabel: "Workflows",
+        iconHtml: ui.icon("fileText", "home-card-ico"),
+        cls: "brief",
+        act: "wf-open-latest-brief",
+        id: "home-card-brief",
+        body,
+      });
+    },
+  },
+
+  actions: {
+    /* Notes actions */
+    "note-set-folder": (S, el) => { S.nt.folder = el.dataset.folder || "All"; },
+    "note-options-toggle": (S) => { S.nt.optionsOpen = !S.nt.optionsOpen; },
+    "note-sub-trash": (S) => { S.nt.subview = "Trash"; S.nt.optionsOpen = false; },
+    "note-sub-prev": (S) => { S.nt.subview = "Previous"; S.nt.optionsOpen = false; S.nt.openPrevId = null; },
+    "note-sub-list": (S) => { S.nt.subview = "List"; S.nt.openPrevId = null; },
+    "note-prev-open": (S, el) => { S.nt.openPrevId = el.dataset.id; },
+    "note-prev-back": (S) => { S.nt.openPrevId = null; },
+    "note-folder-add-open": (S) => { S.nt.folderForm = { mode: "add", value: "" }; S.nt.optionsOpen = false; },
+    "note-folder-cancel": (S) => { S.nt.folderForm = null; },
+    "note-folder-save": (S, _el, ctx) => {
+      const name = S.nt.folderForm && S.nt.folderForm.value.trim();
+      if (!name) return;
+      if (!S.nt.folders.includes(name)) S.nt.folders = [...S.nt.folders, name];
+      S.nt.folder = name;
+      S.nt.folderForm = null;
+      ctx.showToast(`Created folder "${name}"`);
+    },
+    "note-sel-enter": (S) => { S.nt.selectMode = true; S.nt.selectedIds = []; S.nt.optionsOpen = false; },
+    "note-sel-exit": (S) => { S.nt.selectMode = false; S.nt.selectedIds = []; },
+    "note-sel-toggle": (S, el) => {
+      const id = el.dataset.id;
+      S.nt.selectedIds = S.nt.selectedIds.includes(id) ? S.nt.selectedIds.filter((x) => x !== id) : [...S.nt.selectedIds, id];
+    },
+    "note-sel-delete": (S, _el, ctx) => {
+      const ids = [...S.nt.selectedIds];
+      if (!ids.length) return;
+      ctx.openConfirm({
+        id: "note-bulk-del-confirm",
+        title: ids.length === 1 ? "Delete this note?" : `Delete ${ids.length} notes?`,
+        description: "Moved to Recently deleted.",
+        confirmLabel: "Delete",
+        danger: true,
+        onConfirm: () => {
+          const moved = S.nt.notes.filter((n) => ids.includes(n.id));
+          S.nt.notes = S.nt.notes.filter((n) => !ids.includes(n.id));
+          S.nt.trash = [...moved.map((m) => ({ ...m, deletedOn: "Deleted just now" })), ...S.nt.trash];
+          S.nt.selectMode = false;
+          S.nt.selectedIds = [];
+          ctx.showToast(`Deleted ${moved.length} note(s)`);
+        },
+      });
+      return false;
+    },
+    "note-new": (S) => {
+      const id = `note-${Date.now()}`;
+      const folder = S.nt.folder === "All" ? "Work" : S.nt.folder;
+      S.nt.notes = [{ id, type: "text", title: "", body: "", folder, pinned: false, updated: "Just now", conflict: false }, ...S.nt.notes];
+      S.nt.openNoteId = id;
+    },
+    "note-open": (S, el) => { S.nt.openNoteId = el.dataset.id; S.nt.editorMoreOpen = false; S.nt.voicePlaying = false; },
+    "note-close": (S) => { S.nt.openNoteId = null; S.nt.editorMoreOpen = false; S.nt.voicePlaying = false; },
+    "note-more-toggle": (S) => { S.nt.editorMoreOpen = !S.nt.editorMoreOpen; },
+    "note-pin": (S, el, ctx) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (n) { n.pinned = !n.pinned; ctx.showToast(n.pinned ? "Pinned note" : "Unpinned note"); }
+      S.nt.editorMoreOpen = false;
+    },
+    "note-move-folder": (S, el, ctx) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (n) { n.folder = el.dataset.folder; ctx.showToast(`Moved to ${n.folder}`); }
+      S.nt.editorMoreOpen = false;
+    },
+    "note-share": (S, el, ctx) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      S.nt.editorMoreOpen = false;
+      ctx.openShare({
+        title: "Share note",
+        summary: n ? n.title : "Note",
+        destinations: [
+          { id: "inbox", label: "Email", icon: "inbox" },
+          { id: "messages", label: "Share", icon: "share" },
+          { id: "copy", label: "Copy text", icon: "copy" },
+          { id: "files", label: "Save file", icon: "files" },
+        ],
+      });
+      return false;
+    },
+    "note-toggle-format": (S, el) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (!n) return;
+      if (n.type === "text") {
+        n.type = "checklist";
+        n.items = (n.body || "").split("\n").filter(Boolean).map((line, i) => ({ id: `ci-${Date.now()}-${i}`, text: line, done: false }));
+      } else if (n.type === "checklist") {
+        n.type = "text";
+        n.body = n.items.map((i) => i.text).join("\n");
+      }
+    },
+    "note-ci-toggle": (S, el) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.note);
+      const it = n && n.items && n.items.find((i) => i.id === el.dataset.item);
+      if (it) it.done = !it.done;
+    },
+    "note-ci-rm": (S, el) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.note);
+      if (n && n.items) n.items = n.items.filter((i) => i.id !== el.dataset.item);
+    },
+    "note-ci-add": (S, el) => {
+      const text = S.nt.newItemText.trim();
+      const n = S.nt.notes.find((x) => x.id === (el.dataset.note || S.nt.openNoteId));
+      if (!text || !n || !n.items) return;
+      n.items = [...n.items, { id: `ci-${Date.now()}`, text, done: false }];
+      S.nt.newItemText = "";
+    },
+    "note-delete": (S, el, ctx) => {
+      const snap = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (!snap) return;
+      S.nt.notes = S.nt.notes.filter((x) => x.id !== snap.id);
+      S.nt.trash = [{ ...snap, deletedOn: "Deleted just now" }, ...S.nt.trash];
+      S.nt.openNoteId = null;
+      S.nt.editorMoreOpen = false;
+      ctx.showToast(`Moved "${snap.title || "Note"}" to Trash`, "Undo", () => {
+        S.nt.trash = S.nt.trash.filter((x) => x.id !== snap.id);
+        S.nt.notes = [snap, ...S.nt.notes];
+      });
+    },
+    "note-ask-alpha": (S, el, ctx) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      S.assistantDetent = "Sheet";
+      ctx.showToast(`Staged "${n ? n.title : "note"}" in Ask Alpha`);
+    },
+    "note-resolve-conflict": (S, el, ctx) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (n) n.conflict = false;
+      ctx.showToast("Conflict resolved");
+    },
+    "note-prop-accept": (S, _el, ctx) => {
+      const p = S.nt.proposal;
+      const n = S.nt.notes.find((x) => x.id === p.noteId);
+      if (n) n.body = n.body.replace(p.removed, p.added);
+      p.status = "Accepted";
+      ctx.showToast("Applied Alpha's edit");
+    },
+    "note-prop-decline": (S, _el, ctx) => { S.nt.proposal.status = "Declined"; ctx.showToast("Declined proposed edit"); },
+    "note-voice-play": (S) => { S.nt.voicePlaying = !S.nt.voicePlaying; },
+    "note-gen-transcript": (S, el) => { S.nt.transcriptReviewNoteId = el.dataset.id; },
+    "note-tx-cancel": (S) => { S.nt.transcriptReviewNoteId = null; },
+    "note-tx-accept": (S, el, ctx) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (n) {
+        n.transcriptState = "Ready";
+        n.transcript = "Make sure the morning digest card stays separate from the workflows card on Home, and keep one-tap Ask Alpha follow-ups.";
+      }
+      S.nt.transcriptReviewNoteId = null;
+      ctx.showToast("Transcript added to note");
+    },
+    "note-visit-link": (_S, _el, ctx) => { ctx.navTo("Browser"); },
+    "note-remove-source": (S, el, ctx) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (!n) return;
+      ctx.openConfirm({
+        id: "note-rm-src-confirm",
+        title: "Remove web source?",
+        description: "The clipped excerpts will stay as a regular text note.",
+        confirmLabel: "Remove",
+        danger: true,
+        onConfirm: () => {
+          n.type = "text";
+          n.body = n.excerpts.join("\n\n");
+          ctx.showToast("Web source removed");
+        },
+      });
+      return false;
+    },
+    "note-rec-start": (S) => {
+      S.nt.subview = "Recording";
+      S.nt.recorder = { status: "Recording", elapsedSec: 0, discardConfirm: false };
+    },
+    "note-rec-pause": (S) => { S.nt.recorder.status = "Paused"; },
+    "note-rec-resume": (S) => { S.nt.recorder.status = "Recording"; },
+    "note-rec-ask-discard": (S) => { S.nt.recorder.discardConfirm = true; },
+    "note-rec-keep": (S) => { S.nt.recorder.discardConfirm = false; },
+    "note-rec-discard": (S, _el, ctx) => { S.nt.subview = "List"; ctx.showToast("Recording discarded"); },
+    "note-rec-save": (S, _el, ctx) => {
+      const id = `note-v-${Date.now()}`;
+      S.nt.notes = [{
+        id, type: "voice", title: "Voice Note · Dec 9", durationSec: Math.max(4, S.nt.recorder.elapsedSec),
+        transcriptState: "None", transcript: "", folder: S.nt.folder === "All" ? "Ideas" : S.nt.folder, pinned: false, updated: "Just now",
+      }, ...S.nt.notes];
+      S.nt.subview = "List";
+      S.nt.openNoteId = id;
+      ctx.showToast("Saved voice note");
+    },
+    "note-trash-recover": (S, el, ctx) => {
+      const t = S.nt.trash.find((x) => x.id === el.dataset.id);
+      if (!t) return;
+      S.nt.trash = S.nt.trash.filter((x) => x.id !== t.id);
+      S.nt.notes = [{ ...t, updated: "Recovered" }, ...S.nt.notes];
+      ctx.showToast(`Recovered "${t.title}"`);
+    },
+    "note-trash-purge": (S, el, ctx) => {
+      S.nt.trash = S.nt.trash.filter((x) => x.id !== el.dataset.id);
+      ctx.showToast("Deleted permanently");
+    },
+    "note-trash-empty": (S, _el, ctx) => {
+      ctx.openConfirm({
+        id: "note-trash-empty-confirm",
+        title: "Delete all?",
+        description: "Permanent. Notes in Recently deleted cannot be recovered.",
+        confirmLabel: "Delete all",
+        danger: true,
+        onConfirm: () => { S.nt.trash = []; ctx.showToast("Emptied Recently deleted"); },
+      });
+      return false;
+    },
+    "note-trash-rec-decide": (S, el, ctx) => {
+      const t = S.nt.trash.find((x) => x.id === el.dataset.id);
+      if (t) t.recordingNeedsReview = false;
+      ctx.showToast(el.dataset.op === "delete" ? "Recording deleted" : "Kept recording");
+    },
+    "note-draft-reopen": (S) => {
+      const d = S.nt.unsavedDraft;
+      if (!d) return;
+      const id = `note-d-${Date.now()}`;
+      S.nt.notes = [{ id, type: "text", title: d.title, body: d.body, folder: "Work", pinned: false, updated: "Draft", conflict: false }, ...S.nt.notes];
+      S.nt.unsavedDraft = null;
+      S.nt.openNoteId = id;
+    },
+    "note-draft-discard": (S, _el, ctx) => { S.nt.unsavedDraft = null; ctx.showToast("Draft discarded"); },
+    "note-retry": (S, _el, ctx) => { S.nt.loadError = false; ctx.showToast("Reloaded notes"); },
+
+    /* Workflows actions */
+    "wf-back-list": (S) => { S.wf.screen = "List"; S.wf.selectedId = null; S.wf.selectedRunId = null; S.wf.actionMenuOpen = false; S.wf.renaming = false; S.wf.confirmRunId = null; },
+    "wf-open-add": (S) => { S.wf.screen = "Add"; S.wf.addMoreOpen = false; },
+    "wf-add-more": (S) => { S.wf.addMoreOpen = !S.wf.addMoreOpen; },
+    "wf-filter-open": (S) => { S.wf.filterSheetOpen = true; },
+    "wf-filter-close": (S) => { S.wf.filterSheetOpen = false; },
+    "wf-filt-set": (S, el) => { S.wf[el.dataset.which] = el.dataset.val; },
+    "wf-refresh": (_S, _el, ctx) => { ctx.showToast("Workflows refreshed"); },
+    "wf-retry": (S, _el, ctx) => { S.wf.loadError = false; ctx.showToast("Reloaded workflows"); },
+    "wf-open-detail": (S, el) => { S.wf.selectedId = el.dataset.id; S.wf.screen = "Detail"; S.wf.actionMenuOpen = false; S.wf.renaming = false; S.wf.confirmRunId = null; },
+    "wf-open-run": (S, el) => { S.wf.selectedId = el.dataset.id; S.wf.selectedRunId = el.dataset.run; S.wf.screen = "RunDetail"; S.wf.runDetailsExpanded = true; },
+    "wf-run-back": (S) => { S.wf.screen = "Detail"; S.wf.selectedRunId = null; },
+    "wf-toggle-enable": (S, el, ctx) => {
+      const item = S.wf.items.find((i) => i.id === el.dataset.id);
+      if (!item) return;
+      // Turning a scheduled workflow ON requires review per spec!
+      if (!item.enabled && item.schedule !== "Manual") {
+        ctx.openConfirm({
+          id: "wf-sched-on-confirm",
+          title: `Turn on "${item.name}"?`,
+          description: "Runs on schedule while device is on.",
+          confirmLabel: "Turn on",
+          onConfirm: () => { item.enabled = true; item.status = "Active"; ctx.showToast(`Turned on ${item.name}`); },
+        });
+        return false;
+      }
+      item.enabled = !item.enabled;
+      item.status = item.enabled ? "Active" : "Paused";
+      ctx.showToast(item.enabled ? `Turned on ${item.name}` : `Paused ${item.name}`);
+    },
+    "wf-det-menu-toggle": (S) => { S.wf.actionMenuOpen = !S.wf.actionMenuOpen; },
+    "wf-det-rename-open": (S, el) => {
+      const item = S.wf.items.find((i) => i.id === el.dataset.id);
+      S.wf.renaming = true;
+      S.wf.renameInput = item ? item.name : "";
+      S.wf.actionMenuOpen = false;
+    },
+    "wf-rename-cancel": (S) => { S.wf.renaming = false; },
+    "wf-rename-save": (S, _el, ctx) => {
+      const item = S.wf.items.find((i) => i.id === S.wf.selectedId);
+      const next = S.wf.renameInput.trim();
+      if (!item || !next) return;
+      ctx.openConfirm({
+        id: "wf-rename-confirm",
+        title: `Rename to "${next}"?`,
+        description: "The workflow's version and history will be preserved.",
+        confirmLabel: "Rename",
+        onConfirm: () => { item.name = next; S.wf.renaming = false; ctx.showToast("Workflow renamed"); },
+      });
+      return false;
+    },
+    "wf-det-remove": (S, el, ctx) => {
+      const item = S.wf.items.find((i) => i.id === el.dataset.id);
+      S.wf.actionMenuOpen = false;
+      if (!item) return;
+      ctx.openConfirm({
+        id: "wf-remove-confirm",
+        title: `Remove "${item.name}"?`,
+        description: "It will stop running and move to Removed workflows.",
+        confirmLabel: "Remove",
+        danger: true,
+        onConfirm: () => { item.status = "Removed"; item.enabled = false; ctx.showToast("Workflow removed"); },
+      });
+      return false;
+    },
+    "wf-det-restore": (S, el, ctx) => {
+      const item = S.wf.items.find((i) => i.id === el.dataset.id);
+      S.wf.actionMenuOpen = false;
+      if (item) { item.status = "Paused"; item.enabled = false; ctx.showToast("Workflow restored (turned off)"); }
+    },
+    "wf-run-ask-confirm": (S, el) => { S.wf.confirmRunId = el.dataset.id; },
+    "wf-run-cancel": (S) => { S.wf.confirmRunId = null; },
+    "wf-run-confirm": (S, el, ctx) => {
+      const item = S.wf.items.find((i) => i.id === el.dataset.id);
+      S.wf.confirmRunId = null;
+      if (!item) return;
+      const runId = `run-${Date.now()}`;
+      item.runs = [{
+        id: runId, title: item.name, status: "Finished", at: "Just now", version: "v5",
+        output: `Completed ${item.name} cleanly with zero errors.`,
+        logs: [{ at: "09:48:12", text: "Run started" }, { at: "09:48:14", text: "Run finished" }],
+        approval: null, deviceApproval: null,
+      }, ...(item.runs || [])];
+      item.lastDispatch = "The agent ran it.";
+      ctx.showToast(`Ran ${item.name}`);
+    },
+    "wf-recap-toggle": (S, _el, ctx) => {
+      if (!S.wf.recapGranted) {
+        ctx.openConfirm({
+          id: "wf-recap-confirm",
+          title: "Allow Phone Messages?",
+          description: "Grant this automation read access to Phone Messages for 30 days.",
+          confirmLabel: "Allow",
+          onConfirm: () => { S.wf.recapGranted = true; ctx.showToast("Allowed Phone Messages for 30 days"); },
+        });
+        return false;
+      }
+      S.wf.recapGranted = false;
+      ctx.showToast("Stopped Phone Messages recap");
+    },
+    "wf-appr-decide": (S, el, ctx) => {
+      const item = S.wf.items.find((i) => i.id === S.wf.selectedId);
+      const run = item && item.runs.find((r) => r.id === el.dataset.run);
+      if (!run) return;
+      const target = run[el.dataset.which];
+      if (target) target.status = el.dataset.val;
+      const stillPending = (run.approval && run.approval.status === "Pending") || (run.deviceApproval && run.deviceApproval.status === "Pending");
+      if (!stillPending) run.status = el.dataset.val === "Approved" ? "Finished" : "Stopped";
+      ctx.showToast(el.dataset.val === "Approved" ? "Approved workflow step" : "Denied workflow step");
+    },
+    "wf-run-toggle-details": (S) => { S.wf.runDetailsExpanded = !S.wf.runDetailsExpanded; },
+    "wf-run-ask": (S, _el, ctx) => { S.assistantDetent = "Sheet"; ctx.showToast("Staged run output in Ask Alpha"); },
+    "wf-run-read": (S, _el, ctx) => { S.wf.readingAloud = !S.wf.readingAloud; ctx.showToast(S.wf.readingAloud ? "Reading output aloud" : "Stopped reading"); },
+
+    /* Workflow Builder */
+    "wf-start-builder": (S) => {
+      S.wf.screen = "Builder";
+      S.wf.builder = { name: "", steps: [], newOp: "Calendar", newText: "", schedule: "Manual", time: "08:00" };
+    },
+    "wf-builder-cancel": (S) => { S.wf.builder = null; S.wf.screen = "List"; S.wf.describeOpen = false; },
+    "wf-bld-add-step": (S) => {
+      const b = S.wf.builder;
+      if (!b) return;
+      b.steps = [...b.steps, { op: b.newOp, detail: b.newText.trim() || `Run ${b.newOp}` }];
+      b.newText = "";
+    },
+    "wf-bld-rm-step": (S) => { if (S.wf.builder) S.wf.builder.steps = S.wf.builder.steps.slice(0, -1); },
+    "wf-bld-sched": (S, el) => { if (S.wf.builder) S.wf.builder.schedule = el.dataset.val; },
+    "wf-bld-review": (S, _el, ctx) => {
+      const b = S.wf.builder;
+      if (!b || !b.name.trim()) return;
+      ctx.openConfirm({
+        id: "wf-bld-save-confirm",
+        title: `Save "${b.name.trim()}"?`,
+        description: "It starts turned off.",
+        confirmLabel: "Save",
+        onConfirm: () => {
+          S.wf.items = [{
+            id: `wf-${Date.now()}`, kind: "Workflow", name: b.name.trim(),
+            description: `${b.steps.length}-step workflow created on device.`,
+            schedule: b.schedule === "Manual" ? "Manual" : `${b.schedule} · ${b.time}`,
+            status: "Paused", enabled: false, steps: [...b.steps], runs: [],
+          }, ...S.wf.items];
+          S.wf.builder = null;
+          S.wf.screen = "List";
+          ctx.showToast("Saved workflow (turned off)");
+        },
+      });
+      return false;
+    },
+    "wf-desc-open": (S) => { S.wf.describeOpen = true; S.wf.describeInput = ""; S.wf.describeDraftSteps = null; },
+    "wf-desc-close": (S) => { S.wf.describeOpen = false; },
+    "wf-desc-generate": (S) => {
+      S.wf.describeDraftSteps = [
+        { op: "Calendar", detail: "Read today's meetings" },
+        { op: "Draft with Alpha", detail: S.wf.describeInput.trim() },
+        { op: "Save a note", detail: "Save summary in Work folder" },
+      ];
+    },
+    "wf-desc-discard": (S) => { S.wf.describeDraftSteps = null; },
+    "wf-desc-use": (S, _el, ctx) => {
+      if (S.wf.builder && S.wf.describeDraftSteps) {
+        S.wf.builder.steps = [...S.wf.describeDraftSteps];
+        if (!S.wf.builder.name.trim()) S.wf.builder.name = "Alpha Drafted Workflow";
+      }
+      S.wf.describeOpen = false;
+      S.wf.describeDraftSteps = null;
+      ctx.showToast("Applied drafted steps");
+    },
+
+    /* Scheduled Digests */
+    "wf-open-digests": (S) => { S.wf.screen = "Digests"; S.wf.digests.selectedResultId = null; },
+    "wf-open-latest-brief": (S, _el, ctx) => {
+      const latest = S.wf.digests.results[0];
+      S.wf.screen = latest ? "DigestResult" : "Digests";
+      S.wf.digests.selectedResultId = latest ? latest.id : null;
+      ctx.navTo("Workflows");
+    },
+    "wf-dig-back": (S) => { S.wf.screen = "Digests"; S.wf.digests.selectedResultId = null; },
+    "wf-dig-bg-toggle": (S) => { S.wf.digests.backgroundChecks = !S.wf.digests.backgroundChecks; },
+    "wf-dig-enable-notif": (S, _el, ctx) => { S.wf.digests.notificationsEnabled = true; ctx.showToast("Digest notifications enabled"); },
+    "wf-dig-select": (S, el) => { S.wf.digests.selectedScheduleId = el.dataset.id; },
+    "wf-dig-new": (S) => { S.wf.digests.editor = { template: "Morning", time: "07:30", sourceId: "src-1" }; },
+    "wf-dig-ed-set": (S, el) => { if (S.wf.digests.editor) S.wf.digests.editor[el.dataset.field] = el.dataset.val; },
+    "wf-dig-ed-cancel": (S) => { S.wf.digests.editor = null; },
+    "wf-dig-ed-review": (S, _el, ctx) => {
+      const ed = S.wf.digests.editor;
+      if (!ed) return;
+      const src = S.wf.digests.sources.find((x) => x.id === ed.sourceId) || S.wf.digests.sources[0];
+      ctx.openConfirm({
+        id: "wf-dig-save-confirm",
+        title: "Schedule a digest?",
+        description: `${ed.template} digest at ${ed.time} PST from ${src.label}.`,
+        confirmLabel: "Schedule",
+        onConfirm: () => {
+          S.wf.digests.schedules = [...S.wf.digests.schedules, {
+            id: `dig-${Date.now()}`, template: ed.template, localTime: ed.time, timeZone: "PST",
+            sourceLabel: src.label, status: "Active", missed: false,
+          }];
+          S.wf.digests.editor = null;
+          ctx.showToast("Scheduled digest");
+        },
+      });
+      return false;
+    },
+    "wf-dig-sched-op": (S, el, ctx) => {
+      const s = S.wf.digests.schedules.find((x) => x.id === el.dataset.id);
+      const op = el.dataset.op;
+      if (!s) return;
+      ctx.openConfirm({
+        id: "wf-dig-op-confirm",
+        title: `${op} "${s.template} digest"?`,
+        description: `${s.localTime} · ${s.timeZone} · ${s.sourceLabel}`,
+        confirmLabel: op,
+        danger: op === "Remove",
+        onConfirm: () => {
+          if (op === "Pause") s.status = "Paused";
+          else if (op === "Resume") s.status = "Active";
+          else if (op === "Remove") S.wf.digests.schedules = S.wf.digests.schedules.filter((x) => x.id !== s.id);
+          else if (op === "Run missed") {
+            s.missed = false;
+            S.wf.digests.results = [{
+              id: `dres-${Date.now()}`, template: s.template, outcome: "Finished",
+              at: "Ran just now", shortAt: "Just now",
+              summary: `Caught up missed ${s.template.toLowerCase()} digest from ${s.sourceLabel}.`,
+              fullText: `Missed ${s.template} digest caught up cleanly from ${s.sourceLabel}. No urgent items missed.`,
+            }, ...S.wf.digests.results];
+          }
+          ctx.showToast(`${op} complete`);
+        },
+      });
+      return false;
+    },
+    "wf-dig-open-result": (S, el) => { S.wf.digests.selectedResultId = el.dataset.id; S.wf.screen = "DigestResult"; },
+    "wf-dig-ask-alpha": (S, _el, ctx) => { S.assistantDetent = "Sheet"; ctx.showToast("Staged digest excerpt in Ask Alpha"); },
+    "wf-dig-retry": (S, _el, ctx) => { S.wf.digests.loadState = "Loaded"; ctx.showToast("Reloaded digests"); },
+    "wf-dig-check-save": (S, _el, ctx) => { S.wf.digests.saveState = "Idle"; ctx.showToast("Schedule confirmed"); },
+    "wf-dig-discard-save": (S, _el, ctx) => { S.wf.digests.saveState = "Idle"; ctx.showToast("Discarded unconfirmed change"); },
+
+    /* Clock Handoff */
+    "wf-open-clock-handoff": (S) => { S.wf.screen = "ClockHandoff"; S.wf.clockDialog.reviewing = false; S.wf.clockDialog.receipt = ""; },
+    "wf-clk-mode": (S, el) => { S.wf.clockDialog.action = el.dataset.val; S.wf.clockDialog.reviewing = false; },
+    "wf-clk-review": (S) => { S.wf.clockDialog.reviewing = true; },
+    "wf-clk-cancel": (S) => { S.wf.clockDialog.reviewing = false; },
+    "wf-clk-open": (S, _el, ctx) => { S.wf.clockDialog.reviewing = false; S.wf.clockDialog.receipt = "Opened in Clock"; ctx.navTo("Clock", { tab: "Alarms" }); },
+  },
+
+  inputs: {
+    "note-search": (S, el) => { S.nt.searchQuery = el.value; },
+    "note-folder-name": (S, el) => { if (S.nt.folderForm) S.nt.folderForm.value = el.value; },
+    "note-title": (S, el) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (n) { n.title = el.value; n.updated = "Just now"; }
+    },
+    "note-body": (S, el) => {
+      const n = S.nt.notes.find((x) => x.id === el.dataset.id);
+      if (n) { n.body = el.value; n.updated = "Just now"; }
+    },
+    "note-new-item": (S, el) => { S.nt.newItemText = el.value; },
+    "wf-bld": (S, el) => { if (S.wf.builder) S.wf.builder[el.dataset.field] = el.value; },
+    "wf-desc": (S, el) => { S.wf.describeInput = el.value; },
+    "wf-rename": (S, el) => { S.wf.renameInput = el.value; },
+    "wf-clk": (S, el) => { S.wf.clockDialog[el.dataset.field] = el.value; },
+  },
+
+  changes: {
+    "wf-bld": (S, el) => { if (S.wf.builder) S.wf.builder[el.dataset.field] = el.value; },
+    "wf-dig-ed": (S, el) => { if (S.wf.digests.editor) S.wf.digests.editor[el.dataset.field] = el.value; },
+    "wf-clk": (S, el) => { S.wf.clockDialog[el.dataset.field] = el.value; },
+  },
+
+  tick: (S) => {
+    if (S.view === "Notes" && S.nt.subview === "Recording" && S.nt.recorder.status === "Recording") {
+      S.nt.recorder.elapsedSec += 1;
+      return true;
+    }
+    return false;
+  },
+
+  scenarios: {
+    happy: (S) => { S.nt = initialNotesState(); S.wf = initialWorkflowsState(); },
+    empty: (S) => {
+      S.nt = initialNotesState();
+      S.nt.notes = [];
+      S.nt.trash = [];
+      S.wf = initialWorkflowsState();
+      S.wf.items = [];
+      S.wf.digests.schedules = [];
+      S.wf.digests.results = [];
+    },
+    offline: (S) => {
+      S.nt = initialNotesState();
+      S.nt.loadError = true;
+      S.wf = initialWorkflowsState();
+      S.wf.freshness = "NotCurrent";
+      S.wf.digests.loadState = "Partial";
+    },
+    "signed-out": (S) => {
+      S.nt = initialNotesState();
+      S.wf = initialWorkflowsState();
+      S.wf.digests.loadState = "Unavailable";
+    },
+    "*": (S) => {
+      S.nt.loadError = false;
+      S.wf.loadError = false;
+      S.wf.freshness = "UpToDate";
+      S.wf.digests.loadState = "Loaded";
+    },
+  },
+
+  onNavigate: (S, nextView, opts) => {
+    if (nextView === "Notes" && opts && opts.openNoteId) S.nt.openNoteId = opts.openNoteId;
+  },
+
+  onBack: (S) => {
+    if (S.view === "Notes") {
+      if (S.nt.transcriptReviewNoteId) { S.nt.transcriptReviewNoteId = null; return true; }
+      if (S.nt.openNoteId) { S.nt.openNoteId = null; S.nt.editorMoreOpen = false; return true; }
+      if (S.nt.selectMode) { S.nt.selectMode = false; S.nt.selectedIds = []; return true; }
+      if (S.nt.subview !== "List") { S.nt.subview = "List"; return true; }
+    }
+    if (S.view === "Workflows") {
+      if (S.wf.filterSheetOpen) { S.wf.filterSheetOpen = false; return true; }
+      if (S.wf.describeOpen) { S.wf.describeOpen = false; return true; }
+      if (S.wf.screen === "DigestResult") { S.wf.screen = "Digests"; S.wf.digests.selectedResultId = null; return true; }
+      if (S.wf.screen === "RunDetail") { S.wf.screen = "Detail"; S.wf.selectedRunId = null; return true; }
+      if (S.wf.screen !== "List") { S.wf.screen = "List"; S.wf.selectedId = null; return true; }
+    }
+    return false;
+  },
+});
+})();
