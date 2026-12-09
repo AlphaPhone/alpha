@@ -459,13 +459,13 @@ class AlphaOverlayAgentClient internal constructor(
         if (response.status !in 200..299) {
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(
                 response.status,
-                "Alpha Core returned HTTP ${response.status}.",
+                AlphaOverlayBrokerProtocol.formatChatFailureMessage(response.status, response.bodyUtf8),
             )
         }
         val parsed = AlphaOverlayBrokerProtocol.parseChatResponse(response.bodyUtf8, nextSnapId)
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(
                 response.status,
-                "Alpha Core returned an empty response.",
+                AlphaOverlayBrokerProtocol.formatChatFailureMessage(response.status, response.bodyUtf8),
             )
         return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(parsed)
     }

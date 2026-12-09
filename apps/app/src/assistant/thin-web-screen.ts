@@ -311,7 +311,13 @@ function buildThinRead(
   const reviewControls = Array.from(review, ([id, target]) => ({ id, label: target.seen.control.label }))
     .filter(({ label }) => controls.some((control) => control.label === label && control.role === "button" && !control.disabled
       && control.consequence === preparedConsequence(wireView, displayed.layer, label)));
-  const reviewOffer = offer === undefined || reviewControls.length !== 1 ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
+  const alarmReview = wireView === "clock" && displayed.layer === "clock-alarm-edit";
+  const reviewLabels = new Set(reviewControls.map(({ label }) => label));
+  const admitsReviews = alarmReview
+    ? reviewControls.length > 0 && reviewLabels.size === reviewControls.length
+      && Array.from(reviewLabels).every((label) => label === "Cancel" || label === "Save")
+    : reviewControls.length === 1;
+  const reviewOffer = offer === undefined || !admitsReviews ? undefined : { revision: offer.revision, layer: offer.layer, controls: reviewControls };
   const draft = Array.from(handles.values()).some(({ ownerReview }) => ownerReview) ? draftValues(displayed) : undefined;
   const notesOptions = displayed.layer === "notes-list" ? Array.from(handles).find(([, { seen, action, ownerReview }]) =>
     !ownerReview && seen.control.role === "button" && seen.control.label === "Notes options"
@@ -415,6 +421,12 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {
           flushSync(owned.apply);
+          if (owned.destinationLayer !== undefined) {
+            return confirmReadback(id, (latest) => latest.layer === owned.destinationLayer && latest.anchor === capture.displayed.anchor
+              && latest.seen.root === capture.displayed.seen.root && !isScreenTargetProtected(live.element)
+              && latest.controls.some(({ element, control }) => element === live.element && control.role === "field"
+                && control.label === live.control.label && !control.disabled) && owned.confirmed(), 4_000);
+          }
           if (owned.retainedField) {
             return confirmReadback(id, (latest) => latest.anchor.contains(live.element)
               && !isScreenTargetProtected(live.element) && owned.confirmed(), 4_000, capture.displayed);

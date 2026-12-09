@@ -41,9 +41,9 @@ class SignalApiClient(
         val body = JsonWriter.obj {
             put("deviceName", cleanName)
         }
-        val primary = agent.post("$ROOT/sign-in/qr", body)
+        val primary = agent.post("$ROOT/sign-in/qr", body, timeoutMs = LINK_START_TIMEOUT_MS)
         val res = if (primary is AgentHttpResult.HttpError && primary.status == 404) {
-            agent.post("$ROOT/link/start", body)
+            agent.post("$ROOT/link/start", body, timeoutMs = LINK_START_TIMEOUT_MS)
         } else {
             primary
         }
@@ -223,6 +223,7 @@ class SignalApiClient(
     companion object {
         const val ROOT = "/api/signal/account"
         const val DEFAULT_DEVICE_NAME = "Alpha Phone"
+        const val LINK_START_TIMEOUT_MS = 20_000L
 
         internal fun parseStatus(json: JsonObject): SignalStatus {
             val state = SignalConnectionState.fromWire(json.stringOrNull("state"))

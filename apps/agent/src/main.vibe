@@ -7,7 +7,7 @@ import { deployment } from "@repo/deployment"
 import { packagedWorkflowWorker, pinnedCheckout, pinnedPack } from "@repo/eliza-harness"
 import {
   type Environment, type Manifest, browserNotesCleanup, browserNotesTranscription, browserNotesTranscriptionLimit, bundledPlugins, calendarEdits, characterAdmitted, cloudModel, controlLeaseLimit, controlLeasePath, controlStopLimit, controlStopPath, corePlugins, entryCarried, gmailChanges, googleAdmitted,
-  hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
+  hostedPlugins, inputAdmitted, localEmbeddings, localLlmActivatePath, localLlmControlLimit, localLlmDeletePath, localLlmModePath, nativeControlInterrupt, nativeControlInterruptLimit, nativeControlNamed, nativeControlNamedLimit, nativeControlObserve, nativeControlObserveLimit, nativeControlReceipt, nativeControlReceiptLimit, nativeDigestAck, nativeDigestAckLimit, nativeMessagesReview, nativeMessagesReviewLimit, nativeMessagesReviewPrepare, nativeDigestQueries, nativeDigestScope, nativeNotesCleanup, nativeNotesCleanupLimit, nativeRoutes, nativeRoutesAdmitted, nativeSpeechRoutes, notesTrashDays, packAdmitted, packEntry, packedFor, packedPlugins, pageQueries, persistMemory, personalDetailSwap,
   launchViews, policyAdmitted, privacyAdmitted, productPluginName, proposalsAdmitted, refusedActions, routeListAdmitted, secretSwap, slackBrokerPath, slackRedirectUri, slackRegistrationPath, slackStandaloneRedirectUri,
   telegramIdentityGiven, pageBodyLimits, viewPlugins, viewsAdmitted, walletGetsKey, walletSettings,
 } from "../gen/agent.effect.vibe"
@@ -412,6 +412,7 @@ function routeBodyLimit(route: RouteLine, native: boolean): number | undefined {
   if (route.path === nativeControlObserve) return nativeControlObserveLimit
   if (route.path === nativeControlReceipt) return nativeControlReceiptLimit
   if (route.path === nativeControlInterrupt) return nativeControlInterruptLimit
+  if (route.path === nativeControlNamed) return nativeControlNamedLimit
   if (route.path === nativeMessagesReview || route.path === nativeMessagesReviewPrepare) return nativeMessagesReviewLimit
   return route.path === nativeNotesCleanup ? nativeNotesCleanupLimit : undefined
 }

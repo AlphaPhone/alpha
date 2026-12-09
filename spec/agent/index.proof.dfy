@@ -301,8 +301,8 @@ lemma lawMessagesReviewRoutesAreAbsentFromThePage_ensures(messagesReviewRoute: R
     if messagesReviewRoute in pageRoutes {
       PageRouteNotNative(messagesReviewRoute);
     }
-    assert nativeMessagesReviewRoutes[0] == nativeRoutes[11];
-    assert nativeMessagesReviewRoutes[1] == nativeRoutes[12];
+    assert nativeMessagesReviewRoutes[0] in nativeRoutes;
+    assert nativeMessagesReviewRoutes[1] in nativeRoutes;
   }
 }
 

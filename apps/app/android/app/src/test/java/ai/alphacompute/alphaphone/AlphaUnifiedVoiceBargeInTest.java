@@ -8,15 +8,26 @@ import static org.junit.Assert.assertTrue;
 import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.os.SystemClock;
+import com.getcapacitor.JSObject;
+import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
@@ -39,6 +50,7 @@ import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowAudioRecord;
 import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.shadows.ShadowSystemClock;
 
 /**
  * End-to-end Robolectric verification of {@link AlphaUnifiedVoiceBridge},
@@ -53,8 +65,10 @@ public final class AlphaUnifiedVoiceBargeInTest {
  private AlphaUnifiedVoiceBridge bridge;
  private ServerSocket server;
  private Thread serverThread;
+ private final AtomicReference<Throwable> serverFailure = new AtomicReference<>();
 
  @Before public void setUp() {
+  serverFailure.set(null);
   ShadowBuild.setFingerprint("google/sdk_phone64_arm64/emu64a:15/AP3A/1234:userdebug/dev-keys");
   ShadowBuild.setModel("Android SDK built for arm64");
   ShadowBuild.setProduct("sdk_phone64_arm64");
@@ -518,6 +532,381 @@ public final class AlphaUnifiedVoiceBargeInTest {
   assertEquals(401, events.get(errIdx).getInt("status"));
  }
 
+ @Test public void zeroRttAutoCommitAdoptsTurnSupportsBargeInAndDisconnect() throws Exception {
+  CountDownLatch readySeen = new CountDownLatch(1);
+  CountDownLatch sttResumeSeen = new CountDownLatch(1);
+  CountDownLatch autoSttFinalSeen = new CountDownLatch(1);
+  CountDownLatch audioStartTurn1 = new CountDownLatch(1);
+  CountDownLatch audioEndTurn1 = new CountDownLatch(1);
+  CountDownLatch bargeInTurn1 = new CountDownLatch(1);
+  CountDownLatch cancelTurn1Seen = new CountDownLatch(1);
+  CountDownLatch disconnectTurn2Seen = new CountDownLatch(1);
+  AtomicReference<JSONObject> disconnectEvent = new AtomicReference<>();
+  AtomicBoolean receivedCommitFrame = new AtomicBoolean(false);
+
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   while (!Thread.currentThread().isInterrupted()) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+     continue;
+    }
+    if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     String t = msg.optString("t");
+     if ("hello".equals(t)) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+     } else if ("commit".equals(t)) {
+      receivedCommitFrame.set(true);
+     } else if ("context".equals(t)) {
+      String tid = msg.optString("turnId");
+      if ("auto-turn-1".equals(tid)) {
+       writeServerWsText(out, "{\"t\":\"stt_resume\"}");
+       writeServerWsText(out, "{\"t\":\"stt_final\",\"text\":\"tell me the news\",\"endOfTurn\":true,\"turnId\":\"auto-turn-1\",\"autoCommitted\":true}");
+       writeServerWsText(out, "{\"t\":\"llm_delta\",\"turnId\":\"auto-turn-1\",\"delta\":\"Top story today \"}");
+       byte[] pcm = AlphaDebugAudioFeed.synthesizeSpeechBurst(192, 0.2f);
+       writeServerWsFrame(out, 2, AlphaUnifiedVoiceWire.encodeAudioFrame("auto-turn-1", pcm));
+       writeServerWsFrame(out, 2, AlphaUnifiedVoiceWire.encodeAudioFrame("auto-turn-1", pcm));
+      } else if ("auto-turn-2".equals(tid)) {
+       writeServerWsText(out, "{\"t\":\"stt_final\",\"text\":\"second question\",\"endOfTurn\":true,\"turnId\":\"auto-turn-2\",\"autoCommitted\":true}");
+       writeServerWsText(out, "{\"t\":\"llm_delta\",\"turnId\":\"auto-turn-2\",\"delta\":\"Starting\"}");
+       break;
+      }
+     } else if ("cancel".equals(t) && "auto-turn-1".equals(msg.optString("turnId"))) {
+      cancelTurn1Seen.countDown();
+     }
+    }
+   }
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  AlphaUnifiedVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    if ("ready".equals(type)) readySeen.countDown();
+    if ("sttResume".equals(type)) sttResumeSeen.countDown();
+    if ("sttFinal".equals(type) && payload.optBoolean("autoCommitted", false) && "auto-turn-1".equals(payload.optString("turnId"))) {
+     autoSttFinalSeen.countDown();
+    }
+    if ("audioStart".equals(type) && "auto-turn-1".equals(payload.optString("turnId"))) audioStartTurn1.countDown();
+    if ("audioEnd".equals(type) && "auto-turn-1".equals(payload.optString("turnId"))) audioEndTurn1.countDown();
+    if ("bargeIn".equals(type) && "auto-turn-1".equals(payload.optString("turnId"))) bargeInTurn1.countDown();
+    if ("error".equals(type) && "auto-turn-2".equals(payload.optString("turnId"))) {
+     disconnectEvent.set(payload);
+     disconnectTurn2Seen.countDown();
+    }
+   }
+  };
+  bridge = new AlphaUnifiedVoiceBridge(host);
+
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-auto", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
+
+  JSONArray messages = new JSONArray().put(new JSONObject().put("role", "user").put("content", "prior"));
+  bridge.updateContext("sess-auto", "auto-turn-1", messages, "voice-a", true, 128);
+
+  assertTrue("Expected sttResume event", sttResumeSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected autoCommitted sttFinal event", autoSttFinalSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected auto-committed audioStart", audioStartTurn1.await(5, TimeUnit.SECONDS));
+  assertFalse("Expected zero client commit frames for 0-RTT auto-commit", receivedCommitFrame.get());
+
+  AlphaDebugAudioFeed.shared().injectSpeechBurst(420, 0.65f, "wait stop");
+  assertTrue("Expected bargeIn with adopted auto-turn-1 turnId", bargeInTurn1.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected audioEnd with adopted auto-turn-1 turnId", audioEndTurn1.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected WS cancel frame for adopted auto-turn-1", cancelTurn1Seen.await(5, TimeUnit.SECONDS));
+
+  bridge.updateContext("sess-auto", "auto-turn-2", messages, "voice-a", true, 128);
+  assertTrue("Expected mid-turn disconnect error for adopted auto-turn-2", disconnectTurn2Seen.await(5, TimeUnit.SECONDS));
+  assertEquals("disconnect", disconnectEvent.get().getString("code"));
+  assertEquals("auto-turn-2", disconnectEvent.get().getString("turnId"));
+  assertEquals(null, serverFailure.get());
+ }
+
+ @Test public void truncatedHttpNdjsonStreamsEmitDisconnectErrorForFallbackAndTextTurn() throws Exception {
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if ("/api/v1/alpha/voice/turn".equals(path)) {
+    JSONObject parsed = new JSONObject(body);
+    String tid = parsed.optString("turnId");
+    writeHttpResponse(out, 200, "application/x-ndjson", "{\"t\":\"llm_delta\",\"turnId\":\"" + tid + "\",\"delta\":\"Partial\"}\n", null);
+    return;
+   }
+   writeHttpResponse(out, 503, "text/plain", "ws unavailable", null);
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  CountDownLatch fallbackErrLatch = new CountDownLatch(1);
+  CountDownLatch textErrLatch = new CountDownLatch(1);
+  AtomicReference<JSONObject> fallbackErr = new AtomicReference<>();
+  AtomicReference<JSONObject> textErr = new AtomicReference<>();
+  AlphaUnifiedVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    if ("error".equals(payload.optString("type"))) {
+     String tid = payload.optString("turnId");
+     if ("trunc-voice".equals(tid)) {
+      fallbackErr.set(payload);
+      fallbackErrLatch.countDown();
+     } else if ("trunc-text".equals(tid)) {
+      textErr.set(payload);
+      textErrLatch.countDown();
+     }
+    }
+   }
+  };
+  bridge = new AlphaUnifiedVoiceBridge(host);
+
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-trunc", "staging", "cred-1", "voice-a", false, false, false));
+  bridge.commit("sess-trunc", "trunc-voice", new JSONArray(), "hello", "voice-a", false, 64);
+  assertTrue("Expected disconnect error on truncated HTTP voice turn", fallbackErrLatch.await(5, TimeUnit.SECONDS));
+  assertEquals("disconnect", fallbackErr.get().getString("code"));
+
+  bridge.streamTextTurn("text:trunc-text", "staging", "cred-1", "trunc-text", "hello", new JSONArray(), null, 64);
+  assertTrue("Expected disconnect error on truncated HTTP text turn", textErrLatch.await(5, TimeUnit.SECONDS));
+  assertEquals("disconnect", textErr.get().getString("code"));
+ }
+
+ @Test public void preReadyRingBufferCoalescesIntoBurstFramesOnWsConnect() throws Exception {
+  CountDownLatch readySeen = new CountDownLatch(1);
+  CountDownLatch burstFrameSeen = new CountDownLatch(1);
+  AtomicInteger maxBinaryFrameBytes = new AtomicInteger(0);
+
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   Thread.sleep(160);
+   upgradeWebSocket(headers, out);
+   while (!Thread.currentThread().isInterrupted()) {
+    WsFrame frame = readClientWsFrame(in);
+    if (frame == null || frame.opcode == 8) break;
+    if (frame.opcode == 9) {
+     writeServerWsFrame(out, 10, frame.payload);
+     continue;
+    }
+    if (frame.opcode == 1) {
+     JSONObject msg = new JSONObject(new String(frame.payload, StandardCharsets.UTF_8));
+     if ("hello".equals(msg.optString("t"))) {
+      writeServerWsText(out, "{\"t\":\"ready\",\"sampleRate\":24000,\"voiceId\":\"voice-a\",\"tts\":true}");
+     }
+    } else if (frame.opcode == 2) {
+     int len = frame.payload.length;
+     maxBinaryFrameBytes.accumulateAndGet(len, Math::max);
+     if (len > AlphaUnifiedVoiceWire.PCM_FRAME_BYTES) {
+      burstFrameSeen.countDown();
+     }
+    }
+   }
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  AlphaUnifiedVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    if ("ready".equals(payload.optString("type"))) readySeen.countDown();
+   }
+  };
+  bridge = new AlphaUnifiedVoiceBridge(host);
+
+  AlphaDebugAudioFeed.shared().injectSpeechBurst(240, 0.35f, null);
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-burst", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue("Expected WS ready", readySeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected coalesced pre-ready binary frame (>640 B)", burstFrameSeen.await(5, TimeUnit.SECONDS));
+  assertTrue("Expected coalesced frame <= 8192 B, got " + maxBinaryFrameBytes.get(),
+   maxBinaryFrameBytes.get() > AlphaUnifiedVoiceWire.PCM_FRAME_BYTES
+    && maxBinaryFrameBytes.get() <= AlphaUnifiedVoiceWire.BURST_FLUSH_FRAME_BYTES);
+ }
+
+ @Test public void prewarmCachesCredentialAcrossTextTurnsAndInvalidatesOn401() throws Exception {
+  AtomicInteger turnStatus = new AtomicInteger(200);
+  CountDownLatch healthSeen = new CountDownLatch(1);
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if ("/health".equals(path)) {
+    healthSeen.countDown();
+    writeHttpResponse(out, 200, "application/json", "{\"ok\":true}", null);
+    return;
+   }
+   if ("/api/v1/alpha/voice/turn".equals(path)) {
+    JSONObject parsed = new JSONObject(body);
+    String tid = parsed.optString("turnId");
+    if (turnStatus.get() == 401) {
+     writeHttpResponse(out, 401, "application/json", "{\"error\":\"unauthorized\"}", null);
+     return;
+    }
+    writeHttpResponse(out, 200, "application/x-ndjson",
+     "{\"t\":\"done\",\"turnId\":\"" + tid + "\",\"transcript\":\"hi\",\"text\":\"ok\"}\n", null);
+    return;
+   }
+   writeHttpResponse(out, 404, "text/plain", "not found", null);
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  AtomicInteger credentialReads = new AtomicInteger();
+  CountDownLatch done1 = new CountDownLatch(1);
+  CountDownLatch done2 = new CountDownLatch(1);
+  CountDownLatch err3 = new CountDownLatch(1);
+  CountDownLatch done4 = new CountDownLatch(1);
+  AlphaUnifiedVoiceBridge.Host host = new TestHost(origin, "cached-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public AlphaUnifiedVoiceBridge.CredentialInfo readCredentialInfo(String environment, String credentialId, long admittedEpoch) {
+    credentialReads.incrementAndGet();
+    return super.readCredentialInfo(environment, credentialId, admittedEpoch);
+   }
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    String type = payload.optString("type");
+    String tid = payload.optString("turnId");
+    if ("turnDone".equals(type) && "cache-1".equals(tid)) done1.countDown();
+    if ("turnDone".equals(type) && "cache-2".equals(tid)) done2.countDown();
+    if ("error".equals(type) && "cache-3".equals(tid)) err3.countDown();
+    if ("turnDone".equals(type) && "cache-4".equals(tid)) done4.countDown();
+   }
+  };
+  bridge = new AlphaUnifiedVoiceBridge(host);
+
+  bridge.prewarm("staging", "cred-1");
+  assertTrue("Expected /health prewarm call", healthSeen.await(5, TimeUnit.SECONDS));
+
+  bridge.streamTextTurn("text:1", "staging", "cred-1", "cache-1", "hi", new JSONArray(), null, 64);
+  assertTrue(done1.await(5, TimeUnit.SECONDS));
+  bridge.streamTextTurn("text:2", "staging", "cred-1", "cache-2", "hi again", new JSONArray(), null, 64);
+  assertTrue(done2.await(5, TimeUnit.SECONDS));
+  assertEquals("Expected prewarmed credential reused across text turns", 1, credentialReads.get());
+
+  turnStatus.set(401);
+  bridge.streamTextTurn("text:3", "staging", "cred-1", "cache-3", "revoked", new JSONArray(), null, 64);
+  assertTrue(err3.await(5, TimeUnit.SECONDS));
+
+  turnStatus.set(200);
+  bridge.streamTextTurn("text:4", "staging", "cred-1", "cache-4", "fresh", new JSONArray(), null, 64);
+  assertTrue(done4.await(5, TimeUnit.SECONDS));
+  assertEquals("Expected 401 to invalidate cached credential", 2, credentialReads.get());
+ }
+
+ @Test public void wsUpgrade402AndWsInvalidCredentialsEmitExpectedStatusAndReportRefusal() throws Exception {
+  AtomicBoolean sendUpgrade402 = new AtomicBoolean(true);
+  String origin = startLoopbackServer((path, headers, body, in, out) -> {
+   if (!"/api/v1/alpha/voice/stream".equals(path)) {
+    writeHttpResponse(out, 404, "text/plain", "not found", null);
+    return;
+   }
+   if (sendUpgrade402.get()) {
+    writeHttpResponse(out, 402, "application/json", "{\"error\":\"insufficient_credits\"}", null);
+    return;
+   }
+   upgradeWebSocket(headers, out);
+   WsFrame frame = readClientWsFrame(in);
+   if (frame != null && frame.opcode == 1) {
+    writeServerWsText(out, "{\"t\":\"error\",\"code\":\"invalid_credentials\",\"message\":\"revoked\"}");
+   }
+  });
+
+  List<JSONObject> events = new CopyOnWriteArrayList<>();
+  CountDownLatch err402 = new CountDownLatch(1);
+  CountDownLatch err401 = new CountDownLatch(1);
+  AtomicInteger refusedCalls = new AtomicInteger();
+  AtomicReference<JSONObject> err402Payload = new AtomicReference<>();
+  AtomicReference<JSONObject> err401Payload = new AtomicReference<>();
+  AlphaUnifiedVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, null, null, null) {
+   @Override public void reportCredentialRefused(String environment, String credentialId, String reason) {
+    refusedCalls.incrementAndGet();
+   }
+   @Override public void emit(String eventName, JSONObject payload) {
+    super.emit(eventName, payload);
+    if ("error".equals(payload.optString("type"))) {
+     if (payload.optInt("status", 0) == 402) {
+      err402Payload.set(payload);
+      err402.countDown();
+     } else if (payload.optInt("status", 0) == 401) {
+      err401Payload.set(payload);
+      err401.countDown();
+     }
+    }
+   }
+  };
+  bridge = new AlphaUnifiedVoiceBridge(host);
+
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-402", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue("Expected immediate 402 insufficient_credits on WS upgrade", err402.await(5, TimeUnit.SECONDS));
+  assertEquals("insufficient_credits", err402Payload.get().getString("code"));
+  assertEquals(402, err402Payload.get().getInt("status"));
+
+  sendUpgrade402.set(false);
+  bridge.start(new AlphaUnifiedVoiceBridge.StartConfig("sess-4401", "staging", "cred-1", "voice-a", false, true, false));
+  assertTrue("Expected 401 error on WS invalid_credentials frame", err401.await(5, TimeUnit.SECONDS));
+  assertEquals("invalid_credentials", err401Payload.get().getString("code"));
+  assertEquals(401, err401Payload.get().getInt("status"));
+  assertTrue("Expected reportCredentialRefused called", refusedCalls.get() >= 1);
+ }
+
+ @Test public void headlessLocalSpeechRoutesEventsThroughBargeInHooks() throws Exception {
+  List<String> emittedNames = new CopyOnWriteArrayList<>();
+  List<JSONObject> emittedPayloads = new CopyOnWriteArrayList<>();
+  Class<?> headlessClass = Class.forName("ai.alphacompute.alphaphone.AlphaCoreSpeechHost$HeadlessLocalSpeech");
+  Constructor<?> ctor = headlessClass.getDeclaredConstructor(Context.class, BiConsumer.class, Consumer.class);
+  ctor.setAccessible(true);
+  BiConsumer<String, JSONObject> sink = (event, data) -> {
+   emittedNames.add(event);
+   emittedPayloads.add(data);
+  };
+  Consumer<Boolean> keepScreenOn = on -> {};
+  AlphaLocalSpeechPlugin local = (AlphaLocalSpeechPlugin) ctor.newInstance(
+   RuntimeEnvironment.getApplication(),
+   sink,
+   keepScreenOn
+  );
+
+  Field capField = AlphaLocalSpeechPlugin.class.getDeclaredField("activeLocalCaptureId");
+  capField.setAccessible(true);
+  capField.set(local, "cap-headless-1");
+
+  Field echoField = AlphaLocalSpeechPlugin.class.getDeclaredField("activeLocalEchoCancelled");
+  echoField.setAccessible(true);
+  echoField.setBoolean(local, true);
+
+  Method notifyMethod = AlphaLocalSpeechPlugin.class.getDeclaredMethod("notifyListeners", String.class, JSObject.class, boolean.class);
+  notifyMethod.setAccessible(true);
+
+  notifyMethod.invoke(local, "playbackSegmentStarted", new JSObject(), false);
+  ShadowSystemClock.advanceBy(Duration.ofMillis(350));
+
+  JSONArray vadEdges = new JSONArray().put(new JSONObject().put("type", "speech-start"));
+  JSObject loudFrame = new JSObject()
+   .put("captureId", "cap-headless-1")
+   .put("vad", vadEdges)
+   .put("peak", 0.65d);
+  notifyMethod.invoke(local, "liveCaptureFrames", loudFrame, false);
+  notifyMethod.invoke(local, "liveCaptureFrames", loudFrame, false);
+
+  assertTrue("Expected HeadlessLocalSpeech to emit liveCaptureBargeIn", emittedNames.contains("liveCaptureBargeIn"));
+  int idx = emittedNames.indexOf("liveCaptureBargeIn");
+  assertEquals("cap-headless-1", emittedPayloads.get(idx).getString("captureId"));
+  assertEquals("voiceOnset", emittedPayloads.get(idx).getString("reason"));
+ }
+
+ private static void upgradeWebSocket(String[] headers, OutputStream out) throws Exception {
+  String wsKey = findHeader(headers, "sec-websocket-key");
+  if (wsKey == null) {
+   writeHttpResponse(out, 400, "text/plain", "missing key", null);
+   throw new IOException("missing sec-websocket-key");
+  }
+  String accept = Base64.getEncoder().encodeToString(
+   MessageDigest.getInstance("SHA-1").digest((wsKey + WS_GUID).getBytes(StandardCharsets.US_ASCII))
+  );
+  String upgrade = "HTTP/1.1 101 Switching Protocols\r\n"
+   + "Upgrade: websocket\r\n"
+   + "Connection: Upgrade\r\n"
+   + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n";
+  out.write(upgrade.getBytes(StandardCharsets.US_ASCII));
+  out.flush();
+ }
+
  private static int firstEventIndex(List<JSONObject> events, String type) {
   for (int i = 0; i < events.size(); i++) {
    if (type.equals(events.get(i).optString("type"))) return i;
@@ -626,7 +1015,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
    while (!server.isClosed()) {
     try {
      Socket socket = server.accept();
-     Thread worker = new Thread(() -> serveConnection(socket, handler), "voice-test-http");
+     Thread worker = new Thread(() -> serveConnection(socket, handler, serverFailure), "voice-test-http");
      worker.setDaemon(true);
      worker.start();
     } catch (IOException closed) {
@@ -639,10 +1028,10 @@ public final class AlphaUnifiedVoiceBargeInTest {
   return "http://127.0.0.1:" + port;
  }
 
- private static void serveConnection(Socket socket, LoopbackHandler handler) {
+ private static void serveConnection(Socket socket, LoopbackHandler handler, AtomicReference<Throwable> failureSink) {
   try (Socket client = socket) {
    client.setSoTimeout(5_000);
-   InputStream raw = client.getInputStream();
+   InputStream raw = new BufferedInputStream(client.getInputStream());
    StringBuilder headerBuf = new StringBuilder();
    int b;
    while ((b = raw.read()) != -1) {
@@ -657,9 +1046,12 @@ public final class AlphaUnifiedVoiceBargeInTest {
     }
    }
    String[] lines = headerBuf.toString().split("\r\n");
-   if (lines.length == 0) return;
+   if (lines.length == 0 || lines[0].isBlank()) return;
    String[] requestLine = lines[0].split(" ");
    String path = requestLine.length > 1 ? requestLine[1] : "/";
+   if ("websocket".equalsIgnoreCase(findHeader(lines, "upgrade"))) {
+    client.setSoTimeout(30_000);
+   }
    int contentLength = 0;
    String clHeader = findHeader(lines, "content-length");
    if (clHeader != null) {
@@ -669,7 +1061,9 @@ public final class AlphaUnifiedVoiceBargeInTest {
    int read = contentLength > 0 ? readFully(raw, bodyBytes, contentLength) : 0;
    String body = new String(bodyBytes, 0, read, StandardCharsets.UTF_8);
    handler.handle(path, lines, body, raw, client.getOutputStream());
-  } catch (Exception ignored) {
+  } catch (SocketException | SocketTimeoutException ignored) {
+  } catch (Exception unexpected) {
+   if (failureSink != null) failureSink.compareAndSet(null, unexpected);
   }
  }
 

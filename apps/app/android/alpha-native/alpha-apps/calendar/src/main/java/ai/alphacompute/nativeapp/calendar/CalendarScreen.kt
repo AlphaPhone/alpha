@@ -202,6 +202,8 @@ internal fun CalendarScreen(
     }
 }
 
+internal val CALENDAR_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+
 @Composable
 private fun CalendarHomeScreen(
     uiState: CalendarUiState,
@@ -221,14 +223,23 @@ private fun CalendarHomeScreen(
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+            )
+        },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onNewEvent,
                 containerColor = AlphaCobalt,
                 contentColor = Color.White,
                 shape = CircleShape,
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Add,
@@ -409,7 +420,7 @@ private fun MonthCalendarView(
     }
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 168.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -626,7 +637,7 @@ private fun AgendaCalendarView(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 168.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {

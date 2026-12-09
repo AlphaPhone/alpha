@@ -321,6 +321,8 @@ function unifiedVoiceTurnsKey(authority: ArchiveAuthority): string {
 
 const maxStoredUnifiedLines = 200
 const maxSyncedVoiceLines = 10
+const maxCarriedVoiceLines = 6
+const maxCarriedSyncTurns = 3
 const maxSyncedVoiceChars = 4_000
 
 /** Compact recent unified-voice turns into structured metadata for resident-agent follow-up turns without altering displayed user text. */
@@ -366,6 +368,7 @@ module pure {
     readonly text: string
     readonly afterId?: string
     readonly synced?: boolean
+    readonly syncCount?: number
   }> {
     if (text === undefined) return []
     try {
@@ -378,6 +381,7 @@ module pure {
         readonly text: string
         readonly afterId?: string
         readonly synced?: boolean
+        readonly syncCount?: number
       }> = []
       for (const one of found.turns) {
         if (typeof one !== "object" || one === null) continue
@@ -393,6 +397,7 @@ module pure {
           text: row.text,
           ...(typeof row.afterId === "string" ? { afterId: row.afterId } : {}),
           ...(typeof row.synced === "boolean" ? { synced: row.synced } : {}),
+          ...(typeof row.syncCount === "number" && Number.isInteger(row.syncCount) && row.syncCount >= 0 ? { syncCount: row.syncCount } : {}),
         })
       }
       return decoded
@@ -452,6 +457,12 @@ type UnifiedStoredLine = {
   readonly text: string
   readonly afterId?: string
   readonly synced?: boolean
+  readonly syncCount?: number
+}
+
+function unifiedSyncCount(entry: UnifiedStoredLine): number {
+  if (typeof entry.syncCount === "number" && Number.isInteger(entry.syncCount) && entry.syncCount >= 0) return entry.syncCount
+  return entry.synced === true ? maxCarriedSyncTurns : 0
 }
 
 /** Persisted authority-scoped store of unified-voice lines so they survive chat switches and restarts. */
@@ -483,6 +494,7 @@ function createUnifiedVoiceStore(store: KeyValueStore.KeyValueStore) {
           text: line.text,
           ...(anchor === undefined ? {} : { afterId: anchor }),
           synced: false,
+          syncCount: 0,
         })
         anchor = line.id
         changed = true
@@ -497,8 +509,12 @@ function createUnifiedVoiceStore(store: KeyValueStore.KeyValueStore) {
         .map((entry): Line => ({ id: entry.id, mine: entry.mine, text: entry.text }))
     },
     unsyncedFor(conversationId: string): ReadonlyArray<Line> {
-      return entries
-        .filter((entry) => entry.conversationId === conversationId && entry.synced !== true)
+      const active = entries.filter((entry) => entry.conversationId === conversationId && unifiedSyncCount(entry) < maxCarriedSyncTurns)
+      if (active.length === 0) return []
+      const freshIds = new Set(active.filter((entry) => unifiedSyncCount(entry) === 0).map((entry) => entry.id))
+      const carriedIds = new Set(active.filter((entry) => unifiedSyncCount(entry) > 0).slice(-maxCarriedVoiceLines).map((entry) => entry.id))
+      return active
+        .filter((entry) => freshIds.has(entry.id) || carriedIds.has(entry.id))
         .map((entry): Line => ({ id: entry.id, mine: entry.mine, text: entry.text }))
     },
     markSynced(conversationId: string, ids: ReadonlyArray<string>) {
@@ -506,9 +522,12 @@ function createUnifiedVoiceStore(store: KeyValueStore.KeyValueStore) {
       const marked = new Set(ids)
       let changed = false
       entries = entries.map((entry) => {
-        if (entry.conversationId !== conversationId || !marked.has(entry.id) || entry.synced === true) return entry
+        if (entry.conversationId !== conversationId || !marked.has(entry.id)) return entry
+        const current = unifiedSyncCount(entry)
+        if (current >= maxCarriedSyncTurns) return entry
+        const nextCount = current + 1
         changed = true
-        return { ...entry, synced: true }
+        return { ...entry, syncCount: nextCount, synced: nextCount >= maxCarriedSyncTurns }
       })
       if (changed) persist()
     },

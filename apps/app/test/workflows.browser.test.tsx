@@ -8,7 +8,7 @@ import assistant from "../src/assistant/index.tsx";
 import { fillElement, seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import workflows from "../src/workflows/index.tsx";
-import { closeAll, coverLifted, only, open, openOver, until } from "./alpha.tsx";
+import { closeAll, coverLifted, later, only, open, openOver, until } from "./alpha.tsx";
 import { holdHomeRole, scene, services } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
 import { fakeWorld } from "./fakes/world.vibe";
@@ -199,6 +199,100 @@ it('Ask to rename a workflow (spec/app/workflows/index.md, "Story: Change a work
   await expect.element(field).not.toBeInTheDocument();
   expect(world.workflows.changes).toEqual([]);
 });
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it('Ask to open a finished run from Launcher history (spec/app/workflows/sheet.md, "Story: Read a run\'s sheet")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(390, 844);
+  const world = { ...scene(), phone: true, image: true };
+  holdHomeRole(world);
+  world.workflows.run = true;
+  const label = "Open finished run in position 1";
+  const operationId = "launcher-open-first-finished-run";
+  const runId = "monthly-statement-r1";
+  const runPath = `/api/workflow/executions/${runId}`;
+  const output = "Your statement is ready.";
+  const review = textReview(world.notes.owner, operationId, { type: "screen_press", label });
+  world.telephony.textReview = review;
+  const release = Promise.withResolvers<void>();
+  const runReads: string[] = [];
+  const workflowWrites: string[] = [];
+  const outputAtReceipt: boolean[] = [];
+  const details = page.getByRole("region", { name: "Run details", exact: true });
+  const result = details.getByText(output, { exact: true });
+  const { agent } = services(world);
+  const { alpha } = await openOver(fakeWorld(world, { agent: async (request) => {
+    const path = new URL(request.url).pathname;
+    if (/^\/api\/workflow\/executions\/[^/]+$/u.test(path) && request.method === "GET") {
+      runReads.push(path);
+      if (path === runPath) await release.promise;
+    }
+    if (path.startsWith("/api/workflow/") && request.method !== "GET") workflowWrites.push(path);
+    if (path.endsWith(`/proposals/${operationId}/receipt`) && request.method === "POST") outputAtReceipt.push(result.query() !== null);
+    return agent(request);
+  } }), only("home", "assistant", "notice", "view:Workflows"), world);
+  await coverLifted(alpha);
+  await setAskFirst(alpha, false);
+  await alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Workflows" })));
+  await page.getByRole("list", { name: "Workflows", exact: true }).getByText("Monthly statement", { exact: true }).click();
+  const history = page.getByRole("region", { name: "Run history", exact: true });
+  const execution = history.getByRole("button", { name: "Finished execution", exact: true });
+  await expect.element(execution).toBeEnabled();
+  const date = execution.element().textContent?.replace(/Finished$/u, "").trim();
+  if (!date) throw new Error("The owner’s run row did not show its date");
+  expect(runReads).toEqual([]);
+
+  const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+  const openConversation = dock.getByRole("button", { name: "Open conversation", exact: true });
+  const message = dock.getByRole("textbox", { name: "Message Alpha", exact: true });
+  const send = dock.getByRole("button", { name: "Send", exact: true });
+  const privateValues = [date, "2026-11-24", runId, output];
+  const expectPrivateValuesWithheld = (metadata: unknown) => {
+    for (const value of privateValues) expect(JSON.stringify(metadata)).not.toContain(value);
+  };
+  let loadingPane: Element;
+  try {
+    await openConversation.click();
+    await message.fill(`Press ${label}`);
+    execution.element().scrollIntoView({ block: "center" });
+    world.ask.metadata = [];
+    world.ask.nextReplyChunks = ["Opening the first finished run."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await send.click();
+    const control: unknown = expect.objectContaining({ label, role: "button" });
+    const controls: unknown = expect.arrayContaining([control]);
+    await expect.poll(() => world.ask.metadata?.at(-1)).toMatchObject({ screen: { view: "workflows", controls } });
+    expectPrivateValuesWithheld(world.ask.metadata.at(-1));
+    await expect.poll(async () => {
+      await later(alpha, 150);
+      return runReads;
+    }).toEqual([runPath]);
+    await expect.element(details).toBeVisible();
+    loadingPane = details.element();
+    await later(alpha, 300);
+    await expect.element(result).not.toBeInTheDocument();
+    expect(review.receipts).toEqual([]);
+  } finally {
+    release.resolve();
+  }
+  const receipt: unknown = expect.objectContaining({ outcome: "applied", operationId });
+  await deviceReceipts(alpha, review).toEqual([receipt]);
+  await expect.element(result).toBeVisible();
+  expect(details.element()).toBe(loadingPane);
+  expect(outputAtReceipt).toEqual([true]);
+  expect(runReads).toEqual([runPath]);
+
+  if (openConversation.query() !== null) await openConversation.click();
+  await message.fill("Tell me how to navigate Workflows from here.");
+  world.ask.nextReplyChunks = ["Here are the available controls."];
+  world.ask.nextActions = () => [];
+  await send.click();
+  await expect.poll(() => world.ask.metadata?.length).toBe(2);
+  const opened = world.ask.metadata.at(-1);
+  expect(opened).toMatchObject({ screen: { view: "workflows" } });
+  expectPrivateValuesWithheld(opened);
+  expect(workflowWrites).toEqual([]);
+}, 30_000);
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
 it('Ask Alpha drafts a Workflows Clock alarm (spec/app/workflows/clock.md, "Story: Describe an alarm for Clock")', async () => {

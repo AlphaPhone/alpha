@@ -742,7 +742,7 @@ public final class AlphaAgentBrokerService extends Service {
         return headers;
     }
 
-    static Map<String, Object> alignClientIdHeader(
+    public static Map<String, Object> alignClientIdHeader(
         Map<String, Object> headers,
         String headlessViewClientId
     ) {

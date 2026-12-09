@@ -685,12 +685,28 @@ export async function streamUnifiedVoiceHttp(
   }
 }
 
+/** Ahead-of-time conversation context pushed over `/api/v1/alpha/voice/stream` while listening so the server can auto-commit at 0 ms on `turn.end`. */
+export interface UnifiedContextRequest {
+  readonly turnId: string;
+  readonly messages: ReadonlyArray<UnifiedVoiceMessage>;
+  readonly voiceId?: string;
+  readonly tts?: boolean;
+  readonly maxTokens?: number;
+}
+
+/** Shared STT and session callbacks exposed by browser unified voice transport. */
+export interface UnifiedSttCallbacks {
+  readonly onSttInterim?: (text: string) => void;
+  readonly onSttFinal?: (text: string, endOfTurn: boolean, turnId?: string, autoCommitted?: boolean) => void;
+  readonly onSttResume?: () => void;
+  readonly onSessionError?: (error: Error & UnifiedVoiceError) => void;
+}
+
 /** Optional configuration for `createBrowserUnifiedVoice`. */
-export interface BrowserUnifiedVoiceOptions {
+export interface BrowserUnifiedVoiceOptions extends UnifiedSttCallbacks {
   readonly sharedPlayer?: StreamingPcmPlayer;
   readonly onReady?: () => void;
-  readonly onSttInterim?: (text: string) => void;
-  readonly onSttFinal?: (text: string, endOfTurn: boolean) => void;
+  readonly onSocketFallback?: () => void;
 }
 
 /** Browser-side unified voice transport managing persistent WS `/api/v1/alpha/voice/stream`, HTTP NDJSON fallback, and gapless playback. */
@@ -699,7 +715,11 @@ export interface BrowserUnifiedVoice {
   /** @throws {never} */
   isSocketReady(): boolean;
   /** @throws {never} */
+  isUnavailable(): boolean;
+  /** @throws {never} */
   connectSocket(voiceId?: string): void;
+  /** @throws {never} */
+  sendContext(context: UnifiedContextRequest): boolean;
   /** @throws {never} */
   pushUplinkFrame(pcm16Frame: Uint8Array<ArrayBuffer>): void;
   /** @throws {never} */
@@ -720,6 +740,7 @@ interface PendingWsTurn {
   readonly resolve: (outcome: UnifiedVoiceOutcome) => void;
   readonly reject: (reason: unknown) => void;
   cleanup?: () => void;
+  awaitingTranscript: boolean;
   transcript: string;
   text: string;
   playedAudio: boolean;
@@ -727,15 +748,55 @@ interface PendingWsTurn {
   settled: boolean;
 }
 
-interface WsMessageContext {
+interface AutoCommittedBuffer {
+  readonly turnId: string;
+  transcript: string;
+  readonly deltas: string[];
+  readonly audio: Array<{ readonly pcm16: Uint8Array<ArrayBuffer>; readonly sampleRate: number }>;
+  done?: { readonly transcript: string; readonly text: string };
+  error?: Error & UnifiedVoiceError;
+}
+
+interface WsMessageContext extends UnifiedSttCallbacks {
   readonly player: StreamingPcmPlayer;
   readonly getSampleRate: () => number;
   readonly setReady: (sampleRate?: number) => void;
-  readonly onSttInterim?: (text: string) => void;
-  readonly onSttFinal?: (text: string, endOfTurn: boolean) => void;
   readonly getActiveTurn: () => PendingWsTurn | undefined;
+  readonly getAutoBuffer: () => AutoCommittedBuffer | undefined;
+  readonly beginAutoBuffer: (turnId: string, transcript: string) => void;
   readonly clearActiveTurn: (turn: PendingWsTurn) => void;
   readonly failActiveTurn: (reason: Error & UnifiedVoiceError) => void;
+}
+
+function settleWsTurnDone(turn: PendingWsTurn, ctx: WsMessageContext): void {
+  if (turn.tts) {
+    turn.draining = true;
+    ctx.player.markStreamComplete();
+    void ctx.player.waitForDrain().then(() => {
+      if (turn.settled) return;
+      turn.settled = true;
+      ctx.clearActiveTurn(turn);
+      turn.cleanup?.();
+      turn.resolve({ transcript: turn.transcript, text: turn.text, playedAudio: turn.playedAudio });
+    });
+    return;
+  }
+  turn.settled = true;
+  ctx.clearActiveTurn(turn);
+  turn.cleanup?.();
+  turn.resolve({ transcript: turn.transcript, text: turn.text, playedAudio: false });
+}
+
+function parseWsError(parsed: Record<string, unknown>): Error & UnifiedVoiceError {
+  const code = typeof parsed.code === "string" && parsed.code !== "" ? parsed.code : "turn_failed";
+  const status = typeof parsed.status === "number" ? parsed.status : undefined;
+  const retryAfter = typeof parsed.retryAfterMs === "number" && Number.isFinite(parsed.retryAfterMs)
+    ? parsed.retryAfterMs / 1000
+    : typeof parsed.retryAfter === "number" && Number.isFinite(parsed.retryAfter)
+      ? parsed.retryAfter
+      : undefined;
+  const message = typeof parsed.message === "string" && parsed.message !== "" ? parsed.message : code;
+  return makeUnifiedError(status, code, message, retryAfter);
 }
 
 function handleWsServerMessage(data: unknown, ctx: WsMessageContext): void {
@@ -744,9 +805,16 @@ function handleWsServerMessage(data: unknown, ctx: WsMessageContext): void {
       ? new Uint8Array(data)
       : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     const frame = parseBinaryAudioFrame(bytes);
+    if (frame === undefined) return;
     const turn = ctx.getActiveTurn();
-    if (frame !== undefined && turn !== undefined && !turn.settled && turn.tts && frame.turnId === turn.turnId) {
+    if (turn !== undefined && !turn.settled && turn.tts && frame.turnId === turn.turnId) {
+      turn.awaitingTranscript = false;
       ctx.player.enqueuePcm16(frame.pcm16, ctx.getSampleRate());
+      return;
+    }
+    const auto = ctx.getAutoBuffer();
+    if (auto !== undefined && frame.turnId === auto.turnId) {
+      auto.audio.push({ pcm16: frame.pcm16, sampleRate: ctx.getSampleRate() });
     }
     return;
   }
@@ -763,55 +831,212 @@ function handleWsServerMessage(data: unknown, ctx: WsMessageContext): void {
     ctx.setReady(typeof parsed.sampleRate === "number" && parsed.sampleRate > 0 ? parsed.sampleRate : undefined);
     return;
   }
+  if (kind === "stt_resume") {
+    ctx.onSttResume?.();
+    return;
+  }
   const turn = ctx.getActiveTurn();
   if (kind === "stt_interim" && typeof parsed.text === "string") {
     if (turn === undefined || turn.settled) ctx.onSttInterim?.(parsed.text);
     return;
   }
   if (kind === "stt_final" && typeof parsed.text === "string") {
-    if (turn !== undefined && !turn.settled && !turn.draining) {
+    const msgTurnId = typeof parsed.turnId === "string" && parsed.turnId !== "" ? parsed.turnId : undefined;
+    const matchesActive = turn !== undefined && !turn.settled && !turn.draining
+      && (msgTurnId === turn.turnId || (msgTurnId === undefined && turn.awaitingTranscript));
+    if (matchesActive) {
+      turn.awaitingTranscript = false;
       turn.transcript = parsed.text;
       turn.onTranscript?.(parsed.text);
-    } else {
-      ctx.onSttFinal?.(parsed.text, parsed.endOfTurn !== false);
+      return;
     }
+    const autoCommitted = parsed.autoCommitted === true;
+    if (autoCommitted && msgTurnId !== undefined) ctx.beginAutoBuffer(msgTurnId, parsed.text);
+    ctx.onSttFinal?.(parsed.text, parsed.endOfTurn !== false, msgTurnId, autoCommitted);
     return;
   }
-  if (turn === undefined || turn.settled || turn.draining) return;
-  if (kind === "llm_delta" && typeof parsed.delta === "string" && parsed.turnId === turn.turnId) {
-    turn.text += parsed.delta;
-    turn.onTextDelta(parsed.delta);
+  if (kind === "llm_delta" && typeof parsed.delta === "string") {
+    if (turn !== undefined && !turn.settled && !turn.draining && parsed.turnId === turn.turnId) {
+      turn.awaitingTranscript = false;
+      turn.text += parsed.delta;
+      turn.onTextDelta(parsed.delta);
+      return;
+    }
+    const auto = ctx.getAutoBuffer();
+    if (auto !== undefined && parsed.turnId === auto.turnId) auto.deltas.push(parsed.delta);
     return;
   }
-  if (kind === "turn_done" && parsed.turnId === turn.turnId) {
-    if (typeof parsed.transcript === "string" && parsed.transcript !== "") turn.transcript = parsed.transcript;
-    if (typeof parsed.text === "string" && parsed.text !== "") turn.text = parsed.text;
-    if (turn.tts) {
-      turn.draining = true;
-      ctx.player.markStreamComplete();
-      void ctx.player.waitForDrain().then(() => {
-        if (turn.settled) return;
-        turn.settled = true;
-        ctx.clearActiveTurn(turn);
-        turn.cleanup?.();
-        turn.resolve({ transcript: turn.transcript, text: turn.text, playedAudio: turn.playedAudio });
-      });
-    } else {
-      turn.settled = true;
-      ctx.clearActiveTurn(turn);
-      turn.cleanup?.();
-      turn.resolve({ transcript: turn.transcript, text: turn.text, playedAudio: false });
+  if (kind === "turn_done") {
+    if (turn !== undefined && !turn.settled && !turn.draining && parsed.turnId === turn.turnId) {
+      if (typeof parsed.transcript === "string" && parsed.transcript !== "") turn.transcript = parsed.transcript;
+      if (typeof parsed.text === "string" && parsed.text !== "") turn.text = parsed.text;
+      settleWsTurnDone(turn, ctx);
+      return;
+    }
+    const auto = ctx.getAutoBuffer();
+    if (auto !== undefined && parsed.turnId === auto.turnId) {
+      auto.done = {
+        transcript: typeof parsed.transcript === "string" ? parsed.transcript : auto.transcript,
+        text: typeof parsed.text === "string" ? parsed.text : auto.deltas.join(""),
+      };
     }
     return;
   }
   if (kind === "cancelled") {
-    ctx.failActiveTurn(makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled"));
+    const msgTurnId = typeof parsed.turnId === "string" && parsed.turnId !== "" ? parsed.turnId : undefined;
+    if (turn !== undefined && !turn.settled && (msgTurnId === undefined || msgTurnId === turn.turnId)) {
+      ctx.failActiveTurn(makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled"));
+    }
     return;
   }
   if (kind === "error") {
-    const code = typeof parsed.code === "string" ? parsed.code : "turn_failed";
-    ctx.failActiveTurn(makeUnifiedError(undefined, code, typeof parsed.message === "string" ? parsed.message : code));
+    const err = parseWsError(parsed);
+    const msgTurnId = typeof parsed.turnId === "string" && parsed.turnId !== "" ? parsed.turnId : undefined;
+    if (turn !== undefined && !turn.settled && (msgTurnId === undefined || msgTurnId === turn.turnId)) {
+      ctx.failActiveTurn(err);
+      return;
+    }
+    const auto = ctx.getAutoBuffer();
+    if (auto !== undefined && msgTurnId !== undefined && msgTurnId === auto.turnId) {
+      auto.error = err;
+      return;
+    }
+    ctx.onSessionError?.(err);
   }
+}
+
+function adoptAutoCommittedTurn(
+  request: UnifiedVoiceRequest,
+  matchedAuto: AutoCommittedBuffer,
+  messageCtx: WsMessageContext,
+  setActiveTurn: (turn: PendingWsTurn) => void,
+  cancelTurn: (turnId: string) => void,
+): Promise<UnifiedVoiceOutcome> {
+  return new Promise<UnifiedVoiceOutcome>((resolve, reject) => {
+    if (matchedAuto.error !== undefined) {
+      reject(matchedAuto.error);
+      return;
+    }
+    const pending: PendingWsTurn = {
+      turnId: request.turnId,
+      tts: true,
+      onTranscript: request.onTranscript,
+      onTextDelta: request.onTextDelta,
+      resolve,
+      reject,
+      awaitingTranscript: false,
+      transcript: matchedAuto.transcript || request.text?.trim() || "",
+      text: "",
+      playedAudio: false,
+      draining: false,
+      settled: false,
+    };
+    setActiveTurn(pending);
+    messageCtx.player.beginTurn(
+      () => {
+        pending.playedAudio = true;
+        request.onAudioStart?.();
+      },
+      () => {
+        request.onAudioEnd?.();
+      },
+    );
+    const onAbort = () => cancelTurn(request.turnId);
+    pending.cleanup = () => request.signal?.removeEventListener("abort", onAbort);
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    for (const delta of matchedAuto.deltas) {
+      pending.text += delta;
+      request.onTextDelta(delta);
+    }
+    for (const chunk of matchedAuto.audio) {
+      messageCtx.player.enqueuePcm16(chunk.pcm16, chunk.sampleRate);
+    }
+    if (matchedAuto.done !== undefined) {
+      if (matchedAuto.done.transcript !== "") pending.transcript = matchedAuto.done.transcript;
+      if (matchedAuto.done.text !== "") pending.text = matchedAuto.done.text;
+      settleWsTurnDone(pending, messageCtx);
+    }
+  });
+}
+
+interface WsCommitHost {
+  readonly base: string;
+  readonly player: StreamingPcmPlayer;
+  readonly sendJson: (payload: Record<string, unknown>) => boolean;
+  readonly pushUplinkFrame: (frame: Uint8Array<ArrayBuffer>) => void;
+  readonly setActiveWsTurn: (turn: PendingWsTurn | undefined) => void;
+  readonly setActiveHttpAbort: (abort: AbortController | undefined) => void;
+  readonly getActiveHttpAbort: () => AbortController | undefined;
+  readonly cancelActiveTurn: (turnId?: string) => void;
+}
+
+function startWsCommitTurn(
+  host: WsCommitHost,
+  request: UnifiedVoiceRequest & { readonly bufferedAudio?: () => Uint8Array<ArrayBuffer> },
+): Promise<UnifiedVoiceOutcome> {
+  const buffered = request.audioPcm16 ?? request.bufferedAudio?.();
+  if (buffered !== undefined && buffered.byteLength > 0 && (request.text === undefined || request.text.trim() === "")) {
+    for (let offset = 0; offset < buffered.byteLength; offset += VOICE_FRAME_BYTES) {
+      host.pushUplinkFrame(buffered.subarray(offset, Math.min(offset + VOICE_FRAME_BYTES, buffered.byteLength)));
+    }
+  }
+  return new Promise<UnifiedVoiceOutcome>((resolve, reject) => {
+    const hasText = request.text !== undefined && request.text.trim() !== "";
+    const pending: PendingWsTurn = {
+      turnId: request.turnId,
+      tts: true,
+      onTranscript: request.onTranscript,
+      onTextDelta: request.onTextDelta,
+      resolve,
+      reject,
+      awaitingTranscript: !hasText,
+      transcript: request.text?.trim() ?? "",
+      text: "",
+      playedAudio: false,
+      draining: false,
+      settled: false,
+    };
+    host.setActiveWsTurn(pending);
+    host.player.beginTurn(
+      () => {
+        pending.playedAudio = true;
+        request.onAudioStart?.();
+      },
+      () => {
+        request.onAudioEnd?.();
+      },
+    );
+    const onAbort = () => host.cancelActiveTurn(request.turnId);
+    pending.cleanup = () => request.signal?.removeEventListener("abort", onAbort);
+    request.signal?.addEventListener("abort", onAbort, { once: true });
+    const sent = host.sendJson({
+      t: "commit",
+      turnId: request.turnId,
+      messages: request.messages,
+      ...(hasText ? { text: request.text?.trim() } : {}),
+      ...(request.voiceId === undefined ? {} : { voiceId: request.voiceId }),
+      tts: true,
+      ...(request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens }),
+    });
+    if (!sent) {
+      request.signal?.removeEventListener("abort", onAbort);
+      pending.settled = true;
+      host.setActiveWsTurn(undefined);
+      const fallbackAbort = new AbortController();
+      host.setActiveHttpAbort(fallbackAbort);
+      const forwardAbort = () => fallbackAbort.abort();
+      request.signal?.addEventListener("abort", forwardAbort, { once: true });
+      void streamUnifiedVoiceHttp(host.base, {
+        ...request,
+        audioPcm16: buffered,
+        signal: fallbackAbort.signal,
+        player: host.player,
+      }).then(resolve, reject).finally(() => {
+        request.signal?.removeEventListener("abort", forwardAbort);
+        if (host.getActiveHttpAbort() === fallbackAbort) host.setActiveHttpAbort(undefined);
+      });
+    }
+  });
 }
 
 /**
@@ -823,9 +1048,13 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
   const player = options.sharedPlayer ?? new StreamingPcmPlayer();
   let socket: WebSocket | undefined;
   let socketReady = false;
+  let everReady = false;
+  let unavailable = false;
   let outputSampleRate = VOICE_SAMPLE_RATE;
   let activeHttpAbort: AbortController | undefined;
   let activeWsTurn: PendingWsTurn | undefined;
+  let pendingContext: UnifiedContextRequest | undefined;
+  let autoBuffer: AutoCommittedBuffer | undefined;
   let closed = false;
 
   const sendJson = (payload: Record<string, unknown>): boolean => {
@@ -837,6 +1066,15 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
       return false;
     }
   };
+
+  const sendContextPayload = (context: UnifiedContextRequest): boolean => sendJson({
+    t: "context",
+    turnId: context.turnId,
+    messages: context.messages,
+    ...(context.voiceId === undefined ? {} : { voiceId: context.voiceId }),
+    ...(context.tts === undefined ? {} : { tts: context.tts }),
+    ...(context.maxTokens === undefined ? {} : { maxTokens: context.maxTokens }),
+  });
 
   const failActiveWsTurn = (reason: unknown): void => {
     const turn = activeWsTurn;
@@ -853,12 +1091,22 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     getSampleRate: () => outputSampleRate,
     setReady: (rate) => {
       socketReady = true;
+      everReady = true;
+      unavailable = false;
       if (rate !== undefined) outputSampleRate = rate;
+      if (pendingContext !== undefined) sendContextPayload(pendingContext);
       options.onReady?.();
     },
     onSttInterim: options.onSttInterim,
     onSttFinal: options.onSttFinal,
+    onSttResume: options.onSttResume,
+    onSessionError: options.onSessionError,
     getActiveTurn: () => activeWsTurn,
+    getAutoBuffer: () => autoBuffer,
+    beginAutoBuffer: (turnId, transcript) => {
+      pendingContext = undefined;
+      autoBuffer = { turnId, transcript, deltas: [], audio: [] };
+    },
     clearActiveTurn: (turn) => {
       if (activeWsTurn === turn) activeWsTurn = undefined;
     },
@@ -886,21 +1134,32 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     };
     ws.onerror = () => {
       if (socket === ws) {
+        const failedCold = !everReady;
         socketReady = false;
+        if (failedCold) {
+          unavailable = true;
+          options.onSocketFallback?.();
+        }
         failActiveWsTurn(makeUnifiedError(undefined, "transport", "Unified voice WebSocket error"));
       }
     };
     ws.onclose = () => {
       if (socket === ws) {
+        const failedCold = !everReady;
         socket = undefined;
         socketReady = false;
+        autoBuffer = undefined;
+        if (failedCold && !closed) {
+          unavailable = true;
+          options.onSocketFallback?.();
+        }
         failActiveWsTurn(makeUnifiedError(undefined, "transport", "Unified voice WebSocket closed"));
       }
     };
   };
 
   const connectSocket = (voiceId?: string): void => {
-    if (closed || typeof WebSocket === "undefined") return;
+    if (closed || unavailable || typeof WebSocket === "undefined") return;
     if (socket !== undefined && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
     socketReady = false;
     try {
@@ -910,7 +1169,16 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
     } catch {
       socket = undefined;
       socketReady = false;
+      unavailable = true;
+      options.onSocketFallback?.();
     }
+  };
+
+  const sendContext = (context: UnifiedContextRequest): boolean => {
+    if (closed || unavailable) return false;
+    pendingContext = context;
+    if (!socketReady || socket === undefined || socket.readyState !== WebSocket.OPEN) return false;
+    return sendContextPayload(context);
   };
 
   const pushUplinkFrame = (pcm16Frame: Uint8Array<ArrayBuffer>): void => {
@@ -932,6 +1200,12 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
   const cancelActiveTurn = (turnId?: string): void => {
     activeHttpAbort?.abort();
     activeHttpAbort = undefined;
+    if (turnId === undefined || pendingContext?.turnId === turnId) pendingContext = undefined;
+    if (autoBuffer !== undefined && (turnId === undefined || autoBuffer.turnId === turnId)) {
+      const target = autoBuffer.turnId;
+      autoBuffer = undefined;
+      sendJson({ t: "cancel", turnId: target });
+    }
     if (activeWsTurn !== undefined && (turnId === undefined || activeWsTurn.turnId === turnId)) {
       const targetId = activeWsTurn.turnId;
       sendJson({ t: "cancel", turnId: targetId });
@@ -944,73 +1218,34 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
   const streamTurn = async (
     request: UnifiedVoiceRequest & { readonly bufferedAudio?: () => Uint8Array<ArrayBuffer> },
   ): Promise<UnifiedVoiceOutcome> => {
-    cancelActiveTurn();
+    const matchedAuto = request.tts && autoBuffer !== undefined && autoBuffer.turnId === request.turnId ? autoBuffer : undefined;
+    if (matchedAuto !== undefined) {
+      autoBuffer = undefined;
+      pendingContext = undefined;
+    } else {
+      cancelActiveTurn();
+    }
     if (request.signal?.aborted) {
+      if (matchedAuto !== undefined) sendJson({ t: "cancel", turnId: matchedAuto.turnId });
       throw makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled");
     }
 
+    if (matchedAuto !== undefined) {
+      return adoptAutoCommittedTurn(request, matchedAuto, messageCtx, (turn) => { activeWsTurn = turn; }, cancelActiveTurn);
+    }
+
     if (request.tts && socketReady && socket !== undefined && socket.readyState === WebSocket.OPEN) {
-      const buffered = request.audioPcm16 ?? request.bufferedAudio?.();
-      if (buffered !== undefined && buffered.byteLength > 0 && (request.text === undefined || request.text.trim() === "")) {
-        for (let offset = 0; offset < buffered.byteLength; offset += VOICE_FRAME_BYTES) {
-          pushUplinkFrame(buffered.subarray(offset, Math.min(offset + VOICE_FRAME_BYTES, buffered.byteLength)));
-        }
-      }
-      return new Promise<UnifiedVoiceOutcome>((resolve, reject) => {
-        const pending: PendingWsTurn = {
-          turnId: request.turnId,
-          tts: true,
-          onTranscript: request.onTranscript,
-          onTextDelta: request.onTextDelta,
-          resolve,
-          reject,
-          transcript: request.text?.trim() ?? "",
-          text: "",
-          playedAudio: false,
-          draining: false,
-          settled: false,
-        };
-        activeWsTurn = pending;
-        player.beginTurn(
-          () => {
-            pending.playedAudio = true;
-            request.onAudioStart?.();
-          },
-          () => {
-            request.onAudioEnd?.();
-          },
-        );
-        const onAbort = () => cancelActiveTurn(request.turnId);
-        pending.cleanup = () => request.signal?.removeEventListener("abort", onAbort);
-        request.signal?.addEventListener("abort", onAbort, { once: true });
-        const sent = sendJson({
-          t: "commit",
-          turnId: request.turnId,
-          messages: request.messages,
-          ...(request.text !== undefined && request.text.trim() !== "" ? { text: request.text.trim() } : {}),
-          ...(request.voiceId === undefined ? {} : { voiceId: request.voiceId }),
-          tts: true,
-          ...(request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens }),
-        });
-        if (!sent) {
-          request.signal?.removeEventListener("abort", onAbort);
-          pending.settled = true;
-          activeWsTurn = undefined;
-          const fallbackAbort = new AbortController();
-          activeHttpAbort = fallbackAbort;
-          const forwardAbort = () => fallbackAbort.abort();
-          request.signal?.addEventListener("abort", forwardAbort, { once: true });
-          void streamUnifiedVoiceHttp(base, {
-            ...request,
-            audioPcm16: buffered,
-            signal: fallbackAbort.signal,
-            player,
-          }).then(resolve, reject).finally(() => {
-            request.signal?.removeEventListener("abort", forwardAbort);
-            if (activeHttpAbort === fallbackAbort) activeHttpAbort = undefined;
-          });
-        }
-      });
+      pendingContext = undefined;
+      return startWsCommitTurn({
+        base,
+        player,
+        sendJson,
+        pushUplinkFrame,
+        setActiveWsTurn: (turn) => { activeWsTurn = turn; },
+        setActiveHttpAbort: (abort) => { activeHttpAbort = abort; },
+        getActiveHttpAbort: () => activeHttpAbort,
+        cancelActiveTurn,
+      }, request);
     }
 
     const abort = new AbortController();
@@ -1036,7 +1271,9 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
   return {
     player,
     isSocketReady: () => socketReady,
+    isUnavailable: () => unavailable,
     connectSocket,
+    sendContext,
     pushUplinkFrame,
     flushBufferedAudio,
     streamTurn,

@@ -36,7 +36,7 @@ class SlackApiClient(
 
     suspend fun startOAuth(redirect: String = "standalone"): SlackApiResult<SlackOAuthStart> {
         val body = JsonWriter.obj { put("redirect", redirect) }
-        return when (val res = agent.post("$ROOT/oauth/start", body)) {
+        return when (val res = agent.post("$ROOT/oauth/start", body, OAUTH_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SlackApiResult.Error("Malformed Slack OAuth response.")
                 val url = json.nonBlankStringOrNull("authorizeUrl")
@@ -56,7 +56,7 @@ class SlackApiClient(
             put("code", code)
             put("state", state)
         }
-        return when (val res = agent.post("$ROOT/oauth/complete", body)) {
+        return when (val res = agent.post("$ROOT/oauth/complete", body, OAUTH_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SlackApiResult.Error("Malformed Slack sign-in response.")
                 val account = parseAccount(json)
@@ -319,6 +319,7 @@ class SlackApiClient(
 
     companion object {
         const val ROOT = "/api/slack"
+        const val OAUTH_TIMEOUT_MS = 20_000L
 
         internal fun parseAccount(json: JsonObject): SlackAccount? {
             val accountId = json.nonBlankStringOrNull("accountId") ?: return null

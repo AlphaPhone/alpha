@@ -20,15 +20,15 @@
     <string name="alpha_comms_widget_label">Alpha Comms</string>
     <string name="alpha_comms_widget_description">Messages, Calls, Telegram, Slack, and Signal summary</string>
     <string name="alpha_comms_widget_eyebrow">Comms</string>
-    <string name="alpha_comms_widget_default_status">Live</string>
+    <string name="alpha_comms_widget_default_status">Ready</string>
     <string name="alpha_comms_widget_default_headline">All caught up</string>
     <string name="alpha_comms_widget_default_detail">Messages, Calls, Telegram, Slack, Signal</string>
 
     <string name="alpha_mail_widget_label">Alpha Inbox</string>
     <string name="alpha_mail_widget_description">Latest unread email summary from Alpha Inbox</string>
     <string name="alpha_mail_widget_eyebrow">Inbox</string>
-    <string name="alpha_mail_widget_default_status">Synced</string>
-    <string name="alpha_mail_widget_default_subject">Inbox clear</string>
+    <string name="alpha_mail_widget_default_status">Ready</string>
+    <string name="alpha_mail_widget_default_subject">Connect your inbox</string>
     <string name="alpha_mail_widget_default_sender">Tap to open Inbox</string>
 
     <string name="alpha_clock_widget_label">Alpha Clock</string>

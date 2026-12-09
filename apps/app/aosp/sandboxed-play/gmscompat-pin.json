@@ -7,7 +7,17 @@
   "failClosed": true,
   "proprietaryBinariesInRepo": false,
   "googleSigningCertificateSha256": "f0fd6c5b410f25cb25c3b53346c8972fae30f8ee7411df910480ad6b2d60db83",
+  "googleRotatedSigningCertificateSha256s": [
+    "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053",
+    "5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402"
+  ],
   "googleWebViewCertificateSha256": "6faf3c4140407473400934d117815a21af1cfefc5c0bee61c858bc3d72ba6fe5",
+  "grapheneAppsRepository": {
+    "baseUrl": "https://apps.grapheneos.org",
+    "metadataPath": "/metadata.1.0.sjson",
+    "signifyPublicKey": "RWQtZwEu1br1lMh911L3yPOs97cQb9LOks/ALBbqGl21ul695ocWR/ir",
+    "minTimestampEpochSec": 1792550000
+  },
   "installOrder": [
     "com.google.android.gsf",
     "com.google.android.gms",

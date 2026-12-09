@@ -140,11 +140,11 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
             return captureHistory.preflightRefusal()
         }
         endCapture()
-        if (recognizer != null) return VoiceCaptureMode.MANUAL_FALLBACK
         captureHistory.recordAttempt()
         val active = runCatching {
-            val instance = SpeechRecognizer.createSpeechRecognizer(appContext)
-            recognizer = instance
+            val instance = recognizer ?: SpeechRecognizer.createSpeechRecognizer(appContext).also {
+                recognizer = it
+            }
             instance.setRecognitionListener(
                 SpeechResultAdapter(
                     onPartial = onPartial,
@@ -160,7 +160,10 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
             }
             instance.startListening(intent)
             true
-        }.getOrDefault(false)
+        }.getOrElse {
+            destroyRecognizer()
+            false
+        }
 
         return if (active) VoiceCaptureMode.LISTENING_SPEECH_API else VoiceCaptureMode.MANUAL_FALLBACK
     }
@@ -169,11 +172,16 @@ class AndroidSpeechVoiceBridge(private val context: Context) : AssistantVoiceBri
         val current = recognizer ?: return
         runCatching { current.stopListening() }
         runCatching { current.cancel() }
-        if (runCatching { current.destroy() }.isSuccess) recognizer = null
     }
 
     override fun release() {
         endCapture()
+        destroyRecognizer()
+    }
+
+    private fun destroyRecognizer() {
+        val current = recognizer ?: return
+        if (runCatching { current.destroy() }.isSuccess) recognizer = null
     }
 }
 
@@ -192,6 +200,15 @@ class AndroidTextToSpeechOutput(context: Context) : AssistantSpeechOutput {
         val onDone: () -> Unit,
         val onError: () -> Unit,
     )
+
+    init {
+        prewarm()
+    }
+
+    fun prewarm() {
+        if (isReleased || engine != null) return
+        ensureEngineInitialized()
+    }
 
     override fun speak(
         utteranceId: String,
@@ -214,86 +231,94 @@ class AndroidTextToSpeechOutput(context: Context) : AssistantSpeechOutput {
             dispatchSpeak(current, request)
             return
         }
+        val superseded = pendingRequest
         pendingRequest = request
-        if (current == null) {
-            var created: TextToSpeech? = null
-            created = runCatching {
-                TextToSpeech(appContext) { status ->
-                    mainHandler.post {
-                        val tts = created ?: return@post
-                        if (isReleased) {
-                            runCatching { tts.shutdown() }
-                            return@post
+        superseded?.onError?.invoke()
+        if (current == null && !ensureEngineInitialized()) {
+            val failed = pendingRequest
+            pendingRequest = null
+            failed?.onError?.invoke()
+        }
+    }
+
+    private fun ensureEngineInitialized(): Boolean {
+        if (isReleased) return false
+        if (engine != null) return true
+        var created: TextToSpeech? = null
+        created = runCatching {
+            TextToSpeech(appContext) { status ->
+                mainHandler.post {
+                    val tts = created ?: return@post
+                    if (isReleased) {
+                        runCatching { tts.shutdown() }
+                        return@post
+                    }
+                    if (status == TextToSpeech.SUCCESS) {
+                        runCatching { tts.language = Locale.getDefault() }
+                        tts.setOnUtteranceProgressListener(
+                            object : UtteranceProgressListener() {
+                                override fun onStart(id: String?) = Unit
+
+                                override fun onDone(id: String?) {
+                                    mainHandler.post {
+                                        if (isReleased) return@post
+                                        val active = activeRequest
+                                        if (active != null && active.utteranceId == id) {
+                                            activeRequest = null
+                                            active.onDone()
+                                        }
+                                    }
+                                }
+
+                                @Suppress("OVERRIDE_DEPRECATION")
+                                @Deprecated("Deprecated in Java")
+                                override fun onError(id: String?) {
+                                    mainHandler.post {
+                                        if (isReleased) return@post
+                                        val active = activeRequest
+                                        if (active != null && active.utteranceId == id) {
+                                            activeRequest = null
+                                            active.onError()
+                                        }
+                                    }
+                                }
+
+                                override fun onError(id: String?, errorCode: Int) {
+                                    mainHandler.post {
+                                        if (isReleased) return@post
+                                        val active = activeRequest
+                                        if (active != null && active.utteranceId == id) {
+                                            activeRequest = null
+                                            active.onError()
+                                        }
+                                    }
+                                }
+                            },
+                        )
+                        isReady = true
+                        val next = pendingRequest
+                        pendingRequest = null
+                        if (next != null) {
+                            dispatchSpeak(tts, next)
                         }
-                        if (status == TextToSpeech.SUCCESS) {
-                            runCatching { tts.language = Locale.getDefault() }
-                            tts.setOnUtteranceProgressListener(
-                                object : UtteranceProgressListener() {
-                                    override fun onStart(id: String?) = Unit
-
-                                    override fun onDone(id: String?) {
-                                        mainHandler.post {
-                                            if (isReleased) return@post
-                                            val active = activeRequest
-                                            if (active != null && active.utteranceId == id) {
-                                                activeRequest = null
-                                                active.onDone()
-                                            }
-                                        }
-                                    }
-
-                                    @Suppress("OVERRIDE_DEPRECATION")
-                                    @Deprecated("Deprecated in Java")
-                                    override fun onError(id: String?) {
-                                        mainHandler.post {
-                                            if (isReleased) return@post
-                                            val active = activeRequest
-                                            if (active != null && active.utteranceId == id) {
-                                                activeRequest = null
-                                                active.onError()
-                                            }
-                                        }
-                                    }
-
-                                    override fun onError(id: String?, errorCode: Int) {
-                                        mainHandler.post {
-                                            if (isReleased) return@post
-                                            val active = activeRequest
-                                            if (active != null && active.utteranceId == id) {
-                                                activeRequest = null
-                                                active.onError()
-                                            }
-                                        }
-                                    }
-                                },
-                            )
-                            isReady = true
-                            val next = pendingRequest
-                            pendingRequest = null
-                            if (next != null) {
-                                dispatchSpeak(tts, next)
-                            }
-                        } else {
-                            if (engine === tts) {
-                                engine = null
-                            }
-                            isReady = false
-                            runCatching { tts.shutdown() }
-                            val failed = pendingRequest
-                            pendingRequest = null
-                            failed?.onError?.invoke()
+                    } else {
+                        if (engine === tts) {
+                            engine = null
                         }
+                        isReady = false
+                        runCatching { tts.shutdown() }
+                        val failed = pendingRequest
+                        pendingRequest = null
+                        failed?.onError?.invoke()
                     }
                 }
-            }.getOrNull()
-            if (created == null) {
-                val failed = pendingRequest
-                pendingRequest = null
-                failed?.onError?.invoke()
-            } else {
-                engine = created
             }
+        }.getOrNull()
+        if (created == null) {
+            return false
         }
+        engine = created
+        return true
     }
 
     private fun dispatchSpeak(tts: TextToSpeech, request: PendingSpeech) {

@@ -1,5 +1,5 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import type { AgentPlugin, ModuleContext, ModuleFactory } from "@elizaos/agent-host";
+import { type AgentPlugin, type ModuleContext, type ModuleFactory, turnNotes } from "@elizaos/agent-host";
 import { Effect } from "effect";
 import {
   ALPHA_APP_GUIDE_SECTIONS, ALPHA_DEFERRED_PROVIDER_NAMES, ALPHA_DIRECT_DEVICE_OPS,
@@ -15,6 +15,7 @@ import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener,
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
 import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
+import { formatRecentVoiceTurnsNote, recentVoiceTurnsProvider } from "./recent-voice-turns.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
 import { SignalCoordinator, signalActions, signalProvider, signalRoutes } from "./signal/index.ts";
 import { AlphaAppsStore } from "./store.ts";
@@ -78,6 +79,8 @@ export function createAlphaAppsPlugin(options: {
   const weather = selectWeatherBackend({ backend: options.weather, environment: options.environment });
   const timeZone = options.timeZone ?? "UTC";
   const askFirst = new DestructiveActionGate();
+  const reminders = remindersAction(store, timeZone, askFirst);
+  turnNotes.set(reminders, (_runtime, message) => formatRecentVoiceTurnsNote(message));
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
     description: "Alpha first-party Clock, Reminders, Contacts, Weather, Signal, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
@@ -155,7 +158,7 @@ export function createAlphaAppsPlugin(options: {
     },
     actions: [
       ...clockActions(store, timeZone, askFirst),
-      remindersAction(store, timeZone, askFirst),
+      reminders,
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...memoryGraphActions(memoryGraph),
       decidePendingReviewAction(),
@@ -169,6 +172,7 @@ export function createAlphaAppsPlugin(options: {
       controlProvider(control),
       memoryGraphProvider(memoryGraph),
       pendingReviewsProvider(),
+      recentVoiceTurnsProvider(),
       signalProvider(signal),
     ],
     routes: [

@@ -52,7 +52,7 @@ internal class NotesScreenFrames(
 ) {
     private var current: NotesScreenFrame? = null
     private val covers = mutableSetOf<NotesScreenCover>()
-    val searchPills = SearchPillFrames<NotesUiState>()
+    val searchPills = SearchPillFrames<NotesUiState> { it.searchQuery }
 
     fun coverChanged(cover: NotesScreenCover, mounted: Boolean) {
         if (mounted) covers.add(cover) else covers.remove(cover)
@@ -196,11 +196,10 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
             .takeIf { it.isNotEmpty() }?.let { ScreenSurface("notes", "notes-editor", it) }
     }
     val controls = buildList {
-        add(ScreenControl.Field(NOTES_SEARCH_LABEL) { value ->
-            updateSearch(value)
-            uiState.value.searchQuery == value
-        })
-        if (state.searchQuery.isNotEmpty()) frame.search?.clearButton(uiState, state.copy(searchQuery = ""))?.let(::add)
+        frame.search?.let { search ->
+            add(search.fillField(NOTES_SEARCH_LABEL, uiState, ::replaceSearchOnScreen))
+            search.clearButton(uiState, ::replaceSearchOnScreen)?.let(::add)
+        }
         add(ScreenControl.Button(notesLayoutLabel(state.isGridMode)) {
             toggleLayoutMode()
             uiState.value.isGridMode != state.isGridMode
@@ -213,7 +212,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         }
         if (state.recentlyDeletedNote == null) {
             val cards = visible.filterIsInstance<NotesScreenControl.SavedCard>().associateBy { it.position }
-            val notes = NotesOrganizer.filterAndPartition(state.notes, state.searchQuery)
+            val notes = NotesOrganizer.filterAndPartition(state.notes, state.searchQuery, state.selectedFolderId)
             for ((index, note) in (notes.pinned + notes.others).withIndex()) {
                 val position = index + 1
                 if (note.hasContent && cards[position]?.note === note) {

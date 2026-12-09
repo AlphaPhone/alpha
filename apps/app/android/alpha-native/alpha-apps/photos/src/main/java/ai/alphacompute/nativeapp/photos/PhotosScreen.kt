@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -200,6 +201,8 @@ fun PhotosScreen(
     }
 }
 
+internal val PHOTOS_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+
 @Composable
 private fun PhotosGalleryScaffold(
     uiState: PhotosUiState,
@@ -220,11 +223,18 @@ private fun PhotosGalleryScaffold(
         containerColor = surfaceColor,
         bottomBar = {
             if (!uiState.isPickMode) {
-                Column {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(surfaceColor)
+                        .navigationBarsPadding()
+                        .padding(bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE),
+                ) {
                     HorizontalDivider(color = borderColor, thickness = 1.dp)
                     NavigationBar(
                         containerColor = cardColor,
                         tonalElevation = 0.dp,
+                        windowInsets = WindowInsets(0, 0, 0, 0),
                     ) {
                         for (tab in PhotosTab.entries) {
                             val selected = uiState.selectedTab == tab
@@ -845,6 +855,7 @@ private fun PhotoViewerScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
+                    .padding(bottom = PHOTOS_ASK_ALPHA_DOCK_CLEARANCE)
                     .padding(horizontal = 12.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically,

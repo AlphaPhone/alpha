@@ -663,7 +663,9 @@ private fun TelegramChatsListScreen(
                 shape = CircleShape,
                 containerColor = AlphaInkTokens.AccentElectric,
                 contentColor = AlphaInkTokens.InkPrimary,
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = 84.dp),
             ) {
                 Icon(Icons.Rounded.Edit, contentDescription = TELEGRAM_NEW_CHAT_LABEL)
             }
@@ -674,7 +676,7 @@ private fun TelegramChatsListScreen(
                 .fillMaxSize()
                 .background(AlphaInkTokens.CanvasBlack)
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 96.dp),
+            contentPadding = PaddingValues(bottom = 168.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
                 item(key = "tg-error") {
@@ -1151,7 +1153,8 @@ private fun TelegramConversationScreen(
                     color = AlphaInkTokens.SurfaceObsidian,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding(),
+                        .navigationBarsPadding()
+                        .padding(bottom = 84.dp),
                 ) {
                     Column {
                         HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)
