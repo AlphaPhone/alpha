@@ -51,9 +51,9 @@ const shellReaches = (runtime: DockRuntime, ok: (state: ShellState) => boolean) 
 const dockReaches = (runtime: DockRuntime, ok: (state: DockState) => boolean) =>
   runtime.runPromise(Effect.flatMap(Dock, (m) => Stream.runHead(Stream.filter(m.changes, ok))));
 
-/** Ask Alpha rests as the whole bar, not tucked into the pill. */
+/** Ask Alpha rests as the whole bar, not stowed as the white pill. */
 async function expectWholeBar(runtime: DockRuntime) {
-  expect((await runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()))).tucked).toBe(false);
+  expect((await runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()))).stow).not.toBe("Stowed");
   expect(document.querySelector("[data-alpha-input-bar]")).not.toBeNull();
   expect(document.querySelector("[data-alpha-compact-dock]")).toBeNull();
 }
@@ -500,28 +500,35 @@ describe("Ask Alpha dock and shell navigation", () => {
     expect(section?.getAttribute("data-alpha-dragging")).toBeNull();
   });
 
-  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
-  it("swiping down on the resting bar tucks Home and Browser into the pill, Type untucks it, and closing an open sheet rests on the bar first", async () => {
+  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"; spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
+  it("dragging Ask Alpha down at rest stows it as the white pill on Home, in an app and in the Browser until a tap or a drag up brings it back, and closing an open sheet rests on the bar first", async () => {
     const { runtime } = await mountDock({ view: "Home", flush: underAct, speech: { onTalk: () => undefined } });
     const dockState = () => runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()));
     const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
-    const swipeDown = async (target: Element | null, pointerId: number) => {
+    const whitePill = () => named<HTMLButtonElement>("Show Ask Alpha");
+    const swipe = async (target: Element | null, pointerId: number, [from, ...to]: [number, ...number[]]) => {
       expect(target).not.toBeNull();
       const send = (type: string, y: number) =>
         underAct(() => { target?.dispatchEvent(new PointerEvent(type, { bubbles: true, clientY: y, pointerId, pointerType: "touch", isPrimary: true })); });
-      await send("pointerdown", 700);
-      await send("pointermove", 720);
-      await send("pointermove", 770);
-      await send("pointerup", 770);
+      await send("pointerdown", from);
+      for (const y of to) await send("pointermove", y);
+      await send("pointerup", to.at(-1) ?? from);
+    };
+    /** How Ask Alpha rests: its detent, whether the dock holds it stowed, and which of the white pill, the whole bar and the compact pill is drawn. */
+    const rests = async () => [(await shellState()).assistant, (await dockState()).stow === "Stowed", whitePill() !== null,
+      document.querySelector("[data-alpha-input-bar]") !== null, document.querySelector("[data-alpha-compact-dock]") !== null];
+    const stowedPill = ["Bar", true, true, false, false];
+    const wholeBar = ["Bar", false, false, true, false];
+    const compactPill = ["Bar", false, false, false, true];
+    const lateClickPassed = () => act(async () => { await runtime.runPromise(TestClock.adjust(450)); });
+    const tapWhitePill = async () => {
+      await lateClickPassed();
+      await underAct(() => { whitePill()?.click(); });
     };
 
-    expect(document.querySelector("[data-alpha-input-bar]")).not.toBeNull();
-    expect(document.querySelector("[data-alpha-compact-dock]")).toBeNull();
-    expect((await dockState()).tucked).toBe(false);
-
+    expect(await rests()).toEqual(wholeBar);
     const mark = named("Open conversation");
     const bar = document.querySelector<HTMLElement>("[data-alpha-input-bar]");
-    expect(mark).not.toBeNull();
     await underAct(() => { mark?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientY: 700, pointerId: 21, pointerType: "touch", isPrimary: true })); });
     await underAct(() => { mark?.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientY: 740, pointerId: 21, pointerType: "touch", isPrimary: true })); });
     expect(bar?.style.transform).toBe("translateY(40px)");
@@ -529,52 +536,57 @@ describe("Ask Alpha dock and shell navigation", () => {
     expect(detent()).toBe("bar");
     await underAct(() => { mark?.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientY: 770, pointerId: 21, pointerType: "touch", isPrimary: true })); });
     await underAct(() => { mark?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientY: 770, pointerId: 21, pointerType: "touch", isPrimary: true })); });
-    await expect.poll(async () => (await dockState()).tucked).toBe(true);
-    expect((await shellState()).assistant).toBe("Bar");
-    expect(Array.from(document.querySelectorAll("[data-alpha-compact-dock] button"), (btn) => btn.getAttribute("aria-label")))
-      .toEqual(["Open conversation", "Type", "Talk"]);
+    await expect.poll(rests).toEqual(stowedPill);
     expect(document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]")?.hidden).toBe(true);
 
-    const pillType = document.querySelector<HTMLButtonElement>("[data-alpha-compact-dock] button[aria-label='Type']");
-    await underAct(() => { pillType?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, clientY: 760, pointerId: 24, pointerType: "touch", isPrimary: true })); });
-    await underAct(() => { pillType?.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientY: 800, pointerId: 24, pointerType: "touch", isPrimary: true })); });
-    expect(detent()).toBe("bar");
-    await underAct(() => { pillType?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientY: 800, pointerId: 24, pointerType: "touch", isPrimary: true })); });
-    expect(detent()).toBe("bar");
+    await tapWhitePill();
+    await expect.poll(rests).toEqual(wholeBar);
 
-    await act(async () => {
-      document.querySelector<HTMLButtonElement>("[data-alpha-compact-dock] button[aria-label='Type']")?.click();
-      await resting(runtime, "Typing");
-    });
-    await expect.poll(async () => (await dockState()).tucked).toBe(false);
-    const field = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
-    expect(document.querySelector("[data-alpha-compact-dock]")).toBeNull();
-    expect(field?.hidden).toBe(false);
-    expect(document.activeElement).toBe(field);
+    await swipe(named("Open conversation"), 22, [700, 720, 770]);
+    await expect.poll(rests).toEqual(stowedPill);
 
-    await act(async () => {
-      field?.blur();
-      await resting(runtime, "Bar");
-    });
-    await expectWholeBar(runtime);
-
-    await act(async () => {
-      field?.focus();
-      await resting(runtime, "Typing");
-    });
-    await swipeDown(field, 22);
-    await expect.poll(async () => [(await shellState()).assistant, (await dockState()).tucked]).toEqual(["Bar", true]);
-    expect(document.activeElement).not.toBe(field);
-    expect(document.querySelector("[data-alpha-compact-dock]")).not.toBeNull();
-
-    await act(async () => { await runtime.runPromise(TestClock.adjust(450)); });
-    await openConversationSheet(runtime);
-    await expect.poll(async () => (await dockState()).tucked).toBe(false);
+    await lateClickPassed();
+    await swipe(whitePill(), 23, [760, 740, 660]);
+    await shellReaches(runtime, (s) => s.assistant === "Sheet");
+    expect((await dockState()).stow).not.toBe("Stowed");
     await act(async () => {
       named<HTMLButtonElement>("Minimize chat")?.click();
       await resting(runtime, "Bar");
     });
     await expectWholeBar(runtime);
+
+    const field = document.querySelector<HTMLTextAreaElement>("textarea[data-alpha-composer]");
+    await act(async () => {
+      field?.focus();
+      await resting(runtime, "Typing");
+    });
+    await swipe(field, 24, [700, 720, 770]);
+    await expect.poll(rests).toEqual(stowedPill);
+    expect(document.activeElement).not.toBe(field);
+
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "openView", view: "Notes" })));
+    });
+    await expect.poll(rests).toEqual(stowedPill);
+    await tapWhitePill();
+    await expect.poll(rests).toEqual(compactPill);
+
+    const pillType = document.querySelector<HTMLButtonElement>("[data-alpha-compact-dock] button[aria-label='Type']");
+    const slowly = (type: string, y: number) => act(async () => {
+      pillType?.dispatchEvent(new PointerEvent(type, { bubbles: true, clientY: y, pointerId: 25, pointerType: "touch", isPrimary: true }));
+      await Effect.runPromise(Effect.sleep("50 millis"));
+    });
+    for (const [type, y] of [["pointerdown", 760], ["pointermove", 780], ["pointermove", 800], ["pointerup", 800]] as const) await slowly(type, y);
+    expect(await rests()).toEqual(compactPill);
+    await swipe(document.querySelector("[data-alpha-pill]"), 26, [760, 780, 830]);
+    await expect.poll(rests).toEqual(stowedPill);
+
+    await act(async () => {
+      await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "goBack" })));
+    });
+    await expect.poll(async () => [(await shellState()).trail, ...await rests()]).toEqual([[], ...stowedPill]);
+    await tapWhitePill();
+    await expect.poll(rests).toEqual(wholeBar);
 
     await act(async () => {
       await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "openView", view: "Browser" })));
@@ -584,16 +596,8 @@ describe("Ask Alpha dock and shell navigation", () => {
       browserField?.focus();
       await resting(runtime, "Typing");
     });
-    await swipeDown(browserField, 23);
-    await expect.poll(async () => [(await shellState()).trail, (await shellState()).assistant, (await dockState()).tucked])
-      .toEqual([["Browser"], "Bar", true]);
-    expect(document.querySelector("[data-alpha-compact-dock]")).not.toBeNull();
-
-    await act(async () => {
-      await runtime.runPromise(Effect.flatMap(Shell, (m) => m.send({ type: "goBack" })));
-    });
-    await expect.poll(async () => [(await shellState()).trail, (await dockState()).tucked]).toEqual([[], false]);
-    expect(document.querySelector("[data-alpha-input-bar]")).not.toBeNull();
+    await swipe(browserField, 27, [700, 720, 770]);
+    await expect.poll(async () => [(await shellState()).trail, ...await rests()]).toEqual([["Browser"], ...stowedPill]);
   });
 
   // spec/app/assistant/dock.md, "A short, slow pull of the bar or the pill leaves Ask Alpha where it was"
@@ -631,7 +635,7 @@ describe("Ask Alpha dock and shell navigation", () => {
 
     await slowShortPull(31, true);
     expect((await shellState()).assistant).toBe("Typing");
-    expect((await dockState()).tucked).toBe(false);
+    expect((await dockState()).stow).not.toBe("Stowed");
     expect(document.activeElement).toBe(field);
     expect(document.querySelector("[data-alpha-compact-dock]")).toBeNull();
     expect([bar?.style.transform, bar?.style.opacity, bar?.style.transition, bar?.style.animation]).toEqual(["", "", "", ""]);
@@ -671,8 +675,8 @@ describe("Ask Alpha dock and shell navigation", () => {
     }
   });
 
-  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"
-  it("swiping down while Typing inside Notes settles cleanly to the pill with zero leftover inline styles", async () => {
+  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"
+  it("swiping down while Typing inside Notes settles cleanly to the white pill with zero leftover inline styles", async () => {
     const { runtime } = await mountDock({ view: "Notes", flush: underAct, speech: { onTalk: () => undefined } });
     const dockState = () => runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()));
     const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
@@ -704,14 +708,16 @@ describe("Ask Alpha dock and shell navigation", () => {
     expect(Number(dockEl?.style.opacity)).toBeLessThan(1);
 
     await send("pointerup", 770, 41);
-    await expect.poll(async () => [(await shellState()).trail, (await shellState()).assistant, (await dockState()).tucked])
-      .toEqual([["Notes"], "Bar", true]);
+    await expect.poll(async () => [(await shellState()).trail, (await shellState()).assistant, (await dockState()).stow])
+      .toEqual([["Notes"], "Bar", "Stowed"]);
     expect(document.activeElement).not.toBe(field);
-    const pill = document.querySelector<HTMLElement>("[data-alpha-pill]");
+    const pill = document.querySelector<HTMLElement>("[data-alpha-stowed]");
     expect(pill).toBe(dockEl);
     expect([pill?.style.transform, pill?.style.opacity, pill?.style.transition, pill?.style.animation]).toEqual(["", "", "", ""]);
 
     await act(async () => { await runtime.runPromise(TestClock.adjust(450)); });
+    await underAct(() => { named<HTMLButtonElement>("Show Ask Alpha")?.click(); });
+    await vi.waitFor(() => expect(dockEl?.hasAttribute("data-alpha-pill")).toBe(true));
     await clickTypeToFocus(runtime);
     const barAgain = document.querySelector<HTMLElement>("[data-alpha-input-bar]");
     expect(barAgain).toBe(dockEl);
@@ -745,14 +751,14 @@ describe("Ask Alpha dock and shell navigation", () => {
     return { runtime, bar, mark, risen };
   }
 
-  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar": the bar keeps the finger's paint until the pill is drawn in its place, which then has no entrance, as v119's
-  it("a bar swiped down to the pill never shows at rest first", async () => {
+  // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar": the bar keeps the finger's paint until the white pill is drawn in its place, which then has no entrance, as v119's
+  it("a bar swiped down to the white pill never shows at rest first", async () => {
     const { runtime, bar, mark, risen } = await mountTrackedHomeDock();
     if (!bar || !mark) return;
     const cleared: boolean[] = [];
     const removeProperty = bar.style.removeProperty.bind(bar.style);
     bar.style.removeProperty = (name: string) => {
-      if (name === "transform" && bar.style.transform !== "") cleared.push(bar.hasAttribute("data-alpha-pill"));
+      if (name === "transform" && bar.style.transform !== "") cleared.push(bar.hasAttribute("data-alpha-stowed"));
       return removeProperty(name);
     };
     const send = (type: string, y: number) =>
@@ -762,13 +768,13 @@ describe("Ask Alpha dock and shell navigation", () => {
     await send("pointermove", 770);
     expect(bar.style.transform).toBe("translateY(70px)");
     await send("pointerup", 770);
-    await expect.poll(async () => (await runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()))).tucked).toBe(true);
-    await vi.waitFor(() => expect(bar.hasAttribute("data-alpha-pill")).toBe(true));
+    await expect.poll(async () => (await runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()))).stow).toBe("Stowed");
+    await vi.waitFor(() => expect(bar.hasAttribute("data-alpha-stowed")).toBe(true));
     expect([cleared, bar.style.transform, bar.style.opacity, risen]).toEqual([[true], "", "", []]);
   });
 
   // spec/app/assistant/dock.md, "A bar or pill a drag left in place changes between them without an entrance until the sheet next opens"
-  it("Type on a pill a drag tucked shows the bar in place at once, until the sheet next opens", async () => {
+  it("a tap of the white pill a drag stowed shows the bar in place at once, until the sheet next opens", async () => {
     const { runtime, bar, mark, risen } = await mountTrackedHomeDock();
     const dockState = () => runtime.runPromise(Effect.flatMap(Dock, (m) => m.get()));
     if (!bar || !mark) return;
@@ -778,16 +784,13 @@ describe("Ask Alpha dock and shell navigation", () => {
     await send("pointermove", 740);
     await send("pointermove", 770);
     await send("pointerup", 770);
-    await expect.poll(async () => [(await dockState()).tucked, (await dockState()).placed]).toEqual([true, true]);
-    await vi.waitFor(() => expect(bar.hasAttribute("data-alpha-pill")).toBe(true));
+    await expect.poll(async () => [(await dockState()).stow, (await dockState()).placed]).toEqual(["Stowed", true]);
+    await vi.waitFor(() => expect(bar.hasAttribute("data-alpha-stowed")).toBe(true));
     await act(async () => { await runtime.runPromise(TestClock.adjust(450)); });
-    await clickTypeToFocus(runtime);
-    expect([bar.hasAttribute("data-alpha-input-bar"), risen]).toEqual([true, []]);
+    await underAct(() => { named<HTMLButtonElement>("Show Ask Alpha")?.click(); });
+    await vi.waitFor(() => expect(bar.hasAttribute("data-alpha-input-bar")).toBe(true));
+    expect(risen).toEqual([]);
 
-    await act(async () => {
-      bar.querySelector("textarea")?.blur();
-      await resting(runtime, "Bar");
-    });
     await act(async () => {
       named<HTMLButtonElement>("Open conversation")?.click();
       await runtime.runPromise(Effect.flatMap(Shell, (m) => Stream.runHead(Stream.filter(m.changes, (s) => s.assistant === "Sheet"))));
@@ -820,7 +823,7 @@ describe("Ask Alpha dock and shell navigation", () => {
   });
 
   // spec/app/assistant/dock.md, "Pulled down from the bar or from typing, Ask Alpha rests on the bar"
-  it("swiping down from an open Sheet rests on the wide Bar first without tucking to the pill", async () => {
+  it("swiping down from an open Sheet rests on the wide Bar first without stowing it", async () => {
     const { runtime } = await mountDock({ view: "Home", flush: underAct, speech: { onTalk: () => undefined } });
     const shellState = () => runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()));
     const pressed = () => dockReaches(runtime, (s) => s.gesture !== "Idle");

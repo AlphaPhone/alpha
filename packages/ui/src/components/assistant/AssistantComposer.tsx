@@ -1,6 +1,6 @@
 import { type ComponentProps, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type Ref, useCallback, useRef, useState, useSyncExternalStore } from "react";
 import { ArrowUp, Keyboard, Mic } from "lucide-react";
-import { cn } from "../../lib/cn.ts";
+import { cn, focusRing } from "../../lib/cn.ts";
 import { Button } from "../Button.tsx";
 import { Mark } from "../Mark.tsx";
 import { AssistantChatActions } from "./AssistantChatActions.tsx";
@@ -88,6 +88,8 @@ export type AssistantComposerProps = Omit<ComponentProps<"div">, "children" | "o
   onOpen?: () => void;
   /** Presents the resting controls as a pill with a separate Type button. */
   onType?: () => void;
+  /** Presents Ask Alpha stowed: a small plain white pill and nothing else, which this brings back. */
+  onShow?: () => void;
   /** The other target when Ask Alpha is open above a call or a conversation. */
   leading?: ReactNode;
   /** The mark in the closed dock when it also acts as the gesture handle. */
@@ -139,14 +141,15 @@ function keepComposerFocus(event: PointerEvent<HTMLButtonElement> | MouseEvent<H
  */
 export function AssistantComposer({
   variant = "sheet", still = false, value, onValueChange, closed = false, notice, unavailable, attachments = [], limit = 4, quote, editing = false,
-  onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing,
+  onSend, onStop, stopping = false, onAttach, onSearch, onTalk, onDictate, showUnavailableTalk = false, voice, onOpen, onType, onShow, leading, opener, placeholder, onFocusField, fieldRef, fieldPull, onRemoveAttachment, onPreviewAttachment, onUnquote, onStopEditing,
   onBlur, onPointerDownCapture, onMouseDownCapture, onTouchStartCapture, onPointerCancelCapture, onClickCapture, onFocusCapture, className, ...props
 }: AssistantComposerProps) {
   const written = !useText(value, isBlank) || attachments.length > 0;
   // spec/app/assistant/dock.md, "A press does one thing: a tap is never also a drag, and a late click never taps"
   const draggable = useText(value, isEmpty);
   const bar = variant === "bar";
-  const compact = bar && onType !== undefined;
+  const stowed = bar && onShow !== undefined && !voice;
+  const compact = bar && !stowed && onType !== undefined;
   const targeting = !bar && placeholder !== undefined;
   /**
    * spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": the bar's, the pill's and the sheet's Stop and Talk are
@@ -201,10 +204,10 @@ export function AssistantComposer({
     win.addEventListener("mousedown", onOutsideDown, { capture: true, passive: true, signal });
     win.addEventListener("keydown", disarmControlPress, { capture: true, passive: true, signal });
   };
-  const [seen, setSeen] = useState({ bar, compact, enter: 0 });
-  if (seen.bar !== bar || seen.compact !== compact) {
-    const toggledAtBar = seen.bar && bar && seen.compact !== compact;
-    setSeen({ bar, compact, enter: toggledAtBar && !voice && !still ? seen.enter + 1 : seen.enter });
+  const [seen, setSeen] = useState({ bar, compact, stowed, enter: 0 });
+  if (seen.bar !== bar || seen.compact !== compact || seen.stowed !== stowed) {
+    const toggledAtBar = seen.bar && bar && (seen.compact !== compact || seen.stowed !== stowed);
+    setSeen({ bar, compact, stowed, enter: toggledAtBar && !voice && !still ? seen.enter + 1 : seen.enter });
   }
   const enter = seen.enter;
   const playedRef = useRef(0);
@@ -229,7 +232,7 @@ export function AssistantComposer({
       aria-label={compact ? "Assistant controls" : undefined}
       data-alpha-compact-dock={compact ? "" : undefined}
       data-host-chrome={bar ? "" : undefined}
-      className={cn("flex shrink-0 flex-col gap-2", frame, !compact && !targeting && !voice && "not-in-data-[alpha-native]:[--alpha-composer-fit:clamp(0px,calc((412px_-_100vw)_/_11),2px)]", "mb-[max(calc(var(--alpha-composer-rest)_-_var(--alpha-composer-fit,0px)),calc(var(--alpha-safe-bottom)_+_0.75rem))] in-data-[alpha-covered]:mb-2", className)}
+      className={cn("flex shrink-0 flex-col gap-2", frame, !compact && !stowed && !targeting && !voice && "not-in-data-[alpha-native]:[--alpha-composer-fit:clamp(0px,calc((412px_-_100vw)_/_11),2px)]", stowed ? "mb-[max(0px,calc(var(--alpha-safe-bottom)_-_0.25rem))]" : "mb-[max(calc(var(--alpha-composer-rest)_-_var(--alpha-composer-fit,0px)),calc(var(--alpha-safe-bottom)_+_0.75rem))] in-data-[alpha-covered]:mb-2", className)}
       onPointerDownCapture={(event) => {
         if (event.button === 0) markControlPress(event.target, event.currentTarget);
         onPointerDownCapture?.(event);
@@ -264,22 +267,27 @@ export function AssistantComposer({
       }}
       {...props}
     >
-      {notice ? <AssistantDraftNotice {...notice} /> : null}
+      {notice && !stowed ? <AssistantDraftNotice {...notice} /> : null}
       {unavailable ? <span role="status" className="sr-only" data-alpha-unavailable={unavailable}>{reasons[unavailable]}</span> : null}
-      {!compact && attachments.length ? (
+      {!compact && !stowed && attachments.length ? (
         <AssistantPendingAttachments attachments={attachments} limit={limit}
           className={pickedFiles ? cn("-mb-2", !bar && "-mx-3") : undefined}
           onRemove={onRemoveAttachment} onPreview={onPreviewAttachment} />
       ) : null}
-      {!compact && quote ? <AssistantQuoteBar kind="quote" text={quote} onRemove={onUnquote} /> : null}
-      {!compact && editing ? <AssistantQuoteBar kind="editing" onRemove={onStopEditing} /> : null}
+      {!compact && !stowed && quote ? <AssistantQuoteBar kind="quote" text={quote} onRemove={onUnquote} /> : null}
+      {!compact && !stowed && editing ? <AssistantQuoteBar kind="editing" onRemove={onStopEditing} /> : null}
       {voice}
-      <div ref={dockRef} data-alpha-input-bar={bar && !compact ? "" : undefined} data-alpha-pill={compact ? "" : undefined} hidden={Boolean(voice)} className={cn("items-center bg-secondary", voice ? "hidden" : "flex", compact ? "touch-none gap-0.5 self-center rounded-dock-compact p-1.25 shadow-dock-compact dark:shadow-dock-compact-dark" : bar ? cn("min-h-[calc(--spacing(18.5)_-_2_*_var(--alpha-composer-fit,0px))] gap-1 rounded-dock py-1.5 pr-2 pl-2.25 shadow-dock dark:shadow-dock-dark", draggable ? "touch-none" : "touch-pan-y") : cn("min-h-[calc(--spacing(17)_-_2_*_var(--alpha-composer-fit,0px))] touch-pan-y gap-1.5 rounded-sheet py-1.5 pr-1.5", targeting ? "pl-1.5 ring-[1.5px] ring-primary ring-inset" : "pl-5"))}>
-        {leading}
-        {bar ? opener ?? (onOpen ? (
+      <div ref={dockRef} data-alpha-input-bar={bar && !compact && !stowed ? "" : undefined} data-alpha-pill={compact ? "" : undefined} data-alpha-stowed={stowed ? "" : undefined} hidden={Boolean(voice)} className={cn("items-center", voice ? "hidden" : "flex", stowed ? "self-center" : "bg-secondary", stowed ? undefined : compact ? "touch-none gap-0.5 self-center rounded-dock-compact p-1.25 shadow-dock-compact dark:shadow-dock-compact-dark" : bar ? cn("min-h-[calc(--spacing(18.5)_-_2_*_var(--alpha-composer-fit,0px))] gap-1 rounded-dock py-1.5 pr-2 pl-2.25 shadow-dock dark:shadow-dock-dark", draggable ? "touch-none" : "touch-pan-y") : cn("min-h-[calc(--spacing(17)_-_2_*_var(--alpha-composer-fit,0px))] touch-pan-y gap-1.5 rounded-sheet py-1.5 pr-1.5", targeting ? "pl-1.5 ring-[1.5px] ring-primary ring-inset" : "pl-5"))}>
+        {stowed ? (
+          <button type="button" aria-label="Show Ask Alpha" onClick={onShow} className={cn(focusRing, "flex h-11 w-22 touch-none items-center justify-center rounded-full")}>
+            <span aria-hidden className="h-5 w-16 rounded-full border border-stowed-edge/15 bg-stowed" />
+          </button>
+        ) : null}
+        {stowed ? null : leading}
+        {stowed ? null : bar ? opener ?? (onOpen ? (
           <Button size="icon" aria-label="Open conversation" data-alpha-input-drag-alpha="" className="overflow-hidden bg-alpha text-alpha-foreground hover:bg-alpha/90" onClick={onOpen}><Mark aria-hidden className="size-full scale-[1.18]" /></Button>
         ) : null) : null}
-        {compact ? <Button variant="ghost" size="icon" aria-label="Type" disabled={closed} onClick={onType}><Keyboard aria-hidden /></Button> : (
+        {stowed ? null : compact ? <Button variant="ghost" size="icon" aria-label="Type" disabled={closed} onClick={onType}><Keyboard aria-hidden /></Button> : (
           <AssistantChatActions placement={bar ? "bar" : "sheet"} disabled={closed} onAttach={onAttach} onSearch={onSearch} />
         )}
         <ComposerField
@@ -288,7 +296,7 @@ export function AssistantComposer({
           aria-label={targeting ? placeholder : "Message Alpha"}
           placeholder={placeholder ?? (bar ? "Ask Alpha" : "Message Alpha")}
           rows={1}
-          hidden={compact}
+          hidden={compact || stowed}
           text={value}
           disabled={closed}
           onValueChange={onValueChange}
@@ -300,9 +308,9 @@ export function AssistantComposer({
             event.preventDefault();
             if (!event.repeat && !closed && !onStop && !stopping) onSend?.();
           }}
-          className={cn("max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 rounded-panel border-0 bg-transparent px-3 py-2.75 text-body leading-field", fieldPull || (bar && draggable) ? "touch-none" : bar ? "touch-pan-y" : "touch-auto", compact && "hidden")}
+          className={cn("max-h-[min(10.5rem,28dvh)] min-h-11 min-w-0 flex-1 rounded-panel border-0 bg-transparent px-3 py-2.75 text-body leading-field", fieldPull || (bar && draggable) ? "touch-none" : bar ? "touch-pan-y" : "touch-auto", (compact || stowed) && "hidden")}
         />
-        {onStop || stopping ? (
+        {stowed ? null : onStop || stopping ? (
           <Button key={`${look}-stop`} variant={compact ? "ghost" : undefined} size="icon" aria-label="Stop reply" loading={stopping} className={compact ? undefined : "bg-foreground text-background hover:bg-foreground/90"} onClick={onStop}><svg aria-hidden viewBox="0 0 24 24" className="size-5.5"><rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" /></svg></Button>
         ) : written && !compact ? (
           <Button

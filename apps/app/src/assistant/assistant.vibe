@@ -30,7 +30,7 @@ import * as WorkflowsList from "../../gen/app__workflows__list.effect.vibe"
 import * as Comms from "../../gen/app__phone__comms.effect.vibe"
 import * as Voice from "../../gen/app__voice.effect.vibe"
 import { Machine as Speaker } from "../../gen/app__voice__output.effect.vibe"
-import { Machine as Shell, type Shell as Placed, type View, askAlphaDrawn, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canRaise, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
+import { Machine as Shell, type Shell as Placed, type View, barApp, canAgentGoHome, canAgentShowInside, canAgentShowView, canRaise, canReturnCommsView, showing } from "../../gen/app__shell.effect.vibe"
 import { Machine as Canvas } from "../../gen/app__shell__keyboard.effect.vibe"
 import { Machine as Layers, listed as layerListed } from "../../gen/app__shell__layers.effect.vibe"
 import { accountLayerId, accountSectionNow, accountSections, accountTabOf } from "./account-context.ts"
@@ -512,8 +512,7 @@ effect function screenTold(told: boolean, context: Conversation.Context, transcr
   const overlayContext = currentSurface().mode === "overlay" ? (try OverlayScreen).snapshot() : undefined
   const chatHeight = wireChatHeight[Locator.chatHeightOf(
     shellState.assistant,
-    askAlphaDrawn(shellState),
-    Dock.pill(shellState, dockState.tucked),
+    Dock.pill(shellState, dockState.stow),
   )]
   const view = viewOf(context.showing)
   const seeSelection = told && !context.sensitive
@@ -2738,7 +2737,7 @@ function carryDock(fx: Dock.Effect): Job<Dock.Event, Shell, []> {
   }
 }
 
-// spec/app/assistant/dock.md, "Ask Alpha put away forgets the height its sheet was left at"
+// spec/app/assistant/dock.md, "Ask Alpha put away forgets the height its sheet was left at"; spec/app/assistant/dock.md, "A gesture under the finger is dropped when the shell changes beneath it"
 const rested = started(effect {
   const shell = try Shell
   const dock = try Dock.Machine
@@ -2747,8 +2746,10 @@ const rested = started(effect {
     const wasOpen = last.assistant === "Sheet" || last.assistant === "Full"
     const viewChanged = last.trail.join("/") !== shown.trail.join("/")
     last = shown
-    if (shown.assistant === "Bar" && (wasOpen || viewChanged)) {
+    if (shown.assistant === "Bar" && wasOpen) {
       try ignore(dock.send({ type: "putAway", now: untimed }))
+    } else if (viewChanged) {
+      try ignore(dock.send({ type: "shift", now: untimed }))
     }
     // spec/app/assistant/dock.md, "A bar or pill a drag left in place changes between them without an entrance until the sheet next opens"
     if (!wasOpen && (shown.assistant === "Sheet" || shown.assistant === "Full")) {

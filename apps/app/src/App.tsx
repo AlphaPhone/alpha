@@ -8,7 +8,7 @@ import type { Comms } from "../gen/app__phone__comms.ts";
 import * as Pages from "../gen/app__settings.effect.vibe";
 import { Machine as ShellMachine } from "../gen/app__shell.effect.vibe";
 import { useMachine } from "../gen/app__shell.react.ts";
-import { type Shell, type View, adjacentAskSheet, askAlphaDrawn } from "../gen/app__shell.ts";
+import { type Shell, type View, adjacentAskSheet } from "../gen/app__shell.ts";
 import { useMachineSelector as useCanvas } from "../gen/app__shell__keyboard.react.ts";
 import type { Canvas } from "../gen/app__shell__keyboard.ts";
 import { useMachineSelector as useLayers } from "../gen/app__shell__layers.react.ts";
@@ -782,7 +782,7 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
     && adjacentAskSheet(state, canvas?.landscapeInput === true);
   const voiceOverHome = phone && side && canvas?.voice === true;
   const strip = comms && fullScreen;
-  const assistantHidden = signingIn || accessHolding || !askAlphaDrawn({ ...state, trail: showing === undefined ? [] : [showing] });
+  const assistantHidden = signingIn || accessHolding;
   const assistantHeld = shellFailed || (layers !== undefined && layers.assistantInert);
   const frameStyle = preview
     ? { left: preview.left, top: preview.top, width: preview.width, height: preview.height, transform: `scale(${preview.scale})`, transformOrigin: "top left" }
@@ -858,7 +858,8 @@ function MonolithApp({ alpha, surface: given }: { readonly alpha: Alpha; readonl
           ref={assistantHidden ? undefined : pageMark("alpha-assistant-shown")}
           className={cn(
             "in-data-[alpha-notes-trash-sheet]:invisible in-data-[alpha-covers-assistant]:invisible",
-            comms && "shrink-0",
+            comms && "absolute inset-x-0 bottom-0 flex flex-col",
+            comms && state.assistant === "Bar" && "pointer-events-none",
             sheetBeside && "[&>[data-alpha-chat-scrim]]:hidden",
             !comms && "[&>:is([data-alpha-detent],[data-alpha-ghost])]:absolute [&>:is([data-alpha-detent],[data-alpha-ghost])]:inset-x-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:bottom-0 [&>:is([data-alpha-detent],[data-alpha-ghost])]:max-w-none",
             phone && canvas?.landscape && showing !== undefined && !comms && [
