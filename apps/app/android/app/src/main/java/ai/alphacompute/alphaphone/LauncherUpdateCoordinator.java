@@ -102,7 +102,7 @@ final class LauncherUpdateCoordinator {
   BackgroundDeferred(BackgroundOutcome outcome) { this.outcome = outcome; }
  }
 
- private record ParsedOffer(String apkUrl, String sha256, long sizeBytes, long versionCode) {}
+ record ParsedOffer(JSONObject release, String apkUrl, String sha256, long sizeBytes, long versionCode) {}
 
  private static final UpdateBarrier<BridgeClient> BARRIER = new UpdateBarrier<>();
  private static final ExecutorService OFFER_READER = new ThreadPoolExecutor(
@@ -469,22 +469,30 @@ final class LauncherUpdateCoordinator {
   }
  }
 
- /** Headless verified HTTPS manifest check shared by Capacitor and brokered thin-app callers. */
- JSObject checkForUpdateHeadless() throws Exception {
+ private byte[] checkUpdateManifest() throws Exception {
   reconcileUpdate();
   String url = LauncherUpdateEndpoint.manifestUrl(context);
   HttpsURLConnection connection = LauncherUpdatePolicy.openHttpsUpdateConnection(
    url, 20_000, 60_000, true, 0, 0, null, null);
-  byte[] manifest = LauncherUpdatePolicy.readUpdateManifest(connection, 0);
-  return manifest == null ? new JSObject() : new JSObject()
-   .put("manifest", new String(manifest, StandardCharsets.UTF_8))
-   .put("manifestSha256", AlphaUtil.sha256Hex(manifest));
+  return LauncherUpdatePolicy.readUpdateManifest(connection, 0);
+ }
+
+ JSObject checkForUpdateHeadless() throws Exception {
+  byte[] manifest = checkUpdateManifest();
+  if (manifest == null) return new JSObject();
+  if (installedVariant() != LauncherApkVariant.CORE) throw new IOException("Headless Core is unavailable");
+  ParsedOffer offer = parseOfferForPhone(manifest, LauncherApkVariant.CORE, appSigner(context));
+  if (offer == null) return new JSObject().put("status", "no-compatible-offer");
+  return new JSObject().put("selectedOffer", offer.release()).put("manifestSha256", AlphaUtil.sha256Hex(manifest));
  }
 
  void checkForUpdate(PluginCall call) {
   PluginWorkers.submit(checkWorker, () -> {
    try {
-    call.resolve(checkForUpdateHeadless());
+    byte[] manifest = checkUpdateManifest();
+    call.resolve(manifest == null ? new JSObject() : new JSObject()
+     .put("manifest", new String(manifest, StandardCharsets.UTF_8))
+     .put("manifestSha256", AlphaUtil.sha256Hex(manifest)));
    } catch (Exception unavailable) {
     call.reject("Update unavailable");
    }
@@ -703,7 +711,7 @@ final class LauncherUpdateCoordinator {
    byte[] manifestBytes = LauncherUpdatePolicy.readUpdateManifest(connection, 0);
    if (manifestBytes == null) return BackgroundOutcome.UP_TO_DATE;
    String manifestSha256 = AlphaUtil.sha256Hex(manifestBytes);
-   ParsedOffer offer = parseOfferForPhone(manifestBytes, signer);
+   ParsedOffer offer = parseOfferForPhone(manifestBytes, installedVariant(), signer);
    if (offer == null || offer.versionCode() <= BuildConfig.VERSION_CODE) return BackgroundOutcome.UP_TO_DATE;
 
    FailureQuarantine quarantine = quarantine();
@@ -857,9 +865,16 @@ final class LauncherUpdateCoordinator {
   BARRIER.clearActivationIf(preparation);
  }
 
- private int validateArchive(Path stagedApk, long versionCode, String signer) throws Exception {
+ private LauncherApkVariant installedVariant() throws Exception {
+  var installed = context.getPackageManager().getPackageInfo(context.getPackageName(), LauncherApkVariant.PACKAGE_FLAGS);
+  LauncherApkVariant variant = LauncherApkVariant.fromPackage(installed);
+  if (variant == null) throw new IOException("Installed Alpha package flavor is unrecognized");
+  return variant;
+ }
+
+ int validateArchive(Path stagedApk, long versionCode, String signer) throws Exception {
   PackageInfo archive = context.getPackageManager().getPackageArchiveInfo(
-   stagedApk.toString(), PackageManager.GET_PERMISSIONS | PackageManager.GET_SIGNING_CERTIFICATES);
+   stagedApk.toString(), LauncherApkVariant.PACKAGE_FLAGS | PackageManager.GET_PERMISSIONS | PackageManager.GET_SIGNING_CERTIFICATES);
   if (archive == null || !context.getPackageName().equals(archive.packageName)
     || archive.getLongVersionCode() != versionCode || versionCode <= BuildConfig.VERSION_CODE) {
    Files.deleteIfExists(stagedApk);
@@ -867,7 +882,7 @@ final class LauncherUpdateCoordinator {
   }
   if (archive.requestedPermissions == null
     || !Arrays.asList(archive.requestedPermissions).contains("android.permission.READ_CONTACTS")
-    || !signer.equals(signingRoot(archive.signingInfo))) {
+    || !signer.equals(signingRoot(archive.signingInfo)) || installedVariant() != LauncherApkVariant.fromPackage(archive)) {
    Files.deleteIfExists(stagedApk);
    throw new ArchiveValidationException("Update does not match this installation");
   }
@@ -1166,10 +1181,6 @@ final class LauncherUpdateCoordinator {
   }
  }
 
- private static boolean manifestNumberEquals(Object value, long expected) {
-  return value instanceof Number && ((Number) value).doubleValue() == expected;
- }
-
  private static long manifestWholeNumber(Object value) {
   if (!(value instanceof Number)) return -1;
   double d = ((Number) value).doubleValue();
@@ -1177,41 +1188,34 @@ final class LauncherUpdateCoordinator {
   return (long) d;
  }
 
- private static JSONObject selectUpdateOffer(JSONObject document, String variant, String signer) throws Exception {
-  if ("alpha-update/v1".equals(document.opt("schema"))) return document;
-  JSONArray releases = document.optJSONArray("releases");
-  if (!"alpha-update/index-v1".equals(document.opt("schema")) || releases == null
-    || releases.length() < 1 || releases.length() > 16) return null;
+ static ParsedOffer parseOfferForPhone(byte[] bytes, LauncherApkVariant variant, String signer) throws Exception {
+  if (signer == null) throw new IOException("Installed signing identity is unavailable");
+  String decoded = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+  JSONTokener parser = new JSONTokener(decoded);
+  Object value = parser.nextValue();
+  if (!(value instanceof JSONObject document) || parser.nextClean() != 0) throw new IOException("Malformed update manifest");
+  JSONArray releases = "alpha-update/v1".equals(document.opt("schema")) ? new JSONArray().put(document)
+   : "alpha-update/index-v1".equals(document.opt("schema")) ? document.optJSONArray("releases") : null;
+  if (releases == null || releases.length() < 1 || releases.length() > 16) throw new IOException("Malformed update manifest");
   Set<String> pairs = new HashSet<>();
-  JSONObject selected = null;
+  ParsedOffer selected = null;
   for (int i = 0; i < releases.length(); i++) {
    JSONObject row = releases.getJSONObject(i);
    String flavor = row.optString("variant"), root = row.optString("signerSha256");
-   if (!"alpha-update/v1".equals(row.opt("schema")) || !"launcher".equals(flavor)
-     || !AlphaUtil.isSha256Hex(root) || !pairs.add(flavor + ":" + root)) return null;
-   if (variant.equals(flavor) && signer.equals(root)) selected = row;
+   String apkUrl = row.optString("apkUrl", ""), sha256 = row.optString("sha256", "");
+   long sizeBytes = manifestWholeNumber(row.opt("sizeBytes")), versionCode = manifestWholeNumber(row.opt("versionCode"));
+   if (!"alpha-update/v1".equals(row.opt("schema")) || !("launcher".equals(flavor) || "core".equals(flavor))
+     || !AlphaUtil.isSha256Hex(root) || !pairs.add(flavor + ":" + root)
+     || apkUrl.length() > 2048 || !AlphaUtil.isSha256Hex(sha256)
+     || sizeBytes <= 0 || sizeBytes > LauncherUpdatePolicy.UPDATE_MAX_BYTES || versionCode < 1) {
+    throw new IOException("Malformed update offer");
+   }
+   LauncherUpdatePolicy.requireHttpsUpdateUri(apkUrl);
+   if (variant.wireName.equals(flavor) && signer.equals(root)) {
+    selected = new ParsedOffer(row, apkUrl, sha256, sizeBytes, versionCode);
+   }
   }
   return selected;
- }
-
- private static ParsedOffer parseOfferForPhone(byte[] manifestBytes, String signer) throws Exception {
-  String decoded = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(manifestBytes)).toString();
-  JSONTokener parser = new JSONTokener(decoded);
-  Object document = parser.nextValue();
-  if (!(document instanceof JSONObject) || parser.nextClean() != 0) throw new IOException("Malformed update manifest");
-  JSONObject offer = selectUpdateOffer((JSONObject) document, "launcher", signer);
-  if (offer == null) return null;
-  if (!"launcher".equals(offer.opt("variant")) || !signer.equals(offer.opt("signerSha256"))) return null;
-  String apkUrl = offer.optString("apkUrl", "");
-  String sha256 = offer.optString("sha256", "");
-  long sizeBytes = manifestWholeNumber(offer.opt("sizeBytes"));
-  long versionCode = manifestWholeNumber(offer.opt("versionCode"));
-  if (apkUrl.length() > 2048 || !AlphaUtil.isSha256Hex(sha256)
-    || sizeBytes <= 0 || sizeBytes > LauncherUpdatePolicy.UPDATE_MAX_BYTES || versionCode < 1) {
-   throw new IOException("Malformed update offer");
-  }
-  LauncherUpdatePolicy.requireHttpsUpdateUri(apkUrl);
-  return new ParsedOffer(apkUrl, sha256, sizeBytes, versionCode);
  }
 
  private void requireCurrentUpdateOffer(String manifestSha256, String apkUrl, String sha256, long size, long versionCode, String signer) throws UpdateOfferUnavailable {
@@ -1223,17 +1227,9 @@ final class LauncherUpdateCoordinator {
     String decoded = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(manifest)).toString();
     throw new UpdateOfferUnavailable("offer-response-changed", decoded);
    }
-   JSONTokener parser = new JSONTokener(new String(manifest, StandardCharsets.UTF_8));
-   Object document = parser.nextValue();
-   if (document instanceof JSONObject && parser.nextClean() == 0) {
-    String variant = "launcher";
-    JSONObject offer = selectUpdateOffer((JSONObject) document, variant, signer);
-    if (offer != null
-      && variant.equals(offer.opt("variant")) && signer.equals(offer.opt("signerSha256"))
-      && apkUrl.equals(offer.opt("apkUrl")) && sha256.equals(offer.opt("sha256"))
-      && manifestNumberEquals(offer.opt("sizeBytes"), size)
-      && manifestNumberEquals(offer.opt("versionCode"), versionCode)) return;
-   }
+   ParsedOffer offer = parseOfferForPhone(manifest, installedVariant(), signer);
+   if (offer != null && apkUrl.equals(offer.apkUrl()) && sha256.equals(offer.sha256())
+     && size == offer.sizeBytes() && versionCode == offer.versionCode()) return;
   } catch (UpdateOfferUnavailable changed) {
    throw changed;
   } catch (Exception unavailable) {}

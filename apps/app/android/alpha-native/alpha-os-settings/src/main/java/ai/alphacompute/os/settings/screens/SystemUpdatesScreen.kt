@@ -90,8 +90,8 @@ fun SystemUpdatesScreen(
         state.coordinatorState.pending -> "Update in progress"
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Update available"
         state.rebootRecommended -> "Restart to finish update"
-        state.checkStatus == UpdateCheckStatus.UP_TO_DATE || state.checkStatus == UpdateCheckStatus.WITHDRAWN ->
-            "Alpha Core is up to date"
+        state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No compatible Core update offered"
+        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Alpha Core is up to date"
         !state.brokerConnected -> "Alpha Core offline"
         else -> "System & app updates"
     }
@@ -101,7 +101,8 @@ fun SystemUpdatesScreen(
         isChecking -> "Checking"
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Available"
         state.rebootRecommended -> "Restart ready"
-        state.checkStatus == UpdateCheckStatus.UP_TO_DATE || state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "Up to date"
+        state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No offer"
+        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Up to date"
         !state.brokerConnected -> "Offline"
         else -> "Idle"
     }
