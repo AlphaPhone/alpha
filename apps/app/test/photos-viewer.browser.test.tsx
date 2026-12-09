@@ -1160,7 +1160,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     const pressed = performance.now();
     await until(alpha, runtime, Library, (state) => state.album === 0 && state.library.status === "Loading");
     await expect.element(newAlbumCard).not.toBeInTheDocument();
-    await expect.poll(() => performance.now() - pressed).toBeGreaterThan(1_250);
+    await expect.poll(() => performance.now() - pressed, { timeout: 2_500 }).toBeGreaterThan(1_250);
     expect(bridge?.status(retired)).toBe("pending");
   } finally {
     loadingAlbums.resolve();

@@ -919,7 +919,8 @@ stayed paused. The Close commands returned to the same listing order.
 The descriptions omitted filenames and paths. The lab checked both file
 hashes, removed the fixtures, and restored the original storage access.
 
-In the same signed Files build, **Move page 1 later** showed the owner the
+In the earlier signed Files build from `b0a59c83f6`, **Move page 1 later**
+showed the owner the
 two positions and said it would save the draft. Declining preserved the
 page order and draft revision. Approving saved exactly one swap. The lab
 closed the scanner, reopened it, and resumed the reversed draft. Both
