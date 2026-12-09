@@ -72,15 +72,23 @@ hides only the Launcher3 taskbar gesture handle. Standard Alpha image staging in
 render-only change.
 
 LatinIME's default-theme resource applies only without a saved theme choice. Input engines,
-languages, predictions, correction, emoji, dictation affordances and permission behavior remain
-the existing implementation. Both light and dark themes retain their existing style items.
+languages, predictions, correction, emoji, dictation affordances, the Contacts dictionary setting
+and permission behavior remain the existing implementation; `alpha-keyboard.xml` clears only
+`important_notice_suggest_contact_names` so fresh boots do not show the 23-hour contacts-notice
+banner over the suggestion strip. Both light and dark themes retain their existing style items.
 LatinIME's overlay is compiled into its APK through the scoped
 `PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS` entry: its private style attributes cannot be
 resolved from a separately generated runtime-overlay package. Other packages retain
 their normal overlay behavior.
 
 `home-back-keyboard-inputs.json` records each edited file's base and patched SHA-256.
-Note that `apps/app/scripts/aosp.ts` does not yet apply `home-back-keyboard.patch` automatically.
+The LatinIME default-theme portion is split out as `keyboard-default-theme/` in
+`pixel-image-patches.json` (applied fail-closed by the Pixel builder bake and verified by every
+Pixel stage), and `apps/app/scripts/aosp.ts` stages `keyboard-overlay` together with the optional
+default `ro.boot.vendor.overlay.theme?=com.android.internal.systemui.navbar.gestural` into every
+image (deduplicating cleanly when `branding.mk` also sets `=`) and checks both in
+`pnpm aosp launcher-check --out`. The Launcher3 Home/Back-only portion of
+`home-back-keyboard.patch` is not applied automatically.
 
 ## Power and assistant defaults
 

@@ -602,6 +602,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
     const contribution = yield* prepareProductContribution((features) => Effect.gen(function* () {
       if (stage.target === "Pixel10a") yield* attempt(() => stageStallionVerifiedBoot(source, features));
       yield* writeLauncherPolicy(features, launcher.packageName, tree);
+      yield* attempt(() => stageKeyboardAndNavigationDefaults(features));
       yield* requireClockProduct(features);
       yield* writeSecureCameraOverlay(features, camera.source);
       if (production) {
@@ -674,6 +675,36 @@ export const writeProductionImageProvisioning = (features: string, target: strin
       `\nalpha_image_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/image-capabilities\nPRODUCT_COPY_FILES += $(alpha_image_provisioning_dir)/${name}:$(TARGET_COPY_OUT_PRODUCT)/etc/permissions/${name}\n`);
   });
 });
+
+const GESTURE_NAV_OVERLAY = "com.android.internal.systemui.navbar.gestural";
+const THREE_BUTTON_NAV_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
+// Use Android's optional default (`?=`) so `post_process_props.py` renders `=` on monolith images
+// and deduplicates cleanly against `branding.mk`'s explicit `=` on `native_ui=true` suite images.
+const GESTURE_NAV_OVERLAY_PROP = `ro.boot.vendor.overlay.theme?=${GESTURE_NAV_OVERLAY}`;
+const KEYBOARD_OVERLAY_DIR = "aosp/branding/keyboard-overlay";
+const LATIN_IME_PACKAGE = "com.android.inputmethod.latin";
+const LATIN_IME_APKS = ["product/app/LatinIME/LatinIME.apk", "system/app/LatinIME/LatinIME.apk", "system_ext/app/LatinIME/LatinIME.apk"] as const;
+const KEYBOARD_DEFAULT_THEME_RES = "integer/config_default_keyboard_theme";
+const KEYBOARD_DARK_BG_RES = "color/key_background_lxx_dark";
+const KEYBOARD_CONTACTS_NOTICE_RES = "string/important_notice_suggest_contact_names";
+const KEYBOARD_DARK_THEME_ID = "4";
+const KEYBOARD_DARK_BG_COLOR = "#ff101010";
+
+/** Stages Alpha's minimalist dark LatinIME overlay and modern gesture-navigation boot default (keeping 3-button available in Settings). */
+export function stageKeyboardAndNavigationDefaults(features: string): void {
+  copyDirectoryTreeClean(place(KEYBOARD_OVERLAY_DIR), join(features, "keyboard-overlay"));
+  appendFileSync(
+    join(features, "product.mk"),
+    [
+      "",
+      "alpha_keyboard_overlay_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/keyboard-overlay",
+      "PRODUCT_PACKAGE_OVERLAYS += $(alpha_keyboard_overlay_dir)",
+      "PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_keyboard_overlay_dir)",
+      `PRODUCT_PRODUCT_PROPERTIES += ${GESTURE_NAV_OVERLAY_PROP}`,
+      "",
+    ].join("\n"),
+  );
+}
 
 /** Names the launcher Android's default dialer and SMS app, which Android gives a role only while no app holds it, as on a freshly flashed phone. */
 export function writeTelephonyDefaults(output: string, packageName: string): string {
@@ -771,7 +802,52 @@ const builtLauncherProblems = (options: { readonly staged: string; readonly out:
   const policyMatches = [declaration, overlay].every((file) => existsSync(file) === provisioned)
     && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
   const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
-  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home];
+  const uxDefaults = yield* builtKeyboardAndNavigationProblems(out, aapt2);
+  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
+});
+
+/** Verifies the built product boots into gesture navigation (not 3-button) and ships Alpha's minimalist dark keyboard by default. */
+const builtKeyboardAndNavigationProblems = (out: string, aapt2: string) => Effect.gen(function* () {
+  const problems: string[] = [];
+  const propFile = ["product/etc/build.prop", "product/build.prop"].map((rel) => join(out, rel)).find((file) => existsSync(file));
+  if (propFile === undefined) {
+    problems.push("the built product has no product/etc/build.prop declaring ro.boot.vendor.overlay.theme");
+  } else {
+    const entries = (yield* attempt(() => readFileSync(propFile, "utf8")))
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith("ro.boot.vendor.overlay.theme="))
+      .map((line) => line.slice("ro.boot.vendor.overlay.theme=".length).split(";").map((item) => item.trim()).filter(Boolean));
+    const effective = entries.at(-1) ?? [];
+    if (entries.length !== 1 || !effective.includes(GESTURE_NAV_OVERLAY) || effective.includes(THREE_BUTTON_NAV_OVERLAY)) {
+      problems.push(`product build.prop ro.boot.vendor.overlay.theme is ${entries.length === 0 ? "missing" : JSON.stringify(entries.map((row) => row.join(";")))}, expected ${GESTURE_NAV_OVERLAY}`);
+    }
+  }
+  const latinIme = LATIN_IME_APKS.find((rel) => existsSync(join(out, rel)));
+  if (latinIme === undefined) {
+    problems.push(`the built product has no LatinIME.apk at ${LATIN_IME_APKS.join(" or ")}`);
+  } else {
+    const keyboard = yield* appliedResources({
+      out, aapt2, target: LATIN_IME_PACKAGE, base: latinIme,
+      resources: [KEYBOARD_DEFAULT_THEME_RES, KEYBOARD_DARK_BG_RES, KEYBOARD_CONTACTS_NOTICE_RES],
+    });
+    const themeEntry = keyboard.applied[KEYBOARD_DEFAULT_THEME_RES];
+    const theme = themeEntry?.layers.at(-1)?.value ?? themeEntry?.base;
+    if (theme !== KEYBOARD_DARK_THEME_ID) {
+      problems.push(`LatinIME ${KEYBOARD_DEFAULT_THEME_RES} is ${theme ?? "unread"}, not ${KEYBOARD_DARK_THEME_ID} (Alpha dark)`);
+    }
+    const bgEntry = keyboard.applied[KEYBOARD_DARK_BG_RES];
+    const bg = bgEntry?.layers.at(-1)?.value ?? bgEntry?.base;
+    if (bg?.toLowerCase() !== KEYBOARD_DARK_BG_COLOR) {
+      problems.push(`LatinIME ${KEYBOARD_DARK_BG_RES} is ${bg ?? "unread"}, not ${KEYBOARD_DARK_BG_COLOR} (Alpha minimalist dark keyboard)`);
+    }
+    const noticeEntry = keyboard.applied[KEYBOARD_CONTACTS_NOTICE_RES];
+    const notice = noticeEntry?.layers.at(-1)?.value ?? noticeEntry?.base;
+    if (notice !== "") {
+      problems.push(`LatinIME ${KEYBOARD_CONTACTS_NOTICE_RES} is ${JSON.stringify(notice ?? "unread")}, not "" (suppressed first-boot banner)`);
+    }
+  }
+  return problems;
 });
 
 const APP_PARTITIONS = ["system", "system_ext", "product", "vendor", "odm"];
