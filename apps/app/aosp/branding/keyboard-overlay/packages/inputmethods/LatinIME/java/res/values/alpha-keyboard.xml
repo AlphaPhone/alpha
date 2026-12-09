@@ -1,6 +1,7 @@
 <?xml version='1.0' encoding='utf-8'?>
 <resources>
     <integer name="config_default_keyboard_theme">4</integer>
+    <string name="important_notice_suggest_contact_names" translatable="false"></string>
     <string name="keyboard_theme_material_light" translatable="false">Alpha light</string>
     <string name="keyboard_theme_material_dark" translatable="false">Alpha dark</string>
     <string name="english_ime_name" translatable="false">Alpha Keyboard</string>

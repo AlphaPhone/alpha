@@ -12,7 +12,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -176,7 +176,8 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
       boardConfiguration: board, vendorManifest: vendor,
       patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
-        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" }] } });
+        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" },
+        { name: "alpha-latinime-default-theme" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -228,6 +229,39 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(patchText).not.toContain("MANAGE_APP_OPS_MODES");
     const provisionScript = readFileSync(resolve(place("."), "../../infra/pixel-release/image/provision.sh"), "utf8");
     expect(provisionScript).toContain("row[key] === null ? !existsSync(file)");
+  });
+
+  it('stages Alpha\'s dark keyboard overlay and gesture navigation default into every image, with the LatinIME default-theme patch for Pixel images (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
+    const latinIme = pixelImagePatches().find((entry) => entry.name === "alpha-latinime-default-theme");
+    expect(latinIme).toBeDefined();
+    if (latinIme !== undefined) {
+      const releasePin = JSON.parse(readFileSync(place("aosp/pixel10a-release.json"), "utf8")) as { sourceLock: { sha256: string } };
+      const kbManifest = JSON.parse(readFileSync(latinIme.manifestFile, "utf8")) as {
+        project: string; revision: string; baselineLockSha256: string;
+        files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+      };
+      expect(kbManifest.project).toBe("packages/inputmethods/LatinIME");
+      expect(kbManifest.baselineLockSha256).toBe(releasePin.sourceLock.sha256);
+      expect(kbManifest.files.map((row) => row.path)).toEqual([
+        "java/res/values/config.xml",
+        "java/src/com/android/inputmethod/keyboard/KeyboardTheme.java",
+      ]);
+      const kbPatchText = readFileSync(latinIme.patchFile, "utf8");
+      expect(kbPatchText).toContain("config_default_keyboard_theme");
+      expect(kbPatchText).toContain("!prefs.contains(LXX_KEYBOARD_THEME_KEY) && !prefs.contains(KLP_KEYBOARD_THEME_KEY)");
+    }
+    const kbFeatures = scratch();
+    writeFileSync(join(kbFeatures, "product.mk"), "");
+    stageKeyboardAndNavigationDefaults(kbFeatures);
+    const kbMk = readFileSync(join(kbFeatures, "product.mk"), "utf8");
+    expect(kbMk).toContain("PRODUCT_PACKAGE_OVERLAYS += $(alpha_keyboard_overlay_dir)");
+    expect(kbMk).toContain("PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_keyboard_overlay_dir)");
+    expect(kbMk).toContain("PRODUCT_PRODUCT_PROPERTIES += ro.boot.vendor.overlay.theme?=com.android.internal.systemui.navbar.gestural");
+    const kbXml = readFileSync(join(kbFeatures, "keyboard-overlay/packages/inputmethods/LatinIME/java/res/values/alpha-keyboard.xml"), "utf8");
+    expect(kbXml).toContain('<integer name="config_default_keyboard_theme">4</integer>');
+    expect(kbXml).toContain('<string name="important_notice_suggest_contact_names" translatable="false"></string>');
+    expect(kbXml).toContain('<color name="key_background_lxx_dark">#101010</color>');
+    expect(existsSync(join(kbFeatures, "keyboard-overlay/packages/inputmethods/LatinIME/java/res/drawable/btn_keyboard_spacebar_lxx_dark.xml"))).toBe(true);
   });
 
   it('stages the Pixel first-stage and recovery mounts and the stock boot chains (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -423,7 +457,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       const work = mkdtempSync(join(directory, "resources-"));
       mkdirSync(join(work, "res/values"), { recursive: true });
       writeFileSync(join(work, "AndroidManifest.xml"), manifest);
-      writeFileSync(join(work, "res/values/values.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${Object.entries(values).map(([key, value]) => key.startsWith("integer/") ? `    <integer name="${key.slice(8)}">${value}</integer>\n` : `    <string name="${key}">${value}</string>\n`).join("")}</resources>\n`);
+      writeFileSync(join(work, "res/values/values.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${Object.entries(values).map(([key, value]) => key.startsWith("integer/") ? `    <integer name="${key.slice(8)}">${value}</integer>\n` : key.startsWith("color/") ? `    <color name="${key.slice(6)}">${value}</color>\n` : `    <string name="${key}">${value}</string>\n`).join("")}</resources>\n`);
       execFileSync(tools.aapt2, ["compile", "--dir", join(work, "res"), "-o", join(work, "res.zip")], { stdio: "pipe" });
       mkdirSync(dirname(join(out, to)), { recursive: true });
       execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
@@ -434,6 +468,19 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk("system/priv-app/SettingsProvider/SettingsProvider.apk", `<manifest package="example.settings" />\n`, { "integer/def_location_mode": "0" });
     resourceApk("product/overlay/framework-res__stallion__auto_generated_rro_product.apk", overlay("framework", "android", 1), alpha);
     resourceApk("product/overlay/SettingsProvider__stallion__auto_generated_rro_product.apk", overlay("settings", "com.android.providers.settings", 1), { "integer/def_location_mode": "3" });
+    const productProp = join(out, "product/etc/build.prop");
+    const writeProductProp = (body: string) => {
+      mkdirSync(dirname(productProp), { recursive: true });
+      writeFileSync(productProp, body);
+    };
+    const writeLatinIme = (theme: string, darkBg: string, contactsNotice = "") =>
+      resourceApk("product/app/LatinIME/LatinIME.apk", `<manifest package="com.android.inputmethod.latin" />\n`, {
+        "integer/config_default_keyboard_theme": theme,
+        "color/key_background_lxx_dark": darkBg,
+        "important_notice_suggest_contact_names": contactsNotice,
+      });
+    writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
+    writeLatinIme("4", "#101010");
     const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
       resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">${pkg === ALPHA ? launcherRequests.map((name) => `<uses-permission android:name="${name}" />`).join("") : ""}<application ${appAttributes}>${activities}</application></manifest>`, {});
     const filter = (action: string, categories: string[], priority = 0, data = "") =>
@@ -517,6 +564,22 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     rmSync(headlessConfig);
     core(activity(".Home", home()));
     stock(home(-1));
+    writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.threebutton\n");
+    await refused("ro.boot.vendor.overlay.theme");
+    writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\nro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
+    await refused("ro.boot.vendor.overlay.theme");
+    writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
+    writeLatinIme("-1", "#101010");
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const keyboardTheme = join(held.source, "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java");
+    mkdirSync(dirname(keyboardTheme), { recursive: true });
+    writeFileSync(keyboardTheme, "context.getResources().getInteger(R.integer.config_default_keyboard_theme)\n");
+    await refused("LatinIME integer/config_default_keyboard_theme is -1, not 4 (Alpha dark)");
+    writeLatinIme("4", "#263238");
+    await refused("LatinIME color/key_background_lxx_dark is #ff263238, not #ff101010 (Alpha minimalist dark keyboard)");
+    writeLatinIme("4", "#101010", "Suggest contact names? Touch for info.");
+    await refused('LatinIME string/important_notice_suggest_contact_names is "Suggest contact names? Touch for info.", not "" (suppressed first-boot banner)');
+    writeLatinIme("4", "#101010");
     resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
     expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });
