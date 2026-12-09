@@ -211,8 +211,7 @@ jobs:
             exit 0
           fi
           OS_CHANNEL_TAG=${CHANNEL_TAG:-os-pilot}
-          [[ "$OS_CHANNEL_TAG" != os-stable ]]
-          [[ "$OS_CHANNEL_TAG" =~ ^os-[A-Za-z0-9][A-Za-z0-9._-]{0,124}$ ]] || { echo "Invalid channel_tag: $OS_CHANNEL_TAG" >&2; exit 1; }
+          [[ "$OS_CHANNEL_TAG" == os-pilot ]] || { echo "Standalone publication requires the enrolled os-pilot channel" >&2; exit 1; }
           pnpm -s release os-manifest --ota "$work/ota.zip" --asset "$OS_ASSET_NAME" --tag "$OS_CHANNEL_TAG" --out "$work/alpha-os-update.json"
           live="https://github.com/AlphaPhone/alpha/releases/download/$OS_CHANNEL_TAG/alpha-os-update.json"
           if ! curl -fsSL --proto '=https' --proto-redir '=https' --max-redirs 3 --max-filesize 65536 "$live" -o "$work/live.json" ||
