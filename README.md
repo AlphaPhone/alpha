@@ -1196,6 +1196,12 @@ Telegram each got the phone's unavailable answer. Dismissing Ask Alpha
 left each companion in the same activity. The earlier Core from
 `da28b9f844` had answered those screens using the Reminders exchange.
 
+With signed Core and Inbox from `0ed62d52ae`, the standalone Inbox on
+Android 35 described the public **Sign in to Alpha** screen without
+issuing any action handles. When the owner opened Account, the screen
+offer expired. Android Back returned to the public description. The lab
+restored the original HOME and Assistant roles. No account was linked.
+
 With signed Core from `79ffbd889e` and native Settings from `0acac0f296`,
 Ask Alpha described the owner-opened **Cellular download confirmation**
 using its title and the **Cancel** control. **Press Cancel** returned to
@@ -1395,6 +1401,14 @@ field and window both times. The single approved grant reported zero used
 steps on approval, one after the press, and two and three after the fills.
 **Stop** ended the grant. The clipboard stayed unchanged and the lab
 restored the original Contacts list.
+
+Signed Core from `0ed62d52ae` passed this journey again on Android 35.
+The first observation of the newly focused Contacts window returned no
+visible nodes. The settled screen described **Search contacts** and the
+owner approved a fresh lease. The press and two distinct fills advanced it
+from zero to three used steps on the same stock Contacts window. **Stop**
+ended the lease. Clipboard paste stayed blank before and after, and the
+lab restored the Contacts list, Android roles and permission flags.
 
 Android AppFunctions runs functions that apps explicitly publish. Cross-app
 execution needs Android 16 and an eligible permission grant. The app still
