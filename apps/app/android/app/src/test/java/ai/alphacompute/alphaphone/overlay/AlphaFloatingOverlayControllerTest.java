@@ -431,9 +431,13 @@ public final class AlphaFloatingOverlayControllerTest {
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 assertTrue(hide.performClick());
                 assertFalse(composer.isShown());
-                recognized.get(1).accept(new JSONObject(Map.of("text", "old transcript")));
+                recognized.get(1).accept(new JSONObject(Map.of("text", "What controls are on the Ask Alpha sheet?")));
+                assertTrue(composer.isShown());
+                assertEquals(6, messages.getChildCount());
+                assertTrue(messageText(messages.getChildAt(5)).contains("Message Alpha"));
+                assertTrue(hide.performClick());
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
                 assertFalse(composer.isShown());
-                assertEquals(4, messages.getChildCount());
 
                 View talk = root.findViewById(R.id.alpha_overlay_mic);
                 View pillWaveform = root.findViewById(R.id.alpha_overlay_waveform);
@@ -457,15 +461,15 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals("", composer.getText().toString());
 
                 recognized.get(2).accept(new JSONObject(Map.of("text", "What controls are on the Ask Alpha sheet?")));
-                assertTrue(messageText(messages.getChildAt(5)).contains("Message Alpha"));
+                assertTrue(messageText(messages.getChildAt(7)).contains("Message Alpha"));
                 assertEquals("", composer.getText().toString());
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 composer.setText("Typed draft");
                 recognized.get(3).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
                 assertTrue(composer.isShown());
-                assertEquals("Typed draft", composer.getText().toString());
-                assertEquals(6, messages.getChildCount());
+                assertEquals("Typed draft Hide Ask Alpha", composer.getText().toString());
+                assertEquals(8, messages.getChildCount());
 
                 int nextCall = voiceCalls.size();
                 composer.setText(dictation);
@@ -476,7 +480,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 recognized.get(4).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
                 assertFalse(composer.isShown());
                 assertEquals("", composer.getText().toString());
-                assertEquals(6, messages.getChildCount());
+                assertEquals(8, messages.getChildCount());
                 shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
                 overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
                 shadowOf(Looper.getMainLooper()).idle();
@@ -488,14 +492,14 @@ public final class AlphaFloatingOverlayControllerTest {
                 recognized.get(5).accept(new JSONObject(Map.of("text", dictation)));
                 assertEquals(dictation, composer.getText().toString());
                 assertEquals(afterRecognition, voiceCalls.size());
-                assertEquals(6, messages.getChildCount());
+                assertEquals(8, messages.getChildCount());
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 
                 composer.setText("Owner's unsent draft");
                 shadowOf(Looper.getMainLooper()).idle();
                 String originalVoiceStatus = voiceStatus.getText().toString();
                 int originalVoiceCalls = voiceCalls.size();
-                overlay.continueVoiceFromHandoff("standalone-assistant");
+                overlay.continueVoiceFromHandoff("standalone-assistant", "", "");
                 shadowOf(Looper.getMainLooper()).idle();
                 if (!BuildConfig.ALPHA_CORE_HEADLESS) {
                     assertEquals(originalVoiceStatus, voiceStatus.getText().toString());
@@ -513,8 +517,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertTrue(talk.performClick());
                 assertEquals(7, recognized.size());
                 recognized.get(6).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
-                assertFalse(composer.isShown());
-                assertEquals("Owner's unsent draft", composer.getText().toString());
+                assertEquals("Owner's unsent draft Hide Ask Alpha", composer.getText().toString());
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
             }
         }
