@@ -53,8 +53,6 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.CallSplit
 import androidx.compose.material.icons.automirrored.rounded.Message
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -812,7 +810,6 @@ private fun UserTurnBubble(
                 },
                 onEdit = onEdit,
                 onToggleReadAloud = null,
-                onFork = onFork,
             )
         }
     }
@@ -959,7 +956,6 @@ private fun AssistantTurnBlock(
                 },
                 onEdit = null,
                 onToggleReadAloud = onToggleReadAloud,
-                onFork = onFork,
             )
         }
     }
@@ -1031,7 +1027,6 @@ private fun MessageActionsPillRow(
     onCopy: () -> Unit,
     onEdit: (() -> Unit)?,
     onToggleReadAloud: (() -> Unit)?,
-    onFork: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),

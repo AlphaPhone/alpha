@@ -12,6 +12,8 @@ import android.graphics.Path;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.SystemClock;
 import android.os.UserManager;
 import android.util.Base64;
@@ -169,6 +171,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private final AtomicLong lastRetryObserveElapsedMs = new AtomicLong(0L);
     private final AtomicLong lastScreenshotElapsedMs = new AtomicLong(0L);
     private final AtomicLong lastOverlayEnvCheckElapsedMs = new AtomicLong(0L);
+    private final Handler overlayEnvHandler = new Handler(Looper.getMainLooper());
+    private final AtomicBoolean overlayEnvTrailingPending = new AtomicBoolean(false);
+    private final Runnable overlayEnvTrailingCheck = () -> {
+        overlayEnvTrailingPending.set(false);
+        refreshOverlayEnvironmentIfNeeded(true);
+    };
     private final Object nodeCacheLock = new Object();
     private final Map<String, AccessibilityNodeInfo> liveNodes = new HashMap<>();
     private volatile String activePackage = "";
@@ -289,7 +297,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
         CharSequence rawEventPkg = event.getPackageName();
         if (type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            refreshOverlayEnvironmentIfNeeded(true);
+            refreshOverlayEnvironmentIfNeeded(false);
+            if (overlayEnvTrailingPending.compareAndSet(false, true)) {
+                overlayEnvHandler.postDelayed(overlayEnvTrailingCheck, OVERLAY_ENV_POLL_INTERVAL_MS);
+            }
         }
         if (rawEventPkg != null && SELF_PACKAGE.equals(rawEventPkg.toString())) {
             return;
@@ -373,6 +384,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         LIVE.compareAndSet(this, null);
+        overlayEnvHandler.removeCallbacks(overlayEnvTrailingCheck);
+        overlayEnvTrailingPending.set(false);
         clearNodeCache();
         lastObservedNodes.set(0);
         lastObservedPackage = "";
@@ -863,6 +876,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
         String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
         if (SYSTEMUI_PACKAGE.equals(pkg)) return true;
+        if (!isLauncherPackageName(pkg)) return false;
         if (act.contains("recents")
             || act.contains("overview")
             || act.contains("appswitcher")

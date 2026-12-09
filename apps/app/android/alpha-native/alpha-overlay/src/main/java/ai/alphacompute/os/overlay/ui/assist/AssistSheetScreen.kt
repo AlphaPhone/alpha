@@ -1076,7 +1076,6 @@ private fun AssistTurnSection(
                     onCopy = { onCopy(turn.userPrompt) },
                     onEdit = { onEdit(turn.id) },
                     onReadAloud = null,
-                    onFork = { onFork(turn.id, false) },
                 )
             }
         }
@@ -1243,7 +1242,6 @@ private fun AssistTurnSection(
                         onCopy = { onCopy(cleanAssistantText) },
                         onEdit = null,
                         onReadAloud = if (!turn.isError) ({ onReadAloud(turn.id) }) else null,
-                        onFork = { onFork(turn.id, true) },
                     )
                 }
             }
@@ -1381,7 +1379,6 @@ private fun MessageActionsRow(
     onCopy: () -> Unit,
     onEdit: (() -> Unit)?,
     onReadAloud: (() -> Unit)?,
-    onFork: () -> Unit,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
 

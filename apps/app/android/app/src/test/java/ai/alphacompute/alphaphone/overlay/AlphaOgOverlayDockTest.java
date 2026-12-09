@@ -766,6 +766,10 @@ public final class AlphaOgOverlayDockTest {
             "com.google.android.apps.nexuslauncher",
             "com.android.quickstep.RecentsActivity"
         ));
+        assertFalse(ai.alphacompute.control.AlphaAccessibilityService.isRecentsOrSystemUiActivity(
+            "com.example.bank",
+            "com.example.bank.AccountOverviewActivity"
+        ));
         assertFalse(ai.alphacompute.control.AlphaAccessibilityService.isLauncherOverviewMarker(
             "com.google.android.apps.nexuslauncher:id/overview_actions_view",
             null,
