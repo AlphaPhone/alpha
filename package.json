@@ -21,7 +21,7 @@
     "selftest:tools:a": "node --test --test-name-pattern=\"^the tools each check catches its own kind of mistake in shard a \" vibestack/selftest.ts",
     "selftest:tools:b": "node --test --test-name-pattern=\"^the tools each check catches its own kind of mistake in shard b \" vibestack/selftest.ts",
     "selftest:tools:c": "node --test --test-name-pattern=\"^the tools each check catches its own kind of mistake in shard c \" vibestack/selftest.ts",
-    "selftest:tools:rest": "node --test --test-skip-pattern=\"^the tools each check catches its own kind of mistake in shard [abc] \" vibestack/selftest.ts",
+    "selftest:tools:rest": "node --max-old-space-size=8192 --test --test-skip-pattern=\"^the tools each check catches its own kind of mistake in shard [abc] \" vibestack/selftest.ts",
     "selftest:docs": "node --test --test-name-pattern=\"^the documents name what exists \" vibestack/selftests/docs.ts",
     "selftest:examples": "node vibestack/spec.ts tasks //#selftest:examples:assistant //#selftest:examples:dashboard //#selftest:examples:fullstack //#selftest:examples:order",
     "selftest:examples:assistant": "node --test --test-name-pattern=\"^the standalone examples the assistant example \" vibestack/selftests/examples.ts",

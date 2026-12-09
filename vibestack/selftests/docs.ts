@@ -120,7 +120,7 @@ describe("the documents name what exists", () => {
     assert.deepEqual(titles(read(examplesSource)), [examplesTitle]);
     assert.ok(toolTitles.every((title) => title !== docsTitle && title !== examplesTitle));
     const selectors = selftests.map((task) => {
-      const parsed = scripts[task].match(/^node --test --test-(name|skip)-pattern="([^"]+)" (\S+)$/);
+      const parsed = scripts[task].match(/^node (?:--max-old-space-size=[1-9][0-9]* )?--test --test-(name|skip)-pattern="([^"]+)" (\S+)$/);
       assert.ok(parsed, task);
       const [, kind, pattern, file] = parsed;
       return { task, kind, pattern: new RegExp(pattern), file };
