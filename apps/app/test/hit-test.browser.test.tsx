@@ -9145,63 +9145,6 @@ describe("Browser hit-test", () => {
     expect(visits()).toEqual(before);
     loadedControls("browser-page", "Tabs");
 
-    await actThin("Tabs");
-    await actThin("New tab");
-    await address.fill(secondUrl);
-    await userEvent.keyboard("{Enter}");
-    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
-    await expect.poll(() => {
-      const shown = world.browser.shown;
-      return shown === undefined ? [] : world.browser.tabs.get(shown.id)?.history;
-    }).toEqual([secondUrl]);
-    const secondTab = world.browser.shown?.id;
-    expect(secondTab).toBeTypeOf("string");
-    const twoLoaded = visits();
-    await actThin("Tabs");
-    const retainedTarget = "Open tab in position 2";
-    const retainedId = () => thinOffer()?.controls.find(({ label }) => label === retainedTarget)?.id;
-    await expect.poll(retainedId).toBeTypeOf("string");
-    const retainedOffer = thinOffer();
-    const describedTabs = seeScreen(document);
-    expect(describedTabs?.controls.some(({ control }) => control.label === retainedTarget)).toBe(true);
-    const wire = JSON.stringify([retainedOffer, describedTabs?.text, describedTabs?.controls.map(({ control }) => control)]);
-    for (const withheld of [loadedUrl, loadedTitle, loadedContent, secondUrl, secondContent]) {
-      expect(wire).not.toContain(withheld);
-    }
-    const targetPresentation = Promise.withResolvers<void>();
-    const pendingTarget = retainedId() ?? "";
-    try {
-      world.browser.holdPresentation = (id) => id === loadedTab ? targetPresentation.promise : undefined;
-      expect(thinBridge()?.perform(pendingTarget)).toBe("pending");
-      await expect.element(editAddress).toBeVisible();
-      expect(thinBridge()?.status(pendingTarget)).toBe("pending");
-    } finally {
-      delete world.browser.holdPresentation;
-      targetPresentation.resolve();
-    }
-    await expect.poll(() => thinBridge()?.status(pendingTarget)).toBe("applied");
-    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
-    expect(visits()).toEqual(twoLoaded);
-
-    await actThin("Tabs");
-    const secondLabel = "Open tab in position 3";
-    const secondId = () => thinOffer()?.controls.find(({ label }) => label === secondLabel)?.id;
-    await expect.poll(secondId).toBeTypeOf("string");
-    const clippedTab = secondId() ?? "";
-    try {
-      await page.viewport(390, 340);
-      await expect.poll(secondId).toBeUndefined();
-      expect(thinBridge()?.perform(clippedTab)).toBe("refused");
-    } finally {
-      await page.viewport(390, 844);
-    }
-    expect(thinBridge()?.perform(pendingTarget)).toBe("refused");
-    await page.getByRole("button", { name: `Close tab 3, ${loadedTitle}`, exact: true }).click();
-    await expect.poll(() => world.browser.tabs.has(secondTab ?? "")).toBe(false);
-    await actThin("Back to page");
-    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
-    expect(visits()).toEqual(before);
-
     const bookmarks = page.getByRole("tab", { name: "Bookmarks", exact: true });
     const history = page.getByRole("tab", { name: "History", exact: true });
     const libraryShown = async () => {
@@ -9406,6 +9349,64 @@ describe("Browser hit-test", () => {
     expect([visits(), world.browser.bookmarks, world.browser.handedOff, world.browser.shared, world.browser.elsewhere])
       .toEqual([before, [bookmark], [], [], []]);
     expect(world.browser.calls).not.toContain("clearSiteData");
+
+    await actThin("Tabs");
+    await actThin("New tab");
+    await address.fill(secondUrl);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
+    await expect.poll(() => {
+      const shown = world.browser.shown;
+      return shown === undefined ? [] : world.browser.tabs.get(shown.id)?.history;
+    }).toEqual([secondUrl]);
+    const secondTab = world.browser.shown?.id;
+    expect(secondTab).toBeTypeOf("string");
+    const twoLoaded = visits();
+    const retainedHistory = structuredClone(world.browser.saved.history);
+    await actThin("Tabs");
+    const retainedTarget = "Open tab in position 2";
+    const retainedId = () => thinOffer()?.controls.find(({ label }) => label === retainedTarget)?.id;
+    await expect.poll(retainedId).toBeTypeOf("string");
+    const retainedOffer = thinOffer();
+    const describedTabs = seeScreen(document);
+    expect(describedTabs?.controls.some(({ control }) => control.label === retainedTarget)).toBe(true);
+    const wire = JSON.stringify([retainedOffer, describedTabs?.text, describedTabs?.controls.map(({ control }) => control)]);
+    for (const withheld of [loadedUrl, loadedTitle, loadedContent, secondUrl, secondContent]) {
+      expect(wire).not.toContain(withheld);
+    }
+    const targetPresentation = Promise.withResolvers<void>();
+    const pendingTarget = retainedId() ?? "";
+    try {
+      world.browser.holdPresentation = (id) => id === loadedTab ? targetPresentation.promise : undefined;
+      expect(thinBridge()?.perform(pendingTarget)).toBe("pending");
+      await expect.element(editAddress).toBeVisible();
+      expect(thinBridge()?.status(pendingTarget)).toBe("pending");
+    } finally {
+      delete world.browser.holdPresentation;
+      targetPresentation.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(pendingTarget)).toBe("applied");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect([visits(), world.browser.saved.history]).toEqual([twoLoaded, retainedHistory]);
+
+    await actThin("Tabs");
+    const secondLabel = "Open tab in position 3";
+    const secondId = () => thinOffer()?.controls.find(({ label }) => label === secondLabel)?.id;
+    await expect.poll(secondId).toBeTypeOf("string");
+    const clippedTab = secondId() ?? "";
+    try {
+      await page.viewport(390, 340);
+      await expect.poll(secondId).toBeUndefined();
+      expect(thinBridge()?.perform(clippedTab)).toBe("refused");
+    } finally {
+      await page.viewport(390, 844);
+    }
+    expect(thinBridge()?.perform(pendingTarget)).toBe("refused");
+    await page.getByRole("button", { name: `Close tab 3, ${loadedTitle}`, exact: true }).click();
+    await expect.poll(() => world.browser.tabs.has(secondTab ?? "")).toBe(false);
+    await actThin("Back to page");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
 
     await actThin("Tabs");
     await expect.element(page.getByRole("button", { name: "New private tab", exact: true })).toBeVisible();
