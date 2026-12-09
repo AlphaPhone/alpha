@@ -3389,6 +3389,11 @@ public final class AlphaSuitePolicyTest {
             new ThinNotesObservation.Control(createId, "button", "New reminder", null, false),
             new ThinNotesObservation.Control(resultId, "button", result, null, false)), offer.controls());
         assertTrue(ThinNotesObservation.opensReminderPosition(reminders, offer.layer(), "button", result));
+        assertTrue(ThinNotesObservation.returnsFromReminderEditor(reminders, "reminders-task-draft", "button", "Back"));
+        assertFalse(ThinNotesObservation.returnsFromReminderEditor(reminders, offer.layer(), "button", "Back"));
+        assertFalse(ThinNotesObservation.returnsFromReminderEditor(reminders, "reminders-task-draft", "button", "Save"));
+        assertFalse(ThinNotesObservation.returnsFromReminderEditor(otherCarrier, "reminders-task-draft", "button", "Back"));
+        assertFalse(ThinNotesObservation.returnsFromReminderEditor(mislabeled, "reminders-task-draft", "button", "Back"));
         assertTrue(ThinNotesObservation.acceptsInput(reminders, offer.layer(), "field", search, "Alpha lab fixture"));
         assertFalse(ThinNotesObservation.acceptsInput(reminders, offer.layer(), "field", search, "Alpha\nfixture"));
         assertFalse(ThinNotesObservation.acceptsInput(reminders, offer.layer(), "field", "Title", "Alpha lab fixture"));
