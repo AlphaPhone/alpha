@@ -62,11 +62,24 @@ function pdfPageDrawn(preview: Element, mark: string): boolean {
 }
 
 /** Whether this preview has drawn the requested viewer's first PDF page. @throws {never} */
-export function firstPdfPageDrawn(preview: Element, state: PreviewState): boolean {
+function firstPdfPageDrawn(preview: Element, state: PreviewState): boolean {
   return state.kind === "Pdf" && !state.secret && state.page === 1 && loaded(state) && state.drawing.status === "Loaded"
     && preview.getAttribute("data-alpha-thin-layer") === "files-preview"
     && preview.getAttribute("data-alpha-thin-ready") === JSON.stringify([state.viewer, state.revision])
     && pdfPageDrawn(preview, pdfPageMark(state));
+}
+
+/** Whether the exact opened file is in the visible PDF or paused media preview. @throws {never} */
+export function listedPreviewDrawn(preview: Element, state: PreviewState, kind: "Pdf" | "Audio" | "Video", content: Content): boolean {
+  if (kind === "Pdf") return firstPdfPageDrawn(preview, state);
+  const media = kind === "Audio" ? "audio" : "video";
+  if (state.kind !== "Media" || state.secret || state.playing || !loaded(state) || content.viewer !== state.viewer || content.uri === undefined
+    || preview.getAttribute("data-alpha-thin-layer") !== `files-preview-${media}`
+    || preview.getAttribute("data-alpha-thin-ready") !== JSON.stringify([state.viewer, state.revision])) return false;
+  const player = preview.querySelector<HTMLMediaElement>(media);
+  return player !== null && player.getAttribute("src") === content.uri && player.currentSrc === player.src && player.paused
+    && player.currentTime === 0 && !player.error && player.readyState >= HTMLMediaElement.HAVE_METADATA && screenFullyVisible(player)
+    && (!(player instanceof HTMLVideoElement) || (player.videoWidth > 0 && player.videoHeight > 0));
 }
 
 /**

@@ -68,9 +68,13 @@ public final class ThinNotesObservation {
             "Save this alarm's edited time. It will stay off."));
     private static final String FILES_FOLDER_POSITION = "Open folder in position";
     private static final String FILES_PDF_POSITION = "Open PDF in position";
+    private static final String FILES_AUDIO_POSITION = "Open audio in position";
+    private static final String FILES_VIDEO_POSITION = "Open video in position";
     private static final String FILES_ANCESTOR_POSITION = "Go to folder in path position";
+    private static final List<String> FILES_LIBRARY_POSITION_PREFIXES = List.of(
+        FILES_FOLDER_POSITION, FILES_PDF_POSITION, FILES_AUDIO_POSITION, FILES_VIDEO_POSITION, FILES_ANCESTOR_POSITION);
     private static final Pattern FILES_LIBRARY_POSITION_LABEL = Pattern.compile(
-        "(?:" + FILES_FOLDER_POSITION + "|" + FILES_PDF_POSITION + "|" + FILES_ANCESTOR_POSITION + ") [1-9][0-9]{0,8}");
+        "(?:" + String.join("|", FILES_LIBRARY_POSITION_PREFIXES) + ") [1-9][0-9]{0,8}");
     private static final String WORKFLOWS_RUN_HISTORY = "workflows-run-history";
     private static final String WORKFLOWS_RUN_POSITION = "Open finished run in position";
     private static final Pattern WORKFLOWS_RUN_POSITION_LABEL = Pattern.compile(WORKFLOWS_RUN_POSITION + " [1-9][0-9]{0,8}");
@@ -380,15 +384,13 @@ public final class ThinNotesObservation {
     }
 
     public static boolean readsFilesLibraryPosition(Profile profile, String layer, String role, String label) {
-        return profile != null && "files".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier())
-            && "files-library".equals(layer) && "button".equals(role)
+        return signedFilesApp(profile) && "files-library".equals(layer) && "button".equals(role)
             && label != null && FILES_LIBRARY_POSITION_LABEL.matcher(label).matches();
     }
 
     private static boolean hasFilesLibraryPositionPrefix(String label) {
-        return label.regionMatches(true, 0, FILES_FOLDER_POSITION, 0, FILES_FOLDER_POSITION.length())
-            || label.regionMatches(true, 0, FILES_PDF_POSITION, 0, FILES_PDF_POSITION.length())
-            || label.regionMatches(true, 0, FILES_ANCESTOR_POSITION, 0, FILES_ANCESTOR_POSITION.length());
+        String candidate = label.stripLeading();
+        return FILES_LIBRARY_POSITION_PREFIXES.stream().anyMatch(prefix -> candidate.regionMatches(true, 0, prefix, 0, prefix.length()));
     }
 
     public static boolean handlesFilesScan(Profile profile, String layer, String role, String label) {

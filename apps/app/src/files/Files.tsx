@@ -28,8 +28,8 @@ import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { canStart as canStartScanner, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { useMachine as usePreview } from "../../gen/app__files__preview.react.ts";
 import { showing as showingPreview, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
-import { type Opened, viewListedPdf } from "./preview.vibe";
-import { firstPdfPageDrawn, Preview, RecentFiles } from "./Preview.tsx";
+import { Opened, viewListedPreview } from "./preview.vibe";
+import { listedPreviewDrawn, Preview, RecentFiles } from "./Preview.tsx";
 import { Trash, Undo } from "./Trash.tsx";
 import type { TrashFacts } from "./trashFacts.vibe";
 import { Scan } from "./Scan.tsx";
@@ -37,7 +37,7 @@ import { fileRowHeld, moveDestinationParent, selectListedFile } from "./files.vi
 import { type scan, startScan } from "./scan.vibe";
 import { scanDocumentLayer, type ScanLibraryReturn } from "./scan-dialog.ts";
 import { From } from "../runtime/index.vibe";
-import { bindScreenFill, fillElement, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { bindScreenFill, claimScreenPress, fillElement, isScreenTargetProtected, reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import { type Answers, commitScreenFolder, prepareScreenFolder } from "./agent.vibe";
 
@@ -499,56 +499,84 @@ interface ListingProps {
   readonly can: FilesMachine["can"];
   readonly send: FilesMachine["send"];
   readonly hold: (held: () => void) => () => void;
-  readonly folderNavigation?: { readonly library: RefObject<HTMLDivElement | null>; readonly visit: string };
+  readonly folderNavigation?: { readonly library: RefObject<HTMLDivElement | null>; readonly visit: string; readonly standalone: boolean };
 }
 
 type ListedOpen = Extract<FilesEvent, { type: "openFolder" | "view" }>;
 const maxListedPosition = 999_999_999;
-const listedPresses = new WeakMap<HTMLButtonElement, () => void>();
+const listedPreviewNames = {
+  Pdf: { name: "PDF", layer: "files-preview" },
+  Audio: { name: "audio", layer: "files-preview-audio" },
+  Video: { name: "video", layer: "files-preview-video" },
+} as const;
+type ListedPreviewKind = keyof typeof listedPreviewNames;
 
-function bindListedOpen(button: HTMLButtonElement, { runtime, state, folderNavigation }: Pick<ListingProps, "runtime" | "state" | "folderNavigation">,
+function listedPreviewKind(kind: Kind): kind is ListedPreviewKind {
+  return kind === "Pdf" || kind === "Audio" || kind === "Video";
+}
+
+const listedPresses = new WeakMap<HTMLButtonElement, () => Promise<void>>();
+
+function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNavigation }: Pick<ListingProps, "runtime" | "state" | "folderNavigation">,
   item: Item, position: number, open: ListedOpen) {
   if (folderNavigation === undefined) return undefined;
   const { library, visit } = folderNavigation;
-  return thinScreenDestination(button, () => {
-    const source = library.current;
-    const listing = button.closest("[data-alpha-files-layout]");
-    const row = button.closest("[data-alpha-thin-row]");
-    if (source === null || listing === null || row === null) return undefined;
-    const current = (live: FilesState) => library.current === source && source.contains(listing)
-      && listing.contains(button) && row.contains(button) && !button.disabled
-      && source.dataset.alphaFilesNavigation === visit && libraryVisit(live) === visit
-      && !live.inCategory && !live.handed && !live.partial && settledLibrary(live)
-      && live.items === state.items && live.layout === state.layout && sortSetting(live) === sortSetting(state)
-      && orderItems(live.items, live)[position] === item && thinScreenRowAt(listing, row, position)
-      && enabled(live, open, "Owner");
-    const before = readFilesState(runtime);
-    if (!current(before)) return undefined;
-    if (open.type === "view") {
-      let viewer: number | undefined;
-      listedPresses.set(button, () => {
-        void runtime.runPromise(viewListedPdf(open.file, Effect.sync(() => current(readFilesState(runtime)))))
-          .then((opened) => { viewer = opened; });
-      });
-      return (anchor) => {
+  const source = library.current;
+  const listing = button.closest("[data-alpha-files-layout]");
+  const row = button.closest("[data-alpha-thin-row]");
+  if (source === null || listing === null || row === null) return undefined;
+  const current = (live: FilesState) => library.current === source && source.contains(listing)
+    && listing.contains(button) && row.contains(button) && !button.disabled && !isScreenTargetProtected(button)
+    && source.dataset.alphaFilesNavigation === visit && libraryVisit(live) === visit
+    && !live.inCategory && !live.handed && !live.partial && settledLibrary(live)
+    && live.items === state.items && live.layout === state.layout && sortSetting(live) === sortSetting(state)
+    && orderItems(live.items, live)[position] === item && thinScreenRowAt(listing, row, position)
+    && enabled(live, open, "Owner");
+  const before = readFilesState(runtime);
+  if (!current(before)) return undefined;
+  if (open.type === "view") {
+    const kind = item.kind;
+    if (!listedPreviewKind(kind)) return undefined;
+    let viewer: number | undefined;
+    return {
+      async open() {
+        viewer = await runtime.runPromise(viewListedPreview(open.file, Effect.sync(() => current(readFilesState(runtime)))));
+      },
+      arrived(anchor: Element) {
         if (viewer === undefined) return false;
-        const shown = runtime.runSync(Effect.flatMap(PreviewMachine, (preview) => preview.get()));
-        return shown.viewer === viewer && shown.item === item.id && shown.revision === item.revision && firstPdfPageDrawn(anchor, shown);
-      };
-    }
-    const destination = libraryVisit(step(before, open, "Owner").state);
-    let accepted = false;
-    listedPresses.set(button, () => {
-      void runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(open, From.owner, current)))
-        .then((result) => { accepted = Exit.isSuccess(result); });
-    });
-    return (anchor) => {
+        const { shown, content } = runtime.runSync(Effect.gen(function* () {
+          const shown = yield* Effect.flatMap(PreviewMachine, (preview) => preview.get());
+          const content = yield* Effect.flatMap(Opened, (opened) => opened.content());
+          return { shown, content };
+        }));
+        return shown.viewer === viewer && shown.item === item.id && shown.revision === item.revision
+          && listedPreviewDrawn(anchor, shown, kind, content);
+      },
+    };
+  }
+  const destination = libraryVisit(step(before, open, "Owner").state);
+  let accepted = false;
+  return {
+    async open() {
+      const result = await runtime.runPromiseExit(Effect.flatMap(Machine, (files) => files.send(open, From.owner, current)));
+      accepted = Exit.isSuccess(result);
+    },
+    arrived(anchor: Element) {
       if (!accepted || anchor !== source || anchor !== library.current
         || anchor.getAttribute("data-alpha-files-navigation") !== destination) return false;
       const after = readFilesState(runtime);
       return settledLibrary(after) && libraryVisit(after) === destination;
-    };
-  }, JSON.stringify([visit, state.layout, sortSetting(state), position, item.id, item.revision]), "read");
+    },
+  };
+}
+
+function bindListedOpen(button: HTMLButtonElement, props: ListingProps, item: Item, position: number, open: ListedOpen) {
+  return thinScreenDestination(button, () => {
+    const pending = captureListedOpen(button, props, item, position, open);
+    if (pending === undefined) return undefined;
+    listedPresses.set(button, pending.open);
+    return pending.arrived;
+  }, JSON.stringify([props.folderNavigation?.visit, props.state.layout, sortSetting(props.state), position, item.id, item.revision]), "read");
 }
 
 /** What a folder or category lists, re-rendered only when the listing, the marks or the machine change, never for a draft or a dialog of Files. */
@@ -570,14 +598,28 @@ const Listing = memo(function Listing(props: ListingProps) {
         const detail = summaryOf(runtime, item, showFolder, today);
         const action = selecting ? toggle : open;
         const canClick = owner(action);
-        const listedOpen = folderNavigation !== undefined && position < maxListedPosition && canClick
-          && (action.type === "openFolder" || (action.type === "view" && item.kind === "Pdf")) ? action : undefined;
+        const privateMedia = item.kind === "Audio" || item.kind === "Video";
+        const listedTarget = action.type === "openFolder" ? { name: "folder", layer: "files-library" }
+          : action.type === "view" && listedPreviewKind(item.kind) ? listedPreviewNames[item.kind] : undefined;
+        const offered = folderNavigation !== undefined && position < maxListedPosition && canClick
+          && (folderNavigation.standalone || privateMedia) && listedTarget !== undefined && action.type !== "toggle"
+          ? { action, target: listedTarget } : undefined;
+        const label = offered === undefined ? undefined : `Open ${offered.target.name} in position ${position + 1}`;
         const onClick: ComponentProps<typeof FilesRow>["onClick"] = canClick ? (event) => {
           const button = event.currentTarget;
           const prepared = event.isTrusted ? undefined : listedPresses.get(button);
           listedPresses.delete(button);
-          if (prepared !== undefined) prepared();
-          else tell(action);
+          if (prepared !== undefined) { void prepared(); return; }
+          if (offered !== undefined && claimScreenPress(button, async () => {
+            const pending = captureListedOpen(button, props, item, position, offered.action);
+            if (pending === undefined) return false;
+            await pending.open();
+            return () => {
+              const shown = seeScreen(button.ownerDocument)?.root;
+              return shown !== undefined && pending.arrived(shown);
+            };
+          })) return;
+          tell(action);
         } : undefined;
         return (
           <div key={item.id} data-alpha-thin-row={folderNavigation === undefined ? undefined : ""} className={cn("group relative min-w-0", !grid && "[contain-intrinsic-size:auto_4rem] [content-visibility:auto] focus-within:[content-visibility:visible]")}>
@@ -585,9 +627,13 @@ const Listing = memo(function Listing(props: ListingProps) {
               layout={grid ? "tile" : "row"}
               aria-label={item.name}
               aria-description={[kind, detail].filter(Boolean).join(" · ")}
-              data-screen-label={listedOpen === undefined ? undefined : `Open ${listedOpen.type === "openFolder" ? "folder" : "PDF"} in position ${position + 1}`}
-              data-alpha-thin-control={listedOpen === undefined ? undefined : listedOpen.type === "openFolder" ? "files-library" : "files-preview"}
-              ref={listedOpen === undefined ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, item, position, listedOpen)}
+              data-screen-label={label}
+              data-screen-withheld={privateMedia && offered === undefined ? "" : undefined}
+              data-screen-fully-visible={offered === undefined ? undefined : ""}
+              data-screen-press-receipt={offered !== undefined && !folderNavigation?.standalone ? "" : undefined}
+              data-alpha-thin-control={offered?.target.layer}
+              ref={offered === undefined || !folderNavigation?.standalone ? undefined : (button) => button === null ? undefined : bindListedOpen(button, props, item, position, offered.action)}
+              withholdDetails={privateMedia}
               name={item.name}
               detail={detail}
               icon={createElement(icon)}
@@ -597,7 +643,7 @@ const Listing = memo(function Listing(props: ListingProps) {
               hold={hold}
               onHold={selectable ? () => void runtime.runPromise(selectListedFile(item.id)) : undefined}
             />
-            {selectable && !selecting && <Checkbox aria-label={`Select ${item.name}`} checked={false} className={`pointer-events-none absolute right-3 min-h-6 min-w-6 rounded-full opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${grid ? "top-3" : "top-1/2 -translate-y-1/2"}`} onCheckedChange={() => tell(toggle)} />}
+            {selectable && !selecting && <Checkbox aria-label={`Select ${item.name}`} data-screen-withheld={privateMedia ? "" : undefined} checked={false} className={`pointer-events-none absolute right-3 min-h-6 min-w-6 rounded-full opacity-0 group-hover:pointer-events-auto group-hover:opacity-100 focus-visible:pointer-events-auto focus-visible:opacity-100 ${grid ? "top-3" : "top-1/2 -translate-y-1/2"}`} onCheckedChange={() => tell(toggle)} />}
           </div>
         );
       })}
@@ -1080,8 +1126,10 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
   const filterVisit = libraryVisit(state);
   const unblockedLibrary = !previewing && !scan.state?.open && !selecting && !filtering && activeNaming === undefined;
   const navigationVisit = unblockedLibrary && settledLibrary(state) ? filterVisit : undefined;
-  const folderVisit = standalone && !atTop && !state.inCategory && !state.handed && !state.partial ? navigationVisit : undefined;
-  const folderNavigation = useMemo(() => folderVisit === undefined ? undefined : { library: libraryRef, visit: folderVisit }, [folderVisit]);
+  const listPositionVisit = !atTop && !state.inCategory && !state.handed && !state.partial ? navigationVisit : undefined;
+  const folderVisit = standalone ? listPositionVisit : undefined;
+  const folderNavigation = useMemo(() => listPositionVisit === undefined ? undefined
+    : { library: libraryRef, visit: listPositionVisit, standalone }, [listPositionVisit, standalone]);
   const navigationRef: BindLibraryMove | undefined = navigationVisit === undefined ? undefined : (move) => (element) => element === null ? undefined
     : bindLibraryMove({ element, from: { kind: "library", move }, runtime, currentLibrary: () => libraryRef.current, sourceVisit: navigationVisit });
   const parent = backThroughLibrary(state);
@@ -1368,7 +1416,7 @@ function FilesBrowser({ runtime, alpha, state, shown, scan, previewing, filterin
         )}
         {filtering && showFilter && <FilterForm key={draft.from} draft={draft} read={state.search} search={(wanted) => tell({ type: "searchFor", wanted })}
           close={() => setFiltering(false)} bindClose={draft.visit === filterVisit && !selecting ? (element) => filterDestination(element, "library") : undefined} />}
-        <div data-screen-scrollport={standalone ? "" : undefined} data-alpha-files-refresh-read={refreshVisit ?? retryVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
+        <div data-screen-scrollport={standalone || listPositionVisit !== undefined ? "" : undefined} data-alpha-files-refresh-read={refreshVisit ?? retryVisit} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-2", selecting ? "pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))] scroll-pb-[calc(--spacing(24)+max(var(--alpha-dock-overlap,5.75rem),var(--alpha-safe-bottom,env(safe-area-inset-bottom,0px))))]" : dockClearance)}>
           <div className="mb-2 flex flex-col gap-2 empty:hidden">
             {state.missing && <Alert variant="warn">Folder removed</Alert>}
             {(ended === "Refused" || ended === "Unknown") && <Alert variant="warn">{ended === "Unknown" ? `Couldn't confirm ${changeWords[change.work]}` : `Couldn't ${changeWords[change.work]}`}</Alert>}

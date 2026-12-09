@@ -202,29 +202,55 @@ it.each([
     const listing = page.getByRole("group", { name: "Listed", exact: true });
     await listing.getByRole("button", { name: "Documents", exact: true }).click();
     const row = listing.getByRole("button", { name, exact: true });
-    await row.click();
+    await expect.element(row).toBeVisible();
+    const rows = listing.element();
+    const button = row.element();
+    const position = Array.from(rows.children).findIndex((entry) => entry.contains(button)) + 1;
+    expect(position).toBeGreaterThan(0);
+    const openLabel = `Open ${kind} in position ${position}`;
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    const submitLauncher = async (label: string, operation: string) => {
+      if (launcher === undefined) throw new Error("Files is not mounted in Launcher");
+      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
+      world.telephony.textReview = review;
+      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Ready."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+      return world.ask.metadata?.at(-1);
+    };
+    let openId: string | undefined;
+    if (launcher !== undefined) {
+      const metadata = await submitLauncher(openLabel, `open-files-${kind}`);
+      expect(metadata).toMatchObject({ screen: { view: "files", controls: expect.arrayContaining([{ role: "button", label: openLabel }]) } });
+      expect(JSON.stringify(metadata)).not.toMatch(/Private playback fixture|data:(?:audio|video)/u);
+    } else {
+      await expect.poll(() => bridge?.read()?.offer?.controls.find(({ label }) => label === openLabel)?.id).toBeDefined();
+      const offer = bridge?.read()?.offer;
+      openId = offer?.controls.find(({ label }) => label === openLabel)?.id;
+      if (bridge === undefined || openId === undefined) throw new Error("Files did not offer the visible recording");
+      expect(JSON.stringify(offer)).not.toMatch(/Private playback fixture|data:(?:audio|video)/u);
+      const initial = bridge.perform(openId);
+      await expect.poll(() => initial === "pending" ? bridge.status(openId ?? "") : initial).toBe("applied");
+      expect(bridge.perform(openId)).toBe("refused");
+    }
     const preview = page.getByRole("dialog", { name: title, exact: true });
     await expect.element(preview.getByRole("button", { name: start.label, exact: true })).toBeVisible();
     const player = preview.element().querySelector(kind);
     if (player === null) throw new Error("Files did not mount the recording");
     await expect.poll(() => player.readyState).toBeGreaterThanOrEqual(HTMLMediaElement.HAVE_METADATA);
-    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
-    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    expect({ paused: player.paused, position: player.currentTime, autoplay: player.autoplay, bytes: world.files.texts[path] })
+      .toEqual({ paused: true, position: 0, autoplay: false, bytes });
     const press = async (label: `${"Play" | "Pause" | "Mute" | "Unmute"} ${typeof kind}`, operation: string) => {
       const role = label.startsWith("Play") || label.startsWith("Pause") ? "button" : "toggle";
       if (launcher !== undefined) {
         expect(dock.element().closest("[data-alpha-assistant-host]")?.closest("main")).toBe(player.closest("[data-alpha-view='Files']")?.closest("main"));
-        const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
-        world.telephony.textReview = review;
-        const open = dock.getByRole("button", { name: "Open conversation", exact: true });
-        if (open.query() !== null) await open.click();
-        await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
-        world.ask.metadata = [];
-        world.ask.nextReplyChunks = ["Ready."];
-        world.ask.nextActions = () => bindDirect(world, review);
-        await dock.getByRole("button", { name: "Send", exact: true }).click();
-        await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
-        const metadata = world.ask.metadata?.at(-1);
+        const metadata = await submitLauncher(label, operation);
         const control: unknown = expect.objectContaining({ role, label });
         const controls: unknown = expect.arrayContaining([control]);
         expect(metadata).toMatchObject({ screen: { view: "files", layer: title, controls } });
@@ -266,6 +292,7 @@ it.each([
     await preview.getByRole("button", { name: "Close", exact: true }).click();
     await expect.element(preview).not.toBeInTheDocument();
     expect(player.isConnected).toBe(false);
+    expect(listing.element()).toBe(rows);
     await row.click();
     await expect.element(preview.getByRole("button", { name: start.label, exact: true })).toBeVisible();
     if (bridge !== undefined && playId !== undefined && pauseId !== undefined) {
