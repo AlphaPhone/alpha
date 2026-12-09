@@ -55,6 +55,7 @@ fun SystemUpdatesScreen(
     onRefresh: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onContinueUpdate: (String) -> Unit,
     onOpenInstallPermission: () -> Unit,
     onOpenAndroidSystemUpdate: () -> Unit,
     onRequestReboot: () -> Unit,
@@ -62,7 +63,7 @@ fun SystemUpdatesScreen(
     onConfirmReboot: () -> Unit,
 ) {
     val isChecking = state.checkStatus == UpdateCheckStatus.CHECKING
-    val anyBusy = state.loading || isChecking || state.installing
+    val anyBusy = state.loading || isChecking || state.installing || state.coordinatorState.pending
 
     if (state.rebootDialogVisible) {
         AlertDialog(
@@ -217,6 +218,11 @@ fun SystemUpdatesScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Check for updates")
+                                }
+                            }
+                            state.confirmationId?.let { id ->
+                                OutlinedButton(onClick = { onContinueUpdate(id) }) {
+                                    Text("Continue in Android")
                                 }
                             }
                             if (state.rebootRecommended) {
