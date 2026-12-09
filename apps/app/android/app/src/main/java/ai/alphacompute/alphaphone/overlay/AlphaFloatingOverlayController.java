@@ -1239,8 +1239,8 @@ public final class AlphaFloatingOverlayController implements
         if (sheetFooterContainer != null) {
             sheetFooterContainer.setTranslationY(0f);
         }
+        applySheetHeaderClearance(0f);
         if (sheetHeaderRow != null) {
-            sheetHeaderRow.setTranslationY(0f);
             sheetHeaderRow.setAlpha(1f);
         }
         if (messagesScroll != null) {
@@ -3962,10 +3962,29 @@ public final class AlphaFloatingOverlayController implements
         return Math.max(0f, (float) (topPad - dp(8)));
     }
 
+    private void applySheetHeaderClearance(float clearancePx) {
+        if (sheetHeaderRow != null) {
+            sheetHeaderRow.setTranslationY(clearancePx);
+        }
+        if (sheetSearchBar != null) {
+            sheetSearchBar.setTranslationY(clearancePx);
+        }
+        if (leaseBar != null) {
+            leaseBar.setTranslationY(clearancePx);
+        }
+        if (messagesScroll != null) {
+            messagesScroll.setTranslationY(clearancePx);
+        }
+    }
+
     private void syncMessagesListFooterClearance(float offsetY, AlphaOverlaySheetPhysics.SheetBounds bounds) {
         if (messagesList == null) return;
-        float lift = Math.min(Math.max(0f, offsetY), computeSheetMaxPinOffsetPx(bounds));
-        int nextBottomPad = dp(10) + Math.round(lift);
+        int fullPx = Math.max(1, bounds.fullPx());
+        float clampedOffset = Math.max(0f, Math.min((float) fullPx, offsetY));
+        int virtualHeightPx = Math.max(0, Math.min(fullPx, Math.round(fullPx - clampedOffset)));
+        float lift = Math.min(clampedOffset, computeSheetMaxPinOffsetPx(bounds));
+        float headerClearance = computeSheetHeaderStatusClearancePx(virtualHeightPx, bounds);
+        int nextBottomPad = dp(10) + Math.round(lift + headerClearance);
         if (messagesList.getPaddingBottom() != nextBottomPad) {
             messagesList.setPadding(0, dp(4), 0, nextBottomPad);
         }
@@ -4021,9 +4040,9 @@ public final class AlphaFloatingOverlayController implements
         if (sheetCardBg != null) {
             sheetCardBg.setAlpha(255);
         }
+        applySheetHeaderClearance(computeSheetHeaderStatusClearancePx(virtualHeightPx, bounds));
         if (sheetHeaderRow != null) {
             sheetHeaderRow.setAlpha(1f);
-            sheetHeaderRow.setTranslationY(computeSheetHeaderStatusClearancePx(virtualHeightPx, bounds));
         }
         if (messagesScroll != null) {
             messagesScroll.setAlpha(1f);
@@ -4348,8 +4367,8 @@ public final class AlphaFloatingOverlayController implements
         if (sheetFooterContainer != null) {
             sheetFooterContainer.setTranslationY(0f);
         }
+        applySheetHeaderClearance(0f);
         if (sheetHeaderRow != null) {
-            sheetHeaderRow.setTranslationY(0f);
             sheetHeaderRow.setAlpha(1f);
         }
         if (messagesScroll != null) {

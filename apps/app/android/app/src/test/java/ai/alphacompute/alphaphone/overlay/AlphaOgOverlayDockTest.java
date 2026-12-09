@@ -10,10 +10,13 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import android.app.Application;
+import android.graphics.Insets;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.widget.EditText;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -1217,6 +1220,76 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(halfOffset, sheetCard.getTranslationY(), 1f);
             assertEquals(-halfOffset, footer.getTranslationY(), 1f);
             assertEquals(layoutUpdatesAfterAttach, controller.debugSheetLayoutParamsUpdateCount());
+        } finally {
+            Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void fullDetentStatusBarClearanceTranslatesUpperSheetChildrenWithoutOverlap() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
+            drainFrame();
+
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            View sheetRoot = controller.debugSheetWindowRoot();
+            ViewGroup sheetCard = sheetRoot.findViewById(R.id.alpha_floating_sheet);
+            View expandBtn = sheetRoot.findViewById(R.id.alpha_overlay_expand);
+            View messagesScroll = sheetRoot.findViewById(R.id.alpha_overlay_messages);
+            View footer = controller.debugSheetFooterContainer();
+            assertNotNull(sheetCard);
+            assertNotNull(expandBtn);
+            assertNotNull(messagesScroll);
+            assertNotNull(footer);
+
+            int statusInsetPx = 72;
+            WindowInsets statusInsets = new WindowInsets.Builder()
+                .setInsets(WindowInsets.Type.statusBars(), Insets.of(0, statusInsetPx, 0, 0))
+                .build();
+            sheetRoot.dispatchApplyWindowInsets(statusInsets);
+            drainFrame();
+
+            int layoutUpdatesBeforeExpand = controller.debugSheetLayoutParamsUpdateCount();
+            expandBtn.performClick();
+            drainFrame();
+            assertEquals(AlphaOverlaySheetPhysics.SheetDetent.FULL, controller.currentSheetDetent());
+            assertEquals(0f, sheetCard.getTranslationY(), 0.5f);
+            assertEquals(0f, footer.getTranslationY(), 0.5f);
+            assertEquals(layoutUpdatesBeforeExpand, controller.debugSheetLayoutParamsUpdateCount());
+
+            View headerRow = sheetCard.getChildAt(0);
+            View searchBar = sheetCard.getChildAt(1);
+            View leaseBar = sheetCard.getChildAt(2);
+            assertTrue(headerRow.getTranslationY() >= statusInsetPx - 1f);
+            assertEquals(headerRow.getTranslationY(), searchBar.getTranslationY(), 0.5f);
+            assertEquals(headerRow.getTranslationY(), leaseBar.getTranslationY(), 0.5f);
+            assertEquals(headerRow.getTranslationY(), messagesScroll.getTranslationY(), 0.5f);
+
+            View messagesList = ((ViewGroup) messagesScroll).getChildAt(0);
+            assertTrue(messagesList.getPaddingBottom() >= statusInsetPx);
+
+            controller.collapseToPill();
+            drainFrame();
+            assertEquals(0f, headerRow.getTranslationY(), 0.5f);
+            assertEquals(0f, searchBar.getTranslationY(), 0.5f);
+            assertEquals(0f, leaseBar.getTranslationY(), 0.5f);
+            assertEquals(0f, messagesScroll.getTranslationY(), 0.5f);
         } finally {
             Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
             controller.collapseToPill();
