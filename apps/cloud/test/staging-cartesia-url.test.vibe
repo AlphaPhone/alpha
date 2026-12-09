@@ -102,6 +102,11 @@ function syntheticSecretsText(stripeKey: string): string {
     CEREBRAS_API_KEY: "urlcompat-cerebras",
     CARTESIA_API_KEY: "urlcompat-cartesia",
     GOOGLE_MAPS_API_KEY: "urlcompat-maps",
+    SLACK_CLIENT_ID: "123.456",
+    SLACK_APP_ID: "A0SYNTHETIC",
+    SLACK_APP_TOKEN: "xapp-1-synthetic",
+    SLACK_SIGNING_SECRET: "0123456789abcdef0123456789abcdef",
+    TELEGRAM_API_ID: "1234",
   })
   return Object.entries(entries).map(([name, value]) => `${name}=${value}`).join("\n") + "\n"
 }

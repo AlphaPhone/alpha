@@ -107,6 +107,11 @@ const syntheticProvided = {
   CEREBRAS_API_KEY: "synthetic-cerebras-key",
   CARTESIA_API_KEY: "synthetic-cartesia-key",
   GOOGLE_MAPS_API_KEY: "synthetic-maps-key",
+  SLACK_CLIENT_ID: "123.456",
+  SLACK_APP_ID: "A0SYNTHETIC",
+  SLACK_APP_TOKEN: "xapp-1-synthetic",
+  SLACK_SIGNING_SECRET: "0123456789abcdef0123456789abcdef",
+  TELEGRAM_API_ID: "1234",
 } as const
 
 describe(`Unpadded base64url key compatibility for staging and production (spec/cloud/rollout.md, "Story: Keep every secret private and fitting its environment")`, () => {
