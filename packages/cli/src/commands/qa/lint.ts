@@ -1,17 +1,14 @@
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { record, texts } from "./device-data.ts";
 import { patternFlags, patternOf } from "./evaluate.ts";
 import { type Expect, loadMatrix, type QaCase } from "./matrix.ts";
 
-/**
- * Where each list of names a case may use is declared: eliza's device operations, as the generated union names them
- * and as each operation schema the agent registers declares its type, Alpha's agent actions, and the setup the local
- * lever seeds.
- */
+/** The installed SDK registry, resident action policy and setup the QA lever seeds. */
 const SOURCES = {
-  operations: ".eliza/packages/agent/gen/agent__deviceActions__operations.ts",
-  operationSchemas: ".eliza/packages/agent/src/device-actions/operation-schemas",
+  operations: "@elizaos/agent deviceOperationTypes",
   actions: "apps/agent/host/policy.json",
   setup: "apps/app/test/eliza/qa/fixture.ts",
 } as const;
@@ -31,19 +28,18 @@ export interface MatrixLint {
   readonly problems: readonly string[];
 }
 
-function readKnown(rootDir: string): Known {
+async function readKnown(rootDir: string): Promise<Known> {
   const source = (file: string) => fs.readFileSync(path.join(rootDir, file), "utf8");
-  const wireType = /export function wireType\(t: OperationType\): string \{\s*return ([^;]+);/u.exec(source(SOURCES.operations))?.[1];
-  if (wireType === undefined) throw new Error(`${SOURCES.operations} declares no wireType(); the lint reads the operation names from it`);
+  const agent = createRequire(path.join(rootDir, "apps/agent/package.json")).resolve("@elizaos/agent");
+  const { deviceOperationTypes } = record(await import(pathToFileURL(agent).href));
+  if (!Array.isArray(deviceOperationTypes) || deviceOperationTypes.length === 0 || !deviceOperationTypes.every((name): name is string => typeof name === "string" && name.length > 0)) {
+    throw new Error(`${SOURCES.operations} must export the registered device operation names`);
+  }
   const setupKeys = /export const setupKeys = \[([^\]]*)\] as const/u.exec(source(SOURCES.setup))?.[1];
   if (setupKeys === undefined) throw new Error(`${SOURCES.setup} declares no setupKeys; the lint reads the setup keys from it`);
   const actions = record(record(JSON.parse(source(SOURCES.actions))).actions);
-  const schemas = fs.readdirSync(path.join(rootDir, SOURCES.operationSchemas)).filter((file) => file.endsWith(".vibe")).map((file) => source(path.join(SOURCES.operationSchemas, file)));
   return {
-    operations: new Set([
-      ...[...wireType.matchAll(/"([a-z][a-z0-9_]*)"/gu)].map((found) => found[1] ?? ""),
-      ...schemas.flatMap((schema) => [...schema.matchAll(/type: Schema\.Literal\("([a-z][a-z0-9_]*)"\)/gu)].map((found) => found[1] ?? "")),
-    ]),
+    operations: new Set(deviceOperationTypes),
     allowedActions: new Set(texts(actions.allowed)),
     refusedActions: new Set(Object.keys(record(actions.refused))),
     setupKeys: new Set([...setupKeys.matchAll(/"([^"]+)"/gu)].map((found) => found[1] ?? "")),
@@ -85,9 +81,9 @@ function caseProblems(one: QaCase, known: Known): string[] {
 }
 
 /** Every problem of the matrix in `directory` a run would meet: what the loader could not read, and names, setup keys and patterns no run can match. */
-export function lintMatrix(rootDir: string, directory: string): MatrixLint {
+export async function lintMatrix(rootDir: string, directory: string): Promise<MatrixLint> {
   const matrix = loadMatrix(directory);
-  const known = readKnown(rootDir);
+  const known = await readKnown(rootDir);
   return {
     cases: matrix.cases.length,
     known: { operations: known.operations.size, allowedActions: known.allowedActions.size, refusedActions: known.refusedActions.size, setupKeys: known.setupKeys.size },
