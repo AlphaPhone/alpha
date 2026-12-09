@@ -1028,8 +1028,8 @@ Android, the overlay never adds an Alpha app's picture or identifies that
 app from its screenshot context on its own. The owner can choose Screen
 in the composer to attach a picture. Android must
 observe the same clear, unblocked app before and after taking it. If either
-observation is missing or the target changes, no picture is attached. A
-successful choice adds just that picture from this source, without the app's
+observation is missing, the target changes or capture returns no usable
+picture, no picture is attached. A successful choice adds just that picture from this source, without the app's
 name. Other attachments already chosen stay in the draft. A
 question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
@@ -1127,14 +1127,14 @@ type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | W
 type OwnedScreenSource = ImplicitScreen | ComposerScreen
 type OwnedScreenPart = NoOwnedScreen | ChosenPictureWithoutAppName
 
-pure def ownedScreenPart(source: OwnedScreenSource, sameClearBefore: bool, sameClearAfter: bool): OwnedScreenPart =
-  if (source == ComposerScreen and sameClearBefore and sameClearAfter) ChosenPictureWithoutAppName else NoOwnedScreen
+pure def ownedScreenPart(source: OwnedScreenSource, sameClearBefore: bool, captured: bool, sameClearAfter: bool): OwnedScreenPart =
+  if (source == ComposerScreen and sameClearBefore and captured and sameClearAfter) ChosenPictureWithoutAppName else NoOwnedScreen
 
-pure def lawAnOwnedScreenAddsNothingImplicitly(before: bool, after: bool): bool =
-  ownedScreenPart(ImplicitScreen, before, after) == NoOwnedScreen
+pure def lawAnOwnedScreenAddsNothingImplicitly(before: bool, captured: bool, after: bool): bool =
+  ownedScreenPart(ImplicitScreen, before, captured, after) == NoOwnedScreen
 
-pure def lawAnOwnedScreenChoiceNeedsTheSameClearAppThroughout(before: bool, after: bool): bool =
-  (ownedScreenPart(ComposerScreen, before, after) == ChosenPictureWithoutAppName) == (before and after)
+pure def lawAnOwnedScreenChoiceSendsOnlyItsCapturedPicture(before: bool, captured: bool, after: bool): bool =
+  (ownedScreenPart(ComposerScreen, before, captured, after) == ChosenPictureWithoutAppName) == (before and captured and after)
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
