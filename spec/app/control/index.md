@@ -258,21 +258,22 @@ foreground app and live snapshot id. Text entry and named presses need a
 visible foreground lease on the phone's default display. A tap at explicit
 coordinates is a separate gesture and uses its own approved display.
 
-For an exact **Press** or **Fill** command typed in Ask Alpha with **See
-screen** on, Core publishes the visible primary app window it held when
-Android prepared the Assist visit or the owner opened the pill. The
-capture precedes the sheet taking focus, while See screen is on. Turning it off or
-closing the sheet drops the held capture. If the sheet opened with sharing
-off, the owner can turn it on and reopen Ask Alpha to get a new capture.
-That capture stays local until the owner submits the command. The
-resident probes that exact acknowledged snapshot
-for the uniquely labeled control. A missing lease produces an approval
-request with no operation queued. After allowing Phone Use, the owner issues
-a fresh command with a fresh observation. Core sends the value for a fill
-with that request, bound to the approved lease and observed control. The
-native executor handles both operations through the ordinary queue and
-receipt. A metadata-only fill receipt leaves the next command free to start
-with a new capture without sharing the filled value.
+When **See screen** is on, Android's Assist visit or the opened pill binds
+Ask Alpha to the visible primary app window before the sheet takes focus.
+Turning sharing off or closing the sheet drops that capture. If the sheet
+opened with sharing off, the owner can turn it on and reopen Ask Alpha.
+An exact **Describe the screen**, **Press** or **Fill** request briefly
+exposes the underlying app and checks that Android gives focus to the same
+clear window on the default display. Core reads its current controls. A
+changed window ends the request. The read stays local for a description.
+For a press or fill, Core publishes the fresh observation and the resident
+probes the acknowledged snapshot for the uniquely labeled control.
+A missing lease produces an approval request with no operation queued.
+**Allow** checks the same focused window again, then grants only the
+lease. The owner issues a fresh command with a fresh observation. Core
+sends the value for a fill with that request, bound to the approved lease
+and observed control. The native executor uses the ordinary queue and
+receipt, with a metadata-only fill receipt that withholds the filled value.
 
 ```quint
 pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =

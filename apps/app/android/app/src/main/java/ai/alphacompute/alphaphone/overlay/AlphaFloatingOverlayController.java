@@ -60,6 +60,10 @@ import java.util.Locale;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.function.Consumer;
 
 /**
@@ -368,6 +372,7 @@ public final class AlphaFloatingOverlayController implements
     private LinearLayout screenReviewRow;
     private Consumer<Boolean> pendingScreenReview;
     private Object screenFocusYield;
+    private Object externalScreenReveal;
     private Mode mode = Mode.HIDDEN;
     private volatile Object sheetPresentation;
     private AppMode foregroundAppMode = AppMode.STANDARD;
@@ -659,6 +664,7 @@ public final class AlphaFloatingOverlayController implements
     private void endAssist() {
         cancelAssistEntry();
         chatClient.retireSheetVoiceCapture();
+        externalScreenReveal = null;
         if (screenFocusYield != null) {
             screenFocusYield = null;
             updateWindowParamsForCurrentMode(false);
@@ -997,7 +1003,8 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
         mainHandler.post(() -> {
-            if (pendingLease == consent || leaseBar == null || leasePromptText == null || !isRootVisible()
+            if (pendingLease == consent || leaseBar == null || leasePromptText == null
+                || (!isRootVisible() && externalScreenReveal == null)
                 || !consent.sourceCurrent().getAsBoolean()) return;
             pendingLease = consent;
             approvingLease = false;
@@ -1601,7 +1608,7 @@ public final class AlphaFloatingOverlayController implements
     private void expandSheet(String initialQuery, PillAction action, AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
         if (rootView == null) return;
         refreshThemePalette();
-        capturedScreen = seeScreenEnabled && openingScreen != null && openingScreen.heldWindowCurrent()
+        capturedScreen = seeScreenEnabled && openingScreen != null && openingScreen.prepared != null
             ? openingScreen : chatClient.captureUnderlyingScreen(seeScreenEnabled);
         setMode(Mode.SHEET, action == PillAction.TYPE);
         updateSeeScreenChip();
@@ -1679,7 +1686,8 @@ public final class AlphaFloatingOverlayController implements
         var leaseSource = capturedScreen;
         Object leasePresentation = sheetPresentation;
         chatClient.sendPrompt(text, leaseSource, seeScreenEnabled, speakReply, notes, core,
-            () -> currentLeaseSource(leasePresentation, leaseSource));
+            () -> currentLeaseSource(leasePresentation, leaseSource),
+            () -> revealExternalScreen(leasePresentation, leaseSource));
     }
 
     private boolean handleLocalAssistantRequest(String request, boolean speakReply) {
@@ -1941,6 +1949,10 @@ public final class AlphaFloatingOverlayController implements
     }
 
     void applyVisibilityState() {
+        applyVisibilityState(true);
+    }
+
+    private void applyVisibilityState(boolean showKeyboard) {
         if (rootView == null) return;
         keyguardHidden = isDeviceLocked();
         if (keyguardHidden || sensitiveHidden) clearLeasePrompt();
@@ -1961,9 +1973,9 @@ public final class AlphaFloatingOverlayController implements
             detachWindow();
             return;
         }
-        boolean hidden = isWindowHiddenPassThrough();
+        boolean hidden = isWindowHiddenPassThrough() || externalScreenReveal != null;
         int targetVisibility = hidden ? View.INVISIBLE : View.VISIBLE;
-        updateWindowParamsForCurrentMode();
+        updateWindowParamsForCurrentMode(showKeyboard);
         if (rootView != null && rootView.getVisibility() != targetVisibility) {
             rootView.setVisibility(targetVisibility);
         }
@@ -2124,6 +2136,37 @@ public final class AlphaFloatingOverlayController implements
         return params;
     }
 
+    private Runnable revealExternalScreen(Object presentation, AlphaOverlayChatClient.ScreenSnapshot source) {
+        var requested = new CompletableFuture<Runnable>();
+        mainHandler.post(() -> {
+            if (requested.isDone()) return;
+            if (!currentLeaseSource(presentation, source) || mode != Mode.SHEET || rootView == null
+                || activeWindowManager == null || layoutParams == null || externalScreenReveal != null || screenFocusYield != null) {
+                requested.complete(null);
+                return;
+            }
+            var permit = new Object();
+            externalScreenReveal = permit;
+            hideSoftKeyboard();
+            applyVisibilityState(false);
+            Runnable restore = () -> mainHandler.post(() -> {
+                if (externalScreenReveal != permit) return;
+                externalScreenReveal = null;
+                applyVisibilityState(false);
+            });
+            if (!requested.complete(restore)) restore.run();
+        });
+        try {
+            return requested.get(1, TimeUnit.SECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException unavailable) {
+        }
+        requested.thenAccept(restore -> { if (restore != null) restore.run(); });
+        requested.cancel(false);
+        return null;
+    }
+
     private Runnable yieldScreenFocus(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
         if (mode != Mode.SHEET || visit != coreAssistVisit || !seeScreenEnabled || rootView == null
             || layoutParams == null || activeWindowManager == null || screenFocusYield != null) return null;
@@ -2150,7 +2193,14 @@ public final class AlphaFloatingOverlayController implements
         int y;
         int flags;
         int softInputMode;
-        if (mode == Mode.SHEET) {
+        if (externalScreenReveal != null) {
+            width = 1;
+            height = 1;
+            gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+            y = 0;
+            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
+        } else if (mode == Mode.SHEET) {
             width = ViewGroup.LayoutParams.MATCH_PARENT;
             height = ViewGroup.LayoutParams.MATCH_PARENT;
             gravity = Gravity.FILL;

@@ -103,7 +103,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     public record LeaseRequest(String packageName, long requestedAt, String requestedOp) {}
 
-    public record LeaseConsent(LeaseRequest request, long servingEpoch, ScreenSnapshot source, BooleanSupplier sourceCurrent) {}
+    public record LeaseConsent(LeaseRequest request, long servingEpoch, ScreenSnapshot source,
+        BooleanSupplier sourceCurrent, Supplier<Runnable> reveal) {}
 
     record NamedPhoneUse(String kind, String label, String text) {
         String requestedOp() { return "press".equals(kind) ? "ui_click" : "ui_set_text"; }
@@ -192,10 +193,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return !protectedScreen && !blockedTarget && !packageName.isEmpty();
         }
 
-        boolean heldWindowCurrent() {
-            return prepared != null && prepared.isCurrent();
-        }
-
         ScreenSnapshot withoutContent() {
             return new ScreenSnapshot(packageName, appLabel, null, protectedScreen, blockedTarget, "", 0);
         }
@@ -264,6 +261,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (prepared == null) {
             return new ScreenSnapshot(pkg, label, null, false, false, "", 0);
         }
+        return summarizeExternalScreen(prepared, label);
+    }
+
+    private static ScreenSnapshot summarizeExternalScreen(AlphaAccessibilityService.PreparedObservation prepared, String label) {
+        var obs = prepared.observation();
         StringBuilder summary = new StringBuilder("App: ").append(label);
         int readable = 0;
         List<AlphaAccessibilityService.SerializedNode> nodes = obs.nodes;
@@ -282,12 +284,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 summary.append("\nVisible on screen: ").append(items);
             }
         }
-        return new ScreenSnapshot(pkg, label, obs.webUri, false, false, summary.toString(), readable, obs.primaryWindowId, prepared);
+        return new ScreenSnapshot(obs.packageName, label, obs.webUri, false, false, summary.toString(), readable, obs.primaryWindowId, prepared);
     }
 
     /** Sends a prompt over the resident agent UDS stream, optionally enriching with screen context and vision. */
     void sendPrompt(String rawPrompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
-        CoreScreenAccess coreScreen, BooleanSupplier leaseSourceCurrent) {
+        CoreScreenAccess coreScreen, BooleanSupplier leaseSourceCurrent, Supplier<Runnable> reveal) {
         if (closed.get()) return;
         String prompt = rawPrompt == null ? "" : rawPrompt.trim();
         if (prompt.isEmpty()) return;
@@ -297,7 +299,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         BooleanSupplier current = () -> activeLeaseTurn.get() == leaseTurn;
         worker.execute(() -> {
             if (current.getAsBoolean()) runTurn(prompt, screen, seeScreen, speakReply, notes, coreScreen,
-                current, () -> current.getAsBoolean() && leaseSourceCurrent.getAsBoolean());
+                current, () -> current.getAsBoolean() && leaseSourceCurrent.getAsBoolean(), reveal);
         });
     }
 
@@ -349,7 +351,24 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     public void approveControlLease(LeaseConsent consent, BooleanSupplier current) {
         if (closed.get()) return;
         worker.execute(() -> {
-            LeaseOutcome outcome = approveControlLease(AgentService.channel(), consent, current);
+            AgentChannel channel = AgentService.channel();
+            LeaseOutcome outcome = LeaseOutcome.REFUSED;
+            if (consent.reveal() == null) {
+                outcome = approveControlLease(channel, consent, current);
+            } else if (consentCurrent(channel, consent, current)) {
+                Runnable restore = consent.reveal().get();
+                if (restore != null) {
+                    try {
+                        var prepared = consent.source().prepared;
+                        if (prepared.awaitFocusedCurrent(() -> consentCurrent(channel, consent, current))) {
+                            outcome = approveControlLease(channel, consent,
+                                () -> current.getAsBoolean() && prepared.isFocusedCurrent());
+                        }
+                    } finally {
+                        restore.run();
+                    }
+                }
+            }
             listener.onLeaseApproval(consent, outcome);
             refreshControlState();
         });
@@ -455,10 +474,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return result;
     }
 
-    private boolean offerLease(AgentChannel channel, long epoch, ScreenSnapshot source, LeaseRequest request, BooleanSupplier current) {
+    private boolean offerLease(AgentChannel channel, long epoch, ScreenSnapshot source, LeaseRequest request,
+        BooleanSupplier current, BooleanSupplier ownerCurrent, Supplier<Runnable> reveal) {
         if (request == null || source == null || !source.canShare()) return false;
-        BooleanSupplier sourceCurrent = () -> !closed.get() && channel.policy().servingEpoch() == epoch && current.getAsBoolean();
-        LeaseConsent consent = new LeaseConsent(request, epoch, source, sourceCurrent);
+        BooleanSupplier sourceCurrent = () -> !closed.get() && channel.policy().servingEpoch() == epoch && ownerCurrent.getAsBoolean();
+        LeaseConsent consent = new LeaseConsent(request, epoch, source, sourceCurrent, reveal);
         try {
             if (!consentCurrent(channel, consent, current)) return false;
             JSONObject state = controlState(channel);
@@ -644,7 +664,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void runTurn(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
-        CoreScreenAccess coreScreen, BooleanSupplier turnCurrent, BooleanSupplier leaseSourceCurrent) {
+        CoreScreenAccess coreScreen, BooleanSupplier turnCurrent, BooleanSupplier leaseSourceCurrent, Supplier<Runnable> reveal) {
         try {
             boolean readingScreen = AlphaIpcContract.isExplicitScreenRead(prompt);
             if (readingScreen && !seeScreen) {
@@ -663,11 +683,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             if (readingScreen && screen != null && screen.canShare()
                 && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())) {
-                boolean current = leaseSourceCurrent.getAsBoolean();
-                String observed = current ? observedScreenReply(screen, null) : SCREEN_UNAVAILABLE;
-                String status = !current ? "retired" : screen.prepared == null ? "no_window"
-                    : screen.readableNodes == 0 ? "no_visible_text" : SCREEN_UNAVAILABLE.equals(observed) ? "window_changed" : "available";
-                Log.d(TAG, "event=external_screen_read status=" + status);
+                String observed = readExternalScreen(screen, leaseSourceCurrent, reveal);
                 if (turnCurrent.getAsBoolean()) finishLocal(observed, speakReply);
                 return;
             }
@@ -701,14 +717,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (named != null && !ownedScreen && description == null) {
                 runNamedPhoneUse(channel, named, screen, seeScreen, speakReply, turnCurrent, leaseSourceCurrent,
                     AlphaOverlayChatClient::peekNamedWindow,
-                    current -> AlphaControlRuntimeBridge.publishNamedObservation(screen == null ? null : screen.prepared, current));
+                    current -> AlphaControlRuntimeBridge.publishNamedObservation(current.prepared(), current.live()), reveal);
                 return;
             }
             JSONObject payload = null;
             if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 payload = new JSONObject().put("text", prompt).put("metadata", description.metadata());
             } else if (!readingScreen || !ownedScreen) {
-                payload = existingTurnPayload(prompt, screen, seeScreen, readingScreen);
+                var visible = screen != null && screen.prepared != null && !screen.prepared.isCurrent() ? screen.withoutContent() : screen;
+                payload = existingTurnPayload(prompt, visible, seeScreen, readingScreen);
             }
             if (payload == null) {
                 finishLocal(SCREEN_UNAVAILABLE, speakReply);
@@ -724,6 +741,22 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } catch (Exception failed) {
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
             listener.onAssistantError("Could not reach Alpha right now.");
+        }
+    }
+
+    private String readExternalScreen(ScreenSnapshot source, BooleanSupplier current, Supplier<Runnable> reveal) {
+        if (!current.getAsBoolean() || source.prepared == null || reveal == null) return SCREEN_UNAVAILABLE;
+        Runnable restore = reveal.get();
+        if (restore == null) return SCREEN_UNAVAILABLE;
+        try {
+            var prepared = source.prepared.refreshFocused(current, 120);
+            var shown = prepared == null ? null : summarizeExternalScreen(prepared, source.appLabel);
+            String status = shown == null ? "window_changed" : shown.readableNodes == 0 ? "no_visible_text" : "available";
+            Log.d(TAG, "event=external_screen_read status=" + status);
+            return shown != null && shown.readableNodes > 0 && prepared.isFocusedCurrent() && current.getAsBoolean()
+                ? shown.summary : SCREEN_UNAVAILABLE;
+        } finally {
+            restore.run();
         }
     }
 
@@ -763,21 +796,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             && !AlphaControlPolicy.isBlockedTarget(source.packageName, current.activityName);
     }
 
-    private static boolean currentNamedWindow(ScreenSnapshot source, AlphaAccessibilityService.CapturedObservation current,
-        boolean currentSheetCanOcclude) {
-        return clearNamedApp(source, current)
-            && (current.primaryWindowId == source.primaryWindowId || (currentSheetCanOcclude && current.primaryWindowId < 0));
+    private static boolean exactNamedWindow(ScreenSnapshot source, AlphaAccessibilityService.CapturedObservation current) {
+        return clearNamedApp(source, current) && current.primaryWindowId == source.primaryWindowId;
     }
 
-    static String observedScreenReply(ScreenSnapshot source, AlphaAccessibilityService.CapturedObservation current) {
-        if (source == null || source.readableNodes == 0) return SCREEN_UNAVAILABLE;
-        boolean currentWindow = source.prepared == null ? currentNamedWindow(source, current, true) : source.heldWindowCurrent();
-        return currentWindow ? source.summary : SCREEN_UNAVAILABLE;
-    }
+    record NamedPublication(AlphaAccessibilityService.PreparedObservation prepared, BooleanSupplier live) {}
 
     void runNamedPhoneUse(AgentChannel channel, NamedPhoneUse named, ScreenSnapshot source, boolean seeScreen, boolean speakReply,
         BooleanSupplier turnCurrent, BooleanSupplier sheetCurrent, Supplier<AlphaAccessibilityService.CapturedObservation> observation,
-        Function<BooleanSupplier, CompletableFuture<Integer>> publish) {
+        Function<NamedPublication, CompletableFuture<Integer>> publish, Supplier<Runnable> reveal) {
         long epoch = channel.policy().servingEpoch();
         BooleanSupplier turn = () -> !closed.get() && !controlStopping.get() && epoch == channel.policy().servingEpoch()
             && turnCurrent.getAsBoolean();
@@ -795,10 +822,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             finishLocal("I can fill up to 4,096 characters at once.", speakReply);
             return;
         }
-        BooleanSupplier current = () -> turn.getAsBoolean() && sheetCurrent.getAsBoolean()
-            && (source.prepared == null ? currentNamedWindow(source, observation.get(), true) : source.heldWindowCurrent());
-        String reply = epoch > 0 ? namedPhoneUseReply(channel, named, source, epoch, turn, current, observation, publish)
-            : "Phone Use is unavailable right now.";
+        BooleanSupplier owner = () -> turn.getAsBoolean() && sheetCurrent.getAsBoolean();
+        String reply = "Phone Use is unavailable right now.";
+        if (epoch > 0) {
+            Runnable restore = reveal == null || source.prepared == null ? null : reveal.get();
+            try {
+                var prepared = restore == null ? source.prepared : source.prepared.refreshFocused(owner, 120);
+                BooleanSupplier current = () -> owner.getAsBoolean() && (prepared == null
+                    ? reveal == null && exactNamedWindow(source, observation.get()) : prepared.isFocusedCurrent());
+                reply = reveal != null && (restore == null || prepared == null) ? SCREEN_UNAVAILABLE
+                    : namedPhoneUseReply(channel, named, source, epoch, turn, current, owner, observation,
+                        () -> publish.apply(new NamedPublication(prepared, current)), reveal);
+            } finally {
+                if (restore != null) restore.run();
+            }
+        }
         if (turn.getAsBoolean()) {
             finishLocal(reply, speakReply);
             refreshControlState(channel);
@@ -806,12 +844,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private String namedPhoneUseReply(AgentChannel channel, NamedPhoneUse named, ScreenSnapshot source, long epoch,
-        BooleanSupplier turn, BooleanSupplier current, Supplier<AlphaAccessibilityService.CapturedObservation> observation,
-        Function<BooleanSupplier, CompletableFuture<Integer>> publish) {
+        BooleanSupplier turn, BooleanSupplier current, BooleanSupplier owner, Supplier<AlphaAccessibilityService.CapturedObservation> observation,
+        Supplier<CompletableFuture<Integer>> publish, Supplier<Runnable> reveal) {
         boolean dispatched = false;
         try {
             if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
-            var publication = publish.apply(current);
+            var publication = publish.get();
             int published;
             try {
                 published = publication.get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -826,7 +864,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if ("approval-required".equals(offer.opt("status"))) {
                 LeaseRequest request = parseLeaseRequest(offer.optJSONObject("request"));
                 return request != null && source.packageName.equals(request.packageName()) && named.requestedOp().equals(request.requestedOp())
-                    && offerLease(channel, epoch, source, request, current)
+                    && offerLease(channel, epoch, source, request, current, owner, reveal)
                     ? "Allow Phone Use, then repeat your request." : "I couldn’t open Phone Use approval.";
             }
             if (!"ready".equals(offer.opt("status"))) return namedRefusal(offer);
@@ -1082,7 +1120,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             activeCall.compareAndSet(opened, null);
             closeChatCall(call);
         }
-        if (complete) offerLease(channel, epoch, screen, reply.leaseRequest, leaseSourceCurrent);
+        if (complete) offerLease(channel, epoch, screen, reply.leaseRequest, leaseSourceCurrent, leaseSourceCurrent, null);
     }
 
     static final class StreamedReply {

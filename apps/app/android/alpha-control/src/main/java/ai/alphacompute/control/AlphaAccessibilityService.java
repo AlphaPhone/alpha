@@ -145,6 +145,28 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         public CapturedObservation observation() { return observation; }
 
         public boolean isCurrent() { return service.preparedOwnerCurrent(this); }
+
+        public boolean isFocusedCurrent() {
+            ActionWindow focused = service.focusedActionWindow(primaryRoot, observation.packageName);
+            return focused != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || focused.window().getDisplayId() == Display.DEFAULT_DISPLAY);
+        }
+
+        public boolean awaitFocusedCurrent(BooleanSupplier current) {
+            BooleanSupplier interrupted = () -> Thread.currentThread().isInterrupted() || !current.getAsBoolean();
+            try {
+                return service.awaitActionFocus(primaryRoot, observation.packageName, interrupted, true)
+                    && isFocusedCurrent() && !interrupted.getAsBoolean();
+            } catch (InterruptedException canceled) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+
+        public PreparedObservation refreshFocused(BooleanSupplier current, int maxNodes) {
+            if (maxNodes <= 0 || !awaitFocusedCurrent(current)) return null;
+            PreparedObservation fresh = service.prepareOwnerObservation(maxNodes, this);
+            return fresh != null && fresh.isFocusedCurrent() && !Thread.currentThread().isInterrupted() && current.getAsBoolean() ? fresh : null;
+        }
     }
 
     /** Result of a Tier-1 AccessibilityService screenshot capture. */
@@ -402,17 +424,23 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     /** Capture only the current visible external application without replacing any native observation. */
     public PreparedObservation prepareOwnerObservation(int maxNodes) {
+        return prepareOwnerObservation(maxNodes, null);
+    }
+
+    private PreparedObservation prepareOwnerObservation(int maxNodes, PreparedObservation original) {
         if (maxNodes <= 0 || LIVE.get() != this) return null;
         List<AccessibilityWindowInfo> windows = getWindows();
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
         if (primary == null || primary.getId() <= 0 || (!primary.isActive() && !primary.isFocused())
-            || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY) {
+            || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY
+            || original != null && (!primary.isFocused() || primary.getId() != original.observation.primaryWindowId)) {
             return ownerObservationUnavailable("no_primary_window");
         }
         AccessibilityNodeInfo root = primary.getRoot();
         String pkg = root == null ? null : nodeText(root.getPackageName());
         if (pkg == null || !AlphaControlPolicy.isValidPackageName(pkg) || pkg.startsWith("ai.alphacompute.")
-            || root.getWindowId() != primary.getId() || isProtectedOrBlocked(windows, primary, root)) {
+            || root.getWindowId() != primary.getId() || isProtectedOrBlocked(windows, primary, root)
+            || original != null && (!pkg.equals(original.observation.packageName) || !root.equals(original.primaryRoot))) {
             return ownerObservationUnavailable("blocked_or_unavailable_root");
         }
         List<SerializedNode> visible = new ArrayList<>();
@@ -599,7 +627,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo node = target.cached().node();
         AccessibilityNodeInfo root = target.root();
         try {
-            if (!awaitActionFocus(root, expectedPackage, stale)) return NamedPressOutcome.REFUSED;
+            if (!awaitActionFocus(root, expectedPackage, stale, false)) return NamedPressOutcome.REFUSED;
         } catch (InterruptedException canceled) {
             Thread.currentThread().interrupt();
             return NamedPressOutcome.REFUSED;
@@ -634,7 +662,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo node = target.cached().node();
         AccessibilityNodeInfo root = target.root();
         try {
-            if (!awaitActionFocus(root, expectedPackage, stale)) return TextFillOutcome.REFUSED;
+            if (!awaitActionFocus(root, expectedPackage, stale, false)) return TextFillOutcome.REFUSED;
         } catch (InterruptedException canceled) {
             Thread.currentThread().interrupt();
             return TextFillOutcome.REFUSED;
@@ -688,8 +716,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     private record ActionWindow(AccessibilityNodeInfo root, AccessibilityWindowInfo window) {}
 
-    private boolean awaitActionFocus(AccessibilityNodeInfo root, String expectedPackage, BooleanSupplier interrupted)
-        throws InterruptedException {
+    private boolean awaitActionFocus(AccessibilityNodeInfo root, String expectedPackage, BooleanSupplier interrupted,
+        boolean revealingWindow) throws InterruptedException {
         long deadline = SystemClock.elapsedRealtime() + ACTION_FOCUS_LIMIT_MS;
         while (!interrupted.getAsBoolean() && LIVE.get() == this) {
             List<AccessibilityWindowInfo> windows = getWindows();
@@ -698,7 +726,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 ActionWindow current = currentActionWindow(expectedPackage, root.getWindowId(), windows, primary);
                 if (current == null || !root.equals(current.root())) return false;
                 if (current.window().isFocused()) return !interrupted.getAsBoolean();
-            } else if (!expectedPackage.equals(activePackage) || isProtectedOrBlocked(windows, null, null)) {
+            } else if (!revealingWindow && (!expectedPackage.equals(activePackage) || isProtectedOrBlocked(windows, null, null))) {
                 return false;
             }
             long remaining = deadline - SystemClock.elapsedRealtime();

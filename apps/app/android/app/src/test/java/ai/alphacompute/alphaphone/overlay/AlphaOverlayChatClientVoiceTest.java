@@ -69,7 +69,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import org.json.JSONException;
@@ -536,14 +535,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
 
-        var prepared = new AlphaOverlayChatClient.ScreenSnapshot(
-            visible.packageName, visible.appLabel, "https://example.org/?private=draft", false, false, visible.summary,
-            visible.readableNodes, 42);
-        assertEquals(visible.summary, AlphaOverlayChatClient.observedScreenReply(prepared, namedPhoneUseObservation(visible.packageName, -1)));
-        assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.",
-            AlphaOverlayChatClient.observedScreenReply(prepared, namedPhoneUseObservation(visible.packageName, 43)));
-        assertEquals("I couldn’t see the active app screen. Reopen Ask Alpha and try again.",
-            AlphaOverlayChatClient.observedScreenReply(prepared, namedPhoneUseObservation("com.other.app", 42)));
+        assertScreenReadReply("Describe the screen", visible, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
 
         try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
             var unobserved = new AlphaOverlayChatClient.ScreenSnapshot(
@@ -560,7 +553,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         String expected) throws Exception {
         RecordingListener listener = new RecordingListener();
         try (var client = new AlphaOverlayChatClient(app, listener)) {
-            client.sendPrompt(prompt, screen, seeScreen, false, null, null, () -> false);
+            client.sendPrompt(prompt, screen, seeScreen, false, null, null, () -> false, null);
             assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
             assertEquals(List.of(expected), listener.assistantReplies);
             assertTrue(listener.assistantErrors.isEmpty());
@@ -717,16 +710,16 @@ public final class AlphaOverlayChatClientVoiceTest {
         assertNull(AlphaOverlayChatClient.namedPhoneUse("Please fill me in with today’s news"));
         var listener = new RecordingListener();
         var expanded = new AtomicBoolean(true);
-        var observation = new AtomicReference<>(namedPhoneUseObservation(captured.packageName, -1));
+        var observation = new AtomicReference<>(namedPhoneUseObservation(captured.packageName, 42));
         List<Boolean> published = new ArrayList<>();
         try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
             JSONObject request = phoneUseRequest(System.currentTimeMillis(), "ui_set_text");
             peer.liveRequest(request);
             peer.namedProbe = new JSONObject().put("status", "approval-required").put("request", request);
             client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
-                published.add(current.getAsBoolean());
+                published.add(current.live().getAsBoolean());
                 return CompletableFuture.completedFuture(12);
-            });
+            }, null);
             assertEquals(List.of("Allow Phone Use, then repeat your request."), listener.assistantReplies);
             assertEquals(1, listener.leaseRequests.size());
             assertEquals(1, peer.namedPosts.size());
@@ -748,9 +741,9 @@ public final class AlphaOverlayChatClientVoiceTest {
             };
             peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 13).put("textVerified", true);
             client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
-                published.add(current.getAsBoolean());
+                published.add(current.live().getAsBoolean());
                 return CompletableFuture.completedFuture(12);
-            });
+            }, null);
             assertEquals(List.of("Allow Phone Use, then repeat your request.", "Filled the field."), listener.assistantReplies);
             assertEquals(3, peer.namedPosts.size());
             assertFalse(peer.namedPosts.get(1).has("text"));
@@ -777,43 +770,43 @@ public final class AlphaOverlayChatClientVoiceTest {
             peer.liveRequest(JSONObject.NULL);
             peer.namedProbe = namedReady();
             var observation = new AtomicReference<>(namedPhoneUseObservation(captured.packageName, 42));
-            Function<BooleanSupplier, CompletableFuture<Integer>> publish = current -> {
-                assertTrue(current.getAsBoolean());
+            Function<AlphaOverlayChatClient.NamedPublication, CompletableFuture<Integer>> publish = current -> {
+                assertTrue(current.live().getAsBoolean());
                 observationsPublished.incrementAndGet();
                 return CompletableFuture.completedFuture(assigned.get());
             };
-            client.runNamedPhoneUse(peer.channel, named, captured, false, false, () -> true, () -> true, observation::get, publish);
+            client.runNamedPhoneUse(peer.channel, named, captured, false, false, () -> true, () -> true, observation::get, publish, null);
             assertTrue(peer.namedPosts.isEmpty());
             assertEquals(0, observationsPublished.get());
 
             assigned.set(11);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
             assertEquals(1, peer.namedPosts.size());
             assertEquals(11, peer.namedPosts.get(0).getInt("snapshotId"));
             assigned.set(12);
 
             peer.afterNamedProbe = () -> observation.set(namedPhoneUseObservation(captured.packageName, 43));
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
             assertEquals(2, peer.namedPosts.size());
             assertEquals("probe", peer.namedPosts.get(1).getString("phase"));
 
             observation.set(namedPhoneUseObservation(captured.packageName, 42));
             peer.afterNamedProbe = () -> {};
             peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 12).put("pressAccepted", true);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
             assertEquals("I couldn’t confirm that action. Check the app before trying again.", listener.assistantReplies.get(3));
             assertEquals(4, peer.namedPosts.size());
             assertFalse(peer.namedPosts.get(3).has("text"));
 
             peer.namedReceipt.put("postSnapshotId", 13);
             peer.afterNamedAct = () -> observation.set(namedPhoneUseObservation(captured.packageName, 43));
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
             assertEquals("Android accepted the button press.", listener.assistantReplies.get(4));
 
             observation.set(namedPhoneUseObservation(captured.packageName, 42));
             var active = new AtomicBoolean(true);
             peer.afterNamedAct = () -> active.set(false);
-            client.runNamedPhoneUse(peer.channel, named, captured, true, false, active::get, () -> true, observation::get, publish);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, active::get, () -> true, observation::get, publish, null);
             assertEquals(5, listener.assistantReplies.size());
             assertEquals(8, peer.namedPosts.size());
             assertEquals(5, observationsPublished.get());
