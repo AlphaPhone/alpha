@@ -929,6 +929,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             || clean.equals("com.android.launcher3")
             || clean.equals("com.android.launcher")
             || clean.equals("com.google.android.apps.nexuslauncher")
+            || clean.equals("com.google.android.googlequicksearchbox")
             || clean.endsWith(".launcher")
             || clean.contains("launcher3")
             || clean.contains("nexuslauncher");

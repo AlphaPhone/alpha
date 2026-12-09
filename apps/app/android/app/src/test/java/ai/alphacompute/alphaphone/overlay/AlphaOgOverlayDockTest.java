@@ -150,6 +150,7 @@ public final class AlphaOgOverlayDockTest {
         for (String widePkg : List.of(
             "com.android.launcher3",
             "com.google.android.apps.nexuslauncher",
+            "com.google.android.googlequicksearchbox",
             "ai.alphacompute.launcher",
             "ai.alphacompute.native.browser",
             "com.android.chrome"
@@ -847,9 +848,30 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(View.GONE, micBtn.getVisibility());
             assertEquals(View.GONE, kbBtn.getVisibility());
 
+            controller.onVoicePausedChanged(true);
+            controller.onVoiceState(false, "Paused");
+            drainFrame();
+            assertTrue(controller.isVoicePaused());
+            assertEquals(AlphaFloatingOverlayController.Mode.VOICE_ACTIVE, controller.currentMode());
+            for (android.widget.TextView tv : collectAllTextViews(root)) {
+                assertFalse("Paused".equalsIgnoreCase(tv.getText().toString().trim()) && tv.getVisibility() == View.VISIBLE);
+            }
+
+            controller.onVoicePausedChanged(false);
             controller.onVoiceState(false, "");
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+
+            controller.onForegroundWindowChanged(
+                "com.google.android.googlequicksearchbox",
+                "com.google.android.apps.search.googleapp.launcher.minusone.activity.MinusOneActivity",
+                false,
+                false
+            );
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
+            drainFrame();
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
 
             controller.onForegroundWindowChanged(
                 "ai.alphacompute.native.notes",
@@ -857,6 +879,8 @@ public final class AlphaOgOverlayDockTest {
                 false,
                 false
             );
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
             drainFrame();
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
             assertEquals(View.VISIBLE, kbBtn.getVisibility());
@@ -868,6 +892,8 @@ public final class AlphaOgOverlayDockTest {
                 false,
                 false
             );
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
             drainFrame();
             assertFalse(controller.isPillTucked());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
@@ -916,6 +942,19 @@ public final class AlphaOgOverlayDockTest {
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
+    }
+
+    private static List<android.widget.TextView> collectAllTextViews(View root) {
+        List<android.widget.TextView> out = new ArrayList<>();
+        if (root instanceof android.widget.TextView tv) {
+            out.add(tv);
+        }
+        if (root instanceof android.view.ViewGroup vg) {
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                out.addAll(collectAllTextViews(vg.getChildAt(i)));
+            }
+        }
+        return out;
     }
 
     private static void drainFrame() {
