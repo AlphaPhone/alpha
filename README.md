@@ -513,6 +513,17 @@ At `c8a4b9577e`, all 18 companion debug APKs passed package ID, byte length,
 SHA-256 and signing certificate verification against their build manifest.
 The unfiltered Reminders and shared Launcher-control Chromium files passed
 all 65 tests at that revision.
+
+The signed monolithic Launcher from `4ba2f96f55` served as Android 35's
+selected Home on the isolated lab device. With Calendar access granted,
+Ask Alpha described the Calendar day and the blank editor, opened **New
+event**, filled **Title**, and pressed **Back to calendar**. A new screen
+description omitted the title value. The day showed no saved event. The
+lab reopened the exact unsaved draft, discarded it, and restored the
+original Calendar grants and Android roles. During the denied-access
+replay, the editor showed **No access** and both Fill and Back left it
+unchanged.
+
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
