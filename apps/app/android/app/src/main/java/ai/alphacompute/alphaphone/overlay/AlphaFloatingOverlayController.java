@@ -650,6 +650,7 @@ public final class AlphaFloatingOverlayController implements
     private AssistEntry assistEntry;
     private LinearLayout screenReviewRow;
     private Consumer<Boolean> pendingScreenReview;
+    private boolean pendingScreenReviewRequiresCoreVisit;
     private Object screenFocusYield;
     private Mode mode = Mode.HIDDEN;
     private Object sheetPresentation;
@@ -1673,7 +1674,7 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
             uiTurnEpoch.incrementAndGet();
-            finishScreenReview(false);
+            finishCoreScreenReview(false);
             turnInFlight = false;
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
@@ -1739,13 +1740,38 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onScreenReview(String title, String detail, Consumer<Boolean> choose) {
+        showReviewCard(title, detail, "Approve", "Decline", true, choose);
+    }
+
+    @Override public void onProposalReview(
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        Consumer<Boolean> choose
+    ) {
+        String safeApprove = approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim();
+        String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
+        showReviewCard(title, detail, safeApprove, safeCancel, false, choose);
+    }
+
+    private void showReviewCard(
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        boolean requireCoreVisit,
+        Consumer<Boolean> choose
+    ) {
         mainHandler.post(() -> {
-            if (mode != Mode.SHEET || coreAssistVisit == null || !seeScreenEnabled || messagesList == null) {
+            if (mode != Mode.SHEET || messagesList == null
+                || (requireCoreVisit && (coreAssistVisit == null || !seeScreenEnabled))) {
                 choose.accept(false);
                 return;
             }
             finishScreenReview(false);
             pendingScreenReview = choose;
+            pendingScreenReviewRequiresCoreVisit = requireCoreVisit;
             Context ctx = messagesList.getContext();
             LinearLayout card = new LinearLayout(ctx);
             card.setOrientation(LinearLayout.VERTICAL);
@@ -1798,7 +1824,7 @@ public final class AlphaFloatingOverlayController implements
             choicesLp.topMargin = dp(10);
 
             TextView decline = new TextView(ctx);
-            decline.setText("Decline");
+            decline.setText(cancelLabel);
             decline.setTextColor(activePalette.secondary());
             decline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             decline.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1814,7 +1840,7 @@ public final class AlphaFloatingOverlayController implements
             choices.addView(decline, declineLp);
 
             TextView approve = new TextView(ctx);
-            approve.setText("Approve");
+            approve.setText(approveLabel);
             approve.setTextColor(activePalette.onAlphaBlue());
             approve.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
             approve.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1831,12 +1857,22 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
+    private void finishCoreScreenReview(boolean approved) {
+        if (pendingScreenReviewRequiresCoreVisit) {
+            finishScreenReview(approved);
+        }
+    }
+
     private void finishScreenReview(boolean approved) {
         Consumer<Boolean> choose = pendingScreenReview;
+        boolean requireCore = pendingScreenReviewRequiresCoreVisit;
         pendingScreenReview = null;
+        pendingScreenReviewRequiresCoreVisit = false;
         if (screenReviewRow != null && messagesList != null) messagesList.removeView(screenReviewRow);
         screenReviewRow = null;
-        if (choose != null) choose.accept(approved && seeScreenEnabled && coreAssistVisit != null);
+        if (choose != null) {
+            choose.accept(approved && (!requireCore || (seeScreenEnabled && coreAssistVisit != null)));
+        }
     }
 
     private void runOnMain(Runnable task) {
