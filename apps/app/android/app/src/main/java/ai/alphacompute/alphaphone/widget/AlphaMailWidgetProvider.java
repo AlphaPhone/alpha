@@ -86,7 +86,7 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_STATUS,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_status, "Synced")
+                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_status, "Ready")
             )
         );
         views.setTextViewText(
@@ -94,7 +94,7 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_SUBJECT,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_subject, "Inbox clear")
+                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_subject, "Connect your inbox")
             )
         );
         views.setTextViewText(

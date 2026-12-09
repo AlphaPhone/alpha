@@ -10,7 +10,16 @@ import static org.junit.Assert.assertTrue;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import android.app.Application;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningInfo;
+import android.database.Cursor;
+import android.database.MatrixCursor;
 import android.graphics.Insets;
+import android.net.Uri;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.MotionEvent;
@@ -29,8 +38,10 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowChoreographer;
+import org.robolectric.shadows.ShadowContentResolver;
 import org.robolectric.shadows.ShadowLooper;
 import org.robolectric.shadows.ShadowSettings;
 
@@ -619,6 +630,135 @@ public final class AlphaOgOverlayDockTest {
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
         }
+    }
+
+    @Test
+    public void floatingOverlaySuppressesDuringIncompleteUserSetupAndIncompleteOobeStatus() {
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "com.android.launcher3",
+            "Launcher",
+            true,
+            false
+        ));
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "",
+            "",
+            false,
+            true
+        ));
+        assertTrue(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            "",
+            false,
+            true
+        ));
+        assertFalse(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            "ai.alphacompute.os.settings.AlphaSettingsHubActivity",
+            false,
+            true
+        ));
+        assertFalse(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "com.android.launcher3",
+            "Launcher",
+            false,
+            true
+        ));
+        assertFalse(AlphaFloatingOverlayController.isOnboardingOrSetupSurface(
+            "ai.alphacompute.os.settings",
+            "",
+            false,
+            false
+        ));
+
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        Signature coreSig = new Signature(new byte[] {0x41, 0x4C, 0x50, 0x48});
+        installSignedPackage(app.getPackageName(), coreSig);
+        installSignedPackage("ai.alphacompute.os.settings", coreSig);
+        final boolean[] oobeCompleted = {false};
+        ShadowContentResolver.registerProviderInternal("ai.alphacompute.os.settings.oobe", new ContentProvider() {
+            @Override public boolean onCreate() {
+                return true;
+            }
+
+            @Override public Cursor query(
+                Uri uri,
+                String[] projection,
+                String selection,
+                String[] selectionArgs,
+                String sortOrder
+            ) {
+                MatrixCursor cursor = new MatrixCursor(new String[] {"oobe_completed", "configured"});
+                int flag = oobeCompleted[0] ? 1 : 0;
+                cursor.addRow(new Object[] {flag, flag});
+                return cursor;
+            }
+
+            @Override public String getType(Uri uri) {
+                return null;
+            }
+
+            @Override public Uri insert(Uri uri, ContentValues values) {
+                return null;
+            }
+
+            @Override public int delete(Uri uri, String selection, String[] selectionArgs) {
+                return 0;
+            }
+
+            @Override public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) {
+                return 0;
+            }
+        });
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            Settings.Secure.putInt(app.getContentResolver(), AlphaFloatingOverlayController.SETTING_USER_SETUP_COMPLETE, 0);
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            controller.attachFallbackService(app);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
+            Settings.Secure.putInt(app.getContentResolver(), AlphaFloatingOverlayController.SETTING_USER_SETUP_COMPLETE, 1);
+            controller.onForegroundWindowChanged("ai.alphacompute.os.settings", "", false, false);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            oobeCompleted[0] = true;
+            controller.onForegroundWindowChanged("ai.alphacompute.os.settings", "", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+        } finally {
+            oobeCompleted[0] = true;
+            Settings.Secure.putInt(app.getContentResolver(), AlphaFloatingOverlayController.SETTING_USER_SETUP_COMPLETE, 1);
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private void installSignedPackage(String packageName, Signature signature) {
+        PackageInfo info = new PackageInfo();
+        info.packageName = packageName;
+        info.applicationInfo = new ApplicationInfo();
+        info.applicationInfo.packageName = packageName;
+        info.signatures = new Signature[] {signature};
+        info.signingInfo = new SigningInfo();
+        Shadows.shadowOf(info.signingInfo).setSignatures(info.signatures);
+        Shadows.shadowOf(app.getPackageManager()).installPackage(info);
     }
 
     @Test

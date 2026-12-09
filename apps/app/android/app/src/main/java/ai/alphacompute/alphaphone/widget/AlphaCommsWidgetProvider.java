@@ -86,7 +86,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_STATUS,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_default_status, "Live")
+                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_default_status, "Ready")
             )
         );
         views.setTextViewText(
