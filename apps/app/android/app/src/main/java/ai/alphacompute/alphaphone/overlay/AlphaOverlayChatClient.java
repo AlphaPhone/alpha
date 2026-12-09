@@ -46,6 +46,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.regex.Pattern;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
@@ -73,6 +74,22 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final long AGENT_READY_TIMEOUT_MS = 15_000L;
     private static final long AGENT_READY_POLL_MS = 200L;
     private static final String TURN_FAILED = "Alpha could not complete that turn.";
+    static final String NO_AI_PROVIDER_ERROR =
+        "No AI engine configured. Sign in to Alpha Cloud or add an API key in Alpha Settings.";
+    static final String AUTH_REQUIRED_ERROR =
+        "AI authentication required. Sign in to Alpha Cloud or check your API key in Alpha Settings.";
+    static final String OUT_OF_CREDITS_ERROR =
+        "Out of Alpha Cloud credits or plan allowance. Manage your plan or switch AI engines in Alpha Settings.";
+    static final String PROVIDER_ISSUE_ERROR =
+        "The AI provider could not reply right now. Try again, or check your AI engine in Alpha Settings.";
+    static final String RATE_LIMIT_ERROR =
+        "Too many requests right now. Wait a moment and try again.";
+    static final String TURN_TIMEOUT_ERROR =
+        "Alpha timed out waiting for a reply. Try again.";
+    static final String MISSING_CAPABILITY_ERROR =
+        "The current AI engine does not support this request. Check your AI engine in Alpha Settings.";
+    static final String TURN_ABORTED_ERROR =
+        "Reply stopped before finishing.";
     static final String AGENT_STARTING_UP = "Alpha is still starting up -- try again in a moment.";
     private static final String REACH_FAILED = "Could not reach Alpha right now.";
     private static final int MAX_CONTEXT_NODES = 24;
@@ -122,9 +139,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    /** Callback receiving streamed assistant replies, microphone state, and control state updates. */
+    /** Structured live tool-step state emitted by the resident agent before reply text streams. */
+    public record StepSummary(String label, String status) {}
+
+    /** Callback receiving streamed assistant replies, live step progress, microphone state, and control state updates. */
     public interface Listener {
         void onAssistantDelta(String accumulatedText);
+        default void onAssistantProgress(String label, List<StepSummary> steps) {}
         void onAssistantDone(String finalText, boolean spoken);
         void onAssistantError(String message);
         void onVoiceState(boolean listening, String statusText);
@@ -1279,11 +1300,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(unsupported, speakReply);
                 return;
             }
-            String directNav = AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation(appContext, prompt);
-            if (directNav != null) {
-                finishLocal(directNav, speakReply);
-                return;
-            }
             ensureAgentStarted.run();
             AgentChannel channel = channelSupplier.get();
             long readyDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
@@ -1757,6 +1773,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         Map<String, Object> safeHeaders = requestHeaders == null ? Map.of() : requestHeaders;
         ByteArrayOutputStream sseRemainder = new ByteArrayOutputStream();
         AtomicBoolean terminalReported = new AtomicBoolean(false);
+        AtomicInteger errorStatus = new AtomicInteger(0);
         String path = "/api/conversations/" + convId + "/messages/stream";
         Object lock = new Object();
         CompletableFuture<StreamTurnResult> done = new CompletableFuture<>();
@@ -1769,10 +1786,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             safeHeaders,
             new AgentChannel.Listener() {
                 @Override public void head(String id, long index, int status, Map<String, String> headers) {
-                    if (status >= 400 && terminalReported.compareAndSet(false, true)) {
-                        if (turnGen < 0L || isTurnCurrent(turnGen)) {
-                            listener.onAssistantError("Alpha returned status " + status + ".");
-                        }
+                    if (status >= 400) {
+                        errorStatus.compareAndSet(0, status);
                     }
                 }
 
@@ -1827,7 +1842,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         return;
                     }
                     if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
-                        if (outcome != null && outcome.kind() != OutcomeKind.RESPONSE && finalText.isEmpty()) {
+                        int failedStatus = errorStatus.get();
+                        String bufferedFailure = finalText.isEmpty() ? extractFailureMessageFromJson(replyBody) : null;
+                        if (failedStatus >= 400 && finalText.isEmpty()) {
+                            listener.onAssistantError(formatHttpStatusError(failedStatus, replyBody));
+                        } else if (bufferedFailure != null) {
+                            listener.onAssistantError(bufferedFailure);
+                        } else if (outcome != null && outcome.kind() != OutcomeKind.RESPONSE && finalText.isEmpty()) {
                             listener.onAssistantError(outcome.code() == FailCode.RESTARTED ? AGENT_STARTING_UP : TURN_FAILED);
                         } else {
                             if (speakReply && !finalText.isEmpty()) speakText(finalText);
@@ -1890,10 +1911,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     static final class StreamedReply {
         private static final Pattern QUIET = Pattern.compile("\\b(?:quietly|silently|in silence|without (?:speaking|saying anything|(?:an? |any )?(?:acknowledg(?:e)?ment|cue|narration|commentary))|no (?:acknowledg(?:e)?ment|cue|narration|commentary)|(?:do not|don['’]t) (?:acknowledge|narrate|say anything))\\b", Pattern.CASE_INSENSITIVE | Pattern.UNICODE_CASE);
+        private static final Set<String> VALID_STEP_STATUSES = Set.of("running", "done", "proposed", "not_done");
+        private static final int MAX_PROGRESS_STEPS = 12;
         final boolean quiet;
         final StringBuilder words = new StringBuilder();
         int stepCount;
         String activity = "";
+        String progressLabel = "";
+        List<StepSummary> progressSteps = List.of();
         boolean acknowledged;
         boolean ranTool;
         boolean ready;
@@ -1916,29 +1941,36 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
         }
 
-        String nextActivity(JSONArray steps) {
-            if (steps == null || steps.length() <= stepCount) return "";
-            stepCount = steps.length();
-            if (stepCount < 2) return "";
-            for (int index = 0; index < stepCount; index++) {
+        static List<StepSummary> parseStepSummaries(JSONArray steps) {
+            if (steps == null || steps.length() == 0) return List.of();
+            int count = Math.min(steps.length(), MAX_PROGRESS_STEPS);
+            List<StepSummary> parsed = new ArrayList<>(count);
+            for (int index = 0; index < count; index++) {
                 JSONObject step = steps.optJSONObject(index);
-                if (step == null) return "";
-                String status = step.optString("status");
-                if (index == stepCount - 1 ? !"running".equals(status) : !List.of("done", "not_done", "proposed").contains(status)) return "";
+                if (step == null) continue;
+                String label = step.optString("label", "").trim();
+                if (label.isEmpty()) {
+                    label = step.optString("name", "").trim();
+                }
+                if (label.isEmpty()) continue;
+                String status = step.optString("status", "").trim().toLowerCase(Locale.ROOT);
+                if (!VALID_STEP_STATUSES.contains(status)) continue;
+                parsed.add(new StepSummary(label, status));
             }
-            JSONObject previous = steps.optJSONObject(stepCount - 2);
-            JSONObject next = steps.optJSONObject(stepCount - 1);
-            String outcome = switch (previous.optString("status")) {
-                case "not_done" -> "That step didn’t finish.";
-                case "proposed" -> "VIEWS".equals(previous.optString("name")) ? "The view is ready to open." : "I’ve prepared that action.";
-                default -> "I’ve finished that step.";
-            };
-            String nextLabel = next.optString("label");
-            String intent = "work on the next step";
-            if (nextLabel.startsWith("Using ") && nextLabel.length() > 6) {
-                intent = ("VIEWS".equals(next.optString("name")) ? "open " : "work in ") + nextLabel.substring(6);
+            return parsed.isEmpty() ? List.of() : List.copyOf(parsed);
+        }
+
+        static String activeStepLabel(List<StepSummary> steps, String fallback) {
+            if (steps != null && !steps.isEmpty()) {
+                for (int index = steps.size() - 1; index >= 0; index--) {
+                    StepSummary step = steps.get(index);
+                    if ("running".equals(step.status())) {
+                        return step.label();
+                    }
+                }
+                return steps.get(steps.size() - 1).label();
             }
-            return outcome + " Next I’ll " + intent + ".";
+            return fallback == null ? "" : fallback;
         }
     }
 
@@ -1963,20 +1995,33 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String type = obj.optString("type", "");
         if ("error".equals(type) || ("done".equals(type) && !obj.optString("failureKind", "").isEmpty() && obj.optString("fullText", "").isBlank())) {
             reply.done = true;
-            listener.onAssistantError(firstNonBlank(obj.optString("message", ""), TURN_FAILED));
+            listener.onAssistantError(formatTurnFailureMessage(obj));
             return true;
         }
         if (obj.optBoolean("provisional", false)) return false;
-        boolean acknowledgment = "acknowledgment".equals(type);
-        if (acknowledgment || "steps".equals(type)) {
+        if ("acknowledgment".equals(type)) {
             if (reply.quiet || reply.ready || reply.words.length() != 0) return false;
-            String words = acknowledgment ? obj.optString("text", "").trim() : reply.nextActivity(obj.optJSONArray("steps"));
-            if (words.isEmpty()) return false;
-            if (acknowledgment && (reply.acknowledged || reply.ranTool || reply.stepCount != 0 || words.length() > 120)) return false;
-            if (acknowledgment) reply.acknowledged = true;
+            String words = obj.optString("text", "").trim();
+            if (words.isEmpty() || reply.acknowledged || reply.ranTool || reply.stepCount != 0 || words.length() > 120) {
+                return false;
+            }
+            reply.acknowledged = true;
+            reply.progressLabel = words;
             reply.activity = words;
-            listener.onAssistantDelta(words);
+            listener.onAssistantProgress(words, reply.progressSteps);
             if (speakReply) speakText(words);
+            return false;
+        }
+        if ("steps".equals(type)) {
+            if (reply.quiet || reply.ready || reply.words.length() != 0) return false;
+            List<StepSummary> parsedSteps = StreamedReply.parseStepSummaries(obj.optJSONArray("steps"));
+            if (parsedSteps.isEmpty() || parsedSteps.equals(reply.progressSteps)) return false;
+            reply.progressSteps = parsedSteps;
+            reply.stepCount = parsedSteps.size();
+            String label = StreamedReply.activeStepLabel(parsedSteps, reply.progressLabel);
+            reply.progressLabel = label;
+            reply.activity = label;
+            listener.onAssistantProgress(label, parsedSteps);
             return false;
         }
         if ("tool".equals(type)) reply.ranTool = true;
@@ -2401,6 +2446,153 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } catch (JSONException ignored) {
             return "";
         }
+    }
+
+    private static String extractFailureMessageFromJson(byte[] replyBody) {
+        if (replyBody == null || replyBody.length == 0) return null;
+        String raw = new String(replyBody, StandardCharsets.UTF_8).trim();
+        if (!raw.startsWith("{")) return null;
+        try {
+            JSONObject parsed = new JSONObject(raw);
+            boolean hasFailure = !parsed.optString("failureKind", "").isBlank()
+                || !parsed.optString("planAction", "").isBlank()
+                || !parsed.optString("cloudCode", "").isBlank()
+                || !parsed.optString("code", "").isBlank()
+                || parsed.has("error")
+                || "error".equals(parsed.optString("type", ""));
+            return hasFailure ? formatTurnFailureMessage(parsed) : null;
+        } catch (JSONException ignored) {
+            return null;
+        }
+    }
+
+    static String formatHttpStatusError(int status, byte[] replyBody) {
+        String fromBody = extractFailureMessageFromJson(replyBody);
+        if (fromBody != null && !TURN_FAILED.equals(fromBody)) {
+            return fromBody;
+        }
+        return switch (status) {
+            case 401 -> AUTH_REQUIRED_ERROR;
+            case 402 -> OUT_OF_CREDITS_ERROR;
+            case 429 -> RATE_LIMIT_ERROR;
+            case 503 -> PROVIDER_ISSUE_ERROR;
+            default -> "Alpha returned status " + status + ".";
+        };
+    }
+
+    static String formatTurnFailureMessage(JSONObject obj) {
+        if (obj == null) return TURN_FAILED;
+        JSONObject nestedError = obj.optJSONObject("error");
+        String failureKind = obj.optString("failureKind", "").trim().toLowerCase(Locale.ROOT);
+        String planAction = obj.optString("planAction", "").trim().toLowerCase(Locale.ROOT);
+        String cloudCode = obj.optString("cloudCode", "").trim().toLowerCase(Locale.ROOT);
+        String code = firstNonBlank(
+            obj.optString("code", ""),
+            nestedError != null ? nestedError.optString("code", "") : "",
+            nestedError == null ? obj.optString("error", "") : ""
+        ).trim().toLowerCase(Locale.ROOT);
+        String rawMessage = firstNonBlank(
+            obj.optString("message", ""),
+            nestedError != null ? nestedError.optString("message", "") : ""
+        ).trim();
+        long retryAfterMs = obj.optLong("retryAfterMs", -1L);
+
+        String primaryKey = !failureKind.isEmpty() ? failureKind : code;
+        if (isNoProviderKey(primaryKey) || isNoProviderKey(code)) {
+            return NO_AI_PROVIDER_ERROR;
+        }
+        if (isAuthRequiredKey(primaryKey) || isAuthRequiredKey(code) || "sign-in".equals(planAction)) {
+            return AUTH_REQUIRED_ERROR;
+        }
+        if (isCreditsKey(primaryKey) || isCreditsKey(cloudCode) || isCreditsKey(code) || "funding".equals(planAction)) {
+            return OUT_OF_CREDITS_ERROR;
+        }
+        if ("limit_reached".equals(primaryKey) || "rate_limited".equals(primaryKey)
+            || "limit_reached".equals(code) || "rate_limited".equals(code)) {
+            if (retryAfterMs > 0L) {
+                return "Too many requests right now. Try again in about " + formatRetryWait(retryAfterMs) + ".";
+            }
+            return RATE_LIMIT_ERROR;
+        }
+        if ("timeout".equals(primaryKey) || "timed_out".equals(primaryKey)) {
+            return TURN_TIMEOUT_ERROR;
+        }
+        if ("missing_capability".equals(primaryKey)) {
+            return MISSING_CAPABILITY_ERROR;
+        }
+        if ("aborted".equals(primaryKey)) {
+            return TURN_ABORTED_ERROR;
+        }
+        if ("provider_issue".equals(primaryKey) || "provider_issue".equals(code)) {
+            String classified = classifyRawErrorText(rawMessage);
+            return classified != null ? classified : PROVIDER_ISSUE_ERROR;
+        }
+
+        String classified = classifyRawErrorText(rawMessage);
+        if (classified != null) {
+            return classified;
+        }
+        if (!rawMessage.isEmpty() && !rawMessage.equalsIgnoreCase("The turn did not complete")) {
+            return rawMessage;
+        }
+        return TURN_FAILED;
+    }
+
+    private static boolean isNoProviderKey(String key) {
+        return "no_provider".equals(key)
+            || "no_model".equals(key)
+            || "model_unavailable".equals(key)
+            || "provider_not_configured".equals(key)
+            || "no_ai_provider".equals(key);
+    }
+
+    private static boolean isAuthRequiredKey(String key) {
+        return "credential_invalid".equals(key)
+            || "unauthorized".equals(key)
+            || "unauthenticated".equals(key)
+            || "auth_required".equals(key)
+            || "missing_api_key".equals(key)
+            || "invalid_api_key".equals(key)
+            || "cloud_unauthorized".equals(key);
+    }
+
+    private static boolean isCreditsKey(String key) {
+        return "insufficient_credits".equals(key)
+            || "allowance_exhausted".equals(key)
+            || "out_of_funds".equals(key);
+    }
+
+    private static String classifyRawErrorText(String rawMessage) {
+        if (rawMessage == null || rawMessage.isBlank()) return null;
+        String lower = rawMessage.toLowerCase(Locale.ROOT);
+        if (lower.contains("no ai provider")
+            || lower.contains("no provider")
+            || lower.contains("no model configured")
+            || lower.contains("missing api key")) {
+            return NO_AI_PROVIDER_ERROR;
+        }
+        if (lower.contains("401")
+            || lower.contains("unauthorized")
+            || lower.contains("unauthenticated")
+            || lower.contains("not signed in")
+            || lower.contains("invalid api key")
+            || lower.contains("credential_invalid")) {
+            return AUTH_REQUIRED_ERROR;
+        }
+        if (lower.contains("insufficient_credits")
+            || lower.contains("out of credits")
+            || lower.contains("allowance_exhausted")) {
+            return OUT_OF_CREDITS_ERROR;
+        }
+        return null;
+    }
+
+    private static String formatRetryWait(long retryAfterMs) {
+        long seconds = Math.max(1L, (retryAfterMs + 999L) / 1_000L);
+        if (seconds < 90L) return seconds + "s";
+        long minutes = Math.round(seconds / 60.0);
+        if (minutes < 90L) return minutes + " min";
+        return Math.round(minutes / 60.0) + " h";
     }
 
     private static String firstNonBlank(String... candidates) {

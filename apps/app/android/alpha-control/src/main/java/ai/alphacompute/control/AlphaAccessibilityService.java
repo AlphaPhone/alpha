@@ -821,16 +821,24 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         boolean sensitive = isSensitiveViewActive(windows, primaryRoot);
         String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
         boolean securityOverlay = securityOverlayPkg != null;
-        String effectivePkg = securityOverlay ? securityOverlayPkg : (pkg == null ? "" : pkg);
+        String primaryPkg = (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot))
+            ? primaryRoot.getPackageName().toString()
+            : null;
+        ForegroundTarget target = resolveLiveForegroundTarget(securityOverlayPkg, primaryPkg, pkg, activity);
+        String effectivePkg = target.packageName;
+        String effectiveActivity = target.activityName;
+        if (activePackage.isEmpty() && !effectivePkg.isEmpty() && !securityOverlay) {
+            activePackage = effectivePkg;
+        }
         boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(
             effectivePkg,
             primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "",
             activeWindowFlagSecure
         );
         boolean protectedScreen = locked || activeWindowFlagSecure || privateTab || sensitive || securityOverlay;
-        boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(effectivePkg, activity);
-        overlayListener.onForegroundWindowChanged(effectivePkg, activity == null ? "" : activity, protectedScreen, blockedTarget);
-        notifyOverlayEnvironment(overlayListener, windows, primaryRoot, effectivePkg, activity == null ? "" : activity, true);
+        boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(effectivePkg, effectiveActivity);
+        overlayListener.onForegroundWindowChanged(effectivePkg, effectiveActivity, protectedScreen, blockedTarget);
+        notifyOverlayEnvironment(overlayListener, windows, primaryRoot, effectivePkg, effectiveActivity, true);
     }
 
     private void refreshOverlayEnvironmentIfNeeded(boolean force) {
