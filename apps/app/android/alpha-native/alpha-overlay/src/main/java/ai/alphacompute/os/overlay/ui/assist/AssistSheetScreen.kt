@@ -178,10 +178,12 @@ fun AssistSheetScreen(
         }
     }
 
-    LaunchedEffect(state.turns.size, showVoiceInterim) {
+    val lastTurnAnswer = state.turns.lastOrNull()?.answer
+    val lastTurnPending = state.turns.lastOrNull()?.isPending == true
+    LaunchedEffect(state.turns.size, lastTurnAnswer, lastTurnPending, showVoiceInterim) {
         val totalItems = state.turns.size + if (showVoiceInterim) 1 else 0
         if (totalItems > 0) {
-            listState.animateScrollToItem(totalItems - 1)
+            listState.animateScrollToItem(index = totalItems - 1, scrollOffset = 10_000)
         }
     }
 

@@ -112,7 +112,7 @@ public final class AlphaFloatingOverlayController implements
     private static final int TUCKED_PILL_WIDTH_DP = 156;
     private static final int CAMERA_BUBBLE_WIDTH_DP = 48;
     static final String NATIVE_OVERLAY_PACKAGE = AlphaIpcContract.OS_OVERLAY_PACKAGE;
-    static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
+    public static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
     private static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
     private static final Uri OOBE_STATUS_URI = Uri.parse("content://ai.alphacompute.os.settings.oobe/status");
@@ -586,6 +586,9 @@ public final class AlphaFloatingOverlayController implements
         String text;
         final ViewGroup container;
         final AlphaShimmerLabelView bubble;
+        LinearLayout progressContainer;
+        String progressCue = "";
+        boolean hasReplyText;
         LinearLayout cardsContainer;
         LinearLayout actionsBar;
         TextView readAloudAction;
@@ -787,12 +790,15 @@ public final class AlphaFloatingOverlayController implements
             if (isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity)) {
                 sensitiveHidden = true;
             }
+            assistantForegroundHidden = isFullScreenAssistantSurface(foregroundPackage);
             if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 && mode != Mode.SHEET
                 && Settings.canDrawOverlays(appContext)) {
                 detachWindow();
             }
-            if (rootView == null && (!sensitiveHidden || pendingExpand != null)) {
+            if (rootView == null
+                && !sensitiveHidden
+                && (!isAssistantSurfaceActive() || pendingExpand != null || controlActive || isVoiceSessionActive())) {
                 ensureWindowAttached(pendingExpand != null);
             } else {
                 applyVisibilityState();
@@ -1135,7 +1141,44 @@ public final class AlphaFloatingOverlayController implements
     }
 
     boolean isAssistantForegroundHidden() {
-        return assistantForegroundHidden;
+        return isAssistantSurfaceActive();
+    }
+
+    String activeAssistantBubbleTextForTest() {
+        if (activeAssistantBubble == null || activeAssistantBubble.getText() == null) return "";
+        return activeAssistantBubble.getText().toString();
+    }
+
+    int activeAssistantProgressRowCountForTest() {
+        if (activeAssistantEntry == null || activeAssistantEntry.progressContainer == null
+            || activeAssistantEntry.progressContainer.getVisibility() != View.VISIBLE) {
+            return 0;
+        }
+        return activeAssistantEntry.progressContainer.getChildCount();
+    }
+
+    List<String> activeAssistantProgressLabelsForTest() {
+        if (activeAssistantEntry == null || activeAssistantEntry.progressContainer == null
+            || activeAssistantEntry.progressContainer.getVisibility() != View.VISIBLE) {
+            return List.of();
+        }
+        List<String> labels = new ArrayList<>();
+        LinearLayout container = activeAssistantEntry.progressContainer;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child instanceof ViewGroup row && row.getChildCount() >= 2
+                && row.getChildAt(1) instanceof TextView labelView && labelView.getText() != null) {
+                labels.add(labelView.getText().toString());
+            }
+        }
+        return List.copyOf(labels);
+    }
+
+    void beginAssistantTurnForTest() {
+        uiTurnEpoch.incrementAndGet();
+        turnInFlight = true;
+        activeAssistantEntry = appendMessageEntry(false, "Thinking", true, "", List.of());
+        activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
     }
 
     boolean isRootVisible() {
@@ -1881,6 +1924,9 @@ public final class AlphaFloatingOverlayController implements
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
         mainHandler.post(() -> {
+            if (isAssistantSurfaceActive() && mode == Mode.SHEET) {
+                collapseSheet();
+            }
             if (rootView == null) ensureWindowAttached(pendingExpand != null);
             else applyVisibilityState();
             flushPendingExpandIfAttached();
@@ -1930,6 +1976,22 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
+    @Override public void onAssistantProgress(String label, List<AlphaOverlayChatClient.StepSummary> steps) {
+        long epoch = uiTurnEpoch.get();
+        List<AlphaOverlayChatClient.StepSummary> safeSteps = steps == null ? List.of() : List.copyOf(steps);
+        String cleanLabel = label == null ? "" : label.trim();
+        mainHandler.post(() -> {
+            if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
+            if (activeAssistantEntry == null) {
+                activeAssistantEntry = appendMessageEntry(false, "Thinking", true, "", List.of());
+                activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
+            }
+            if (activeAssistantEntry == null || activeAssistantEntry.hasReplyText) return;
+            renderAssistantProgress(activeAssistantEntry, cleanLabel, safeSteps);
+            scrollToLatestMessage();
+        });
+    }
+
     @Override public void onAssistantDelta(String accumulatedText) {
         long epoch = uiTurnEpoch.get();
         mainHandler.post(() -> {
@@ -1938,10 +2000,14 @@ public final class AlphaFloatingOverlayController implements
                 activeAssistantEntry = appendMessageEntry(false, "", false, "", List.of());
                 activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
                 if (activeAssistantEntry != null) {
+                    activeAssistantEntry.hasReplyText = true;
+                    clearAssistantProgress(activeAssistantEntry);
                     renderAssistantEntry(activeAssistantEntry, accumulatedText, true);
                 }
             } else {
                 if (activeAssistantEntry != null) {
+                    activeAssistantEntry.hasReplyText = true;
+                    clearAssistantProgress(activeAssistantEntry);
                     renderAssistantEntry(activeAssistantEntry, accumulatedText, true);
                 } else {
                     activeAssistantBubble.setShimmerActive(false, false);
@@ -1960,10 +2026,12 @@ public final class AlphaFloatingOverlayController implements
             uiTurnEpoch.incrementAndGet();
             finishCoreScreenReview();
             turnInFlight = false;
+            clearAssistantProgress(activeAssistantEntry);
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
                     appendMessageEntry(false, finalText, false, "", List.of());
                 } else if (activeAssistantEntry != null) {
+                    activeAssistantEntry.hasReplyText = true;
                     renderAssistantEntry(activeAssistantEntry, finalText, false);
                 } else {
                     activeAssistantBubble.setShimmerActive(false, false);
@@ -1998,6 +2066,7 @@ public final class AlphaFloatingOverlayController implements
             uiTurnEpoch.incrementAndGet();
             finishCoreScreenReview();
             turnInFlight = false;
+            clearAssistantProgress(activeAssistantEntry);
             String safeMessage = message == null ? "" : message;
             if (activeAssistantBubble == null) {
                 appendMessageEntry(false, safeMessage, false, "", List.of());
@@ -5704,6 +5773,7 @@ public final class AlphaFloatingOverlayController implements
         turnInFlight = false;
         finishCoreScreenReview();
         if (activeAssistantBubble != null) {
+            clearAssistantProgress(activeAssistantEntry);
             activeAssistantBubble.setShimmerActive(false, false);
             activeAssistantBubble.setText("Stopped.");
             activeAssistantBubble.setTextColor(activePalette.secondary());
@@ -6030,6 +6100,20 @@ public final class AlphaFloatingOverlayController implements
 
         MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble);
         if (!user) {
+            entry.hasReplyText = !thinking && !safeText.isEmpty();
+            LinearLayout progressContainer = new LinearLayout(ctx);
+            progressContainer.setOrientation(LinearLayout.VERTICAL);
+            progressContainer.setVisibility(View.GONE);
+            LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            progressLp.topMargin = dp(4);
+            progressLp.setMarginStart(dp(30));
+            progressLp.setMarginEnd(dp(24));
+            wrapper.addView(progressContainer, progressLp);
+            entry.progressContainer = progressContainer;
+
             LinearLayout cardsContainer = new LinearLayout(ctx);
             cardsContainer.setOrientation(LinearLayout.VERTICAL);
             cardsContainer.setVisibility(View.GONE);
@@ -6072,6 +6156,81 @@ public final class AlphaFloatingOverlayController implements
             activePalette.secondary(),
             activePalette.accent()
         );
+    }
+
+    private void clearAssistantProgress(MessageEntry entry) {
+        if (entry == null) return;
+        entry.progressCue = "";
+        if (entry.progressContainer != null) {
+            entry.progressContainer.removeAllViews();
+            entry.progressContainer.setVisibility(View.GONE);
+        }
+    }
+
+    private void renderAssistantProgress(
+        MessageEntry entry,
+        String label,
+        List<AlphaOverlayChatClient.StepSummary> steps
+    ) {
+        if (entry == null || entry.hasReplyText) return;
+        String safeLabel = label == null ? "" : label.trim();
+        if (steps == null || steps.isEmpty()) {
+            if (!safeLabel.isEmpty()) {
+                entry.progressCue = safeLabel;
+            }
+            String header = !entry.progressCue.isEmpty() ? entry.progressCue : "Thinking";
+            entry.bubble.setVisibility(View.VISIBLE);
+            entry.bubble.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.alphaBlue());
+            entry.bubble.setText(header);
+            entry.bubble.setShimmerActive(true, true);
+            if (entry.progressContainer != null) {
+                entry.progressContainer.removeAllViews();
+                entry.progressContainer.setVisibility(View.GONE);
+            }
+            return;
+        }
+        String header = !entry.progressCue.isEmpty() ? entry.progressCue : "Working";
+        entry.bubble.setVisibility(View.VISIBLE);
+        entry.bubble.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.alphaBlue());
+        entry.bubble.setText(header);
+        entry.bubble.setShimmerActive(true, true);
+        if (entry.progressContainer == null) return;
+        Context ctx = entry.progressContainer.getContext();
+        entry.progressContainer.removeAllViews();
+        for (int i = 0; i < steps.size(); i++) {
+            AlphaOverlayChatClient.StepSummary step = steps.get(i);
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (i > 0) rowLp.topMargin = dp(4);
+
+            View dot = new View(ctx);
+            int dotColor = switch (step.status()) {
+                case "done" -> 0xFF34C759;
+                case "proposed" -> 0xFFFF9F0A;
+                case "not_done" -> activePalette.danger();
+                default -> activePalette.alphaBlue();
+            };
+            dot.setBackground(roundedRect(dotColor, 0, 0, dp(4)));
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+            dotLp.setMarginEnd(dp(8));
+            row.addView(dot, dotLp);
+
+            AlphaShimmerLabelView stepLabel = new AlphaShimmerLabelView(ctx);
+            stepLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            stepLabel.setLineSpacing(dp(2), 1f);
+            stepLabel.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.alphaBlue());
+            stepLabel.setText(step.label());
+            boolean isRunning = "running".equals(step.status());
+            stepLabel.setShimmerActive(isRunning, false);
+            row.addView(stepLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            entry.progressContainer.addView(row, rowLp);
+        }
+        entry.progressContainer.setVisibility(View.VISIBLE);
     }
 
     private void renderAssistantEntry(MessageEntry entry, String rawText, boolean streaming) {
@@ -7090,11 +7249,16 @@ public final class AlphaFloatingOverlayController implements
             && AlphaContextRegistryService.hasForegroundAppBarOwner();
     }
 
+    private boolean isAssistantSurfaceActive() {
+        return assistantForegroundHidden
+            || isFullScreenAssistantSurface(AlphaContextRegistryService.currentActiveContextPackage());
+    }
+
     private boolean hidesAmbientPill(Mode candidate) {
         return restsBehindAppBar(candidate) || shouldHideAmbientPillForSurface(
             isOverlayWindowReady() && !keyguardHidden,
             sensitiveHidden,
-            assistantForegroundHidden,
+            isAssistantSurfaceActive(),
             controlActive,
             isVoiceSessionActive(),
             candidate
@@ -7105,6 +7269,7 @@ public final class AlphaFloatingOverlayController implements
         return keyguardHidden
             || sensitiveHidden
             || systemOverlayHidden
+            || (isAssistantSurfaceActive() && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
             || (foregroundAppMode == AppMode.CAMERA && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
             || (externalImeVisible && mode != Mode.SHEET)
             || dodging
