@@ -11,6 +11,7 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -233,6 +234,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             searchQueryExtra = intent.getStringExtra(BrowserIntentParser.EXTRA_QUERY),
         ) ?: return
         val targetUrl = parsed.url ?: return
+        if (BrowserUrlEngine.isAlphaAppLinkCallback(targetUrl) &&
+            BrowserWebViewPool.launchSafeExternalScheme(this, Uri.parse(targetUrl))
+        ) {
+            return
+        }
         if (parsed.openInNewTab) {
             val active = store.uiState.value.activeTab
             if (active != null && active.isBlank && !active.isPrivate) {
