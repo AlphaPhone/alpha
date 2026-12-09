@@ -17,6 +17,7 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -36,6 +37,7 @@ import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowAudioRecord;
 import org.robolectric.shadows.ShadowBuild;
 
 /**
@@ -59,6 +61,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
   ShadowBuild.setHardware("ranchu");
   ShadowBuild.setDevice("emu64a");
   Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.RECORD_AUDIO);
+  ShadowAudioRecord.setSource(new RealTimeSilentMicrophone());
   AlphaDebugAudioFeed.shared().clear();
  }
 
@@ -78,6 +81,23 @@ public final class AlphaUnifiedVoiceBargeInTest {
   if (serverThread != null) {
    serverThread.interrupt();
    serverThread = null;
+  }
+  ShadowAudioRecord.clearSource();
+ }
+
+ /** A microphone that delivers silence at the capture rate, as a real {@code AudioRecord} blocks until each frame is recorded. */
+ private static final class RealTimeSilentMicrophone implements ShadowAudioRecord.AudioRecordSource {
+  private static final int BYTES_PER_MS = 32;
+
+  @Override public int readInByteArray(byte[] audioData, int offsetInBytes, int sizeInBytes, boolean isBlocking) {
+   try {
+    Thread.sleep(Math.max(1, sizeInBytes / BYTES_PER_MS));
+   } catch (InterruptedException interrupted) {
+    Thread.currentThread().interrupt();
+    return 0;
+   }
+   Arrays.fill(audioData, offsetInBytes, offsetInBytes + sizeInBytes, (byte) 0);
+   return sizeInBytes;
   }
  }
 
@@ -104,7 +124,7 @@ public final class AlphaUnifiedVoiceBargeInTest {
 
   List<JSONObject> events = new CopyOnWriteArrayList<>();
   CountDownLatch turnDoneLatch = new CountDownLatch(1);
-  CountDownLatch speechCapturedLatch = new CountDownLatch(1);
+  CountDownLatch speechCapturedLatch = new CountDownLatch(2);
   AlphaUnifiedVoiceBridge.Host host = new TestHost(origin, "valid-token", Long.MAX_VALUE, events, turnDoneLatch, null, null) {
    @Override public void emit(String eventName, JSONObject payload) {
     super.emit(eventName, payload);

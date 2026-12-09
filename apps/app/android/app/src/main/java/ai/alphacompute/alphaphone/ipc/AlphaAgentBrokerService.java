@@ -466,6 +466,7 @@ public final class AlphaAgentBrokerService extends Service {
             AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(this, policy, method, path, body);
         body = enriched.body();
         String headlessViewClientId = enriched.clientId();
+        Map<String, Object> requestHeaders = alignClientIdHeader(parseHeaders(headersJson), headlessViewClientId);
         String key = scopedKey(owner, callId);
         if (!trackHandle(activeCalls, key, owner, callId, cb.asBinder(), () -> {
             releaseCall(owner, callId);
@@ -473,7 +474,7 @@ public final class AlphaAgentBrokerService extends Service {
         })) {
             return;
         }
-        FailCode refused = AgentService.channel().ask(owner, callId, method, path, false, body, parseHeaders(headersJson), new AgentChannel.Listener() {
+        FailCode refused = AgentService.channel().ask(owner, callId, method, path, false, body, requestHeaders, new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
             @Override public void event(String id, long index, JSONObject event) {}
@@ -538,6 +539,7 @@ public final class AlphaAgentBrokerService extends Service {
             AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(this, policy, method, path, body);
         body = enriched.body();
         String headlessViewClientId = enriched.clientId();
+        Map<String, Object> requestHeaders = alignClientIdHeader(parseHeaders(headersJson), headlessViewClientId);
         AlphaHeadlessViewOpenHandler.SseViewScanner viewScanner = headlessViewClientId == null
             ? null
             : new AlphaHeadlessViewOpenHandler.SseViewScanner(headlessViewClientId);
@@ -548,7 +550,7 @@ public final class AlphaAgentBrokerService extends Service {
         })) {
             return;
         }
-        FailCode refused = AgentService.channel().ask(owner, callId, method, path, true, body, parseHeaders(headersJson), new AgentChannel.Listener() {
+        FailCode refused = AgentService.channel().ask(owner, callId, method, path, true, body, requestHeaders, new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {
                 try {
                     cb.onHead(id, index, status, encodeHeaders(headers));
@@ -738,6 +740,37 @@ public final class AlphaAgentBrokerService extends Service {
         } catch (JSONException ignored) {
         }
         return headers;
+    }
+
+    static Map<String, Object> alignClientIdHeader(
+        Map<String, Object> headers,
+        String headlessViewClientId
+    ) {
+        String alignedClientId = sanitizeClientIdHeaderValue(headlessViewClientId);
+        Map<String, Object> aligned = new LinkedHashMap<>();
+        if (headers != null) {
+            for (Map.Entry<String, Object> entry : headers.entrySet()) {
+                String key = entry.getKey();
+                if (key == null) continue;
+                if (alignedClientId != null && CLIENT_ID_HEADER.equalsIgnoreCase(key.trim())) {
+                    continue;
+                }
+                aligned.put(key, entry.getValue());
+            }
+        }
+        if (alignedClientId != null) {
+            aligned.put(CLIENT_ID_HEADER, alignedClientId);
+        }
+        return aligned;
+    }
+
+    private static String sanitizeClientIdHeaderValue(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if (trimmed.isEmpty() || !PRINTABLE_HEADER_VALUE.matcher(trimmed).matches()) {
+            return null;
+        }
+        return trimmed;
     }
 
     private static boolean isChannelPermittedHeader(String normalizedKey, String value) {
