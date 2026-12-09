@@ -1020,6 +1020,13 @@ the beginning without playback. **Back from photo** returned to the same
 Videos grid and both rows. An additional **Back to albums** reached Albums
 and returned an unconfirmed reply. The descriptions omitted the file names. The lab restored the media grants and removed both fixtures.
 
+With signed Core from `f3eddf1168` and Photos from `4ba2f96f55`, Ask Alpha
+confirmed the exact second video in the same Videos grid while keeping it
+paused at zero. **Back from photo** restored both rows. **Back to albums**
+then confirmed the Albums overview after its catalog loaded. The lab
+removed both synthetic videos and their MediaStore rows and restored media
+permissions.
+
 In launcher Chromium at `65e9b1306e`, Ask Alpha pressed **Open last photo**
 and **Open last video** after a Camera capture. Each confirmation waited
 for Photos to decode the exact fixture. **Back to Camera** returned to
@@ -1111,6 +1118,15 @@ Alpha described **Sort and filter**, including **Sort by Due date** and
 **All priorities** as selected. It confirmed the change to **Sort by Title**
 and restored **Sort by Due date** on the same list with the original
 priority and completion preferences.
+
+With signed Core from `f3eddf1168` and Reminders from `0985f2b6d5`, Ask
+Alpha described the two positions in a synthetic custom list, opened the
+second saved reminder and confirmed **Back** to the same list order. It
+filled **Search reminders** and opened the exact second result. The editor
+showed both saved fields and the descriptions kept their values private.
+The Search return restored the query and both results, and Ask Alpha
+reported a failure. The synthetic reminders remained on the isolated lab
+copy after owner deletion attempts.
 
 On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
