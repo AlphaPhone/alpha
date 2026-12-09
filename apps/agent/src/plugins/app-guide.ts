@@ -630,5 +630,5 @@ export function registerAlphaHybridConfig(
   });
   void (runtime as unknown as HybridRuntimeLike).initPromise?.then(() => {
     configure(runtime, { coreTools: selectAlphaCoreTools(runtime) });
-  });
+  }).catch(() => undefined);
 }
