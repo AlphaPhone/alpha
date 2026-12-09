@@ -354,9 +354,11 @@ shows it for the owner to open, as the old phone did. `CONTACTS_SEARCH` performs
 read-only searches of the owner's phone contacts through the authenticated
 loopback Android contacts bridge, ranking exact and whole-word matches ahead of
 incidental substrings and failing closed when contacts permission or the bridge
-is unavailable. `WEATHER_LOOKUP` performs read-only live weather and forecast
-lookups by place name or coordinates using pinned HTTPS Open-Meteo endpoints
-with no API key, failing closed when location lookup or forecast retrieval
+is unavailable or misconfigured. `WEATHER_LOOKUP` performs read-only live weather and forecast
+lookups by place name or coordinates through the Open-Meteo-shaped HTTPS service
+named by `ALPHA_WEATHER_BASE_URL`, which holds any provider key itself; the phone
+never calls Open-Meteo's free non-commercial API directly, and the action fails
+closed when no service is configured or location lookup or forecast retrieval
 fails. The policy names `alpha-apps` as its product plugin, loads exactly the pack's
 plugins and the agent's modules in the order the plugin rule above lists
 them, and allows each action by name (including Signal's four actions,

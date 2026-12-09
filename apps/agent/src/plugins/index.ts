@@ -13,7 +13,7 @@ import { remindersAction, remindersProvider, remindersRoutes } from "./reminders
 import { SignalCoordinator, signalActions, signalProvider, signalRoutes } from "./signal/index.ts";
 import { AlphaAppsStore } from "./store.ts";
 import type { AgentRuntimeLike, NotificationServiceLike } from "./types.ts";
-import { OpenMeteoWeatherBackend, type WeatherBackend, weatherActions } from "./weather.ts";
+import { selectWeatherBackend, type WeatherBackend, weatherActions } from "./weather.ts";
 
 /** Product plugin name registered with eliza's resident agent. */
 export const alphaAppsPluginName = "alpha-apps";
@@ -68,7 +68,7 @@ export function createAlphaAppsPlugin(options: {
     backend: options.contacts,
     environment: options.environment,
   });
-  const weather = options.weather ?? new OpenMeteoWeatherBackend();
+  const weather = selectWeatherBackend({ backend: options.weather, environment: options.environment });
   const timeZone = options.timeZone ?? "UTC";
   const askFirst = new DestructiveActionGate();
   const plugin: AgentPlugin = {

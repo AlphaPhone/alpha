@@ -15,12 +15,11 @@ import {
 } from "../src/plugins/contacts.ts";
 import { createAlphaAppsPlugin } from "../src/plugins/index.ts";
 import {
-  OpenMeteoWeatherBackend,
   WEATHER_LOOKUP_ACTION,
-  type WeatherFetch,
   describeWmoWeatherCode,
   parseLocationQuery,
 } from "../src/plugins/weather.ts";
+import { startOpenMeteo } from "./fakes/open-meteo.ts";
 
 const emptyRuntime = {} as Parameters<NonNullable<ReturnType<typeof createAlphaAppsPlugin>["plugin"]["actions"]>[number]["handler"]>[0];
 const emptyMessage = { content: { text: "test" } } as Parameters<NonNullable<ReturnType<typeof createAlphaAppsPlugin>["plugin"]["actions"]>[number]["handler"]>[1];
@@ -237,9 +236,23 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
 
     expect(() => new AndroidLoopbackContactsBackend({ baseUrl: "https://example.com:8080", token })).toThrow(ContactsError);
     expect(() => new AndroidLoopbackContactsBackend({ baseUrl: `http://127.0.0.1:${address.port}`, token: "short" })).toThrow(ContactsError);
+
+    for (const environment of [
+      { ALPHA_CONTACTS_BRIDGE_URL: "not a url", ALPHA_CONTACTS_BRIDGE_TOKEN: token },
+      { ALPHA_CONTACTS_BRIDGE_URL: `http://127.0.0.1:${address.port}`, ALPHA_CONTACTS_BRIDGE_TOKEN: "short" },
+    ]) {
+      expect(selectContactsBackend({ environment }).kind).toBe("unavailable");
+      const { plugin, signal } = createAlphaAppsPlugin({ environment });
+      try {
+        const search = await actionOf(plugin, CONTACTS_SEARCH_ACTION).handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw" } });
+        expect(search?.success).toBe(false);
+      } finally {
+        await signal.dispose();
+      }
+    }
   });
 
-  it(`resolves city and region weather via Open-Meteo and fails closed on missing location or network failure (spec/agent/index.md, "Story: Run Alpha's agent on the phone")`, async () => {
+  it(`resolves city and region weather via the configured Open-Meteo service and fails closed when unconfigured, on missing location or network failure (spec/agent/index.md, "Story: Run Alpha's agent on the phone")`, async () => {
     expect(describeWmoWeatherCode(0)).toBe("Clear sky");
     expect(describeWmoWeatherCode(2)).toBe("Partly cloudy");
     expect(describeWmoWeatherCode(95)).toBe("Thunderstorm");
@@ -247,70 +260,35 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
     expect(parseLocationQuery("San Francisco, CA")).toEqual({ place: "San Francisco", regionHint: "CA" });
     expect(parseLocationQuery("SF")).toEqual({ place: "San Francisco" });
 
-    const requestedUrls: string[] = [];
-    let fetchMode: "ok" | "not_found" | "http_error" | "bad_json" | "network_error" = "ok";
-    const fakeFetch: WeatherFetch = (url) => {
-      requestedUrls.push(url);
-      if (fetchMode === "network_error") {
-        return Promise.reject(new Error("ECONNREFUSED"));
-      }
-      if (fetchMode === "http_error") {
-        return Promise.resolve({ ok: false, status: 503, text: () => Promise.resolve("Service Unavailable") });
-      }
-      if (fetchMode === "bad_json") {
-        return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("{broken") });
-      }
-      if (url.startsWith("https://geocoding-api.open-meteo.com/v1/search")) {
-        if (fetchMode === "not_found") {
-          return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ results: [] })) });
-        }
-        if (url.includes("name=London")) {
-          return Promise.resolve({
-            ok: true,
-            status: 200,
-            text: () => Promise.resolve(JSON.stringify({
-              results: [
-                { name: "London", admin1: "England", country: "United Kingdom", country_code: "GB", latitude: 51.5085, longitude: -0.1257, population: 8961989 },
-              ],
-            })),
-          });
-        }
-        return Promise.resolve({
-          ok: true,
-          status: 200,
-          text: () => Promise.resolve(JSON.stringify({
-            results: [
-              { name: "San Francisco", admin1: "Central Visayas", country: "Philippines", country_code: "PH", latitude: 10.64, longitude: 124.37, population: 59000 },
-              { name: "San Francisco", admin1: "California", country: "United States", country_code: "US", latitude: 37.7749, longitude: -122.4194, population: 864816 },
-            ],
-          })),
-        });
-      }
-      return Promise.resolve({
-        ok: true,
-        status: 200,
-        text: () => Promise.resolve(JSON.stringify({
-          timezone: "America/Los_Angeles",
-          current: {
-            temperature_2m: 62.4,
-            apparent_temperature: 60.1,
-            relative_humidity_2m: 68,
-            weather_code: 2,
-            wind_speed_10m: 11.2,
-          },
-          daily: {
-            time: ["2026-12-08", "2026-12-09"],
-            weather_code: [2, 61],
-            temperature_2m_max: [64.2, 59.8],
-            temperature_2m_min: [50.7, 48.2],
-            precipitation_probability_max: [10, 75],
-          },
-        })),
-      });
-    };
+    const openMeteo = await startOpenMeteo({
+      places: [
+        { name: "San Francisco", admin1: "Central Visayas", country: "Philippines", country_code: "PH", latitude: 10.64, longitude: 124.37, population: 59000 },
+        { name: "San Francisco", admin1: "California", country: "United States", country_code: "US", latitude: 37.7749, longitude: -122.4194, population: 864816 },
+        { name: "London", admin1: "England", country: "United Kingdom", country_code: "GB", latitude: 51.5085, longitude: -0.1257, population: 8961989 },
+      ],
+      forecast: {
+        timezone: "America/Los_Angeles",
+        current: { temperature_2m: 62.4, apparent_temperature: 60.1, relative_humidity_2m: 68, weather_code: 2, wind_speed_10m: 11.2 },
+        daily: {
+          time: ["2026-12-08", "2026-12-09"],
+          weather_code: [2, 61],
+          temperature_2m_max: [64.2, 59.8],
+          temperature_2m_min: [50.7, 48.2],
+          precipitation_probability_max: [10, 75],
+        },
+      },
+    });
+    const unconfigured = createAlphaAppsPlugin({ environment: {} });
+    try {
+      const refused = await actionOf(unconfigured.plugin, WEATHER_LOOKUP_ACTION).handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "San Francisco" } });
+      expect(refused?.success).toBe(false);
+      expect((refused?.data as { refusal?: string })?.refusal).toBe("WEATHER_UNAVAILABLE");
+      expect(openMeteo.requests).toHaveLength(0);
+    } finally {
+      await unconfigured.signal.dispose();
+    }
 
-    const weatherBackend = new OpenMeteoWeatherBackend({ fetchImpl: fakeFetch });
-    const { plugin, signal } = createAlphaAppsPlugin({ weather: weatherBackend, environment: {} });
+    const { plugin, signal } = createAlphaAppsPlugin({ environment: { ALPHA_WEATHER_BASE_URL: openMeteo.base } });
     try {
       const weatherAction = actionOf(plugin, WEATHER_LOOKUP_ACTION);
 
@@ -322,7 +300,7 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
       expect(sf?.text).toContain("62\u00b0F");
       expect(sf?.text).toContain("Partly cloudy");
       expect(sf?.text).toContain("Light rain");
-      expect(requestedUrls.some((u) => u.includes("latitude=37.7749"))).toBe(true);
+      expect(openMeteo.requests.some((url) => url.pathname === "/v1/forecast" && url.searchParams.get("latitude") === "37.7749")).toBe(true);
 
       const london = await weatherAction.handler(emptyRuntime, emptyMessage, emptyState, {
         parameters: { location: "London, UK", days: 1 },
@@ -348,25 +326,25 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
       const badUnits = await weatherAction.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "San Francisco", units: "kelvin" } });
       expect(badUnits?.success).toBe(false);
 
-      fetchMode = "not_found";
       const unknown = await weatherAction.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "AtlantisXYZ" } });
       expect(unknown?.success).toBe(false);
       expect((unknown?.data as { refusal?: string })?.refusal).toBe("LOCATION_NOT_FOUND");
 
-      fetchMode = "http_error";
+      openMeteo.faults.push({ kind: "status", status: 503 });
       const upstreamErr = await weatherAction.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "San Francisco" } });
       expect(upstreamErr?.success).toBe(false);
 
-      fetchMode = "bad_json";
+      openMeteo.faults.push({ kind: "body", body: "{broken" });
       const badJson = await weatherAction.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "San Francisco" } });
       expect(badJson?.success).toBe(false);
 
-      fetchMode = "network_error";
+      openMeteo.faults.push({ kind: "drop" });
       const offline = await weatherAction.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "San Francisco" } });
       expect(offline?.success).toBe(false);
       expect(offline?.text).toContain("Live weather is unavailable right now");
     } finally {
       await signal.dispose();
+      await openMeteo.stop();
     }
   });
 });

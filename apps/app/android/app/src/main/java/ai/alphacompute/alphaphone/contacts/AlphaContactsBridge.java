@@ -17,6 +17,7 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -869,7 +870,7 @@ public final class AlphaContactsBridge {
 
         private static String normalizeText(String raw) {
             if (raw == null) return "";
-            return raw.trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+            return Normalizer.normalize(raw, Normalizer.Form.NFKC).trim().replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
         }
 
         private static List<String> wordTokens(String normalized) {

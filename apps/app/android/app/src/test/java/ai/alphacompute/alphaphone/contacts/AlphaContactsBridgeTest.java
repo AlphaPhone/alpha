@@ -322,6 +322,10 @@ public final class AlphaContactsBridgeTest {
         assertEquals("Founder", shaw.getString("jobTitle"));
         assertTrue(shaw.getBoolean("isFavorite"));
 
+        HttpResponse fullWidth = sendGet(session, "/search?q=%EF%BC%B3%EF%BD%88%EF%BD%81%EF%BD%97&limit=1");
+        assertEquals(200, fullWidth.status());
+        assertEquals("sys-20", fullWidth.json().getJSONArray("contacts").getJSONObject(0).getString("id"));
+
         HttpResponse byDigits = sendGet(session, "/search?q=4155550199&limit=5");
         assertEquals(200, byDigits.status());
         JSONArray digitContacts = byDigits.json().getJSONArray("contacts");

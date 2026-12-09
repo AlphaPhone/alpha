@@ -390,10 +390,15 @@ export function selectContactsBackend(options: ContactsBackendOptions = {}): Con
   const env = options.environment ?? process.env;
   const bridgeUrl = env.ALPHA_CONTACTS_BRIDGE_URL?.trim() ?? "";
   const bridgeToken = env.ALPHA_CONTACTS_BRIDGE_TOKEN?.trim() ?? "";
-  if (bridgeUrl !== "" && bridgeToken !== "") {
-    return new AndroidLoopbackContactsBackend({ baseUrl: bridgeUrl, token: bridgeToken });
+  if (bridgeUrl === "" || bridgeToken === "") {
+    return new UnavailableContactsBackend("Contacts bridge is not configured on this device.");
   }
-  return new UnavailableContactsBackend("Contacts bridge is not configured on this device.");
+  try {
+    return new AndroidLoopbackContactsBackend({ baseUrl: bridgeUrl, token: bridgeToken });
+  } catch (error) {
+    if (error instanceof ContactsError) return new UnavailableContactsBackend("Contacts bridge is misconfigured on this device.");
+    throw error;
+  }
 }
 
 function refusal(text: string, code: string) {

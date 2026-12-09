@@ -11,8 +11,6 @@ export const WEATHER_MAX_DAYS = 7;
 const WEATHER_CONTEXTS = ["general"];
 const DEFAULT_TIMEOUT_MS = 8_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
-const GEOCODE_ORIGIN = "https://geocoding-api.open-meteo.com";
-const FORECAST_ORIGIN = "https://api.open-meteo.com";
 const FAHRENHEIT_COUNTRIES = new Set(["US", "PR", "VI", "GU", "AS", "BS", "KY", "LR", "PW", "FM", "MH"]);
 
 const CITY_ALIASES: Readonly<Record<string, string>> = {
@@ -159,16 +157,6 @@ export interface WeatherLookupQuery {
   readonly units?: WeatherUnits;
 }
 
-/** Minimal fetch signature injected into `OpenMeteoWeatherBackend`. */
-export type WeatherFetch = (
-  url: string,
-  init?: { readonly signal?: AbortSignal; readonly headers?: Readonly<Record<string, string>> },
-) => Promise<{
-  readonly ok: boolean;
-  readonly status: number;
-  text(): Promise<string>;
-}>;
-
 /** Typed fail-closed error raised by weather lookups. */
 export class WeatherError extends Error {
   readonly code: string;
@@ -262,25 +250,44 @@ function formatLocationLabel(hit: GeocodeHit): string {
   return parts.join(", ");
 }
 
-/** Fail-closed HTTPS Open-Meteo weather client requiring no API key. */
-export class OpenMeteoWeatherBackend implements WeatherBackend {
-  private readonly fetchImpl: WeatherFetch;
+/** Options for selecting the weather backend. */
+export interface WeatherBackendOptions {
+  readonly backend?: WeatherBackend;
+  readonly environment?: Readonly<Record<string, string | undefined>>;
+}
+
+function parseWeatherOrigin(raw: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new WeatherError("WEATHER_INVALID_URL", "ALPHA_WEATHER_BASE_URL must be an absolute URL.");
+  }
+  const loopback = parsed.protocol === "http:" && parsed.hostname === "127.0.0.1";
+  if (parsed.protocol !== "https:" && !loopback) {
+    throw new WeatherError("WEATHER_INVALID_URL", "ALPHA_WEATHER_BASE_URL must use HTTPS.");
+  }
+  return parsed.origin;
+}
+
+/**
+ * Fail-closed client of an Open-Meteo-shaped weather service (`/v1/search` and `/v1/forecast`) at one origin
+ * that holds any provider key itself, so no key and no direct call to Open-Meteo's free API leaves the phone.
+ */
+class OpenMeteoWeatherBackend implements WeatherBackend {
+  private readonly origin: string;
   private readonly timeoutMs: number;
 
-  constructor(options: { readonly fetchImpl?: WeatherFetch; readonly timeoutMs?: number } = {}) {
-    this.fetchImpl = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  constructor(options: { readonly baseUrl: string; readonly timeoutMs?: number }) {
+    this.origin = parseWeatherOrigin(options.baseUrl);
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  private async fetchJson(url: string, expectedOrigin: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const parsedUrl = new URL(url);
-    if (parsedUrl.origin !== expectedOrigin || parsedUrl.protocol !== "https:") {
-      throw new WeatherError("WEATHER_INVALID_URL", "Weather request target is not allowed.");
-    }
+  private async fetchJson(path: string, params: URLSearchParams, signal?: AbortSignal): Promise<Record<string, unknown>> {
     const timeoutSignal = AbortSignal.timeout(this.timeoutMs);
     const requestSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
     try {
-      const response = await this.fetchImpl(parsedUrl.toString(), {
+      const response = await fetch(`${this.origin}${path}?${params.toString()}`, {
         signal: requestSignal,
         headers: { Accept: "application/json" },
       });
@@ -318,7 +325,7 @@ export class OpenMeteoWeatherBackend implements WeatherBackend {
       language: "en",
       format: "json",
     });
-    const body = await this.fetchJson(`${GEOCODE_ORIGIN}/v1/search?${params.toString()}`, GEOCODE_ORIGIN, signal);
+    const body = await this.fetchJson("/v1/search", params, signal);
     const rawResults = Array.isArray(body.results) ? body.results : [];
     const hits: GeocodeHit[] = [];
     for (const item of rawResults) {
@@ -374,7 +381,7 @@ export class OpenMeteoWeatherBackend implements WeatherBackend {
       timezone: "auto",
       forecast_days: String(Math.max(1, Math.min(Math.trunc(query.days), WEATHER_MAX_DAYS))),
     });
-    const body = await this.fetchJson(`${FORECAST_ORIGIN}/v1/forecast?${params.toString()}`, FORECAST_ORIGIN, signal);
+    const body = await this.fetchJson("/v1/forecast", params, signal);
     const currentObj = asRecord(body.current);
     const tempF = readNumber(currentObj, "temperature_2m");
     const weatherCode = readNumber(currentObj, "weather_code");
@@ -443,6 +450,27 @@ export class OpenMeteoWeatherBackend implements WeatherBackend {
   }
 }
 
+/** Weather backend used when no weather service is configured: every lookup fails closed. */
+class UnavailableWeatherBackend implements WeatherBackend {
+  lookup(): Promise<WeatherReport> {
+    return Promise.reject(new WeatherError("WEATHER_UNAVAILABLE", "Live weather is not configured on this device."));
+  }
+}
+
+/** Select the weather backend: an injected one, the service at `ALPHA_WEATHER_BASE_URL`, or unavailable. */
+export function selectWeatherBackend(options: WeatherBackendOptions = {}): WeatherBackend {
+  if (options.backend !== undefined) return options.backend;
+  const env = options.environment ?? process.env;
+  const baseUrl = env.ALPHA_WEATHER_BASE_URL?.trim() ?? "";
+  if (baseUrl === "") return new UnavailableWeatherBackend();
+  try {
+    return new OpenMeteoWeatherBackend({ baseUrl });
+  } catch (error) {
+    if (error instanceof WeatherError) return new UnavailableWeatherBackend();
+    throw error;
+  }
+}
+
 function refusal(text: string, code: string) {
   return {
     success: false as const,
@@ -494,7 +522,7 @@ function parseUnits(raw: string | undefined): WeatherUnits | undefined | "invali
 }
 
 /** Create the read-only `WEATHER_LOOKUP` action backed by `backend`. */
-export function weatherActions(backend: WeatherBackend = new OpenMeteoWeatherBackend()): readonly AgentAction[] {
+export function weatherActions(backend: WeatherBackend): readonly AgentAction[] {
   const lookupWeather: AgentAction = {
     name: WEATHER_LOOKUP_ACTION,
     similes: ["GET_WEATHER", "CHECK_WEATHER", "WEATHER_FORECAST", "CURRENT_WEATHER"],
@@ -574,6 +602,9 @@ export function weatherActions(backend: WeatherBackend = new OpenMeteoWeatherBac
               `I could not find weather data for ${JSON.stringify(location ?? "")}. Check the city or place name and try again.`,
               "LOCATION_NOT_FOUND",
             );
+          }
+          if (error.code === "WEATHER_UNAVAILABLE") {
+            return refusal("Live weather is not available on this phone.", "WEATHER_UNAVAILABLE");
           }
           if (error.code === "WEATHER_TIMEOUT") {
             return refusal("The weather lookup timed out. Try again shortly.", "WEATHER_TIMEOUT");
