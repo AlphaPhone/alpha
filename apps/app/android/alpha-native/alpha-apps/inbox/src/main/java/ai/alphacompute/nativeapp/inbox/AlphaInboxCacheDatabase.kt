@@ -7,7 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 
 object InboxCacheSchema {
     const val DB_NAME = "alpha_inbox_cache.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
 
     const val TABLE_ACCOUNTS = "accounts"
     const val TABLE_MESSAGES = "messages"
@@ -50,26 +50,39 @@ object InboxCacheSchema {
             account_id TEXT NOT NULL,
             message_id TEXT NOT NULL,
             body_text TEXT NOT NULL,
+            body_html TEXT,
             attachments_json TEXT NOT NULL,
             cached_at_ms INTEGER NOT NULL
         )
     """.trimIndent()
 }
 
+data class CachedMessageBody(
+    val bodyText: String,
+    val attachments: List<MailAttachment>,
+    val bodyHtml: String? = null,
+)
+
 interface InboxCachePersistence {
     fun loadAccounts(): List<GoogleMailAccount>
     fun saveAccounts(accounts: List<GoogleMailAccount>)
     fun loadFolderMessages(accountId: String, folder: MailFolder): List<MailSummary>
     fun saveFolderMessages(accountId: String, folder: MailFolder, messages: List<MailSummary>)
-    fun loadMessageBody(accountId: String, messageId: String): Pair<String, List<MailAttachment>>?
-    fun saveMessageBody(accountId: String, messageId: String, bodyText: String, attachments: List<MailAttachment>)
+    fun loadMessageBody(accountId: String, messageId: String): CachedMessageBody?
+    fun saveMessageBody(
+        accountId: String,
+        messageId: String,
+        bodyText: String,
+        attachments: List<MailAttachment>,
+        bodyHtml: String? = null,
+    )
     fun clearAll()
 }
 
 class InMemoryInboxCachePersistence : InboxCachePersistence {
     private var accounts: List<GoogleMailAccount> = emptyList()
     private val folderCache = LinkedHashMap<String, List<MailSummary>>()
-    private val bodyCache = LinkedHashMap<String, Pair<String, List<MailAttachment>>>()
+    private val bodyCache = LinkedHashMap<String, CachedMessageBody>()
 
     override fun loadAccounts(): List<GoogleMailAccount> = accounts
 
@@ -84,7 +97,7 @@ class InMemoryInboxCachePersistence : InboxCachePersistence {
         folderCache["$accountId/${folder.name}"] = messages
     }
 
-    override fun loadMessageBody(accountId: String, messageId: String): Pair<String, List<MailAttachment>>? =
+    override fun loadMessageBody(accountId: String, messageId: String): CachedMessageBody? =
         bodyCache["$accountId/$messageId"]
 
     override fun saveMessageBody(
@@ -92,8 +105,13 @@ class InMemoryInboxCachePersistence : InboxCachePersistence {
         messageId: String,
         bodyText: String,
         attachments: List<MailAttachment>,
+        bodyHtml: String?,
     ) {
-        bodyCache["$accountId/$messageId"] = bodyText to attachments
+        bodyCache["$accountId/$messageId"] = CachedMessageBody(
+            bodyText = bodyText,
+            attachments = attachments,
+            bodyHtml = bodyHtml,
+        )
     }
 
     override fun clearAll() {
@@ -116,6 +134,11 @@ class AlphaInboxCacheDatabase(context: Context) : SQLiteOpenHelper(
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE ${InboxCacheSchema.TABLE_BODIES} ADD COLUMN body_html TEXT")
+            }
+        }
         onCreate(db)
     }
 }
@@ -243,11 +266,11 @@ class SqliteInboxCachePersistence(
         }
     }
 
-    override fun loadMessageBody(accountId: String, messageId: String): Pair<String, List<MailAttachment>>? {
+    override fun loadMessageBody(accountId: String, messageId: String): CachedMessageBody? {
         val db = dbHelper.readableDatabase
         db.query(
             InboxCacheSchema.TABLE_BODIES,
-            arrayOf("body_text", "attachments_json"),
+            arrayOf("body_text", "body_html", "attachments_json"),
             "cache_key = ?",
             arrayOf("$accountId/$messageId"),
             null,
@@ -256,8 +279,9 @@ class SqliteInboxCachePersistence(
         ).use { cursor ->
             if (!cursor.moveToFirst()) return null
             val body = cursor.getString(0)
-            val attachments = InboxJsonCodec.decodeAttachments(cursor.getString(1))
-            return body to attachments
+            val html = if (cursor.isNull(1)) null else cursor.getString(1)
+            val attachments = InboxJsonCodec.decodeAttachments(cursor.getString(2))
+            return CachedMessageBody(bodyText = body, attachments = attachments, bodyHtml = html)
         }
     }
 
@@ -266,12 +290,14 @@ class SqliteInboxCachePersistence(
         messageId: String,
         bodyText: String,
         attachments: List<MailAttachment>,
+        bodyHtml: String?,
     ) {
         val cv = ContentValues().apply {
             put("cache_key", "$accountId/$messageId")
             put("account_id", accountId)
             put("message_id", messageId)
             put("body_text", bodyText)
+            if (bodyHtml == null) putNull("body_html") else put("body_html", bodyHtml)
             put("attachments_json", InboxJsonCodec.encodeAttachments(attachments))
             put("cached_at_ms", System.currentTimeMillis())
         }

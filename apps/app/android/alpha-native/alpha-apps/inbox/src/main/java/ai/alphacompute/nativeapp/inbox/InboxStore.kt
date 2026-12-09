@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 class InboxStore(
     private val cloudClient: InboxCloudClient,
     private val cache: InboxCachePersistence,
+    private val preferences: InboxPreferences = InMemoryInboxPreferences(),
     private val nowProvider: () -> Long = { System.currentTimeMillis() },
 ) {
     private val _uiState: MutableStateFlow<InboxUiState>
@@ -36,11 +37,26 @@ class InboxStore(
                 accounts = cachedAccounts,
                 activeAccountId = firstAccountId,
                 messages = cachedMessages,
+                loadRemoteImages = preferences.loadRemoteImages(),
             ),
         )
     }
 
     val uiState: StateFlow<InboxUiState> = _uiState.asStateFlow()
+
+    fun setLoadRemoteImages(enabled: Boolean) {
+        preferences.setLoadRemoteImages(enabled)
+        _uiState.update {
+            it.copy(
+                loadRemoteImages = enabled,
+                statusNotice = if (enabled) "Remote images enabled" else "Remote images hidden",
+            )
+        }
+    }
+
+    fun toggleLoadRemoteImages() {
+        setLoadRemoteImages(!_uiState.value.loadRemoteImages)
+    }
 
     fun clearStatusNotice() {
         _uiState.update { it.copy(statusNotice = null) }
@@ -253,8 +269,9 @@ class InboxStore(
             listOf(
                 MailFullMessage(
                     summary = summary,
-                    bodyText = cachedBody.first,
-                    attachments = cachedBody.second,
+                    bodyText = cachedBody.bodyText,
+                    bodyHtml = cachedBody.bodyHtml,
+                    attachments = cachedBody.attachments,
                 ),
             )
         } else {
@@ -278,6 +295,7 @@ class InboxStore(
                         messageId = full.summary.id,
                         bodyText = full.bodyText,
                         attachments = full.attachments,
+                        bodyHtml = full.bodyHtml,
                     )
                 }
                 _uiState.update {

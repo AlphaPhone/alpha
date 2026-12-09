@@ -31,6 +31,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private lateinit var cloudProbe: AndroidPlatformCloudProbe
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cacheDb: AlphaInboxCacheDatabase
+    private lateinit var remoteImageLoader: InboxRemoteImageLoader
     private lateinit var store: InboxStore
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
@@ -44,9 +45,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         cloudProbe = AndroidPlatformCloudProbe(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "inbox")
         cacheDb = AlphaInboxCacheDatabase(applicationContext)
+        remoteImageLoader = InboxRemoteImageLoader()
         store = InboxStore(
             cloudClient = InboxCloudClient(cloudProbe),
             cache = SqliteInboxCachePersistence(cacheDb),
+            preferences = SharedPrefsInboxPreferences(applicationContext),
         )
         handleIncomingIntent(intent)
 
@@ -80,6 +83,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
                 InboxScreen(
                     uiState = uiState,
+                    remoteImageLoader = remoteImageLoader,
                     onSearchChange = store::updateSearchQuery,
                     onSearchSubmit = { lifecycleScope.launch { store.submitSearch() } },
                     onSelectAccount = { id -> lifecycleScope.launch { store.selectAccount(id) } },
@@ -87,6 +91,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     onToggleUnreadOnly = {
                         store.toggleUnreadOnly()
                         lifecycleScope.launch { store.refreshFolderList() }
+                    },
+                    onSetLoadRemoteImages = { enabled ->
+                        if (!enabled) remoteImageLoader.clear()
+                        store.setLoadRemoteImages(enabled)
                     },
                     onRefresh = { lifecycleScope.launch { store.refreshAll() } },
                     onLoadMore = { lifecycleScope.launch { store.refreshFolderList(loadMore = true) } },
@@ -171,6 +179,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onDestroy() {
+        remoteImageLoader.clear()
         contextPublisher.close()
         cacheDb.close()
         super.onDestroy()

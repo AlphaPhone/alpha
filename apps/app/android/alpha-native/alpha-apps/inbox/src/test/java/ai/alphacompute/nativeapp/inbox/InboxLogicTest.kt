@@ -280,4 +280,111 @@ class InboxLogicTest {
         assertTrue(replied)
         assertEquals("g99", openedMsg)
     }
+
+    @Test
+    fun loadRemoteImagesDefaultsOffPersistsAndStaysOwnerOnly() = runTest {
+        val probe = FakeCloudProbe(isConnected = false) { null }
+        val prefs = InMemoryInboxPreferences()
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence(), prefs)
+        assertFalse(store.uiState.value.loadRemoteImages)
+        assertFalse(prefs.loadRemoteImages())
+
+        val actions = ScreenActions<Any, InboxScreenFrame>(store::inboxScreenSurface)
+        val frames = InboxScreenFrames()
+        val listOffer = requireNotNull(actions.offer(Any(), frames.capture(store.uiState.value)))
+        assertTrue(listOffer.targets.none { it.label.contains("remote image", ignoreCase = true) })
+
+        store.setLoadRemoteImages(true)
+        assertTrue(store.uiState.value.loadRemoteImages)
+        assertTrue(prefs.loadRemoteImages())
+        assertEquals("Remote images enabled", store.uiState.value.statusNotice)
+
+        val reloadedStore = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence(), prefs)
+        assertTrue(reloadedStore.uiState.value.loadRemoteImages)
+
+        reloadedStore.toggleLoadRemoteImages()
+        assertFalse(reloadedStore.uiState.value.loadRemoteImages)
+        assertFalse(prefs.loadRemoteImages())
+        assertEquals("Remote images hidden", reloadedStore.uiState.value.statusNotice)
+    }
+
+    @Test
+    fun remoteImageParserExtractsSafeHttpsAndBlocksUnsafeOrTrackingImages() {
+        val html = """
+            <div>
+              <img src="https://cdn.example.com/banner.jpg?w=800&amp;q=80" alt="Trip &amp; Hotel" width="600" height="300" />
+              <img src='https://cdn.example.com/banner.jpg?w=800&amp;q=80' alt="Duplicate" />
+              <img src="https://media.example.org/photo.webp" alt="Boardwalk" />
+              <img src="https://tracker.example.com/open.gif" width="1" height="1" />
+              <img src="https://tracker.example.com/pixel.png" style="display:none;width:20px" />
+              <img src="https://tracker.example.com/tiny.png" style="height: 1px" />
+              <img src="http://cdn.example.com/insecure.jpg" />
+              <img src="data:image/png;base64,AAAA" />
+              <img src="javascript:alert(1)" />
+              <img src="cid:inline-part-1" />
+              <img src="https://user:pass@cdn.example.com/secret.png" />
+              <img src="https://cdn.example.com:8443/custom-port.png" />
+              <img src="https://localhost/a.png" />
+              <img src="https://127.0.0.1/a.png" />
+              <img src="https://10.0.0.5/a.png" />
+              <img src="https://172.16.0.1/a.png" />
+              <img src="https://192.168.1.10/a.png" />
+              <img src="https://169.254.169.254/latest/meta-data" />
+              <img src="https://100.64.0.1/a.png" />
+              <img src="https://[::1]/a.png" />
+              <img src="https://[fe80::1]/a.png" />
+              <img src="https://[fc00::1]/a.png" />
+              <img src="https://printer.local/a.png" />
+              <img src="https://metadata.google.internal/a.png" />
+            </div>
+        """.trimIndent()
+
+        val images = MailRemoteImageParser.extractRemoteImages(html)
+        assertEquals(2, images.size)
+        assertEquals("https://cdn.example.com/banner.jpg?w=800&q=80", images[0].url)
+        assertEquals("Trip & Hotel", images[0].altText)
+        assertEquals("https://media.example.org/photo.webp", images[1].url)
+        assertEquals("Boardwalk", images[1].altText)
+
+        val manyHtml = (1..12).joinToString("") { idx ->
+            """<img src="https://cdn.example.com/img-$idx.png" width="400" />"""
+        }
+        assertEquals(MailRemoteImageParser.MAX_IMAGES_PER_MESSAGE, MailRemoteImageParser.extractRemoteImages(manyHtml).size)
+        assertTrue(MailRemoteImageParser.extractRemoteImages(null).isEmpty())
+    }
+
+    @Test
+    fun remoteImageLoaderMimeCheckAndOfflineHtmlCacheWorkCleanly() = runTest {
+        assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/png"))
+        assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/jpeg"))
+        assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/webp"))
+        assertFalse(InboxRemoteImageLoader.isAllowedRasterMime("image/svg+xml"))
+        assertFalse(InboxRemoteImageLoader.isAllowedRasterMime("text/html"))
+
+        val cache = InMemoryInboxCachePersistence()
+        val account = GoogleMailAccount("grant-1", "you@gmail.example", true, listOf("google.gmail.triage"))
+        val summary = MailSummary(
+            id = "g8",
+            threadId = "t8",
+            subject = "Newsletter",
+            from = "Alpha Weekly <news@alpha.example>",
+            to = listOf("you@gmail.example"),
+            snippet = "Weekly digest",
+            receivedAt = "2026-12-09T12:00:00Z",
+            labels = listOf("INBOX"),
+            isUnread = false,
+            isStarred = false,
+        )
+        val html = """<p>Weekly digest</p><img src="https://cdn.alpha.example/hero.png" alt="Hero" />"""
+        cache.saveAccounts(listOf(account))
+        cache.saveFolderMessages("grant-1", MailFolder.INBOX, listOf(summary))
+        cache.saveMessageBody("grant-1", "g8", "Weekly digest", emptyList(), bodyHtml = html)
+
+        val offlineProbe = FakeCloudProbe(isConnected = false) { null }
+        val store = InboxStore(InboxCloudClient(offlineProbe), cache)
+        assertFalse(store.openMessage("g8"))
+        val loaded = store.uiState.value.threadMessages.single()
+        assertEquals(html, loaded.bodyHtml)
+        assertEquals(1, MailRemoteImageParser.extractRemoteImages(loaded.bodyHtml).size)
+    }
 }

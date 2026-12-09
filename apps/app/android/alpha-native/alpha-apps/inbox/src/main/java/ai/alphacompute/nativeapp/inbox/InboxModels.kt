@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.inbox
 
+import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -46,6 +47,11 @@ data class MailAttachment(
     val name: String,
     val mimeType: String,
     val sizeBytes: Long,
+)
+
+data class MailRemoteImage(
+    val url: String,
+    val altText: String = "",
 )
 
 data class MailSummary(
@@ -115,6 +121,7 @@ data class InboxUiState(
     val statusNotice: String? = null,
     val pendingAuthUrl: String? = null,
     val lastSyncedAtMs: Long? = null,
+    val loadRemoteImages: Boolean = false,
 ) {
     val activeAccount: GoogleMailAccount?
         get() = accounts.firstOrNull { it.connectionId == activeAccountId } ?: accounts.firstOrNull()
@@ -261,4 +268,123 @@ object MailtoIntentParser {
     private fun decodeComponent(raw: String): String =
         runCatching { URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8.name()) }
             .getOrDefault(raw)
+}
+
+object MailRemoteImageParser {
+    const val MAX_IMAGES_PER_MESSAGE = 8
+
+    private val imgTagRegex = Regex("""(?is)<img\b([^>]*)>""")
+    private val attrRegex = Regex("""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))""")
+    private val hiddenStyleRegex = Regex("""(?i)\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b""")
+    private val tinyDimStyleRegex = Regex("""(?i)\b(?:width|height)\s*:\s*(?:0|1)(?:\.0+)?\s*(?:px)?(?:\s*;|\s*$)""")
+    private val ipv4Regex = Regex("""^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$""")
+    private val numericHostRegex = Regex("""^(?:\d+|0x[0-9a-f]+|0[0-7]+(?:\.0?[0-7]+)*)$""", RegexOption.IGNORE_CASE)
+
+    fun extractRemoteImages(bodyHtml: String?): List<MailRemoteImage> {
+        if (bodyHtml.isNullOrBlank()) return emptyList()
+        val seen = LinkedHashSet<String>()
+        val results = mutableListOf<MailRemoteImage>()
+        for (match in imgTagRegex.findAll(bodyHtml)) {
+            if (results.size >= MAX_IMAGES_PER_MESSAGE) break
+            val attrs = parseAttributes(match.groupValues[1])
+            val rawSrc = attrs["src"]?.let(::decodeHtmlEntities)?.trim().orEmpty()
+            if (rawSrc.isEmpty()) continue
+            if (isLikelyTrackingPixel(attrs)) continue
+            if (!isSafeHttpsImageUrl(rawSrc)) continue
+            if (!seen.add(rawSrc)) continue
+            val alt = attrs["alt"]?.let(::decodeHtmlEntities)?.trim().orEmpty()
+            results += MailRemoteImage(url = rawSrc, altText = alt)
+        }
+        return results
+    }
+
+    fun isSafeHttpsImageUrl(rawUrl: String?): Boolean {
+        val trimmed = rawUrl?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > 2_048) return false
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() }) return false
+        val uri = runCatching { URI(trimmed) }.getOrNull() ?: return false
+        if (!"https".equals(uri.scheme, ignoreCase = true)) return false
+        if (!uri.rawUserInfo.isNullOrEmpty() || !uri.userInfo.isNullOrEmpty()) return false
+        val port = uri.port
+        if (port != -1 && port != 443) return false
+        val rawHost = uri.host?.trim().orEmpty()
+        if (rawHost.isEmpty()) return false
+        val host = rawHost.trimStart('[').trimEnd(']').trimEnd('.').lowercase(Locale.ROOT)
+        if (host.isEmpty() || isBlockedHost(host)) return false
+        return true
+    }
+
+    internal fun isBlockedHost(host: String): Boolean {
+        if (host == "localhost" || host == "ip6-localhost" || host == "ip6-loopback") return true
+        if (host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal") || host.endsWith(".home.arpa")) {
+            return true
+        }
+        if (host.contains(':')) {
+            return isBlockedIpv6Literal(host)
+        }
+        val ipv4Match = ipv4Regex.matchEntire(host)
+        if (ipv4Match != null) {
+            val octets = (1..4).map { idx -> ipv4Match.groupValues[idx].toIntOrNull() ?: return true }
+            if (octets.any { it !in 0..255 }) return true
+            val o0 = octets[0]
+            val o1 = octets[1]
+            return o0 == 0 ||
+                o0 == 10 ||
+                o0 == 127 ||
+                (o0 == 100 && o1 in 64..127) ||
+                (o0 == 169 && o1 == 254) ||
+                (o0 == 172 && o1 in 16..31) ||
+                (o0 == 192 && o1 == 168) ||
+                o0 >= 224
+        }
+        if (numericHostRegex.matches(host)) return true
+        if (!host.contains('.')) return true
+        return false
+    }
+
+    private fun isBlockedIpv6Literal(host: String): Boolean {
+        val compact = host.lowercase(Locale.ROOT)
+        if (compact == "::" || compact == "::1" || compact.startsWith("0:0:0:0:0:0:0:")) return true
+        if (compact.startsWith("fe8") || compact.startsWith("fe9") || compact.startsWith("fea") || compact.startsWith("feb")) return true
+        if (compact.startsWith("fc") || compact.startsWith("fd") || compact.startsWith("ff")) return true
+        if (compact.contains("::ffff:")) return true
+        return false
+    }
+
+    private fun parseAttributes(rawAttrs: String): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        for (match in attrRegex.findAll(rawAttrs)) {
+            val key = match.groupValues[1].lowercase(Locale.ROOT)
+            val value = match.groupValues[2].ifEmpty {
+                match.groupValues[3].ifEmpty { match.groupValues[4] }
+            }
+            map[key] = value
+        }
+        return map
+    }
+
+    private fun isLikelyTrackingPixel(attrs: Map<String, String>): Boolean {
+        val width = parsePixelDimension(attrs["width"])
+        val height = parsePixelDimension(attrs["height"])
+        if ((width != null && width <= 1) || (height != null && height <= 1)) return true
+        val style = attrs["style"].orEmpty()
+        if (style.isNotEmpty() && (hiddenStyleRegex.containsMatchIn(style) || tinyDimStyleRegex.containsMatchIn(style))) {
+            return true
+        }
+        return false
+    }
+
+    private fun parsePixelDimension(raw: String?): Int? {
+        val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.removeSuffix("px")?.trim().orEmpty()
+        if (cleaned.isEmpty()) return null
+        return cleaned.toIntOrNull()
+    }
+
+    private fun decodeHtmlEntities(raw: String): String = raw
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
 }
