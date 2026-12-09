@@ -3,13 +3,23 @@ package ai.alphacompute.alphaphone;
 /**
  * Adaptive speech-onset VAD for 16 kHz mono PCM16 32 ms frames.
  * Filters for the 300 Hz to 3400 Hz speech band and voice zero-crossing rate,
- * tracking an ambient floor EMA and requiring consecutive speech frames so
- * real user barge-in triggers within ~128 ms while brief clicks are ignored.
+ * tracks ambient noise and playback residual echo floors separately, applies
+ * an AEC convergence warmup holdoff and output-energy-aware gating during
+ * TTS playback so loudspeaker echo never self-interrupts on a physical phone,
+ * and tracks silence endpointing for hands-free HTTP fallback turns.
  */
 final class AlphaVoiceVad {
- static final int DEFAULT_BARGE_IN_FRAMES = 4;
- static final float MIN_BARGE_IN_RMS = 0.032f;
- static final float BARGE_IN_SNR_MULTIPLIER = 2.6f;
+ static final int DEFAULT_BARGE_IN_FRAMES = 5;
+ static final float MIN_BARGE_IN_RMS = 0.085f;
+ static final float BARGE_IN_SNR_MULTIPLIER = 3.2f;
+ static final float ECHO_LEAKAGE_RATIO = 0.45f;
+ static final float ECHO_SNR_MULTIPLIER = 2.0f;
+ static final long AEC_WARMUP_MS = 160L;
+ static final float WARMUP_BARGE_IN_RMS = 0.18f;
+ static final float MIN_SPEECH_RMS = 0.028f;
+ static final float SPEECH_SNR_MULTIPLIER = 2.5f;
+ static final int SPEECH_ONSET_FRAMES = 3;
+ static final int SILENCE_ENDPOINT_FRAMES = 22;
  static final float MIN_SPEECH_BAND_RATIO = 0.38f;
  static final float MIN_ZCR = 0.015f;
  static final float MAX_ZCR = 0.45f;
@@ -19,6 +29,11 @@ final class AlphaVoiceVad {
  private static final float MAX_INITIAL_FLOOR = 0.016f;
  private static final float FLOOR_EMA_DOWNWARD = 0.25f;
  private static final float FLOOR_EMA_UPWARD = 0.08f;
+ private static final float ECHO_FLOOR_EMA_UPWARD = 0.15f;
+ private static final float ECHO_FLOOR_EMA_DOWNWARD = 0.25f;
+ private static final float ECHO_FLOOR_IDLE_DECAY = 0.70f;
+ private static final float OUTPUT_ACTIVE_RMS = 0.005f;
+ private static final float SOFT_DIP_FACTOR = 0.75f;
  private static final float HP_ALPHA = 0.895f;
  private static final float LP_ALPHA = 0.572f;
 
@@ -28,8 +43,10 @@ final class AlphaVoiceVad {
   final float speechBandRms;
   final float zeroCrossingRate;
   final float noiseFloorRms;
+  final float echoFloorRms;
   final boolean speechFrame;
   final boolean bargeInTriggered;
+  final boolean endOfSpeechTriggered;
 
   Decision(
    float peak,
@@ -37,26 +54,35 @@ final class AlphaVoiceVad {
    float speechBandRms,
    float zeroCrossingRate,
    float noiseFloorRms,
+   float echoFloorRms,
    boolean speechFrame,
-   boolean bargeInTriggered
+   boolean bargeInTriggered,
+   boolean endOfSpeechTriggered
   ) {
    this.peak = peak;
    this.fullRms = fullRms;
    this.speechBandRms = speechBandRms;
    this.zeroCrossingRate = zeroCrossingRate;
    this.noiseFloorRms = noiseFloorRms;
+   this.echoFloorRms = echoFloorRms;
    this.speechFrame = speechFrame;
    this.bargeInTriggered = bargeInTriggered;
+   this.endOfSpeechTriggered = endOfSpeechTriggered;
   }
  }
 
  private final int bargeInFrames;
  private float noiseFloorRms = INITIAL_NOISE_FLOOR;
+ private float echoFloorRms;
  private float prevRawSample;
  private float prevHpSample;
  private float prevLpSample;
  private int consecutiveSpeechFrames;
+ private int consecutiveSoftDips;
  private boolean bargeInLatched;
+ private boolean listeningSpeechActive;
+ private int listeningSpeechFrames;
+ private int listeningSilenceFrames;
  private boolean initialized;
 
  AlphaVoiceVad() {
@@ -69,36 +95,65 @@ final class AlphaVoiceVad {
 
  synchronized void reset() {
   noiseFloorRms = INITIAL_NOISE_FLOOR;
+  echoFloorRms = 0f;
   prevRawSample = 0f;
   prevHpSample = 0f;
   prevLpSample = 0f;
   consecutiveSpeechFrames = 0;
+  consecutiveSoftDips = 0;
   bargeInLatched = false;
+  listeningSpeechActive = false;
+  listeningSpeechFrames = 0;
+  listeningSilenceFrames = 0;
   initialized = false;
  }
 
  synchronized void onPlaybackStarted() {
+  echoFloorRms = 0f;
   consecutiveSpeechFrames = 0;
+  consecutiveSoftDips = 0;
   bargeInLatched = false;
+  listeningSpeechActive = false;
+  listeningSpeechFrames = 0;
+  listeningSilenceFrames = 0;
  }
 
  synchronized void resetBargeIn() {
   consecutiveSpeechFrames = 0;
+  consecutiveSoftDips = 0;
   bargeInLatched = false;
+  listeningSpeechActive = false;
+  listeningSpeechFrames = 0;
+  listeningSilenceFrames = 0;
  }
 
  synchronized float noiseFloorRms() {
   return noiseFloorRms;
  }
 
+ synchronized float echoFloorRms() {
+  return echoFloorRms;
+ }
+
  synchronized Decision processPcm16(byte[] pcm, int offset, int length, boolean alphaSpeaking) {
+  return processPcm16(pcm, offset, length, alphaSpeaking, 0f, AEC_WARMUP_MS);
+ }
+
+ synchronized Decision processPcm16(
+  byte[] pcm,
+  int offset,
+  int length,
+  boolean alphaSpeaking,
+  float playbackOutputRms,
+  long playbackElapsedMs
+ ) {
   if (pcm == null || length < 2 || offset < 0 || offset + 2 > pcm.length) {
-   return new Decision(0f, 0f, 0f, 0f, noiseFloorRms, false, false);
+   return new Decision(0f, 0f, 0f, 0f, noiseFloorRms, echoFloorRms, false, false, false);
   }
   int available = Math.min(length, pcm.length - offset) & ~1;
   int samples = available / 2;
   if (samples <= 0) {
-   return new Decision(0f, 0f, 0f, 0f, noiseFloorRms, false, false);
+   return new Decision(0f, 0f, 0f, 0f, noiseFloorRms, echoFloorRms, false, false, false);
   }
   double fullSumSq = 0.0d;
   double bandSumSq = 0.0d;
@@ -127,33 +182,98 @@ final class AlphaVoiceVad {
   float fullRms = (float) Math.sqrt(fullSumSq / samples);
   float bandRms = (float) Math.sqrt(bandSumSq / samples);
   float zcr = samples > 1 ? (float) crossings / (samples - 1) : 0f;
-  return evaluate(Math.min(1f, peak), fullRms, bandRms, zcr, alphaSpeaking);
+  float safeOutputRms = Float.isFinite(playbackOutputRms) ? Math.max(0f, playbackOutputRms) : 0f;
+  long safeElapsedMs = Math.max(0L, playbackElapsedMs);
+  return evaluate(Math.min(1f, peak), fullRms, bandRms, zcr, alphaSpeaking, safeOutputRms, safeElapsedMs);
  }
 
- private Decision evaluate(float peak, float fullRms, float bandRms, float zcr, boolean alphaSpeaking) {
+ private Decision evaluate(
+  float peak,
+  float fullRms,
+  float bandRms,
+  float zcr,
+  boolean alphaSpeaking,
+  float playbackOutputRms,
+  long playbackElapsedMs
+ ) {
   if (!initialized) {
    noiseFloorRms = Math.max(INITIAL_NOISE_FLOOR, Math.min(bandRms, MAX_INITIAL_FLOOR));
    initialized = true;
   }
   float bandRatio = fullRms > 1e-5f ? bandRms / fullRms : 0f;
-  float threshold = Math.max(MIN_BARGE_IN_RMS, noiseFloorRms * BARGE_IN_SNR_MULTIPLIER);
-  boolean speech = bandRms >= threshold && bandRatio >= MIN_SPEECH_BAND_RATIO && zcr >= MIN_ZCR && zcr <= MAX_ZCR;
-  if (!speech) {
-   float alpha = bandRms < noiseFloorRms ? FLOOR_EMA_DOWNWARD : FLOOR_EMA_UPWARD;
-   noiseFloorRms = Math.max(MIN_NOISE_FLOOR, noiseFloorRms + alpha * (bandRms - noiseFloorRms));
-   consecutiveSpeechFrames = 0;
-   return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, false, false);
-  }
+  boolean speechBand = bandRatio >= MIN_SPEECH_BAND_RATIO && zcr >= MIN_ZCR && zcr <= MAX_ZCR;
+
   if (!alphaSpeaking) {
+   echoFloorRms *= ECHO_FLOOR_IDLE_DECAY;
+   if (echoFloorRms < 1e-4f) echoFloorRms = 0f;
    consecutiveSpeechFrames = 0;
-   return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, true, false);
+   consecutiveSoftDips = 0;
+
+   float listenThreshold = Math.max(MIN_SPEECH_RMS, noiseFloorRms * SPEECH_SNR_MULTIPLIER);
+   boolean speech = bandRms >= listenThreshold && speechBand;
+   if (!speech) {
+    float alpha = bandRms < noiseFloorRms ? FLOOR_EMA_DOWNWARD : FLOOR_EMA_UPWARD;
+    noiseFloorRms = Math.max(MIN_NOISE_FLOOR, noiseFloorRms + alpha * (bandRms - noiseFloorRms));
+    listeningSpeechFrames = 0;
+    boolean ended = false;
+    if (listeningSpeechActive) {
+     listeningSilenceFrames++;
+     if (listeningSilenceFrames >= SILENCE_ENDPOINT_FRAMES) {
+      listeningSpeechActive = false;
+      listeningSilenceFrames = 0;
+      ended = true;
+     }
+    }
+    return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, false, false, ended);
+   }
+   listeningSilenceFrames = 0;
+   listeningSpeechFrames++;
+   if (listeningSpeechFrames >= SPEECH_ONSET_FRAMES) {
+    listeningSpeechActive = true;
+   }
+   return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, true, false, false);
   }
+
+  listeningSpeechActive = false;
+  listeningSpeechFrames = 0;
+  listeningSilenceFrames = 0;
+
+  float baseThreshold = Math.max(MIN_BARGE_IN_RMS, noiseFloorRms * BARGE_IN_SNR_MULTIPLIER);
+  float echoThreshold = Math.max(echoFloorRms * ECHO_SNR_MULTIPLIER, playbackOutputRms * ECHO_LEAKAGE_RATIO);
+  float threshold = Math.max(baseThreshold, echoThreshold);
+  if (playbackOutputRms > OUTPUT_ACTIVE_RMS && playbackElapsedMs < AEC_WARMUP_MS) {
+   threshold = Math.max(threshold, WARMUP_BARGE_IN_RMS);
+  }
+
+  boolean speech = bandRms >= threshold && speechBand;
+  if (!speech) {
+   boolean softDip = consecutiveSpeechFrames > 0
+    && consecutiveSoftDips == 0
+    && speechBand
+    && bandRms >= threshold * SOFT_DIP_FACTOR;
+   if (softDip) {
+    consecutiveSoftDips = 1;
+   } else {
+    consecutiveSpeechFrames = 0;
+    consecutiveSoftDips = 0;
+   }
+   if (playbackOutputRms > OUTPUT_ACTIVE_RMS) {
+    float echoAlpha = bandRms < echoFloorRms ? ECHO_FLOOR_EMA_DOWNWARD : ECHO_FLOOR_EMA_UPWARD;
+    echoFloorRms = Math.max(0f, echoFloorRms + echoAlpha * (bandRms - echoFloorRms));
+   } else {
+    float alpha = bandRms < noiseFloorRms ? FLOOR_EMA_DOWNWARD : FLOOR_EMA_UPWARD;
+    noiseFloorRms = Math.max(MIN_NOISE_FLOOR, noiseFloorRms + alpha * (bandRms - noiseFloorRms));
+   }
+   return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, false, false, false);
+  }
+
+  consecutiveSoftDips = 0;
   consecutiveSpeechFrames++;
   boolean triggered = false;
   if (!bargeInLatched && consecutiveSpeechFrames >= bargeInFrames) {
    bargeInLatched = true;
    triggered = true;
   }
-  return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, true, triggered);
+  return new Decision(peak, fullRms, bandRms, zcr, noiseFloorRms, echoFloorRms, true, triggered, false);
  }
 }

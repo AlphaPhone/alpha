@@ -22,14 +22,14 @@ import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraftForReply,
   hasSlackSendDraft, hasTelegramSendProposal, parsePendingReviewDecisions,
 } from "../assistant/pending-reviews.vibe"
-import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
+import { Talk, recentVoiceTurnsPayload, type Attached, type DraftSeat } from "../assistant/talk.vibe"
 import { filedRequests } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { SlackDesk } from "../slack/desk.vibe"
 import { TelegramDesk } from "../telegram/desk.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
-import { SystemSettings, classifyVoiceFault, interruptedByCall, nativeReadingAvailable, readStoredLlmMode, refusedForFunds, type NativePageSpeech, type UnifiedTurnMessage, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
+import { AI_MODE_KEY, LLM_MODE_KEY, SystemSettings, classifyVoiceFault, interruptedByCall, nativeReadingAvailable, readStoredLlmMode, refusedForFunds, registered, subscribeSharedPreferences, type AiMode, type NativePageSpeech, type UnifiedTurnMessage, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
 import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed, withoutFields } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
@@ -142,6 +142,8 @@ export interface VoiceMemory {
   clearedThrough: number
   playbackEpoch: number
   activeTurn: { readonly turn: number; readonly stop: () => void!! } | undefined
+  cachedLlmMode: AiMode | undefined
+  cachedLlmKnown: boolean
   readonly playLock: Semaphore.Semaphore
   dictatedText: string
   dictatedDurationMs: number | undefined
@@ -255,6 +257,8 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
     clearedThrough: 0,
     playbackEpoch: 0,
     activeTurn: undefined,
+    cachedLlmMode: undefined,
+    cachedLlmKnown: false,
     playLock,
     dictatedText: "",
     dictatedDurationMs: undefined,
@@ -526,15 +530,33 @@ module pure {
   const unfinishedClock = new RegExp(String.raw`${clockStart}${clock}[ \t]*[ap](?:\.|\.?[ \t]*m\.(?:[ \t]+t(?:o)?)?)[ \t]*$`, "iu")
   const abbreviation = /\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|St|vs|e\.g|i\.e)\./gi
 
-  const FIRST_CLAUSE_MIN_CHARS = 35
-  const phoneAppOrToolPattern = /\b(?:calendar|schedule|meeting|event|appointment|reminder|reminders|to-?do|alarm|alarms|timer|timers|stopwatch|email|emails|gmail|inbox|mail|sms|text|texts|texting|message|messages|messaging|voicemail|contact|contacts|call|calling|dial|phone|maps|directions|navigate|navigation|route|nearby|nearest|where am i|note|notes|folder|file|files|download|downloads|document|documents|photo|photos|camera|picture|pictures|album|slack|telegram|signal|wallet|crypto|transfer|workflow|workflows|digest|browser|bookmark|history|password|passwords|settings|brightness|volume|wi-?fi|bluetooth|airplane|battery|do not disturb|update|updates|app|apps)\b/i
-  const screenOrActionPattern = /\b(?:on (?:my |the )?screen|this (?:page|screen|tab|email|note|photo|contact|chat|thread|message)|what(?:'s| is) on (?:my |the )?screen|tap|press|click|open|close|go (?:back|home)|switch to|turn (?:on|off)|send|reply|draft|compose|create|add|delete|remove|archive|move|pin|snooze|dismiss|approve|decline|confirm|cancel (?:that|it|my)|set (?:a|an|my)|remind me|book|reserve|search (?:my|for|the))\b/i
+  const FIRST_CLAUSE_MIN_CHARS = 20
+  const phoneAppOrToolPattern = /\b(?:calendar|my\s+schedule|am\s+i\s+free|anything\s+(?:today|tomorrow|on\s+my|scheduled)|what(?:'s|\s+is)\s+on\s+my\s+(?:calendar|schedule|agenda|list)|meetings?|appointments?|reminders?|to-?do|alarms?|timers?|stopwatch|emails?|gmail|inbox|mail|sms|texts|text\s+message|messages?|messaging|voicemails?|contacts?|dial(?:ing)?|missed\s+calls?|who\s+called|call\s+back|redial|make\s+a\s+call|phone\s+call|maps|directions|navigate|navigation|nearby|nearest|where\s+am\s+i|take\s+me\s+(?:home|to\b)|how\s+far\s+(?:is|am\s+i)|traffic\s+(?:to|on|home|right\s+now)|eta\s+to|folders?|files?|downloads?|documents?|photos?|camera|pictures?|slack|telegram|signal|wallet|workflows?|passwords?|bookmarks?|settings|brightness|wi-?fi|bluetooth|airplane\s+mode|do\s+not\s+disturb|flashlight|torch|screenshot|dark\s+mode|light\s+mode|text\s+size|font\s+size|ringer|silent\s+mode|hotspot|weather|forecast|temperature\s+outside|(?:rain|snow)(?:ing)?\s+(?:today|tomorrow|outside|here)|(?:latest|today(?:'s)?|breaking)\s+news|news\s+(?:today|about|on)|what(?:'s|\s+is)\s+in\s+the\s+news|(?:stock|share|crypto|bitcoin)\s+price|score\s+of|who\s+won\s+(?:the|last|today|tonight))\b/i
+  const contextualDevicePattern = /\b(?:call(?:ing)?\s+(?:my\s+|the\s+)?(?!it\b|that\b|this\b|a\b|an\b|them\b|those\b)\w+|text(?:ing)?\s+(?:back\b|that\b|this\b|it\b|my\b|him\b|her\b|them\b|to\s+\w+)|text\s+\w+\s+(?:that|saying|about|to|and)\b|(?:send|write)\s+(?:a\s+)?text\b|(?:take|make|add|create|write|open|read|find|check|show|save|delete|edit|update|my|the|this|that)\s+(?:a\s+|new\s+)?notes?\b|notes\s+app|(?:my|next|upcoming|today(?:'s)?|tomorrow(?:'s)?|calendar|create\s+an?|add\s+an?|schedule\s+an?|cancel\s+(?:the|my)|move\s+(?:the|my)|reschedule\s+(?:the|my))\s+events?\b|(?:browsing|browser|call|search|chat|message|watch)\s+history|(?:turn|set|raise|lower|mute|unmute|increase|decrease|adjust|change|check|my|the|phone|media|ring|alarm)\s+(?:the\s+)?volume|volume\s+(?:up|down|to\s+\d+|off|on|max|min)|(?:my|the|phone(?:'s)?|check)\s+battery|battery\s+(?:level|life|percent|percentage|status|saver|low)|(?:my|the|daily|morning|evening|news|email)\s+digest|transfer\s+(?:money|funds|crypto|eth|usdc|sol|btc|\$?\d|to\s+\w+|from\s+my)|(?:photo|my|create\s+an?|open\s+(?:my|the))\s+album|(?:my|this)\s+phone|phone\s+(?:number|settings|app|screen|battery|volume|storage|mode)|(?:software|system|app|os|phone)\s+updates?|(?:open|close|switch\s+to|launch|install|uninstall|update|my|the)\s+apps?)\b/i
+  const screenOrActionPattern = /\b(?:on\s+(?:my\s+|the\s+)?screen|this\s+(?:page|screen|tab|email|note|photo|contact|chat|thread|message|article|link|document|file)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|read\s+(?:this|that|it|the\s+(?:page|screen|email|message|article|note))\s*(?:aloud|out\s+loud|to\s+me)?|(?:tap|click|press)\s+(?:on\s+)?(?:the|that|this|back|home|send|play|pause|stop|mute|button|link|icon|menu)|open(?:\s+up)?\s+(?:my\s+|the\s+|this\s+|that\s+)?(?:[a-z]+\s+)?(?:app|page|site|link|url|tab|browser|settings|calendar|mail|email|inbox|messages|notes|reminders|clock|alarm|timer|camera|photos|gallery|files|downloads|maps|contacts|phone|slack|telegram|signal|wallet|workflows|it|that|this)|open\s+[a-z0-9-]+\.[a-z]{2,}|close\s+(?:the\s+|this\s+|that\s+|my\s+)?(?:app|tab|window|browser|page|note|email|chat|drawer|sheet|settings|it)|go\s+(?:back|home)|switch\s+to|turn\s+(?:on|off|up|down)|louder|quieter|brighter|dimmer|send\s+(?:that|this|it|a|an|the|my|to\b)|reply(?:\s+to)?|draft|compose|create\s+(?:a|an|new|my)\s+(?:note|reminder|event|meeting|alarm|timer|task|to-?do|folder|file|email|draft|contact|workflow|calendar|album)|add\s+(?:to\s+(?:my|the)\b|(?:a|an|new|this|that|it)\s+(?:event|meeting|reminder|task|to-?do|note|alarm|timer|contact|item|bookmark|folder|file)|(?:that|this|it)\s+to\b)|delete|remove|archive|move\s+(?:this|that|it|the|my)\s+(?:file|folder|note|email|message|photo|event|meeting|appointment|reminder|item)|pin|snooze|dismiss|approve|decline|confirm|cancel\s+(?:that|it|my|the)|reschedule|set\s+(?:a|an|my)|remind\s+me|(?:save|remember|share|copy|email)\s+(?:that|this|it)|write\s+(?:that|this|it)\s+down|(?:book|reserve)\s+(?:a|an|me|us|the|my)\s+(?:table|flight|hotel|room|ride|cab|taxi|uber|lyft|trip|tickets?|appointment|meeting|slot|restaurant|dinner|lunch)|look\s+(?:that|this|it)?\s*up|google\s+\w+|search\s+(?:online|the\s+web|my|for|the))\b/i
 
-  /** Whether a spoken request asks for a phone app, device tool, action, or screen inspection that requires the resident agent. @throws {never} */
+  /** Whether a spoken request asks for a phone app, device tool, action, live web info, or screen inspection that requires the resident agent. @throws {never} */
   export function needsResidentAgent(spoken: string): boolean {
     const trimmed = spoken.trim()
     if (trimmed === "") return false
-    return phoneAppOrToolPattern.test(trimmed) || screenOrActionPattern.test(trimmed)
+    return phoneAppOrToolPattern.test(trimmed) || contextualDevicePattern.test(trimmed) || screenOrActionPattern.test(trimmed)
+  }
+
+  /** Format current local date, time, and timezone for Alpha's unified voice system prompt. @throws {never} */
+  export function currentLocalDateTime(): string {
+    try {
+      return new Intl.DateTimeFormat("en-US", {
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(new Date())
+    } catch {
+      return ""
+    }
   }
 
   function hidePeriods(text: string): string {
@@ -555,7 +577,7 @@ module pure {
     return typeof made === "function" ? made.name : "object"
   }
 
-  /** Returns complete written sentences (or an opening clause of at least 35 characters when streaming the first phrase) and how much of the unchanged input they consumed. @throws {never} */
+  /** Returns complete written sentences (or an opening clause of at least 20 characters when streaming the first phrase) and how much of the unchanged input they consumed. @throws {never} */
   export function takeCompleteSentences(buffer: string, final: boolean, firstClause = false): { readonly ready: readonly string[]; readonly consumed: number } {
     const scan = (final ? buffer : buffer
       .replace(unfinishedWeekday, (tail, month?: string) =>
@@ -575,7 +597,7 @@ module pure {
       consumed = boundary.index + boundary[0].length
     }
     if (firstClause && !final && ready.length === 0) {
-      for (const boundary of scan.matchAll(/[,;:](?=\s)\s*/g)) {
+      for (const boundary of scan.matchAll(/(?:[,;:\u2014](?=\s)|\n)\s*/g)) {
         const phrase = buffer.slice(0, boundary.index + 1).trim()
         if (phrase.length >= FIRST_CLAUSE_MIN_CHARS) {
           ready.push(phrase)
@@ -626,8 +648,8 @@ module pure {
       .replace(/\s+/g, " ")
   }
 }
-import { failureName, needsResidentAgent, speakableText, spokenForm, takeCompleteSentences } from pure
-export { speakableText, spokenForm }
+import { currentLocalDateTime, failureName, needsResidentAgent, speakableText, spokenForm, takeCompleteSentences } from pure
+export { needsResidentAgent, speakableText, spokenForm }
 
 interface VoicePost {
   readonly session: number
@@ -1328,15 +1350,19 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
   const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
+  const recentVoice = chat === undefined ? { turns: [], ids: [] } : recentVoiceTurnsPayload(chat.unsyncedUnifiedLinesFor(record.id))
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
-    const metadata = admittedScreen
-      ? {
-        ...observation?.metadata,
-        ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")),
-        ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
-      }
-      : {}
+    const metadata = {
+      ...(admittedScreen
+        ? {
+          ...observation?.metadata,
+          ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")),
+          ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
+        }
+        : {}),
+      ...(recentVoice.turns.length > 0 ? { recentVoiceTurns: recentVoice.turns } : {}),
+    }
     const headers = review === undefined ? undefined
       : directTurn !== undefined ? try review.turnHeaders(directTurn, files !== undefined)
       : enrolled !== undefined && (try atSource) ? try review.turnHeaders(enrolled, false) : undefined
@@ -1364,6 +1390,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     return try stopForFunds(session, turn, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)
   }
   const { streamed } = transportState
+  if (result?.kind === "Replied" && recentVoice.ids.length > 0) chat?.markUnifiedSynced(record.id, recentVoice.ids)
   try settleSpokenOutcome(lease, result, spoken, streamed, chat, chats, memory)
   const { filesRan, filesReport } = try runSpokenFiles({
     usedDirect: output.usedDirect, awaitingFiles: output.awaitingFiles, direct, review, files, origin, streamed, result,
@@ -1430,12 +1457,18 @@ const UNIFIED_VOICE_SYSTEM_PROMPT =
   + "without markdown formatting, bullet lists, or code fences unless asked. "
   + "Never claim you performed a phone action, opened an app, sent a message, or read their screen when you did not."
 
+/** Builds Alpha's unified voice system prompt with the current local date, time, and timezone. */
+function unifiedSystemPrompt(): string {
+  const now = currentLocalDateTime()
+  return now === "" ? UNIFIED_VOICE_SYSTEM_PROMPT : `${UNIFIED_VOICE_SYSTEM_PROMPT} Current local date and time: ${now}.`
+}
+
 /** Builds compact recent conversation messages (with Alpha's voice system prompt) for a unified streaming voice turn. */
 function recentUnifiedMessages(
   chat: Talk.Shape["board"] | undefined,
   chatPage: Effect.Success<ReturnType<Chats.Shape["get"]>> | undefined,
 ): ReadonlyArray<UnifiedTurnMessage> {
-  const system: UnifiedTurnMessage = { role: "system", content: UNIFIED_VOICE_SYSTEM_PROMPT }
+  const system: UnifiedTurnMessage = { role: "system", content: unifiedSystemPrompt() }
   if (chat === undefined || chatPage === undefined || chatPage.chosen <= 0 || chatPage.around !== 0) return [system]
   const pageLines = chat.page(chatPage.page.ticket)
   const recordId = chat.known(chatPage.chosen)?.record.id
@@ -1450,6 +1483,15 @@ function recentUnifiedMessages(
       content: line.text,
     }))
   return [system, ...combined]
+}
+
+/** Reads the cached LLM mode on Android (`AlphaPreferences`) to avoid per-turn IPC, or reads directly off-device. */
+effect function resolvedLlmMode(memory: VoiceMemory): (AiMode | undefined)!!KeyValueStore.KeyValueStore {
+  if (registered("AlphaPreferences") && memory.cachedLlmKnown) return memory.cachedLlmMode
+  const mode = try readStoredLlmMode()
+  memory.cachedLlmMode = mode
+  memory.cachedLlmKnown = true
+  return mode
 }
 
 /** Whether any pending review card or draft requires resident-agent decision handling instead of unified streaming. */
@@ -1486,9 +1528,9 @@ effect function tryUnifiedVoiceTurn(input: {
   const bridge = try VoiceBridge
   const streamUnifiedTurn = bridge.streamUnifiedTurn
   if (streamUnifiedTurn === undefined) return undefined
-  const llmMode = try readStoredLlmMode()
-  if (llmMode === "local" || llmMode === "own-key") return undefined
   const { memory } = try VoiceWords
+  const llmMode = try resolvedLlmMode(memory)
+  if (llmMode === "local" || llmMode === "own-key") return undefined
   const voice = try Voice.Machine
   const chat = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
   const chats = Option.getOrUndefined(try Effect.serviceOption(Chats))
@@ -1496,11 +1538,16 @@ effect function tryUnifiedVoiceTurn(input: {
   const views = Option.getOrUndefined(try Effect.serviceOption(Views))
   const screen = conversation === undefined ? undefined : try conversation.get()
   const chatPage = chats === undefined ? undefined : try chats.get()
-  if (spoken !== "" && screen?.context.sensitive === false && voiceModeCommand(spoken) !== undefined) return undefined
-  if (spoken !== "" && screenReadCommand(spoken, undefined) !== undefined) return undefined
-  if (spoken !== "" && needsResidentAgent(spoken)) return undefined
-  if (spoken !== "" && views !== undefined && screen !== undefined && !screen.context.sensitive
-    && openingReceipt(spoken, try views.shown()) !== undefined) return undefined
+  const shownViews = views !== undefined && screen !== undefined && !screen.context.sensitive ? try views.shown() : undefined
+  const requiresResidentAgent = (text: string): boolean => {
+    if (text === "") return false
+    if (screen?.context.sensitive === false && voiceModeCommand(text) !== undefined) return true
+    if (screenReadCommand(text, undefined) !== undefined) return true
+    if (needsResidentAgent(text)) return true
+    if (shownViews !== undefined && openingReceipt(text, shownViews) !== undefined) return true
+    return false
+  }
+  if (requiresResidentAgent(spoken)) return undefined
   if (screen?.context.showing.tag === "App" && screen.context.showing.view === "Files") return undefined
   if (try hasPendingVoiceReview(chat)) return undefined
   if (chat?.draftSeat === undefined || ((chatPage?.chosen ?? 0) === 0 && chat.snapshot().typed !== "")) return undefined
@@ -1515,6 +1562,7 @@ effect function tryUnifiedVoiceTurn(input: {
   const leaseFiber = try fork.detached Effect.raceFirst(shared.begin(session, turn, sessionCurrent), Effect.as(sessionEnded, "TurnRetired" as const))
   const tts = network
   const turnId = `voice-${session}-${turn}-${fresh()}`
+  const fallbackRequested = try Deferred.make<string>()
   let transcriptText = spoken
   let accumulated = ""
   let endStreamAudio: (() => void) | undefined
@@ -1554,6 +1602,9 @@ effect function tryUnifiedVoiceTurn(input: {
             text: normalized,
             ...(live?.session === session && live.turn === turn && live.reply !== undefined ? { reply: live.reply } : {}),
           })
+          if (spoken === "" && !audioStarted && !streamedLocally && requiresResidentAgent(normalized)) {
+            runFork(Deferred.succeed(fallbackRequested, normalized))
+          }
         },
         onTextDelta: (delta) => {
           if (delta === "" || turn <= memory.clearedThrough) return
@@ -1582,7 +1633,13 @@ effect function tryUnifiedVoiceTurn(input: {
     } catch (failure) => ({ kind: "error" as const, failure })
   }
   const outcome = try Effect.ensuring(
-    Effect.raceFirst(runStream, Effect.as(retired, { kind: "retired" as const })),
+    Effect.raceFirst(
+      runStream,
+      Effect.raceFirst(
+        Effect.as(retired, { kind: "retired" as const }),
+        Effect.map(Deferred.await(fallbackRequested), (transcript) => ({ kind: "transcriptFallback" as const, transcript })),
+      ),
+    ),
     effect {
       releaseAudio()
       if (memory.activeTurn === active) memory.activeTurn = undefined
@@ -1591,6 +1648,10 @@ effect function tryUnifiedVoiceTurn(input: {
   if (outcome.kind === "retired" || !Voice.canSentence(try voice.get(), session, turn)) {
     fork.detached Fiber.interrupt(leaseFiber)
     return { kind: "handled", completion: undefined }
+  }
+  if (outcome.kind === "transcriptFallback") {
+    try bridge.hush(turn)
+    return { kind: "fallback", leaseFiber, transcript: outcome.transcript }
   }
   if (outcome.kind === "error") {
     if (refusedForFunds(outcome.failure.cause)) {
@@ -1814,11 +1875,13 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       const bridge = try VoiceBridge
       const { memory } = try VoiceWords
       const voice = try Voice.Machine
+      const beforeClose = try voice.get()
+      const forTurnEnd = !keep && beforeClose.phase === "Transcribing"
       const interimBeforeClose = keep ? (memory.interimSnapshot() ?? memory.lastInterimSnapshot()) : undefined
       if (!keep) memory.clearLastInterim()
       const closed = effect {
         const flushed = keep && bridge.flushTurn !== undefined ? try bridge.flushTurn(session) : undefined
-        const rawDrained = try bridge.closeMic(session, keep, keep)
+        const rawDrained = try bridge.closeMic(session, keep, keep, forTurnEnd)
         const drained = rawDrained !== undefined && typeof rawDrained === "object" ? rawDrained : undefined
         return { ok: true as const, flushed, drained }
       } catch () => ({ ok: false as const, flushed: undefined, drained: undefined })
@@ -1842,9 +1905,13 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
                 memory.setHeard({ session, turn: state.turn, text: interimText })
                 memory.publishSaid({ session, turn: state.turn, text: interimText })
               } else {
-                const hasAudio = closed.drained?.hasBufferedAudio === true
+                const unifiedAllowed = state.network && bridge.streamUnifiedTurn !== undefined
+                  && (!memory.cachedLlmKnown || (memory.cachedLlmMode !== "local" && memory.cachedLlmMode !== "own-key"))
+                const hasAudio = unifiedAllowed && (
+                  closed.drained?.hasBufferedAudio === true
                   || closed.flushed?.hasBufferedAudio === true
-                  || (state.network && bridge.streamUnifiedTurn !== undefined && bridge.hasBufferedAudio?.(session) === true)
+                  || bridge.hasBufferedAudio?.(session) === true
+                )
                 const pendingFinal = closed.drained?.pendingFinal === true || closed.flushed?.pendingFinal === true
                 if (!hasAudio && !pendingFinal) {
                   try contained(voice.send({ type: "utteranceEmpty", session }, (live) => Voice.canUtteranceEmpty(live, session)), "returning to listening on empty Send")
@@ -2125,6 +2192,7 @@ const bridgeEvents = hearing(
       return match (event) {
         when { kind: "speechStart", let session }: { type: "speechHeard", session };
         when { kind: "speechEnd", let session, let text }: text === "" ? { type: "utteranceEmpty", session } : { type: "turnEnded", session };
+        when { kind: "audioEndpoint", let session }: (try voice.get()).session === session ? { type: "sendTurn" } : undefined;
         when { kind: "bargeIn", let session, let heard }: { type: "bargeIn", session, heard };
         when { kind: "recordingStopped", let ticket, let recorded }: recorded
           ? { type: "recordingStopped", ticket, showing: try dictationVisible(), now: untimed }
@@ -2164,6 +2232,24 @@ function stored(key: string, start?: Voice.Voice) {
   })
 }
 
+const llmModeSync = started(Effect.scoped(effect {
+  const { memory } = try VoiceWords
+  if (registered("AlphaPreferences")) {
+    memory.cachedLlmMode = try readStoredLlmMode()
+    memory.cachedLlmKnown = true
+  }
+  try acquireRelease(
+    sync(() => subscribeSharedPreferences((change) => {
+      if (change.key === null || change.key === LLM_MODE_KEY || change.key === AI_MODE_KEY) {
+        memory.cachedLlmKnown = false
+        memory.cachedLlmMode = undefined
+      }
+    })),
+    (stop) => sync(stop),
+  )
+  try Effect.never
+}), "caching shared LLM mode for voice")
+
 export const voicing = Layer.provideMerge(
   together(
     reacting({ ...Voice, stored }, {
@@ -2179,6 +2265,7 @@ export const voicing = Layer.provideMerge(
     permissions,
     bridgeEvents,
     signedIn,
+    llmModeSync,
     quietly,
     dictationQuietly,
     messageTranscript,

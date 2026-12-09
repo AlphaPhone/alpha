@@ -14,6 +14,15 @@ module voiceWire {
   /** Leading tag byte for binary PCM16 TTS audio frames on the voice WebSocket. */
   export const VOICE_BINARY_AUDIO_TAG = 0x01
 
+  /** Cartesia API protocol versions and models matching upstream `@elizaos/cloud-worker`. */
+  export const CARTESIA_PROTOCOL = {
+    restVersion: "2025-04-16",
+    sttWsVersion: "2026-08-14",
+    ttsWsVersion: "2026-03-01",
+    batchSttModel: "ink-whisper",
+    realtimeSttModel: "ink-2",
+  } as const
+
   /** Security and resource bounds enforced on every Alpha voice turn and stream. */
   export const VOICE_LIMITS = {
     maxAudioBytes: 2 * 1024 * 1024,
@@ -25,10 +34,13 @@ module voiceWire {
     defaultMaxTokens: 512,
     maxTtsChars: 4096,
     maxConcurrentPerKey: 2,
+    maxConcurrentSocketsPerKey: 4,
+    wsHelloTimeoutMs: 10_000,
     authCacheMaxEntries: 1024,
     authCacheTtlMs: 60_000,
     maxSttBufferBytes: 2 * 1024 * 1024,
-    firstClauseMinChars: 35,
+    maxSessionSttBytes: 16 * 1024 * 1024,
+    firstClauseMinChars: 22,
     maxClauseChars: 240,
     sttFinalizeTimeoutMs: 2_500,
     sttHttpTimeoutMs: 15_000,
@@ -44,6 +56,10 @@ module voiceWire {
     readonly organizationId: string
     readonly funded?: boolean
     readonly sponsored?: boolean
+    readonly sponsoredInference?: boolean
+    readonly sponsoredSpeech?: boolean
+    readonly inferenceRefused?: boolean
+    readonly speechRefused?: boolean
     readonly remainingMicros?: number
   }
 
@@ -71,10 +87,12 @@ module voiceWire {
   /** Asynchronous usage metering payload dispatched off the critical path via waitUntil. */
   export interface VoiceTurnUsage {
     readonly principal: VoicePrincipal
+    readonly usageId: string
     readonly turnId: string
     readonly sttBytes: number
     readonly ttsChars: number
     readonly llmChars: number
+    readonly llmPromptChars: number
     readonly costMicros: number
     readonly totalMs: number
   }
@@ -103,12 +121,13 @@ module voiceWire {
   export interface AlphaVoiceRuntime {
     readonly authCache: Map<string, AuthCacheEntry>
     readonly activeTurns: Map<string, number>
+    readonly activeSockets: Map<string, number>
     readonly deps: AlphaVoiceDeps
   }
 
   /** Create an isolate-scoped runtime for Alpha's streaming voice routes. @throws {never} */
   export function createAlphaVoiceRuntime(deps: AlphaVoiceDeps = {}): AlphaVoiceRuntime {
-    return { authCache: new Map(), activeTurns: new Map(), deps }
+    return { authCache: new Map(), activeTurns: new Map(), activeSockets: new Map(), deps }
   }
 
   const encoder = new TextEncoder()
@@ -183,7 +202,14 @@ module voiceWire {
     data: Schema.Struct({
       account: Schema.Struct({ status: Schema.String }),
       balance: Schema.Struct({ usdMicros: Schema.Number }),
-      allowance: Schema.optional(Schema.NullOr(Schema.Struct({ available: Schema.Number }))),
+      allowance: Schema.optional(Schema.NullOr(Schema.Struct({
+        state: Schema.optional(Schema.String),
+        available: Schema.Number,
+      }))),
+      funding: Schema.optional(Schema.Struct({
+        inference: Schema.String,
+        speech: Schema.String,
+      })),
       complimentaryCompute: Schema.optional(Schema.Unknown),
       sponsoredInference: Schema.optional(Schema.Boolean),
     }),
@@ -193,7 +219,7 @@ module voiceWire {
   type WsClientFrame = typeof wsClientFrameSchema.Type
   type UpstreamFetch = (request: Request, bound: CloudBindings, execution?: WorkerExecution) => Promise<Response>
 
-  const ABBREVIATION_MASK = /\b(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|U\.S)\./gi
+  const ABBREVIATION_MASK = /\b(?:Dr|Mr|Mrs|Ms|Prof|Sr|Jr|St|vs|etc|e\.g|i\.e|U\.S|a\.m|p\.m|Inc|Ltd|Ave|Blvd|Rd|No|Jan|Feb|Mar|Apr|Aug|Sep|Oct|Nov|Dec|Gov|Rep|Sen|Mt)\./gi
   const NUMERIC_PUNCTUATION = /(?<=\d)[.,:](?=\d)/g
 
   function maskNonBoundaryPunctuation(text: string): string {
@@ -202,7 +228,76 @@ module voiceWire {
       .replace(NUMERIC_PUNCTUATION, " ")
   }
 
-  /** Incremental clause splitter that emits a fast first clause (>=35 chars) and sentence-aligned continuations. */
+  function partialTagSuffixLength(lower: string, tag: string): number {
+    const maxLen = Math.min(lower.length, tag.length - 1)
+    for (let len = maxLen; len > 0; len--) {
+      if (lower.endsWith(tag.slice(0, len))) return len
+    }
+    return 0
+  }
+
+  /** Stateful streaming stripper for `<think>...</think>` reasoning blocks across arbitrary SSE chunk boundaries. */
+  export class ThinkStripper {
+    private inThink = false
+    private pending = ""
+    private emittedAny = false
+
+    /** Consume an LLM delta and return only visible spoken/displayable text outside `<think>` tags. @throws {never} */
+    push(delta: string): string {
+      if (delta.length === 0) return ""
+      this.pending += delta
+      let out = ""
+      for (;;) {
+        const lower = this.pending.toLowerCase()
+        if (this.inThink) {
+          const closeAt = lower.indexOf("</think>")
+          if (closeAt >= 0) {
+            this.pending = this.pending.slice(closeAt + 8)
+            this.inThink = false
+            if (!this.emittedAny) this.pending = this.pending.trimStart()
+            continue
+          }
+          const keep = partialTagSuffixLength(lower, "</think>")
+          this.pending = keep > 0 ? this.pending.slice(this.pending.length - keep) : ""
+          break
+        }
+        const openAt = lower.indexOf("<think>")
+        if (openAt >= 0) {
+          const before = this.pending.slice(0, openAt)
+          if (before.length > 0) {
+            out += before
+            this.emittedAny = true
+          }
+          this.pending = this.pending.slice(openAt + 7)
+          this.inThink = true
+          continue
+        }
+        const keep = partialTagSuffixLength(lower, "<think>")
+        const safeLen = this.pending.length - keep
+        if (safeLen > 0) {
+          out += this.pending.slice(0, safeLen)
+          this.emittedAny = true
+          this.pending = this.pending.slice(safeLen)
+        }
+        break
+      }
+      return out
+    }
+
+    /** Flush any buffered literal tail at stream end, discarding unclosed `<think>` content. @throws {never} */
+    flush(): string {
+      if (this.inThink) {
+        this.pending = ""
+        return ""
+      }
+      const tail = this.pending
+      this.pending = ""
+      if (tail.length > 0) this.emittedAny = true
+      return tail
+    }
+  }
+
+  /** Incremental clause splitter that emits a fast first clause (>=22 chars) and sentence-aligned continuations. */
   export class ClauseSplitter {
     private buffer = ""
     private emittedChars = 0
@@ -277,7 +372,8 @@ module voiceWire {
     return parsed.value
   }
 
-  function parseUserPrincipal(rawUser: unknown, rawLimits: unknown): VoicePrincipal | undefined {
+  /** Parse `/api/v1/user` and `/api/v1/billing/limits` payloads into a cached voice principal. @throws {never} */
+  export function parseUserPrincipal(rawUser: unknown, rawLimits: unknown): VoicePrincipal | undefined {
     const parsedUser = Schema.decodeUnknownOption(userProfileSchema)(rawUser)
     if (Option.isNone(parsedUser)) return undefined
     const base = { userId: parsedUser.value.data.id, organizationId: parsedUser.value.data.organization_id ?? "" }
@@ -285,20 +381,38 @@ module voiceWire {
     if (Option.isNone(parsedLimits)) return { ...base, funded: false, remainingMicros: 0 }
     const limits = parsedLimits.value.data
     const active = limits.account.status === "active"
-    const sponsored = limits.complimentaryCompute !== undefined || limits.sponsoredInference === true
-    const allowanceAvailable = limits.allowance?.available ?? 0
-    const totalMicros = Math.max(0, limits.balance.usdMicros) + Math.max(0, allowanceAvailable)
+    const sponsoredSpeech = limits.complimentaryCompute !== undefined
+    const sponsoredInference = sponsoredSpeech || limits.sponsoredInference === true
+    const inferenceLane = limits.funding?.inference
+    const speechLane = limits.funding?.speech
+    const inferenceRefused = !active || (!sponsoredInference && inferenceLane === "refused")
+    const speechRefused = !active || (!sponsoredSpeech && speechLane === "refused")
+    const allowanceOpen = limits.allowance !== null && limits.allowance !== undefined
+      && (limits.allowance.state === undefined || limits.allowance.state === "open")
+      && inferenceLane !== "creditsOnly" && speechLane !== "creditsOnly"
+    const allowanceAvailable = allowanceOpen ? Math.max(0, limits.allowance?.available ?? 0) : 0
+    const totalMicros = Math.max(0, limits.balance.usdMicros) + allowanceAvailable
+    const funded = active && !inferenceRefused && (sponsoredInference || totalMicros > 0)
     return {
       ...base,
-      funded: active && (sponsored || totalMicros > 0),
-      sponsored,
-      remainingMicros: sponsored ? Number.POSITIVE_INFINITY : totalMicros,
+      funded,
+      sponsored: sponsoredSpeech,
+      sponsoredInference,
+      sponsoredSpeech,
+      inferenceRefused,
+      speechRefused,
+      remainingMicros: sponsoredSpeech ? Number.POSITIVE_INFINITY : totalMicros,
     }
   }
 
-  function assertPrincipalFunded(principal: VoicePrincipal): void {
+  function assertPrincipalFunded(principal: VoicePrincipal, needsSpeech = true): void {
+    if (principal.inferenceRefused === true) throw new VoiceRefusal(402, "insufficient_credits")
+    if (needsSpeech && principal.speechRefused === true) throw new VoiceRefusal(402, "insufficient_credits")
     if (principal.funded === false) throw new VoiceRefusal(402, "insufficient_credits")
-    if (principal.sponsored !== true && principal.remainingMicros !== undefined && principal.remainingMicros <= 0) {
+    const fullSponsored = principal.sponsored === true || principal.sponsoredSpeech === true
+    if (fullSponsored) return
+    if (!needsSpeech && principal.sponsoredInference === true) return
+    if (principal.remainingMicros !== undefined && principal.remainingMicros <= 0) {
       throw new VoiceRefusal(402, "insufficient_credits")
     }
   }
@@ -319,31 +433,32 @@ module voiceWire {
   async function readBoundedBody(request: Request, maximum: number): Promise<Uint8Array<ArrayBuffer>> {
     const declared = Number(request.headers.get("content-length"))
     if (Number.isFinite(declared) && declared > maximum) throw new VoiceRefusal(413, "payload_too_large")
-    const reader = request.body?.getReader()
-    if (!reader) throw new VoiceRefusal(400, "empty_body")
-    let total = 0
+    const body = request.body
+    if (!body) throw new VoiceRefusal(400, "empty_body")
+    const reader = body.getReader()
     const chunks: Uint8Array[] = []
+    let byteCount = 0
     try {
-      for (;;) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        total += chunk.value.byteLength
-        if (total > maximum) {
+      let next = await reader.read()
+      while (!next.done) {
+        byteCount += next.value.byteLength
+        if (byteCount > maximum) {
           await reader.cancel()
           throw new VoiceRefusal(413, "payload_too_large")
         }
-        chunks.push(chunk.value)
+        chunks.push(next.value)
+        next = await reader.read()
       }
     } finally {
       reader.releaseLock()
     }
-    const bytes = new Uint8Array(total)
-    let offset = 0
-    for (const chunk of chunks) {
-      bytes.set(chunk, offset)
-      offset += chunk.byteLength
+    const merged = new Uint8Array(byteCount)
+    let cursor = 0
+    for (const part of chunks) {
+      merged.set(part, cursor)
+      cursor += part.byteLength
     }
-    return bytes
+    return merged
   }
 
   function parseJsonBytes(bytes: Uint8Array): unknown {
@@ -452,6 +567,60 @@ module voiceWire {
     return { server: pair[1], response: new Response(null, init) }
   }
 
+  /** Open a Node/browser-style WebSocket with custom headers, abort handling, and full listener cleanup. */
+  export function connectHeaderWebSocket(
+    url: string,
+    headers: Record<string, string>,
+    signal?: AbortSignal,
+  ): Promise<VoiceSocket> {
+    if (signal?.aborted) return Promise.reject(new VoiceRefusal(499, "aborted"))
+    const WsCtor = globalThis.WebSocket as unknown as NodeWebSocketCtor | undefined
+    if (!WsCtor) return Promise.reject(new VoiceRefusal(501, "websocket_unavailable"))
+    return new Promise<VoiceSocket>((resolve, reject) => {
+      const socket = new WsCtor(url, { headers })
+      let settled = false
+      const cleanup = () => {
+        signal?.removeEventListener("abort", onAbort)
+        socket.removeEventListener?.("open", onOpen)
+        socket.removeEventListener?.("error", onError)
+        socket.removeEventListener?.("close", onClose)
+      }
+      const onAbort = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        try {
+          socket.close(1000, "aborted")
+        } catch {
+          void 0
+        }
+        reject(new VoiceRefusal(499, "aborted"))
+      }
+      const onOpen = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        resolve(socket)
+      }
+      const onError = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new VoiceRefusal(502, "upstream_ws_failed"))
+      }
+      const onClose = () => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new VoiceRefusal(502, "upstream_ws_closed"))
+      }
+      signal?.addEventListener("abort", onAbort, { once: true })
+      socket.addEventListener("open", onOpen)
+      socket.addEventListener("error", onError)
+      socket.addEventListener("close", onClose)
+    })
+  }
+
   async function openOutboundSocket(
     url: string,
     headers: Record<string, string>,
@@ -467,28 +636,14 @@ module voiceWire {
         signal,
       }) as Response & { webSocket?: WorkerWebSocket }
       const socket = response.webSocket
-      if (!socket) throw new VoiceRefusal(502, "upstream_ws_failed")
+      if (!socket) {
+        void response.body?.cancel().catch(() => undefined)
+        throw new VoiceRefusal(502, "upstream_ws_failed")
+      }
       socket.accept()
       return socket
     }
-    const WsCtor = globalThis.WebSocket as unknown as NodeWebSocketCtor | undefined
-    if (!WsCtor) throw new VoiceRefusal(501, "websocket_unavailable")
-    return new Promise<VoiceSocket>((resolve, reject) => {
-      const socket = new WsCtor(url, { headers })
-      const onAbort = () => {
-        socket.close(1000, "aborted")
-        reject(new VoiceRefusal(499, "aborted"))
-      }
-      signal?.addEventListener("abort", onAbort, { once: true })
-      socket.addEventListener("open", () => {
-        signal?.removeEventListener("abort", onAbort)
-        resolve(socket)
-      })
-      socket.addEventListener("error", () => {
-        signal?.removeEventListener("abort", onAbort)
-        reject(new VoiceRefusal(502, "upstream_ws_failed"))
-      })
-    })
+    return connectHeaderWebSocket(url, headers, signal)
   }
 
   function ndjsonStream(
@@ -573,7 +728,7 @@ module voiceWire {
   function sttFormData(pcm: Uint8Array, sampleRate: number, language: string): FormData {
     const form = new FormData()
     form.append("file", new Blob([wrapPcm16Wav(pcm, sampleRate)], { type: "audio/wav" }), "audio.wav")
-    form.append("model", "ink-whisper")
+    form.append("model", CARTESIA_PROTOCOL.batchSttModel)
     form.append("language", language)
     return form
   }
@@ -642,18 +797,27 @@ module voiceWire {
     }
   }
 
+  function estimatePromptChars(messages: ReadonlyArray<ChatMessage>, transcript: string): number {
+    let total = transcript.length
+    for (const entry of messages) total += entry.content.length
+    return total
+  }
+
   function estimateTurnCostMicros(
     config: ResolvedVoiceConfig,
+    principal: VoicePrincipal,
     sttBytes: number,
     inputSampleRate: number,
     ttsChars: number,
     llmChars: number,
+    llmPromptChars: number,
   ): number {
+    const speechSponsored = principal.sponsored === true || principal.sponsoredSpeech === true
+    const inferenceSponsored = speechSponsored || principal.sponsoredInference === true
     const sttSeconds = sttBytes > 0 ? Math.ceil(sttBytes / Math.max(1, inputSampleRate * 2)) : 0
-    const sttMicros = sttSeconds * config.sttMicrosPerSecond
-    const ttsMicros = ttsChars * config.ttsMicrosPerCharacter
-    const llmMicros = Math.ceil((llmChars / 4) * 0.6)
-    return Math.max(0, Math.round(sttMicros + ttsMicros + llmMicros))
+    const speechMicros = speechSponsored ? 0 : sttSeconds * config.sttMicrosPerSecond + ttsChars * config.ttsMicrosPerCharacter
+    const llmMicros = inferenceSponsored ? 0 : Math.ceil((llmPromptChars / 4) * 0.15) + Math.ceil((llmChars / 4) * 0.6)
+    return Math.max(0, Math.round(speechMicros + llmMicros))
   }
 
   function securityHeaders(origin: string | null): Headers {
@@ -718,30 +882,35 @@ module voiceWire {
     return cached.principal
   }
 
-  function lruPutAuth(runtime: AlphaVoiceRuntime, key: string, principal: VoicePrincipal, now: number): void {
+  function lruPutAuth(
+    runtime: AlphaVoiceRuntime,
+    key: string,
+    principal: VoicePrincipal,
+    now: number,
+    ttlMs: number = VOICE_LIMITS.authCacheTtlMs,
+  ): void {
     runtime.authCache.delete(key)
     if (runtime.authCache.size >= VOICE_LIMITS.authCacheMaxEntries) {
       const oldest = runtime.authCache.keys().next().value
       if (oldest !== undefined) runtime.authCache.delete(oldest)
     }
-    runtime.authCache.set(key, { principal, expiresAt: now + VOICE_LIMITS.authCacheTtlMs })
+    runtime.authCache.set(key, { principal, expiresAt: now + ttlMs })
   }
 
   function markAuthDepleted(runtime: AlphaVoiceRuntime, keyHash: string, principal: VoicePrincipal): void {
     const now = (runtime.deps.now ?? Date.now)()
-    const depleted: VoicePrincipal = { ...principal, funded: false, remainingMicros: 0 }
-    runtime.authCache.delete(keyHash)
-    if (runtime.authCache.size >= VOICE_LIMITS.authCacheMaxEntries) {
-      const oldest = runtime.authCache.keys().next().value
-      if (oldest !== undefined) runtime.authCache.delete(oldest)
+    const depleted: VoicePrincipal = {
+      ...principal,
+      funded: principal.sponsoredInference === true ? principal.funded : false,
+      remainingMicros: 0,
     }
-    runtime.authCache.set(keyHash, { principal: depleted, expiresAt: now + 5_000 })
+    lruPutAuth(runtime, keyHash, depleted, now, 5_000)
   }
 
   function debitCachedBalance(runtime: AlphaVoiceRuntime, keyHash: string, costMicros: number, onDepleted?: () => void): void {
     if (costMicros <= 0) return
     const entry = runtime.authCache.get(keyHash)
-    if (!entry || entry.principal.sponsored === true || entry.principal.remainingMicros === undefined) return
+    if (!entry || entry.principal.sponsored === true || entry.principal.sponsoredSpeech === true || entry.principal.remainingMicros === undefined) return
     const nextMicros = Math.max(0, entry.principal.remainingMicros - costMicros)
     if (nextMicros <= 0) {
       markAuthDepleted(runtime, keyHash, entry.principal)
@@ -779,29 +948,52 @@ module voiceWire {
         upstreamFetch(new Request(new URL("/api/v1/user", requestUrl), { method: "GET", headers: authHeaders }), bound, execution),
         upstreamFetch(new Request(new URL("/api/v1/billing/limits", requestUrl), { method: "GET", headers: authHeaders }), bound, execution),
       ])
-      if (userAnswer.ok) {
-        const rawUser: unknown = await userAnswer.json().catch(() => undefined)
-        const rawLimits: unknown = limitsAnswer.ok ? await limitsAnswer.json().catch(() => undefined) : undefined
-        principal = parseUserPrincipal(rawUser, rawLimits)
+      if (!userAnswer.ok) {
+        void userAnswer.body?.cancel().catch(() => undefined)
+        void limitsAnswer.body?.cancel().catch(() => undefined)
+        if (userAnswer.status >= 500) throw new VoiceRefusal(503, "auth_unavailable", 5)
+        throw new VoiceRefusal(401, "invalid_credentials")
       }
+      if (!limitsAnswer.ok) {
+        void userAnswer.body?.cancel().catch(() => undefined)
+        void limitsAnswer.body?.cancel().catch(() => undefined)
+        if (limitsAnswer.status === 401 || limitsAnswer.status === 403) throw new VoiceRefusal(401, "invalid_credentials")
+        throw new VoiceRefusal(503, "billing_unavailable", 5)
+      }
+      const rawUser: unknown = await userAnswer.json().catch(() => undefined)
+      const rawLimits: unknown = await limitsAnswer.json().catch(() => undefined)
+      principal = parseUserPrincipal(rawUser, rawLimits)
     }
     if (!principal) throw new VoiceRefusal(401, "invalid_credentials")
     lruPutAuth(runtime, keyHash, principal, now)
     return { keyHash, principal }
   }
 
-  function acquireTurnSlot(runtime: AlphaVoiceRuntime, keyHash: string): () => void {
-    const current = runtime.activeTurns.get(keyHash) ?? 0
-    if (current >= VOICE_LIMITS.maxConcurrentPerKey) throw new VoiceRefusal(429, "too_many_concurrent_turns", 1)
-    runtime.activeTurns.set(keyHash, current + 1)
+  function acquireCountedSlot(
+    slots: Map<string, number>,
+    keyHash: string,
+    limit: number,
+    code: string,
+  ): () => void {
+    const current = slots.get(keyHash) ?? 0
+    if (current >= limit) throw new VoiceRefusal(429, code, 1)
+    slots.set(keyHash, current + 1)
     let released = false
     return () => {
       if (released) return
       released = true
-      const next = (runtime.activeTurns.get(keyHash) ?? 1) - 1
-      if (next <= 0) runtime.activeTurns.delete(keyHash)
-      else runtime.activeTurns.set(keyHash, next)
+      const next = (slots.get(keyHash) ?? 1) - 1
+      if (next <= 0) slots.delete(keyHash)
+      else slots.set(keyHash, next)
     }
+  }
+
+  function acquireTurnSlot(runtime: AlphaVoiceRuntime, keyHash: string): () => void {
+    return acquireCountedSlot(runtime.activeTurns, keyHash, VOICE_LIMITS.maxConcurrentPerKey, "too_many_concurrent_turns")
+  }
+
+  function acquireSocketSlot(runtime: AlphaVoiceRuntime, keyHash: string): () => void {
+    return acquireCountedSlot(runtime.activeSockets, keyHash, VOICE_LIMITS.maxConcurrentSocketsPerKey, "too_many_voice_connections")
   }
 
   async function runCartesiaStt(
@@ -813,17 +1005,21 @@ module voiceWire {
   ): Promise<string> {
     const response = await send(`${config.speechBaseUrl}/stt`, {
       method: "POST",
-      headers: { "X-API-Key": config.speechApiKey, "Cartesia-Version": "2025-04-16" },
+      headers: { "X-API-Key": config.speechApiKey, "Cartesia-Version": CARTESIA_PROTOCOL.restVersion },
       body: sttFormData(pcm, sampleRate, config.sttLanguage),
       redirect: "manual",
       signal: combineWithTimeout(signal, VOICE_LIMITS.sttHttpTimeoutMs),
     })
-    if (!response.ok) throw new VoiceRefusal(502, "stt_failed")
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined)
+      throw new VoiceRefusal(502, "stt_failed")
+    }
     const raw = (await response.json()) as { text?: unknown }
     return typeof raw.text === "string" ? raw.text.trim() : ""
   }
 
   interface TtsContextSession {
+    readonly preconnect: () => void
     readonly sendClause: (clause: string, isFinal: boolean) => Promise<void>
     readonly cancel: () => void
     readonly finish: () => Promise<void>
@@ -838,9 +1034,10 @@ module voiceWire {
     transcript: string,
     isFinal: boolean,
   ): string {
+    const spoken = !isFinal && transcript.length > 0 && !/\s$/.test(transcript) ? `${transcript} ` : transcript
     return JSON.stringify({
       model_id: config.ttsModelId,
-      transcript,
+      transcript: spoken,
       voice: { mode: "id", id: voiceId },
       language: "en",
       context_id: contextId,
@@ -860,23 +1057,31 @@ module voiceWire {
     onChunkBase64: (base64: string) => void,
   ): Promise<void> {
     if (transcript.trim().length === 0 || signal.aborted) return
-    const response = await send(`${config.speechBaseUrl}/tts/bytes`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-API-Key": config.speechApiKey,
-        "Cartesia-Version": "2025-04-16",
-      },
-      body: JSON.stringify({
-        model_id: config.ttsModelId,
-        transcript,
-        voice: { mode: "id", id: voiceId },
-        output_format: { container: "raw", encoding: "pcm_s16le", sample_rate: sampleRate },
-      }),
-      redirect: "manual",
-      signal: combineWithTimeout(signal, VOICE_LIMITS.ttsTimeoutMs),
-    })
-    if (!response.ok) return
+    let response: Response
+    try {
+      response = await send(`${config.speechBaseUrl}/tts/bytes`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-API-Key": config.speechApiKey,
+          "Cartesia-Version": CARTESIA_PROTOCOL.restVersion,
+        },
+        body: JSON.stringify({
+          model_id: config.ttsModelId,
+          transcript,
+          voice: { mode: "id", id: voiceId },
+          output_format: { container: "raw", encoding: "pcm_s16le", sample_rate: sampleRate },
+        }),
+        redirect: "manual",
+        signal: combineWithTimeout(signal, VOICE_LIMITS.ttsTimeoutMs),
+      })
+    } catch {
+      return
+    }
+    if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined)
+      return
+    }
     const reader = response.body?.getReader()
     if (!reader) return
     try {
@@ -889,9 +1094,19 @@ module voiceWire {
         if (chunk.done) break
         if (chunk.value.byteLength > 0) onChunkBase64(encodeBase64Fast(chunk.value))
       }
+    } catch {
+      return
     } finally {
       reader.releaseLock()
     }
+  }
+
+  function ttsWebSocketUrl(config: ResolvedVoiceConfig): string {
+    return `${config.speechRealtimeUrl}/tts/websocket?cartesia_version=${CARTESIA_PROTOCOL.ttsWsVersion}`
+  }
+
+  function ttsWebSocketHeaders(config: ResolvedVoiceConfig): Record<string, string> {
+    return { "X-API-Key": config.speechApiKey, "Cartesia-Version": CARTESIA_PROTOCOL.ttsWsVersion }
   }
 
   function createCartesiaTtsSession(
@@ -902,13 +1117,19 @@ module voiceWire {
     runtime: AlphaVoiceRuntime,
     signal: AbortSignal,
     onChunkBase64: (base64: string) => void,
-    existingSocket?: VoiceSocket,
+    sharedSocket?: {
+      readonly promise: Promise<VoiceSocket | undefined>
+      readonly onBroken?: (socket: VoiceSocket) => void
+    },
+    preconnectedOwned?: Promise<VoiceSocket | undefined>,
   ): TtsContextSession {
     const send = runtime.deps.fetch ?? defaultFetch
     const connectWs = runtime.deps.connectWebSocket ?? ((url: string, headers: Record<string, string>, sig?: AbortSignal) => openOutboundSocket(url, headers, send, sig))
-    let socket: VoiceSocket | undefined = existingSocket
+    let socket: VoiceSocket | undefined
+    let ownedSocket = false
     let attachedSocket: VoiceSocket | undefined
     let socketPromise: Promise<VoiceSocket | undefined> | undefined
+    let sessionClosed = false
     let fallbackMode = false
     let fallbackChain: Promise<void> = Promise.resolve()
     let doneResolve: (() => void) | undefined
@@ -924,7 +1145,7 @@ module voiceWire {
     }
 
     const onMessage = (event: VoiceSocketMessageEvent) => {
-      if (typeof event.data !== "string" || signal.aborted) return
+      if (typeof event.data !== "string" || signal.aborted || sessionClosed) return
       try {
         const msg = JSON.parse(event.data) as { type?: unknown; context_id?: unknown; data?: unknown }
         if (msg.context_id !== undefined && msg.context_id !== contextId) return
@@ -944,6 +1165,7 @@ module voiceWire {
     }
 
     const attachListeners = (ws: VoiceSocket) => {
+      if (attachedSocket === ws) return
       detachListeners()
       attachedSocket = ws
       ws.addEventListener("message", onMessage)
@@ -951,44 +1173,81 @@ module voiceWire {
       ws.addEventListener("error", settleDone)
     }
 
-    if (socket) attachListeners(socket)
-
-    const ensureSocket = async (): Promise<VoiceSocket | undefined> => {
-      if (fallbackMode || signal.aborted) return undefined
-      if (socket && socket.readyState === 1) return socket
-      socketPromise ??= connectWs(
-        `${config.speechRealtimeUrl}/tts/websocket?cartesia_version=2025-04-16`,
-        { "X-API-Key": config.speechApiKey, "Cartesia-Version": "2025-04-16" },
-        combineWithTimeout(signal, VOICE_LIMITS.ttsTimeoutMs),
-      ).then((opened) => {
-        socket = opened
-        attachListeners(opened)
-        return opened
-      }).catch(() => {
+    const bindResolvedSocket = (opened: VoiceSocket | undefined, isOwned: boolean): VoiceSocket | undefined => {
+      if (!opened) {
         fallbackMode = true
         settleDone()
         return undefined
-      })
+      }
+      if (sessionClosed || signal.aborted) {
+        if (isOwned && opened.readyState <= 1) {
+          try {
+            opened.close(1000, "aborted")
+          } catch {
+            void 0
+          }
+        }
+        return undefined
+      }
+      socket = opened
+      ownedSocket = isOwned
+      attachListeners(opened)
+      return opened
+    }
+
+    const ensureSocket = (): Promise<VoiceSocket | undefined> => {
+      if (fallbackMode || signal.aborted || sessionClosed) return Promise.resolve(undefined)
+      if (socket && socket.readyState === 1) return Promise.resolve(socket)
+      if (!socketPromise) {
+        if (sharedSocket) {
+          socketPromise = sharedSocket.promise.then((opened) => bindResolvedSocket(opened, false)).catch(() => {
+            fallbackMode = true
+            settleDone()
+            return undefined
+          })
+        } else if (preconnectedOwned) {
+          socketPromise = preconnectedOwned.then((opened) => bindResolvedSocket(opened, true)).catch(() => {
+            fallbackMode = true
+            settleDone()
+            return undefined
+          })
+        } else {
+          socketPromise = connectWs(
+            ttsWebSocketUrl(config),
+            ttsWebSocketHeaders(config),
+            combineWithTimeout(signal, VOICE_LIMITS.ttsTimeoutMs),
+          ).then((opened) => bindResolvedSocket(opened, true)).catch(() => {
+            fallbackMode = true
+            settleDone()
+            return undefined
+          })
+        }
+      }
       return socketPromise
     }
 
     return {
+      preconnect(): void {
+        void ensureSocket()
+      },
       async sendClause(clause: string, isFinal: boolean): Promise<void> {
-        if (signal.aborted) return
+        if (signal.aborted || sessionClosed) return
         const ws = await ensureSocket()
-        if (ws && ws.readyState === 1 && !signal.aborted) {
+        if (ws && ws.readyState === 1 && !signal.aborted && !sessionClosed) {
           try {
             ws.send(ttsPayload(config, contextId, voiceId, sampleRate, clause, isFinal))
             return
           } catch {
+            if (!ownedSocket) sharedSocket?.onBroken?.(ws)
             fallbackMode = true
             settleDone()
           }
         }
-        if (!signal.aborted && clause.trim().length > 0) {
+        if (!signal.aborted && !sessionClosed && clause.trim().length > 0) {
           fallbackMode = true
-          fallbackChain = fallbackChain.then(() =>
-            runHttpTtsFallback(config, voiceId, sampleRate, clause, send, signal, onChunkBase64))
+          fallbackChain = fallbackChain
+            .then(() => runHttpTtsFallback(config, voiceId, sampleRate, clause, send, signal, onChunkBase64))
+            .catch(() => undefined)
         }
       },
       cancel(): void {
@@ -996,6 +1255,7 @@ module voiceWire {
           try {
             socket.send(JSON.stringify({ context_id: contextId, cancel: true }))
           } catch {
+            if (!ownedSocket) sharedSocket?.onBroken?.(socket)
             settleDone()
           }
         }
@@ -1017,9 +1277,10 @@ module voiceWire {
         }
       },
       close(): void {
+        sessionClosed = true
         settleDone()
         detachListeners()
-        if (socket && socket !== existingSocket && socket.readyState <= 1) {
+        if (socket && ownedSocket && socket.readyState <= 1) {
           try {
             socket.close(1000, "done")
           } catch {
@@ -1050,7 +1311,11 @@ module voiceWire {
     readonly runtime: AlphaVoiceRuntime
     readonly signal: AbortSignal
     readonly startedAt: number
-    readonly persistentTtsSocket?: VoiceSocket
+    readonly sharedTtsSocket?: {
+      readonly promise: Promise<VoiceSocket | undefined>
+      readonly onBroken?: (socket: VoiceSocket) => void
+    }
+    readonly preconnectedTtsSocket?: Promise<VoiceSocket | undefined>
     readonly onLlmDelta: (delta: string) => void
     readonly onAudioBase64: (base64: string, seq: number) => void
   }
@@ -1068,24 +1333,8 @@ module voiceWire {
     const now = input.runtime.deps.now ?? Date.now
     const send = input.runtime.deps.fetch ?? defaultFetch
     const llmSignal = combineWithTimeout(input.signal, VOICE_LIMITS.llmTimeoutMs)
-    const response = await send(`${input.config.inferenceBaseUrl}/chat/completions`, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${input.config.inferenceApiKey}`,
-      },
-      body: JSON.stringify({
-        model: input.config.upstreamModel,
-        messages: buildConversationMessages(input.messages, input.transcript),
-        stream: true,
-        max_tokens: input.maxTokens,
-      }),
-      redirect: "manual",
-      signal: llmSignal,
-    })
-    if (!response.ok) throw new VoiceRefusal(502, "llm_failed")
-
     const splitter = new ClauseSplitter()
+    const thinkStripper = new ThinkStripper()
     let fullText = ""
     let audioSeq = 0
     let llmFirstTokenMs = -1
@@ -1106,36 +1355,68 @@ module voiceWire {
           if (ttsFirstAudioMs < 0) ttsFirstAudioMs = Math.max(0, now() - input.startedAt)
           input.onAudioBase64(base64, audioSeq++)
         },
-        input.persistentTtsSocket,
+        input.sharedTtsSocket,
+        input.preconnectedTtsSocket,
       )
       : undefined
+
+    tts?.preconnect()
+
+    const emitVisible = (visible: string) => {
+      if (visible.length === 0 || input.signal.aborted) return
+      if (llmFirstTokenMs < 0) llmFirstTokenMs = Math.max(0, now() - input.startedAt)
+      fullText += visible
+      input.onLlmDelta(visible)
+      if (!tts) return
+      for (const clause of splitter.push(visible)) {
+        sentAnyTts = true
+        ttsWork = ttsWork.then(() => tts.sendClause(clause, false)).catch(() => undefined)
+      }
+    }
 
     const onAbort = () => tts?.cancel()
     input.signal.addEventListener("abort", onAbort, { once: true })
     try {
+      const response = await send(`${input.config.inferenceBaseUrl}/chat/completions`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${input.config.inferenceApiKey}`,
+        },
+        body: JSON.stringify({
+          model: input.config.upstreamModel,
+          messages: buildConversationMessages(input.messages, input.transcript),
+          stream: true,
+          max_tokens: input.maxTokens,
+          reasoning_effort: "none",
+        }),
+        redirect: "manual",
+        signal: llmSignal,
+      })
+      if (!response.ok) {
+        void response.body?.cancel().catch(() => undefined)
+        throw new VoiceRefusal(502, "llm_failed")
+      }
+
       await readChatSse(response, (delta) => {
         if (input.signal.aborted) return
-        if (llmFirstTokenMs < 0) llmFirstTokenMs = Math.max(0, now() - input.startedAt)
-        fullText += delta
-        input.onLlmDelta(delta)
-        if (!tts) return
-        for (const clause of splitter.push(delta)) {
-          sentAnyTts = true
-          ttsWork = ttsWork.then(() => tts.sendClause(clause, false))
-        }
+        emitVisible(thinkStripper.push(delta))
       }, llmSignal)
+
+      if (!input.signal.aborted) emitVisible(thinkStripper.flush())
 
       if (tts && !input.signal.aborted) {
         const tail = splitter.flush()
         if (tail.length > 0 || sentAnyTts) {
           sentAnyTts = true
-          ttsWork = ttsWork.then(() => tts.sendClause(tail, true))
+          ttsWork = ttsWork.then(() => tts.sendClause(tail, true)).catch(() => undefined)
         }
         await ttsWork
         if (sentAnyTts && !input.signal.aborted) await tts.finish()
       }
     } finally {
       input.signal.removeEventListener("abort", onAbort)
+      await ttsWork.catch(() => undefined)
       tts?.close()
     }
 
@@ -1194,7 +1475,6 @@ module voiceWire {
     }
 
     const auth = await authenticateBearer(runtime, bearerTokenOf(request.headers.get("authorization")), request.url, config, bound, upstreamFetch, execution)
-    assertPrincipalFunded(auth.principal)
     const body = decodeSchema(turnRequestSchema, parseJsonBytes(await readBoundedBody(request, VOICE_LIMITS.maxBodyBytes)))
     const messages = validateMessages(body.messages)
     const audioPcm = body.audio ? decodeBoundedBase64(body.audio.pcm16Base64, VOICE_LIMITS.maxAudioBytes) : undefined
@@ -1205,9 +1485,11 @@ module voiceWire {
     const ttsEnabled = body.tts !== false
     const textInput = body.text?.trim() ?? ""
     if (!audioPcm && textInput.length === 0 && messages.length === 0) throw new VoiceRefusal(400, "empty_turn")
+    assertPrincipalFunded(auth.principal, Boolean(audioPcm) || ttsEnabled)
 
     const turnId = body.turnId ?? generateTurnId()
     const ttsContextId = generateTurnId()
+    const usageId = generateTurnId()
     const releaseSlot = acquireTurnSlot(runtime, auth.keyHash)
     const abortController = new AbortController()
     const onRequestAbort = () => abortController.abort()
@@ -1215,13 +1497,23 @@ module voiceWire {
 
     const now = runtime.deps.now ?? Date.now
     const send = runtime.deps.fetch ?? defaultFetch
+    const connectWs = runtime.deps.connectWebSocket ?? ((url: string, headers: Record<string, string>, sig?: AbortSignal) => openOutboundSocket(url, headers, send, sig))
     const startedAt = now()
 
     const stream = ndjsonStream(abortController, async (emit) => {
+      let preconnectedTts: Promise<VoiceSocket | undefined> | undefined
+      let preconnectedHandedOff = false
       try {
         let transcript = textInput
         let sttMs = 0
         if (audioPcm) {
+          if (ttsEnabled) {
+            preconnectedTts = connectWs(
+              ttsWebSocketUrl(config),
+              ttsWebSocketHeaders(config),
+              combineWithTimeout(abortController.signal, VOICE_LIMITS.ttsTimeoutMs),
+            ).catch(() => undefined)
+          }
           const sttStart = now()
           transcript = await runCartesiaStt(audioPcm, audioSampleRate, config, send, abortController.signal)
           sttMs = Math.max(0, now() - sttStart)
@@ -1237,8 +1529,23 @@ module voiceWire {
             audioChunks: 0,
             timing: { sttMs, llmFirstTokenMs: 0, ttsFirstAudioMs: 0, totalMs: Math.max(0, now() - startedAt) },
           })
+          const sttBytes = audioPcm?.byteLength ?? 0
+          if (sttBytes > 0) {
+            scheduleUsage(runtime, auth.keyHash, bound, execution, {
+              principal: auth.principal,
+              usageId,
+              turnId,
+              sttBytes,
+              ttsChars: 0,
+              llmChars: 0,
+              llmPromptChars: 0,
+              costMicros: estimateTurnCostMicros(config, auth.principal, sttBytes, audioSampleRate, 0, 0, 0),
+              totalMs: Math.max(0, now() - startedAt),
+            })
+          }
           return
         }
+        preconnectedHandedOff = true
         const result = await executeLlmAndTtsPipeline({
           ttsContextId,
           transcript,
@@ -1251,6 +1558,7 @@ module voiceWire {
           runtime,
           signal: abortController.signal,
           startedAt,
+          preconnectedTtsSocket: preconnectedTts,
           onLlmDelta: (delta) => emit({ t: "llm_delta", turnId, delta }),
           onAudioBase64: (pcm16Base64, seq) => emit({ t: "audio_chunk", turnId, seq, pcm16Base64, sampleRate: outputSampleRate }),
         })
@@ -1269,13 +1577,16 @@ module voiceWire {
           },
         })
         const sttBytes = audioPcm?.byteLength ?? 0
+        const llmPromptChars = estimatePromptChars(messages, transcript)
         scheduleUsage(runtime, auth.keyHash, bound, execution, {
           principal: auth.principal,
+          usageId,
           turnId,
           sttBytes,
           ttsChars: result.ttsChars,
           llmChars: result.text.length,
-          costMicros: estimateTurnCostMicros(config, sttBytes, audioSampleRate, result.ttsChars, result.text.length),
+          llmPromptChars,
+          costMicros: estimateTurnCostMicros(config, auth.principal, sttBytes, audioSampleRate, result.ttsChars, result.text.length, llmPromptChars),
           totalMs: result.totalMs,
         })
       } catch (error) {
@@ -1283,6 +1594,17 @@ module voiceWire {
           emit({ t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "turn_failed" })
         }
       } finally {
+        if (preconnectedTts && !preconnectedHandedOff) {
+          void preconnectedTts.then((ws) => {
+            if (ws && ws.readyState <= 1) {
+              try {
+                ws.close(1000, "unused")
+              } catch {
+                void 0
+              }
+            }
+          })
+        }
         request.signal.removeEventListener("abort", onRequestAbort)
         releaseSlot()
       }
@@ -1319,6 +1641,8 @@ module voiceWire {
     readonly connectWs: (url: string, headers: Record<string, string>, sig?: AbortSignal) => Promise<VoiceSocket>
     readonly now: () => number
     auth: VerifiedAuth | undefined
+    releaseSocketSlot: (() => void) | undefined
+    clearHelloDeadline: (() => void) | undefined
     voiceId: string
     sampleRate: number
     inputSampleRate: number
@@ -1328,6 +1652,7 @@ module voiceWire {
     sttBuffer: Uint8Array[]
     sttBufferBytes: number
     sttStreamedBytes: number
+    sessionSttBytes: number
     sttInterim: string
     sttFinal: string
     sttFinalWaiter: ((transcript: string) => void) | undefined
@@ -1348,7 +1673,54 @@ module voiceWire {
     }
   }
 
+  function currentWsPrincipal(ctx: WsSessionContext): VoicePrincipal | undefined {
+    const auth = ctx.auth
+    if (!auth) return undefined
+    return lruGetAuth(ctx.runtime, auth.keyHash, ctx.now()) ?? auth.principal
+  }
+
+  function markWsPrincipalDepleted(ctx: WsSessionContext, keyHash: string): void {
+    if (ctx.auth?.keyHash === keyHash) {
+      ctx.auth = {
+        ...ctx.auth,
+        principal: {
+          ...ctx.auth.principal,
+          funded: ctx.auth.principal.sponsoredInference === true ? ctx.auth.principal.funded : false,
+          remainingMicros: 0,
+        },
+      }
+    }
+  }
+
+  function meterAbandonedStt(ctx: WsSessionContext): void {
+    const auth = ctx.auth
+    const sttBytes = ctx.sttStreamedBytes
+    if (!auth || sttBytes <= 0) return
+    ctx.sttStreamedBytes = 0
+    const principal = currentWsPrincipal(ctx) ?? auth.principal
+    const usageId = generateTurnId()
+    scheduleUsage(
+      ctx.runtime,
+      auth.keyHash,
+      ctx.bound,
+      ctx.execution,
+      {
+        principal,
+        usageId,
+        turnId: `stt-abandoned-${usageId}`,
+        sttBytes,
+        ttsChars: 0,
+        llmChars: 0,
+        llmPromptChars: 0,
+        costMicros: estimateTurnCostMicros(ctx.config, principal, sttBytes, ctx.inputSampleRate, 0, 0, 0),
+        totalMs: 0,
+      },
+      () => markWsPrincipalDepleted(ctx, auth.keyHash),
+    )
+  }
+
   function clearSttTurnState(ctx: WsSessionContext): void {
+    meterAbandonedStt(ctx)
     ctx.finalizeEpoch += 1
     const waiter = ctx.sttFinalWaiter
     ctx.sttFinalWaiter = undefined
@@ -1370,6 +1742,7 @@ module voiceWire {
           ctx.ttsSocket.send(JSON.stringify({ context_id: active.ttsContextId, cancel: true }))
         } catch {
           ctx.ttsSocket = undefined
+          ctx.ttsOpening = undefined
         }
       }
       active.releaseSlot()
@@ -1383,10 +1756,11 @@ module voiceWire {
     if (ctx.closed) return Promise.resolve(undefined)
     if (ctx.ttsSocket && ctx.ttsSocket.readyState === 1) return Promise.resolve(ctx.ttsSocket)
     ctx.ttsOpening ??= ctx.connectWs(
-      `${ctx.config.speechRealtimeUrl}/tts/websocket?cartesia_version=2025-04-16`,
-      { "X-API-Key": ctx.config.speechApiKey, "Cartesia-Version": "2025-04-16" },
+      ttsWebSocketUrl(ctx.config),
+      ttsWebSocketHeaders(ctx.config),
       AbortSignal.timeout(VOICE_LIMITS.ttsTimeoutMs),
     ).then((opened) => {
+      ctx.ttsOpening = undefined
       if (ctx.closed) {
         opened.close(1000, "closed")
         return undefined
@@ -1395,7 +1769,6 @@ module voiceWire {
       opened.addEventListener("close", () => {
         if (ctx.ttsSocket === opened) {
           ctx.ttsSocket = undefined
-          ctx.ttsOpening = undefined
         }
       })
       return opened
@@ -1418,9 +1791,9 @@ module voiceWire {
   ): Promise<void> {
     const auth = ctx.auth
     if (!auth || ctx.closed) return
-    const latestCached = lruGetAuth(ctx.runtime, auth.keyHash, ctx.now())
+    const principal = currentWsPrincipal(ctx) ?? auth.principal
     try {
-      assertPrincipalFunded(latestCached ?? auth.principal)
+      assertPrincipalFunded(principal, ttsEnabled || ctx.sttStreamedBytes > 0)
     } catch (error) {
       sendWsJson(ctx.server, { t: "error", turnId, code: error instanceof VoiceRefusal ? error.code : "insufficient_credits" })
       return
@@ -1434,6 +1807,7 @@ module voiceWire {
         audioChunks: 0,
         timing: { sttMs, llmFirstTokenMs: 0, ttsFirstAudioMs: 0, totalMs: sttMs },
       })
+      meterAbandonedStt(ctx)
       return
     }
     cancelWsTurn(ctx, false)
@@ -1446,6 +1820,7 @@ module voiceWire {
     }
     const controller = new AbortController()
     const ttsContextId = generateTurnId()
+    const usageId = generateTurnId()
     const active: ActiveWsTurn = { turnId, ttsContextId, controller, releaseSlot }
     ctx.activeTurn = active
     const startedAt = ctx.now()
@@ -1453,8 +1828,17 @@ module voiceWire {
     ctx.sttStreamedBytes = 0
     const turnIdBytes = encoder.encode(turnId)
     try {
-      const warmTts = ttsEnabled ? await ensureWarmTtsSocket(ctx) : undefined
-      if (controller.signal.aborted || ctx.closed) return
+      const sharedTtsSocket = ttsEnabled
+        ? {
+          promise: ensureWarmTtsSocket(ctx),
+          onBroken: (broken: VoiceSocket) => {
+            if (ctx.ttsSocket === broken) {
+              ctx.ttsSocket = undefined
+              ctx.ttsOpening = undefined
+            }
+          },
+        }
+        : undefined
       const result = await executeLlmAndTtsPipeline({
         ttsContextId,
         transcript,
@@ -1467,7 +1851,7 @@ module voiceWire {
         runtime: ctx.runtime,
         signal: controller.signal,
         startedAt,
-        persistentTtsSocket: warmTts,
+        sharedTtsSocket,
         onLlmDelta: (delta) => sendWsJson(ctx.server, { t: "llm_delta", turnId, delta }),
         onAudioBase64: (base64) => {
           if (controller.signal.aborted || ctx.closed) return
@@ -1488,25 +1872,24 @@ module voiceWire {
           totalMs: result.totalMs,
         },
       })
+      const llmPromptChars = estimatePromptChars(messages, transcript)
       scheduleUsage(
         ctx.runtime,
         auth.keyHash,
         ctx.bound,
         ctx.execution,
         {
-          principal: latestCached ?? auth.principal,
+          principal,
+          usageId,
           turnId,
           sttBytes,
           ttsChars: result.ttsChars,
           llmChars: result.text.length,
-          costMicros: estimateTurnCostMicros(ctx.config, sttBytes, ctx.inputSampleRate, result.ttsChars, result.text.length),
+          llmPromptChars,
+          costMicros: estimateTurnCostMicros(ctx.config, principal, sttBytes, ctx.inputSampleRate, result.ttsChars, result.text.length, llmPromptChars),
           totalMs: result.totalMs,
         },
-        () => {
-          if (ctx.auth?.keyHash === auth.keyHash) {
-            ctx.auth = { ...ctx.auth, principal: { ...ctx.auth.principal, funded: false, remainingMicros: 0 } }
-          }
-        },
+        () => markWsPrincipalDepleted(ctx, auth.keyHash),
       )
     } catch (error) {
       if (!controller.signal.aborted && !ctx.closed) {
@@ -1529,7 +1912,11 @@ module voiceWire {
     if (parsed.type === "turn.update" || parsed.type === "turn.eager_end") {
       if (text.length > 0) {
         ctx.sttInterim = text
-        sendWsJson(ctx.server, { t: "stt_interim", text })
+        sendWsJson(ctx.server, {
+          t: "stt_interim",
+          text,
+          ...(parsed.type === "turn.eager_end" ? { eagerEndOfTurn: true } : {}),
+        })
       }
       return
     }
@@ -1552,15 +1939,31 @@ module voiceWire {
     }
   }
 
+  function sttTurnsWebSocketUrl(ctx: WsSessionContext): string {
+    const query = new URLSearchParams({
+      model: CARTESIA_PROTOCOL.realtimeSttModel,
+      encoding: "pcm_s16le",
+      sample_rate: String(ctx.inputSampleRate),
+      language: ctx.config.sttLanguage,
+      cartesia_version: CARTESIA_PROTOCOL.sttWsVersion,
+      turn_start_threshold: "0.5",
+      turn_eager_end_threshold: "0.3",
+      turn_end_threshold: "0.1",
+      turn_end_timeout_ms: "8000",
+    })
+    return `${ctx.config.speechRealtimeUrl}/stt/turns/websocket?${query.toString()}`
+  }
+
   function ensureSttSocket(ctx: WsSessionContext): Promise<VoiceSocket | undefined> {
     if (ctx.closed) return Promise.resolve(undefined)
     if (ctx.sttSocket && ctx.sttSocket.readyState === 1) return Promise.resolve(ctx.sttSocket)
     if (ctx.sttOpening) return ctx.sttOpening
-    const sttUrl = `${ctx.config.speechRealtimeUrl}/stt/turns/websocket?encoding=pcm_s16le&sample_rate=${ctx.inputSampleRate}&language=${encodeURIComponent(ctx.config.sttLanguage)}&model=ink-whisper`
+    const sttUrl = sttTurnsWebSocketUrl(ctx)
     ctx.sttOpening = ctx.connectWs(sttUrl, {
       "X-API-Key": ctx.config.speechApiKey,
-      "Cartesia-Version": "2025-04-16",
+      "Cartesia-Version": CARTESIA_PROTOCOL.sttWsVersion,
     }, AbortSignal.timeout(VOICE_LIMITS.sttHttpTimeoutMs)).then((opened) => {
+      ctx.sttOpening = undefined
       if (ctx.closed) {
         opened.close(1000, "closed")
         return undefined
@@ -1572,7 +1975,6 @@ module voiceWire {
       opened.addEventListener("close", () => {
         if (ctx.sttSocket === opened) {
           ctx.sttSocket = undefined
-          ctx.sttOpening = undefined
         }
         const waiter = ctx.sttFinalWaiter
         ctx.sttFinalWaiter = undefined
@@ -1600,15 +2002,28 @@ module voiceWire {
       ctx.server.close(4401, "authentication_required")
       return
     }
+    const principal = currentWsPrincipal(ctx) ?? ctx.auth.principal
+    try {
+      assertPrincipalFunded(principal, true)
+    } catch (error) {
+      const code = error instanceof VoiceRefusal ? error.code : "insufficient_credits"
+      sendWsJson(ctx.server, { t: "error", code })
+      ctx.server.close(4402, code)
+      return
+    }
     if (bytes.byteLength === 0 || (bytes.byteLength & 1) !== 0) {
       sendWsJson(ctx.server, { t: "error", code: "invalid_pcm16" })
       return
     }
-    if (ctx.sttStreamedBytes + ctx.sttBufferBytes + bytes.byteLength > VOICE_LIMITS.maxSttBufferBytes) {
+    if (
+      ctx.sttStreamedBytes + ctx.sttBufferBytes + bytes.byteLength > VOICE_LIMITS.maxSttBufferBytes ||
+      ctx.sessionSttBytes + bytes.byteLength > VOICE_LIMITS.maxSessionSttBytes
+    ) {
       sendWsJson(ctx.server, { t: "error", code: "audio_too_large" })
       ctx.server.close(1009, "audio_too_large")
       return
     }
+    ctx.sessionSttBytes += bytes.byteLength
     if (ctx.sttSocket && ctx.sttSocket.readyState === 1) {
       ctx.sttStreamedBytes += bytes.byteLength
       ctx.sttSocket.send(bytes)
@@ -1621,11 +2036,17 @@ module voiceWire {
 
   async function finalizeSttTranscript(ctx: WsSessionContext, epoch: number): Promise<{ readonly text: string; readonly sttMs: number }> {
     const start = ctx.now()
+    if (ctx.sttFinal.trim().length > 0) {
+      return { text: ctx.sttFinal.trim(), sttMs: 0 }
+    }
     if (!ctx.sttSocket && !ctx.sttOpening && ctx.sttBufferBytes === 0) {
-      return { text: (ctx.sttFinal || ctx.sttInterim).trim(), sttMs: 0 }
+      return { text: ctx.sttInterim.trim(), sttMs: 0 }
     }
     const ws = await ensureSttSocket(ctx)
     if (ctx.closed || ctx.finalizeEpoch !== epoch) return { text: "", sttMs: Math.max(0, ctx.now() - start) }
+    if (ctx.sttFinal.trim().length > 0) {
+      return { text: ctx.sttFinal.trim(), sttMs: Math.max(0, ctx.now() - start) }
+    }
     if (!ws || ws.readyState !== 1) return { text: (ctx.sttFinal || ctx.sttInterim).trim(), sttMs: Math.max(0, ctx.now() - start) }
     const deadline = AbortSignal.timeout(VOICE_LIMITS.sttFinalizeTimeoutMs)
     const waited = new Promise<string>((resolve) => {
@@ -1641,7 +2062,7 @@ module voiceWire {
       ctx.sttFinalWaiter = done
     })
     try {
-      ws.send(JSON.stringify({ type: "finalize" }))
+      ws.send(JSON.stringify({ type: "close" }))
     } catch {
       const waiter = ctx.sttFinalWaiter
       ctx.sttFinalWaiter = undefined
@@ -1656,16 +2077,47 @@ module voiceWire {
       if (!ctx.auth) {
         try {
           ctx.auth = await authenticateBearer(ctx.runtime, frame.token, ctx.requestUrl, ctx.config, ctx.bound, ctx.upstreamFetch, ctx.execution)
-        } catch {
-          sendWsJson(ctx.server, { t: "error", code: "invalid_credentials" })
-          ctx.server.close(4401, "invalid_credentials")
+        } catch (error) {
+          const code = error instanceof VoiceRefusal ? error.code : "invalid_credentials"
+          sendWsJson(ctx.server, { t: "error", code })
+          ctx.server.close(error instanceof VoiceRefusal && error.status >= 500 ? 1013 : 4401, code)
+          return
+        }
+        ctx.clearHelloDeadline?.()
+        ctx.clearHelloDeadline = undefined
+        try {
+          ctx.releaseSocketSlot = acquireSocketSlot(ctx.runtime, ctx.auth.keyHash)
+        } catch (error) {
+          const code = error instanceof VoiceRefusal ? error.code : "too_many_voice_connections"
+          sendWsJson(ctx.server, { t: "error", code })
+          ctx.server.close(4429, code)
           return
         }
       }
+      const nextTts = frame.tts ?? ctx.ttsEnabled
+      const principal = currentWsPrincipal(ctx) ?? ctx.auth.principal
+      try {
+        assertPrincipalFunded(principal, nextTts)
+      } catch (error) {
+        const code = error instanceof VoiceRefusal ? error.code : "insufficient_credits"
+        sendWsJson(ctx.server, { t: "error", code })
+        ctx.server.close(4402, code)
+        return
+      }
       ctx.voiceId = validateVoiceId(frame.voiceId ?? ctx.voiceId, ctx.config)
       ctx.sampleRate = validateSampleRate(frame.sampleRate ?? ctx.sampleRate)
-      if (frame.inputSampleRate !== undefined) ctx.inputSampleRate = validateSampleRate(frame.inputSampleRate)
-      if (frame.tts !== undefined) ctx.ttsEnabled = frame.tts
+      if (frame.inputSampleRate !== undefined) {
+        const nextInputRate = validateSampleRate(frame.inputSampleRate)
+        if (nextInputRate !== ctx.inputSampleRate && ctx.sttSocket) {
+          const oldStt = ctx.sttSocket
+          ctx.sttSocket = undefined
+          ctx.sttOpening = undefined
+          if (oldStt.readyState <= 1) oldStt.close(1000, "sample_rate_changed")
+        }
+        ctx.inputSampleRate = nextInputRate
+      }
+      ctx.ttsEnabled = nextTts
+      if (ctx.ttsEnabled) void ensureWarmTtsSocket(ctx)
       sendWsJson(ctx.server, { t: "ready", sampleRate: ctx.sampleRate, voiceId: ctx.voiceId, tts: ctx.ttsEnabled })
       return
     }
@@ -1714,6 +2166,7 @@ module voiceWire {
   function attachVoiceStreamSession(
     server: VoiceSocket,
     initialAuth: VerifiedAuth | undefined,
+    initialReleaseSocketSlot: (() => void) | undefined,
     requestUrl: string,
     config: ResolvedVoiceConfig,
     bound: CloudBindings,
@@ -1734,6 +2187,8 @@ module voiceWire {
       connectWs,
       now: runtime.deps.now ?? Date.now,
       auth: initialAuth,
+      releaseSocketSlot: initialReleaseSocketSlot,
+      clearHelloDeadline: undefined,
       voiceId: config.defaultVoiceId,
       sampleRate: VOICE_LIMITS.defaultSampleRate,
       inputSampleRate: VOICE_LIMITS.defaultSampleRate,
@@ -1743,6 +2198,7 @@ module voiceWire {
       sttBuffer: [],
       sttBufferBytes: 0,
       sttStreamedBytes: 0,
+      sessionSttBytes: 0,
       sttInterim: "",
       sttFinal: "",
       sttFinalWaiter: undefined,
@@ -1752,6 +2208,18 @@ module voiceWire {
       armed: undefined,
       activeTurn: undefined,
       closed: false,
+    }
+
+    if (!initialAuth) {
+      const helloDeadline = AbortSignal.timeout(VOICE_LIMITS.wsHelloTimeoutMs)
+      const onHelloTimeout = () => {
+        if (!ctx.closed && !ctx.auth) {
+          sendWsJson(server, { t: "error", code: "authentication_timeout" })
+          server.close(4401, "authentication_timeout")
+        }
+      }
+      helloDeadline.addEventListener("abort", onHelloTimeout, { once: true })
+      ctx.clearHelloDeadline = () => helloDeadline.removeEventListener("abort", onHelloTimeout)
     }
 
     server.addEventListener("message", (event) => {
@@ -1779,8 +2247,12 @@ module voiceWire {
 
     server.addEventListener("close", () => {
       ctx.closed = true
+      ctx.clearHelloDeadline?.()
+      ctx.clearHelloDeadline = undefined
       clearSttTurnState(ctx)
       cancelWsTurn(ctx, false)
+      ctx.releaseSocketSlot?.()
+      ctx.releaseSocketSlot = undefined
       if (ctx.sttSocket && ctx.sttSocket.readyState <= 1) ctx.sttSocket.close(1000, "client_closed")
       if (ctx.ttsSocket && ctx.ttsSocket.readyState <= 1) ctx.ttsSocket.close(1000, "client_closed")
       ctx.sttSocket = undefined
@@ -1809,10 +2281,20 @@ module voiceWire {
     const initialAuth = token
       ? await authenticateBearer(runtime, token, request.url, config, bound, upstreamFetch, execution)
       : undefined
+    let releaseSocketSlot: (() => void) | undefined
+    if (initialAuth) {
+      assertPrincipalFunded(initialAuth.principal, false)
+      releaseSocketSlot = acquireSocketSlot(runtime, initialAuth.keyHash)
+    }
     const headers = securityHeaders(origin)
-    const { server, response } = createUpgradeResponse(headers, runtime.deps.createSocketPair)
-    attachVoiceStreamSession(server, initialAuth, request.url, config, bound, runtime, upstreamFetch, execution)
-    return response
+    try {
+      const { server, response } = createUpgradeResponse(headers, runtime.deps.createSocketPair)
+      attachVoiceStreamSession(server, initialAuth, releaseSocketSlot, request.url, config, bound, runtime, upstreamFetch, execution)
+      return response
+    } catch (error) {
+      releaseSocketSlot?.()
+      throw error
+    }
   }
 
   /** Handle `/api/v1/alpha/voice/turn` and `/api/v1/alpha/voice/stream` requests inside Alpha Cloud's API Worker. @throws {never} */
@@ -1845,10 +2327,14 @@ module voiceWire {
 export {
   ALPHA_VOICE_STREAM_PATH,
   ALPHA_VOICE_TURN_PATH,
+  CARTESIA_PROTOCOL,
   ClauseSplitter,
+  ThinkStripper,
   VOICE_BINARY_AUDIO_TAG,
   VOICE_LIMITS,
+  connectHeaderWebSocket,
   createAlphaVoiceRuntime,
+  parseUserPrincipal,
   serveAlphaVoice,
   type AlphaVoiceDeps,
   type AlphaVoiceRuntime,

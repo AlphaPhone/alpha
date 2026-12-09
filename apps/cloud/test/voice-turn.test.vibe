@@ -4,7 +4,9 @@ import { describe, it } from "@effect/vitest"
 module node {
   import http from "node:http"
   import type { AddressInfo } from "node:net"
+  import { Effect } from "effect"
   import { assert } from "vitest"
+  import { migrate, Store, storeLayer, type CloudBindings, type Tx } from "@elizaos/cloud-worker"
   import { startCartesiaVoiceProvider, type RunningCartesiaVoiceProvider } from "@repo/eliza-harness"
   import candidateProfile from "../profile/candidate.example.json" with { type: "json" }
   import { sha256Hex } from "../src/digest.ts"
@@ -12,14 +14,20 @@ module node {
   import {
     ALPHA_VOICE_STREAM_PATH,
     ALPHA_VOICE_TURN_PATH,
+    CARTESIA_PROTOCOL,
     ClauseSplitter,
+    ThinkStripper,
     VOICE_BINARY_AUDIO_TAG,
     VOICE_LIMITS,
+    connectHeaderWebSocket,
+    createAlphaVoiceRuntime,
+    parseUserPrincipal,
+    serveAlphaVoice,
     type VoiceSocket,
     type VoiceSocketMessageEvent,
     type VoiceTurnUsage,
   } from "../src/voice-turn.vibe"
-  import { alphaCloudWorker, type AlphaCloudBindings } from "../src/worker.vibe"
+  import { alphaCloudWorker, recordVoiceDebitIn, type AlphaCloudBindings } from "../src/worker.vibe"
 
   interface RecordedChatRequest {
     readonly body: Record<string, unknown>
@@ -170,7 +178,6 @@ module node {
           if (!peer || state.readyState !== 1 || peer.state.readyState !== 1) return
           const delivered = data instanceof Uint8Array ? new Uint8Array(data) : data
           void Promise.resolve().then(() => {
-            if (peer.state.readyState !== 1) return
             for (const fn of [...peer.listeners.message]) fn({ data: delivered })
           })
         },
@@ -294,7 +301,11 @@ module node {
     }
   }
 
-  function localTransport(cerebrasBaseUrl: string, cartesia: RunningCartesiaVoiceProvider) {
+  function localTransport(
+    cerebrasBaseUrl: string,
+    cartesia: RunningCartesiaVoiceProvider,
+    wsOpens?: Array<{ readonly url: string; readonly headers: Record<string, string> }>,
+  ) {
     const rewriteHttp = (rawUrl: string): string => {
       if (rawUrl.startsWith("https://api.cerebras.ai/v1")) return cerebrasBaseUrl + rawUrl.slice("https://api.cerebras.ai/v1".length)
       if (rawUrl.startsWith("https://api.cartesia.ai")) return cartesia.origin + rawUrl.slice("https://api.cartesia.ai".length)
@@ -309,29 +320,17 @@ module node {
       return fetch(rewriteHttp(rawUrl), init)
     }
     const routedWs = (url: string, headers: Record<string, string>, signal?: AbortSignal): Promise<VoiceSocket> => {
-      const target = rewriteWs(url)
-      const WsCtor = globalThis.WebSocket as unknown as new (u: string, opts?: { headers?: Record<string, string> }) => VoiceSocket
-      return new Promise<VoiceSocket>((resolve, reject) => {
-        const socket = new WsCtor(target, { headers })
-        const onAbort = () => {
-          socket.close(1000, "aborted")
-          reject(new Error("aborted"))
-        }
-        signal?.addEventListener("abort", onAbort, { once: true })
-        socket.addEventListener("open", () => {
-          signal?.removeEventListener("abort", onAbort)
-          resolve(socket)
-        })
-        socket.addEventListener("error", () => {
-          signal?.removeEventListener("abort", onAbort)
-          reject(new Error("ws_error"))
-        })
-      })
+      wsOpens?.push({ url, headers: { ...headers } })
+      return connectHeaderWebSocket(rewriteWs(url), headers, signal)
     }
     return { fetch: routedFetch, connectWebSocket: routedWs }
   }
 
-  function buildProfileAndEnv(cerebrasBaseUrl: string, cartesia: RunningCartesiaVoiceProvider) {
+  function buildProfileAndEnv(
+    cerebrasBaseUrl: string,
+    cartesia: RunningCartesiaVoiceProvider,
+    wsOpens?: Array<{ readonly url: string; readonly headers: Record<string, string> }>,
+  ) {
     const profileText = JSON.stringify(candidateProfile)
     const env = {
       CLOUD_ENVIRONMENT: "production",
@@ -346,26 +345,40 @@ module node {
       profileText,
       env,
       allowedOrigin: candidateProfile.environments.production.web,
-      transport: localTransport(cerebrasBaseUrl, cartesia),
+      transport: localTransport(cerebrasBaseUrl, cartesia, wsOpens),
     }
   }
 
-  /** Verify route table invariants and clause splitter thresholds. */
+  /** Verify route table invariants, clause splitter thresholds, and streaming `<think>` tag stripping. */
   export function testRoutesAndClauseSplitter(): void {
     assert.deepStrictEqual(tableProblems(), [])
     const splitter = new ClauseSplitter()
     assert.deepStrictEqual(splitter.push("Short, "), [])
-    const clauses = splitter.push("but once this introductory phrase passes thirty five characters, it flushes right away. Next sentence! ")
+    const clauses = splitter.push("but once this phrase passes twenty two characters, it flushes right away. Next sentence! ")
     assert.isTrue(clauses.length >= 2)
     assert.isTrue(clauses[0].length >= VOICE_LIMITS.firstClauseMinChars)
     const abbrevSplitter = new ClauseSplitter()
-    assert.deepStrictEqual(abbrevSplitter.push("Meet Dr. Smith at 3.14 for 1,000"), [])
+    assert.deepStrictEqual(abbrevSplitter.push("Meet Dr. Smith at 9 a.m. on Oak Ave. for 1,000"), [])
     const abbrevClauses = abbrevSplitter.push(" meters. Then stop. ")
-    assert.strictEqual(abbrevClauses[0], "Meet Dr. Smith at 3.14 for 1,000 meters.")
+    assert.strictEqual(abbrevClauses[0], "Meet Dr. Smith at 9 a.m. on Oak Ave. for 1,000 meters.")
     const bounded = new ClauseSplitter()
     bounded.push("word ".repeat(1200))
     bounded.flush()
     assert.isAtMost(bounded.totalScheduledChars, VOICE_LIMITS.maxTtsChars)
+
+    const stripper = new ThinkStripper()
+    const visible = [
+      stripper.push("<thi"),
+      stripper.push("nk>internal plan</thi"),
+      stripper.push("nk>\n\nHello "),
+      stripper.push("there! <THINK>hidden</THINK>"),
+      stripper.push(" Check 3 < 5."),
+      stripper.flush(),
+    ].join("")
+    assert.strictEqual(visible, "Hello there!  Check 3 < 5.")
+
+    const unclosed = new ThinkStripper()
+    assert.strictEqual(unclosed.push("Hi <think>never ends") + unclosed.flush(), "Hi ")
   }
 
   /** Verify Cloud Voice + Cloud LLM single-request NDJSON streaming and async usage reporting. */
@@ -434,6 +447,9 @@ module node {
       assert.strictEqual(usages[0].sttBytes, 3200)
       assert.isTrue(usages[0].costMicros > 0)
       assert.strictEqual(usages[0].turnId, "turn-cloud-1")
+      assert.isTrue(usages[0].usageId.length > 0)
+      assert.notStrictEqual(usages[0].usageId, "turn-cloud-1")
+      assert.strictEqual(cerebras.requests[0].body.reasoning_effort, "none")
     } finally {
       await cerebras.close()
       await cartesia.stop()
@@ -630,6 +646,7 @@ module node {
       assert.strictEqual(verifyCount, 2)
       assert.strictEqual(cerebras.requests[0].body.max_tokens, VOICE_LIMITS.maxTokens)
       assert.strictEqual(cerebras.requests[0].body.model, "qwen-3.8-27b")
+      assert.strictEqual(cerebras.requests[0].body.reasoning_effort, "none")
 
       const second = await postTurn({ text: "Second cached check", tts: false }, { Authorization: "Bearer good-token" })
       assert.strictEqual(second.status, 200)
@@ -669,13 +686,353 @@ module node {
       await cartesia.stop()
     }
   }
+
+  /** Verify Cartesia live protocol versions/models, Qwen `<think>` stripping, WS pre-warm, 0 ms commit after `turn.end`, and unfunded WS binary rejection. */
+  export async function testCartesiaProtocolThinkStripAndWsFunding(): Promise<void> {
+    const cartesia = await startCartesiaVoiceProvider()
+    await queueTranscript(cartesia, "Read the weather.")
+    const cerebras = await startCerebrasFixture([
+      "<thi",
+      "nk>checking private notes</thi",
+      "nk>\nSunny and seventy two, ",
+      "with clear skies all afternoon.",
+    ])
+    const wsOpens: Array<{ readonly url: string; readonly headers: Record<string, string> }> = []
+    try {
+      const { profileText, env, allowedOrigin, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia, wsOpens)
+      const pairs: Array<{ readonly client: VoiceSocket; readonly server: VoiceSocket }> = []
+      const worker = alphaCloudWorker(profileText, {
+        ...transport,
+        verifyToken: async (token) => {
+          if (token === "broke-ws") return { userId: "usr-broke", organizationId: "org-broke", funded: false, remainingMicros: 0 }
+          if (token === "inf-only-ws") {
+            return { userId: "usr-inf", organizationId: "org-inf", funded: true, sponsoredInference: true, sponsoredSpeech: false, remainingMicros: 0 }
+          }
+          return token === "proto-ws" ? { userId: "usr-proto", organizationId: "org-proto", funded: true, remainingMicros: 50_000 } : undefined
+        },
+        createSocketPair: () => {
+          const pair = createMemorySocketPair()
+          pairs.push(pair)
+          return pair
+        },
+      })
+
+      const openUpgrade = async (
+        target: ReturnType<typeof alphaCloudWorker>,
+      ): Promise<VoiceSocket> => {
+        const before = pairs.length
+        await target.fetch(
+          new Request(`https://api.alphaphone.dev${ALPHA_VOICE_STREAM_PATH}`, {
+            method: "GET",
+            headers: { Upgrade: "websocket", Origin: allowedOrigin },
+          }),
+          env,
+        )
+        return pairs[before].client
+      }
+
+      const brokeClient = await openUpgrade(worker)
+      const brokeFrames = collectClientFrames(brokeClient)
+      brokeClient.send(JSON.stringify({ t: "hello", token: "broke-ws" }))
+      await brokeFrames.waitFor(() => brokeFrames.jsonFrames.some((f) => f.t === "error" && f.code === "insufficient_credits"))
+      assert.strictEqual(wsOpens.length, 0)
+
+      const infOnlyClient = await openUpgrade(worker)
+      const infOnlyFrames = collectClientFrames(infOnlyClient)
+      infOnlyClient.send(JSON.stringify({ t: "hello", token: "inf-only-ws", tts: false }))
+      await infOnlyFrames.waitFor(() => infOnlyFrames.jsonFrames.some((f) => f.t === "ready"))
+      infOnlyClient.send(makePcm16(320))
+      await infOnlyFrames.waitFor(() => infOnlyFrames.jsonFrames.some((f) => f.t === "error" && f.code === "insufficient_credits"))
+      assert.strictEqual(wsOpens.length, 0)
+
+      const client = await openUpgrade(worker)
+      const collected = collectClientFrames(client)
+      client.send(JSON.stringify({ t: "hello", token: "proto-ws", sampleRate: 24000, inputSampleRate: 16000 }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "ready"))
+
+      const ttsPrewarm = wsOpens.find((entry) => entry.url.includes("/tts/websocket"))
+      assert.isDefined(ttsPrewarm)
+      assert.include(ttsPrewarm?.url ?? "", `cartesia_version=${CARTESIA_PROTOCOL.ttsWsVersion}`)
+      assert.strictEqual(ttsPrewarm?.headers["Cartesia-Version"], CARTESIA_PROTOCOL.ttsWsVersion)
+
+      client.send(makePcm16(640))
+      client.send(JSON.stringify({ t: "commit", turnId: "proto-turn-1" }))
+      await collected.waitFor(() => collected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "proto-turn-1"))
+
+      const sttOpen = wsOpens.find((entry) => entry.url.includes("/stt/turns/websocket"))
+      assert.isDefined(sttOpen)
+      assert.include(sttOpen?.url ?? "", `model=${CARTESIA_PROTOCOL.realtimeSttModel}`)
+      assert.include(sttOpen?.url ?? "", `cartesia_version=${CARTESIA_PROTOCOL.sttWsVersion}`)
+      assert.include(sttOpen?.url ?? "", "turn_eager_end_threshold=0.3")
+      assert.strictEqual(sttOpen?.headers["Cartesia-Version"], CARTESIA_PROTOCOL.sttWsVersion)
+
+      const done = collected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "proto-turn-1")
+      assert.strictEqual(done?.text, "Sunny and seventy two, with clear skies all afternoon.")
+      assert.isFalse(String(done?.text ?? "").includes("private notes"))
+      const state = await cartesiaState(cartesia)
+      assert.isTrue(state.syntheses.every((entry) => !entry.transcript.includes("private notes")))
+      assert.strictEqual(cerebras.requests[0].body.reasoning_effort, "none")
+
+      const directSttPair = createMemorySocketPair()
+      const prefinalWorker = alphaCloudWorker(profileText, {
+        ...transport,
+        connectWebSocket: async (url, headers, signal) => {
+          if (url.includes("/stt/turns/websocket")) return directSttPair.client
+          return transport.connectWebSocket(url, headers, signal)
+        },
+        verifyToken: async () => ({ userId: "usr-fast", organizationId: "org-fast", funded: true, remainingMicros: 50_000 }),
+        createSocketPair: () => {
+          const pair = createMemorySocketPair()
+          pairs.push(pair)
+          return pair
+        },
+      })
+      const fastClient = await openUpgrade(prefinalWorker)
+      const fastCollected = collectClientFrames(fastClient)
+      fastClient.send(JSON.stringify({ t: "hello", token: "fast-token", tts: false }))
+      await fastCollected.waitFor(() => fastCollected.jsonFrames.some((f) => f.t === "ready"))
+      fastClient.send(makePcm16(320))
+      await Effect.runPromise(Effect.sleep(10))
+      directSttPair.server.send(JSON.stringify({ type: "turn.eager_end", transcript: "Almost done" }))
+      await fastCollected.waitFor(() => fastCollected.jsonFrames.some((f) => f.t === "stt_interim" && f.eagerEndOfTurn === true))
+      directSttPair.server.send(JSON.stringify({ type: "turn.end", transcript: "Already finalized" }))
+      await fastCollected.waitFor(() => fastCollected.jsonFrames.some((f) => f.t === "stt_final" && f.text === "Already finalized"))
+      const commitStarted = Date.now()
+      fastClient.send(JSON.stringify({ t: "commit", turnId: "zero-stall-1", tts: false }))
+      await fastCollected.waitFor(() => fastCollected.jsonFrames.some((f) => f.t === "turn_done" && f.turnId === "zero-stall-1"))
+      const fastDone = fastCollected.jsonFrames.find((f) => f.t === "turn_done" && f.turnId === "zero-stall-1") as { timing?: { sttMs?: number } } | undefined
+      assert.strictEqual(fastDone?.timing?.sttMs, 0)
+      assert.isBelow(Date.now() - commitStarted, 1_500)
+      client.close(1000, "done")
+      fastClient.close(1000, "done")
+    } finally {
+      await cerebras.close()
+      await cartesia.stop()
+    }
+  }
+
+  /** Verify real `parseUserPrincipal` funding semantics and 503 non-cache-poisoning on `/api/v1/billing/limits`. */
+  export async function testRealBillingPrincipalAnd503Retry(): Promise<void> {
+    const rawUser = { success: true, data: { id: "usr-real", organization_id: "org-real" } }
+
+    const subscriber = parseUserPrincipal(rawUser, {
+      data: {
+        account: { status: "active" },
+        balance: { usdMicros: 0 },
+        allowance: { state: "open", available: 5_000_000 },
+        funding: { inference: "allowanceThenCredits", speech: "allowanceThenCredits" },
+      },
+    })
+    assert.strictEqual(subscriber?.funded, true)
+    assert.strictEqual(subscriber?.remainingMicros, 5_000_000)
+    assert.strictEqual(subscriber?.sponsoredSpeech, false)
+
+    const expiredAllowance = parseUserPrincipal(rawUser, {
+      data: {
+        account: { status: "active" },
+        balance: { usdMicros: 0 },
+        allowance: { state: "expired", available: 5_000_000 },
+        funding: { inference: "allowanceThenCredits", speech: "allowanceThenCredits" },
+      },
+    })
+    assert.strictEqual(expiredAllowance?.funded, false)
+    assert.strictEqual(expiredAllowance?.remainingMicros, 0)
+
+    const creditsOnly = parseUserPrincipal(rawUser, {
+      data: {
+        account: { status: "active" },
+        balance: { usdMicros: 0 },
+        allowance: { state: "open", available: 5_000_000 },
+        funding: { inference: "creditsOnly", speech: "creditsOnly" },
+      },
+    })
+    assert.strictEqual(creditsOnly?.funded, false)
+
+    const inferenceOnlyPayload = {
+      data: {
+        account: { status: "active" },
+        balance: { usdMicros: 0 },
+        allowance: null,
+        funding: { inference: "creditsOnly", speech: "creditsOnly" },
+        sponsoredInference: true,
+      },
+    }
+    const inferenceOnlyGrant = parseUserPrincipal(rawUser, inferenceOnlyPayload)
+    assert.strictEqual(inferenceOnlyGrant?.sponsoredInference, true)
+    assert.strictEqual(inferenceOnlyGrant?.sponsoredSpeech, false)
+    assert.strictEqual(inferenceOnlyGrant?.remainingMicros, 0)
+
+    const complimentary = parseUserPrincipal(rawUser, {
+      data: {
+        account: { status: "active" },
+        balance: { usdMicros: 0 },
+        allowance: null,
+        complimentaryCompute: { priceMicros: 0, effectiveUntil: null },
+      },
+    })
+    assert.strictEqual(complimentary?.sponsored, true)
+    assert.strictEqual(complimentary?.sponsoredSpeech, true)
+
+    const cartesia = await startCartesiaVoiceProvider()
+    const cerebras = await startCerebrasFixture(["Recovered."])
+    try {
+      const { profileText, env, transport } = buildProfileAndEnv(cerebras.baseUrl, cartesia)
+      const bound = { ...env, CLOUD_PROFILE: profileText } as unknown as CloudBindings
+      const runtime = createAlphaVoiceRuntime(transport)
+      let failLimits = true
+      const upstreamFetch = async (request: Request): Promise<Response> => {
+        const path = new URL(request.url).pathname
+        if (path === "/api/v1/user") {
+          return new Response(JSON.stringify(rawUser), { status: 200, headers: { "Content-Type": "application/json" } })
+        }
+        if (path === "/api/v1/billing/limits") {
+          if (failLimits) return new Response(JSON.stringify({ error: "service_unavailable" }), { status: 503 })
+          return new Response(JSON.stringify(inferenceOnlyPayload), { status: 200, headers: { "Content-Type": "application/json" } })
+        }
+        return new Response(null, { status: 404 })
+      }
+
+      const sendLiveTurn = (text: string, tts: boolean) =>
+        serveAlphaVoice(
+          new Request(`https://api.alphaphone.dev${ALPHA_VOICE_TURN_PATH}`, {
+            method: "POST",
+            headers: { Authorization: "Bearer live-token", "Content-Type": "application/json" },
+            body: JSON.stringify({ text, tts }),
+          }),
+          bound,
+          runtime,
+          upstreamFetch,
+        )
+
+      const transient = await sendLiveTurn("Retry me", false)
+      assert.strictEqual(transient.status, 503)
+
+      failLimits = false
+      const speechBlocked = await sendLiveTurn("Speak for free?", true)
+      assert.strictEqual(speechBlocked.status, 402)
+
+      const inferenceAllowed = await sendLiveTurn("Text only", false)
+      assert.strictEqual(inferenceAllowed.status, 200)
+      await readNdjson(inferenceAllowed)
+    } finally {
+      await cerebras.close()
+      await cartesia.stop()
+    }
+  }
+
+  /** Verify `recordVoiceDebitIn` against a real migrated PGlite schema (`allowance_periods`, `funds`, `organizations`, `credit_entries`, and `turnId` replay immunity). */
+  export async function testPgliteRecordVoiceDebit(): Promise<void> {
+    const now = 1_750_000_000_000
+    const digest = "a".repeat(64)
+    const makePeriodJson = (invoiceId: string, granted: number) =>
+      JSON.stringify({
+        phase: "PeriodOpen",
+        clawbackCause: "NoClawback",
+        source: { tag: "RenewalInvoice", invoiceId },
+        planKey: "Plus",
+        startsAt: now - 10_000,
+        endsAt: now + 86_400_000,
+        granted,
+        adjustment: 0,
+        available: granted,
+        reserved: 0,
+        settled: 0,
+        expired: 0,
+        clawedBack: 0,
+      })
+    const makeUsage = (organizationId: string, usageId: string, turnId: string, costMicros: number): VoiceTurnUsage => ({
+      principal: { userId: `u-${organizationId}`, organizationId },
+      usageId,
+      turnId,
+      sttBytes: 0,
+      ttsChars: 20,
+      llmChars: 40,
+      llmPromptChars: 20,
+      costMicros,
+      totalMs: 140,
+    })
+
+    await Effect.runPromise(
+      Effect.scoped(
+        Effect.provide(
+          Effect.gen(function* () {
+            yield* migrate({ digest, environment: "staging", now })
+            const store = yield* Store
+            yield* store.transaction((tx: Tx) =>
+              Effect.gen(function* () {
+                const seedOrg = (id: string, name: string, balance: number) =>
+                  tx.query("INSERT INTO organizations (id, name, credit_balance, created_at) VALUES ($1, $2, $3, $4)", [id, name, balance, now])
+                const seedPeriod = (key: string, orgId: string, invoiceId: string, granted: number) =>
+                  tx.query(
+                    "INSERT INTO allowance_periods (key, state, revision, organization_id, status, period_start, period_end, updated_at) VALUES ($1, $2::jsonb, 1, $3, 'open', $4, $5, $6)",
+                    [key, makePeriodJson(invoiceId, granted), orgId, now - 10_000, now + 86_400_000, now],
+                  )
+                const seedFunds = (orgId: string, creditBalance: number, creditHeld: number) =>
+                  tx.query(
+                    "INSERT INTO funds (key, state, revision, updated_at) VALUES ($1, $2::jsonb, 1, $3)",
+                    [orgId, JSON.stringify({ creditBalance, creditHeld, collected: 0 }), now],
+                  )
+
+                yield* seedOrg("org-sub", "Subscriber", 0)
+                yield* seedPeriod("period-sub-1", "org-sub", "inv-1", 10_000_000)
+                const subOutcome = yield* recordVoiceDebitIn(tx, makeUsage("org-sub", "srv-sub-1", "client-turn-1", 500), now)
+                assert.strictEqual(subOutcome.depleted, false)
+                const [subPeriod] = yield* tx.query("SELECT state, revision FROM allowance_periods WHERE key = 'period-sub-1'")
+                const subState = subPeriod.state as { available: number; settled: number }
+                assert.strictEqual(subState.available, 9_999_500)
+                assert.strictEqual(subState.settled, 500)
+                assert.strictEqual(Number(subPeriod.revision), 2)
+
+                yield* seedOrg("org-credits", "TopUp", 1500)
+                yield* seedFunds("org-credits", 2000, 500)
+                const firstCredit = yield* recordVoiceDebitIn(tx, makeUsage("org-credits", "srv-top-1", "reused-client-turn", 1000), now)
+                assert.strictEqual(firstCredit.depleted, false)
+
+                const replaySameUsage = yield* recordVoiceDebitIn(tx, makeUsage("org-credits", "srv-top-1", "reused-client-turn", 1000), now)
+                assert.strictEqual(replaySameUsage.depleted, false)
+
+                const secondSameClientTurn = yield* recordVoiceDebitIn(tx, makeUsage("org-credits", "srv-top-2", "reused-client-turn", 1000), now)
+                assert.strictEqual(secondSameClientTurn.depleted, true)
+                const [fundsRow] = yield* tx.query("SELECT state, revision FROM funds WHERE key = 'org-credits'")
+                const fundsState = fundsRow.state as { creditBalance: number; creditHeld: number; collected: number }
+                assert.strictEqual(fundsState.creditBalance, 500)
+                assert.strictEqual(fundsState.creditHeld, 500)
+                assert.strictEqual(fundsState.collected, 1500)
+                assert.strictEqual(Number(fundsRow.revision), 3)
+                const [orgRow] = yield* tx.query("SELECT credit_balance FROM organizations WHERE id = 'org-credits'")
+                assert.strictEqual(Number(orgRow.credit_balance), 0)
+
+                yield* seedOrg("org-hybrid", "Hybrid", 1000)
+                yield* seedPeriod("period-hyb-1", "org-hybrid", "inv-2", 300)
+                yield* seedFunds("org-hybrid", 1000, 0)
+                const hybridOutcome = yield* recordVoiceDebitIn(tx, makeUsage("org-hybrid", "srv-hyb-1", "hyb-turn-1", 800), now)
+                assert.strictEqual(hybridOutcome.depleted, false)
+                const [hybPeriod] = yield* tx.query("SELECT state FROM allowance_periods WHERE key = 'period-hyb-1'")
+                assert.strictEqual((hybPeriod.state as { available: number }).available, 0)
+                assert.strictEqual((hybPeriod.state as { settled: number }).settled, 300)
+                const [hybFunds] = yield* tx.query("SELECT state FROM funds WHERE key = 'org-hybrid'")
+                assert.strictEqual((hybFunds.state as { creditBalance: number }).creditBalance, 500)
+                assert.strictEqual((hybFunds.state as { collected: number }).collected, 500)
+                const [hybOrg] = yield* tx.query("SELECT credit_balance FROM organizations WHERE id = 'org-hybrid'")
+                assert.strictEqual(Number(hybOrg.credit_balance), 500)
+              }),
+            )
+          }),
+          storeLayer({ kind: "pglite", file: undefined }),
+        ),
+      ),
+    )
+  }
 }
 
 import {
   testAuthCacheAndSecurityBounds,
+  testCartesiaProtocolThinkStripAndWsFunding,
   testCloudVoiceAndLlmTurn,
   testFullDuplexWsAndBargeIn,
   testLocalVoiceAndTtsFallback,
+  testPgliteRecordVoiceDebit,
+  testRealBillingPrincipalAnd503Retry,
   testRoutesAndClauseSplitter,
 } from node
 
@@ -685,4 +1042,7 @@ describe("Alpha Cloud unified streaming voice pipeline", () => {
   it.live("streams Local Voice + Cloud LLM and falls back to HTTP TTS when WS fails", () => Effect.tryPromise(() => testLocalVoiceAndTtsFallback()))
   it.live("streams full-duplex WebSocket audio, buffers pre-ready PCM16, and handles barge-in cancel on a warm socket", () => Effect.tryPromise(() => testFullDuplexWsAndBargeIn()))
   it.live("caches credentials in-isolate with TTL and enforces Phase A security and concurrency bounds", () => Effect.tryPromise(() => testAuthCacheAndSecurityBounds()))
+  it.live("uses Cartesia ink-2/2026 protocol, strips Qwen <think>, pre-warms TTS, short-circuits finalized commit, and blocks unfunded WS PCM", () => Effect.tryPromise(() => testCartesiaProtocolThinkStripAndWsFunding()))
+  it.live("parses real /billing/limits funding lanes and avoids caching transient 503 as 402", () => Effect.tryPromise(() => testRealBillingPrincipalAnd503Retry()))
+  it.live("debits allowance_periods then funds JSONB in real PGlite while blocking client turnId replay", () => Effect.tryPromise(() => testPgliteRecordVoiceDebit()))
 })

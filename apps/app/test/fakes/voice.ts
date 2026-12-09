@@ -72,6 +72,8 @@ export interface VoiceScene {
   readonly unifiedCommits: { readonly sessionId?: string; readonly turnId?: string; readonly text?: string; readonly tts?: boolean }[];
   readonly unifiedCancels: { readonly sessionId?: string; readonly turnId?: string; readonly discardAudio?: boolean }[];
   readonly unifiedStops: (string | undefined)[];
+  readonly unifiedTextTurns: { readonly sessionId?: string; readonly turnId: string; readonly text?: string; readonly credentialId?: string }[];
+  readonly unifiedTextCancels: (string | undefined)[];
   emitUnified?: (event: Record<string, unknown>) => void;
   /** While set, a relay reply is reported ended only once this settles, as a long reply plays out. */
   cloudAudioHold?: () => Promise<void>;
@@ -157,6 +159,8 @@ export function voiceScene(): VoiceScene {
     unifiedCommits: [],
     unifiedCancels: [],
     unifiedStops: [],
+    unifiedTextTurns: [],
+    unifiedTextCancels: [],
     cloudStarts: [],
     relayWarmups: [],
     relayWarmupHangs: false,
@@ -368,6 +372,8 @@ type UnifiedRelayExtras = {
   stopUnifiedVoice(input: { sessionId?: string }): Promise<unknown>;
   setUnifiedVoiceMuted(input: { sessionId?: string; muted: boolean }): Promise<unknown>;
   setUnifiedVoiceOutputMuted(input: { sessionId?: string; muted: boolean }): Promise<unknown>;
+  streamUnifiedTextTurn(input: { sessionId?: string; turnId: string; environment?: string; credentialId?: string; text?: string }): Promise<{ sessionId: string; turnId: string }>;
+  cancelUnifiedTextTurn(input: { turnId?: string }): Promise<unknown>;
 };
 
 function makeLegacyCloudMethods(voice: VoiceScene, emit: (event: "cloudSpeechEvent", data: CloudStreamEvent) => void) {
@@ -475,6 +481,16 @@ export function elizaCloudSpeech(voice: VoiceScene): Faked {
       setUnifiedVoiceMuted: () => Promise.resolve({}),
       setUnifiedVoiceOutputMuted: ({ muted }) => {
         voice.speakerMuted = muted;
+        return Promise.resolve({});
+      },
+      streamUnifiedTextTurn: ({ sessionId, turnId, text, credentialId }) => {
+        const resolvedSessionId = sessionId ?? `text:${turnId}`;
+        voice.unifiedTextTurns.push({ sessionId: resolvedSessionId, turnId, text, credentialId });
+        return Promise.resolve({ sessionId: resolvedSessionId, turnId });
+      },
+      cancelUnifiedTextTurn: ({ turnId }) => {
+        voice.hushCalls += 1;
+        voice.unifiedTextCancels.push(turnId);
         return Promise.resolve({});
       },
     };

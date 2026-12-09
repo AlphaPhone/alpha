@@ -1217,13 +1217,13 @@ function renderOverlays(S) {
         </div>
         <p class="display-font" style="margin:0;font-size:1.55rem;max-width:300px;line-height:1.25">"${esc(S.voice.transcript)}"</p>
       </div>
-      <div style="display:flex;gap:14px;align-items:center">
-        <button type="button" class="icon-btn ${S.voice.muted ? "solid" : ""}" style="width:56px;height:56px;background:${S.voice.muted ? "var(--foreground)" : "var(--secondary)"}" data-act="voice-mute" aria-label="${S.voice.muted ? "Unmute" : "Mute"}" data-proto-id="voice-mute-btn">${icon(S.voice.muted ? "micOff" : "mic")}</button>
+      <div style="display:flex;gap:12px;align-items:center">
+        <button type="button" class="icon-btn" style="width:52px;height:52px;background:var(--secondary)" data-act="voice-cycle-state" aria-label="${S.voice.status === "speaking" ? "Stop speaking" : "Speaker"}" data-proto-id="voice-speaker-btn"${S.voice.status === "speaking" ? "" : " disabled"}>${icon("volume")}</button>
+        <button type="button" class="icon-btn ${S.voice.muted ? "solid" : ""}" style="width:52px;height:52px;background:${S.voice.muted ? "var(--foreground)" : "var(--secondary)"}" data-act="voice-mute" aria-label="${S.voice.muted ? "Unmute microphone" : "Mute microphone"}" data-proto-id="voice-mute-btn">${icon(S.voice.muted ? "micOff" : "mic")}</button>
+        <button type="button" class="icon-btn danger" style="width:52px;height:52px" data-act="voice-close" aria-label="Stop voice conversation" data-proto-id="voice-end-btn">${icon("square")}</button>
         ${S.voice.status === "listening"
-          ? `<button type="button" class="icon-btn danger" style="width:56px;height:56px" data-act="voice-close" aria-label="Stop voice conversation" data-proto-id="voice-end-btn">${icon("square")}</button>
-             <button type="button" class="icon-btn primary" style="width:56px;height:56px" data-act="voice-cycle-state" aria-label="Send voice message" data-proto-id="voice-send-btn"${S.voice.muted ? " disabled" : ""}>${icon("arrowUp")}</button>`
-          : `<button type="button" class="btn btn-secondary" data-act="voice-cycle-state" data-proto-id="voice-cycle-btn">${S.voice.status === "speaking" ? "Interrupt" : "Next turn"}</button>
-             <button type="button" class="icon-btn danger" style="width:56px;height:56px" data-act="voice-close" aria-label="Stop voice conversation" data-proto-id="voice-end-btn">${icon("square")}</button>`}
+          ? `<button type="button" class="icon-btn primary" style="width:52px;height:52px" data-act="voice-cycle-state" aria-label="Send voice message" data-proto-id="voice-send-btn"${S.voice.muted ? " disabled" : ""}>${icon("arrowUp")}</button>`
+          : `<button type="button" class="btn btn-secondary" data-act="voice-cycle-state" data-proto-id="voice-cycle-btn">${S.voice.status === "speaking" ? "Interrupt" : "Next turn"}</button>`}
       </div>
     </section>`);
   }

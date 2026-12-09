@@ -18,6 +18,7 @@ class RelaySocket extends EventTarget {
   static holdUnified = false;
   readonly sentFrames: Array<{ readonly t?: string; readonly id?: string; readonly turnId?: string; readonly text?: string }> = [];
   readonly sentBinary: Uint8Array[] = [];
+  readonly wireLog: Array<string> = [];
   readyState = RelaySocket.CONNECTING;
   binaryType = "blob";
   onopen: ((event: Event) => void) | null = null;
@@ -55,10 +56,12 @@ class RelaySocket extends EventTarget {
     if (typeof data !== "string") {
       if (data instanceof Uint8Array) this.sentBinary.push(data.slice());
       else if (ArrayBuffer.isView(data)) this.sentBinary.push(new Uint8Array(data.buffer, data.byteOffset, data.byteLength).slice());
+      this.wireLog.push("binary");
       return;
     }
     const parsed = JSON.parse(data) as { t?: string; id?: string; turnId?: string; text?: string };
     this.sentFrames.push(parsed);
+    this.wireLog.push(`json:${parsed.t ?? "unknown"}`);
     const held = this.url.includes("/api/v1/alpha/voice/stream") ? (RelaySocket.holdReady || RelaySocket.holdUnified) : RelaySocket.holdReady;
     if (parsed.t === "hello" && !held) {
       void Promise.resolve().then(() => this.markReady());
@@ -174,6 +177,16 @@ function speechToneFrame(amplitude = 0.4, frequencyHz = 440): Float32Array {
 
 function silenceFrame(amplitude = 0.001): Float32Array {
   return new Float32Array(VOICE_FRAME_SAMPLES).fill(amplitude);
+}
+
+function binaryAudioFrame(turnId: string, pcm: Uint8Array): ArrayBuffer {
+  const idBytes = new TextEncoder().encode(turnId);
+  const frame = new Uint8Array(2 + idBytes.length + pcm.byteLength);
+  frame[0] = VOICE_BINARY_AUDIO_TAG;
+  frame[1] = idBytes.length;
+  frame.set(idBytes, 2);
+  frame.set(pcm, 2 + idBytes.length);
+  return frame.buffer;
 }
 
 beforeEach(() => {
@@ -445,13 +458,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     await pause(0);
     expect(unifiedWs?.sentFrames.some((frame) => frame.t === "commit" && frame.turnId === "turn-ws-1")).toBe(true);
     unifiedWs?.frame({ t: "llm_delta", turnId: "turn-ws-1", delta: "Hi there." });
-    const idBytes = encoder.encode("turn-ws-1");
-    const wsAudio = new Uint8Array(2 + idBytes.length + VOICE_FRAME_BYTES);
-    wsAudio[0] = VOICE_BINARY_AUDIO_TAG;
-    wsAudio[1] = idBytes.length;
-    wsAudio.set(idBytes, 2);
-    wsAudio.set(pcmChunk, 2 + idBytes.length);
-    unifiedWs?.binary(wsAudio.buffer);
+    unifiedWs?.binary(binaryAudioFrame("turn-ws-1", pcmChunk));
     unifiedWs?.frame({ t: "turn_done", turnId: "turn-ws-1", transcript: "Hello Alpha", text: "Hi there.", audioChunks: 1 });
     expect(await wsTurn).toEqual({ transcript: "Hello Alpha", text: "Hi there.", playedAudio: true });
     expect(wsOrder.indexOf("delta:Hi there.")).toBeLessThan(wsOrder.indexOf("audioStart"));
@@ -558,6 +565,87 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     await Promise.allSettled([playing]);
     await page.stop();
   });
+
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  it("on unified WS barge-in, sends cancel before pushing pre-roll PCM16 frames to uplink", async () => {
+    PageAudio.autoFinishPlayback = false;
+    const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
+    new DataView(pcmChunk.buffer).setInt16(0, 6000, true);
+
+    const page = await pageBridge();
+    await page.openMic(1);
+    await pause(10);
+    const unifiedWs = RelaySocket.byUrl("/api/v1/alpha/voice/stream")!;
+    expect(unifiedWs).toBeDefined();
+
+    const activeTurn = page.streamUnifiedTurn({
+      session: 1,
+      turn: 1,
+      turnId: "turn-order-1",
+      text: "Tell me a long story",
+      messages: [],
+      tts: true,
+      onTextDelta: () => undefined,
+    }).catch((err: unknown) => err);
+    await pause(0);
+
+    unifiedWs.binary(binaryAudioFrame("turn-order-1", pcmChunk));
+    expect(PageAudio.sources.length).toBeGreaterThanOrEqual(1);
+
+    const logMark = unifiedWs.wireLog.length;
+    for (let i = 0; i < 4; i += 1) PageUplink.last?.pushFrame(speechToneFrame(0.45));
+    await pause(0);
+
+    const afterBarge = unifiedWs.wireLog.slice(logMark);
+    const cancelIdx = afterBarge.indexOf("json:cancel");
+    const firstPreRollBinaryIdx = afterBarge.indexOf("binary");
+    expect(cancelIdx).toBeGreaterThanOrEqual(0);
+    expect(firstPreRollBinaryIdx).toBeGreaterThan(cancelIdx);
+    expect(page.events()).toContainEqual({ kind: "bargeIn", session: 1, heard: "VoiceDetected" });
+
+    await activeTurn;
+    await page.stop();
+  });
+
+  // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  it("cleans up Stop while getUserMedia is pending and gates hasBufferedAudio on speech energy peak", async () => {
+    const gumGate = Promise.withResolvers<{ getTracks: () => (typeof track)[]; getAudioTracks: () => (typeof track)[] }>();
+    let trackStopped = 0;
+    const pendingTrack = {
+      stop: () => {
+        trackStopped += 1;
+        return undefined;
+      },
+      getSettings: () => ({ echoCancellation: true }),
+    };
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => gumGate.promise },
+    });
+
+    const page = await pageBridge();
+    const opening = page.openMic(1);
+    await pause(0);
+    await page.stop();
+    gumGate.resolve({ getTracks: () => [pendingTrack], getAudioTracks: () => [pendingTrack] });
+    await opening.catch(() => undefined);
+    await pause(10);
+    expect(trackStopped).toBeGreaterThanOrEqual(1);
+    expect(PageUplink.last).toBeUndefined();
+
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: () => Promise.resolve({ getTracks: () => [track], getAudioTracks: () => [track] }) },
+    });
+    const page2 = await pageBridge();
+    await page2.openMic(2);
+    PageUplink.last?.pushFrame(silenceFrame(0.001));
+    PageUplink.last?.pushFrame(silenceFrame(0.002));
+    expect(page2.hasBufferedAudio(2)).toBe(false);
+    PageUplink.last?.pushFrame(speechToneFrame(0.25));
+    expect(page2.hasBufferedAudio(2)).toBe(true);
+    await page2.stop();
+  });
 });
 
 describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/index.md, \"Story: Hold a spoken conversation\"; spec/app/voice/index.md, \"Only admitted speech interrupts Alpha's thinking or spoken reply\")", () => {
@@ -623,9 +711,77 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
       await pause(0);
       expect(events).toContainEqual({ kind: "bargeIn", session: 1, heard: "VoiceDetected" });
 
+      const cancelsBeforeIdleHush = world.voice.unifiedCancels.length;
+      await runtime.runPromise(bridge.hush(99));
+      expect(world.voice.unifiedCancels.length).toBe(cancelsBeforeIdleHush);
+
+      const guardedTurn = runtime.runPromise(bridge.streamUnifiedTurn!({
+        session: 1,
+        turn: 3,
+        turnId: "android-turn-3",
+        text: "Stale cancel check",
+        messages: [],
+        tts: true,
+        onTextDelta: () => undefined,
+      }));
+      await pause(0);
+      world.voice.emitUnified?.({ sessionId, type: "cancelled", turnId: "stale-turn-999" });
+      await pause(0);
+      world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: "android-turn-3", delta: "Still active." });
+      world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: "android-turn-3", transcript: "Stale cancel check", text: "Still active." });
+      expect(await guardedTurn).toEqual({ transcript: "Stale cancel check", text: "Still active.", playedAudio: false });
+
       expect(await runtime.runPromise(bridge.shut(1))).toBe(true);
       expect(world.voice.unifiedStops).toEqual([sessionId]);
       await runtime.runPromise(Fiber.interrupt(fiber));
+    } finally {
+      await runtime.dispose();
+    }
+  });
+
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  it("streams Android Local Voice + Cloud LLM via ElizaCloudSpeech.streamUnifiedTextTurn without a browser meta tag and cancels cleanly on hush", async () => {
+    document.head.querySelectorAll('meta[name="alpha-cloud-speech"]').forEach((meta) => meta.remove());
+    const world = { ...scene(), phone: true, signedIn: true };
+    world.voice.unifiedCloud = true;
+    const runtime = ManagedRuntime.make(Layer.provideMerge(phoneVoiceBridge, fakeWorld(world)));
+    try {
+      const bridge = await runtime.runPromise(Effect.map(VoiceBridge, (service) => service));
+      const deltas: string[] = [];
+      const textTurn = runtime.runPromise(bridge.streamUnifiedTurn!({
+        session: 1,
+        turn: 1,
+        turnId: "android-text-1",
+        text: "Why is the sky blue?",
+        messages: [],
+        tts: false,
+        onTextDelta: (delta) => deltas.push(delta),
+      }));
+      await pause(0);
+      expect(world.voice.unifiedTextTurns).toEqual([
+        { sessionId: "text:android-text-1", turnId: "android-text-1", text: "Why is the sky blue?", credentialId: world.voice.credentialId },
+      ]);
+      expect(world.voice.unifiedStarts.length).toBe(0);
+
+      world.voice.emitUnified?.({ sessionId: "text:android-text-1", type: "llmDelta", turnId: "android-text-1", delta: "Rayleigh scattering " });
+      world.voice.emitUnified?.({ sessionId: "text:android-text-1", type: "llmDelta", turnId: "android-text-1", delta: "favors blue light." });
+      world.voice.emitUnified?.({ sessionId: "text:android-text-1", type: "turnDone", turnId: "android-text-1", transcript: "Why is the sky blue?", text: "Rayleigh scattering favors blue light." });
+      expect(await textTurn).toEqual({ transcript: "Why is the sky blue?", text: "Rayleigh scattering favors blue light.", playedAudio: false });
+      expect(deltas).toEqual(["Rayleigh scattering ", "favors blue light."]);
+
+      const cancelledTextTurn = runtime.runPromise(bridge.streamUnifiedTurn!({
+        session: 1,
+        turn: 2,
+        turnId: "android-text-2",
+        text: "Explain relativity",
+        messages: [],
+        tts: false,
+        onTextDelta: () => undefined,
+      })).catch((err: unknown) => err);
+      await pause(0);
+      await runtime.runPromise(bridge.hush(2));
+      expect(world.voice.unifiedTextCancels).toEqual(["android-text-2"]);
+      expect(await cancelledTextTurn).toBeInstanceOf(Error);
     } finally {
       await runtime.dispose();
     }

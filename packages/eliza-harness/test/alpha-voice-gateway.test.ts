@@ -1,5 +1,10 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
 import http from "node:http";
+import https from "node:https";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 import { assert, describe, it } from "vitest";
 import { acceptWebSocket } from "vibestack/emulate";
 import {
@@ -7,15 +12,15 @@ import {
   ALPHA_VOICE_TURN_PATH,
   VOICE_BINARY_AUDIO_TAG,
   startAlphaVoiceGateway,
+  tunnelUpgradeToUpstream,
 } from "../src/alpha-voice-gateway.ts";
 import { DEFAULT_CARTESIA_VOICE_ID, startCartesiaVoiceProvider } from "../src/providers/cartesia-voice.ts";
 
-interface NodeWs {
-  binaryType: string;
-  send(data: string | Uint8Array): void;
-  close(code?: number, reason?: string): void;
-  addEventListener(type: "open" | "close" | "error", listener: () => void): void;
-  addEventListener(type: "message", listener: (event: { readonly data: unknown }) => void): void;
+function shutdownServer(server: http.Server): Promise<void> {
+  return new Promise<void>((done) => {
+    server.close(() => done());
+    server.closeAllConnections();
+  });
 }
 
 async function startMockUpstream() {
@@ -24,7 +29,7 @@ async function startMockUpstream() {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ok: true }));
       return;
     }
-    res.writeHead(404).end();
+    res.writeHead(401).end(JSON.stringify({ error: "unauthorized" }));
   });
   server.on("upgrade", (req, socket, head) => {
     if (req.url === "/api/v1/voice/speech/ws") {
@@ -36,47 +41,92 @@ async function startMockUpstream() {
     }
     socket.destroy();
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const port = (server.address() as AddressInfo).port;
-  return {
-    url: new URL(`http://127.0.0.1:${port}`),
-    stop: () => new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections();
-    }),
-  };
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const addr = server.address() as AddressInfo;
+  return { url: new URL(`http://127.0.0.1:${addr.port}`), stop: () => shutdownServer(server) };
 }
 
-async function startMockCerebras(chunks: readonly string[]) {
+async function startMockCerebras(initialChunks: readonly string[]) {
+  let chunks: readonly string[] = initialChunks;
+  let holdAfterFirst = false;
+  let releaseHold: (() => void) | undefined;
+  let firstChunkResolve: (() => void) | undefined;
+  let abortedResolve: (() => void) | undefined;
+  const requests: Array<{ readonly body: Record<string, unknown>; aborted: boolean }> = [];
   const server = http.createServer((req, res) => {
     if (req.method !== "POST" || req.url !== "/v1/chat/completions") {
       res.writeHead(404).end();
       return;
     }
-    req.resume();
+    const bodyParts: Buffer[] = [];
+    req.on("data", (part: Buffer) => bodyParts.push(part));
     req.on("end", () => {
+      const parsed = JSON.parse(Buffer.concat(bodyParts).toString("utf8")) as Record<string, unknown>;
+      const record = { body: parsed, aborted: false };
+      requests.push(record);
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store" });
-      for (const delta of chunks) {
-        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`);
-      }
-      res.write("data: [DONE]\n\n");
-      res.end();
+      let finished = false;
+      const notifyAborted = abortedResolve;
+      res.on("close", () => {
+        if (!finished && !res.writableEnded) {
+          record.aborted = true;
+          notifyAborted?.();
+          releaseHold?.();
+        }
+      });
+      const activeChunks = [...chunks];
+      const shouldHold = holdAfterFirst;
+      void (async () => {
+        for (let idx = 0; idx < activeChunks.length; idx += 1) {
+          if (record.aborted || res.destroyed) return;
+          res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: activeChunks[idx] } }] })}\n\n`);
+          if (idx === 0 && shouldHold) {
+            firstChunkResolve?.();
+            await new Promise<void>((resolve) => {
+              releaseHold = resolve;
+            });
+          }
+        }
+        if (record.aborted || res.destroyed) return;
+        finished = true;
+        res.write("data: [DONE]\n\n");
+        res.end();
+      })();
     });
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-  const port = (server.address() as AddressInfo).port;
+  await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
+  const addr = server.address() as AddressInfo;
   return {
-    baseUrl: `http://127.0.0.1:${port}/v1`,
-    stop: () => new Promise<void>((resolve) => {
-      server.close(() => resolve());
-      server.closeAllConnections();
-    }),
+    baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+    requests,
+    setChunks(next: readonly string[]) {
+      chunks = next;
+    },
+    holdFirstChunk() {
+      holdAfterFirst = true;
+      const firstChunk = new Promise<void>((resolve) => {
+        firstChunkResolve = resolve;
+      });
+      const requestAborted = new Promise<void>((resolve) => {
+        abortedResolve = resolve;
+      });
+      return { firstChunk, requestAborted };
+    },
+    release() {
+      holdAfterFirst = false;
+      releaseHold?.();
+      releaseHold = undefined;
+    },
+    stop: () => {
+      releaseHold?.();
+      return shutdownServer(server);
+    },
   };
 }
 
-function openWs(url: string, headers: Record<string, string> = {}): Promise<NodeWs> {
-  const WsCtor = globalThis.WebSocket as unknown as new (u: string, opts?: { headers?: Record<string, string> }) => NodeWs;
-  return new Promise<NodeWs>((resolve, reject) => {
+function openWs(url: string, headers: Record<string, string> = {}): Promise<WebSocket> {
+  const WsCtor = globalThis.WebSocket as unknown as new (u: string, opts?: { headers?: Record<string, string> }) => WebSocket;
+  return new Promise<WebSocket>((resolve, reject) => {
     const ws = new WsCtor(url, { headers });
     ws.binaryType = "arraybuffer";
     ws.addEventListener("open", () => resolve(ws));
@@ -87,7 +137,7 @@ function openWs(url: string, headers: Record<string, string> = {}): Promise<Node
 describe("startAlphaVoiceGateway", () => {
   it("intercepts /api/v1/alpha/voice/turn and /api/v1/alpha/voice/stream while forwarding other HTTP and WS traffic upstream", async () => {
     const upstream = await startMockUpstream();
-    const cerebras = await startMockCerebras(["Good morning. ", "Your calendar is clear today."]);
+    const cerebras = await startMockCerebras(["<thi", "nk>hidden</thi", "nk>\nGood morning. ", "Your calendar is clear today."]);
     const cartesia = await startCartesiaVoiceProvider();
     await fetch(`${cartesia.origin}/__control/transcript`, {
       method: "POST",
@@ -116,6 +166,23 @@ describe("startAlphaVoiceGateway", () => {
       const health = await fetch(`${gateway.origin}/api/health`);
       assert.strictEqual(health.status, 200);
       assert.deepStrictEqual(await health.json(), { ok: true });
+
+      const badAuthHttp = await fetch(`${gateway.origin}${ALPHA_VOICE_TURN_PATH}`, {
+        method: "POST",
+        headers: { Authorization: "Bearer invalid-token", "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "nope", tts: false }),
+      });
+      assert.strictEqual(badAuthHttp.status, 401);
+
+      let badAuthWsRejected = false;
+      try {
+        await openWs(`${gateway.origin.replace(/^http/, "ws")}${ALPHA_VOICE_STREAM_PATH}`, {
+          Authorization: "Bearer invalid-token",
+        });
+      } catch {
+        badAuthWsRejected = true;
+      }
+      assert.isTrue(badAuthWsRejected);
 
       const foreignHttp = await fetch(`${gateway.origin}${ALPHA_VOICE_TURN_PATH}`, {
         method: "POST",
@@ -161,6 +228,8 @@ describe("startAlphaVoiceGateway", () => {
       assert.isTrue(events.some((event) => event.t === "llm_delta"));
       assert.isTrue(events.some((event) => event.t === "audio_chunk"));
       assert.strictEqual(events[events.length - 1].t, "done");
+      assert.strictEqual(events[events.length - 1].text, "Good morning. Your calendar is clear today.");
+      assert.strictEqual(cerebras.requests[0].body.reasoning_effort, "none");
 
       const localTurnRes = await fetch(`${gateway.origin}${ALPHA_VOICE_TURN_PATH}`, {
         method: "POST",
@@ -186,12 +255,22 @@ describe("startAlphaVoiceGateway", () => {
       const donePromise = new Promise<void>((resolve) => {
         resolveDone = resolve;
       });
+      let resolveCancelled: (() => void) | undefined;
+      const cancelledPromise = new Promise<void>((resolve) => {
+        resolveCancelled = resolve;
+      });
+      let resolveAudioDone: (() => void) | undefined;
+      const audioDonePromise = new Promise<void>((resolve) => {
+        resolveAudioDone = resolve;
+      });
       ws.addEventListener("message", (event) => {
         if (typeof event.data === "string") {
           const parsed = JSON.parse(event.data) as Record<string, unknown>;
           jsonFrames.push(parsed);
           if (parsed.t === "ready") resolveReady?.();
           if (parsed.t === "turn_done" && parsed.turnId === "gw-ws-1") resolveDone?.();
+          if (parsed.t === "turn_done" && parsed.turnId === "gw-ws-audio") resolveAudioDone?.();
+          if (parsed.t === "cancelled" && parsed.turnId === "gw-ws-barge") resolveCancelled?.();
           return;
         }
         if (event.data instanceof ArrayBuffer) binaryFrames.push(new Uint8Array(event.data));
@@ -209,7 +288,67 @@ describe("startAlphaVoiceGateway", () => {
       assert.isTrue(jsonFrames.some((frame) => frame.t === "llm_delta" && frame.turnId === "gw-ws-1"));
       assert.isTrue(binaryFrames.length > 0);
       assert.strictEqual(binaryFrames[0][0], VOICE_BINARY_AUDIO_TAG);
+
+      await fetch(`${cartesia.origin}/__control/transcript`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ transcript: "Audio over websocket." }),
+      });
+      ws.send(new Uint8Array(640));
+      ws.send(JSON.stringify({ t: "commit", turnId: "gw-ws-audio" }));
+      await audioDonePromise;
+      assert.isTrue(jsonFrames.some((frame) => frame.t === "stt_final" && frame.text === "Audio over websocket."));
+
+      const cartesiaReqsRes = await fetch(`${cartesia.origin}/__control/requests`);
+      const cartesiaReqs = (await cartesiaReqsRes.json()) as {
+        requests: ReadonlyArray<{ path: string; query: Record<string, string>; headers: Record<string, string> }>;
+      };
+      const sttReq = cartesiaReqs.requests.find((req) => req.path === "/stt/turns/websocket");
+      assert.isDefined(sttReq);
+      assert.strictEqual(sttReq?.query.model, "ink-2");
+      assert.strictEqual(sttReq?.query.cartesia_version, "2026-08-14");
+      assert.strictEqual(sttReq?.headers["cartesia-version"], "2026-08-14");
+      const ttsReq = cartesiaReqs.requests.find((req) => req.path === "/tts/websocket");
+      assert.isDefined(ttsReq);
+      assert.strictEqual(ttsReq?.headers["cartesia-version"], "2026-03-01");
+
+      cerebras.setChunks(["Opening barge-in sentence right away. ", "Second sentence cancelled."]);
+      const held = cerebras.holdFirstChunk();
+      ws.send(JSON.stringify({ t: "commit", turnId: "gw-ws-barge", text: "Start speaking then cancel." }));
+      await held.firstChunk;
+      ws.send(JSON.stringify({ t: "cancel", turnId: "gw-ws-barge" }));
+      await Promise.all([cancelledPromise, held.requestAborted]);
+      cerebras.release();
+      assert.isTrue(cerebras.requests[cerebras.requests.length - 1].aborted);
       ws.close(1000, "done");
+
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-gw-tls-"));
+      try {
+        const [cnf, keyPath, certPath] = ["c.cnf", "k.key", "c.pem"].map((f) => path.join(tmpDir, f)) as [string, string, string];
+        fs.writeFileSync(cnf, "[req]\nprompt=no\ndistinguished_name=s\nx509_extensions=e\n[s]\nCN=localhost\n[e]\nsubjectAltName=DNS:localhost,IP:127.0.0.1\n");
+        execFileSync("openssl", ["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-days", "1", "-config", cnf, "-keyout", keyPath, "-out", certPath], { stdio: "ignore" });
+        const tlsFront = https.createServer({ key: fs.readFileSync(keyPath), cert: fs.readFileSync(certPath) });
+        tlsFront.on("upgrade", (req, sock, head) => tunnelUpgradeToUpstream(req, sock, head, new URL(gateway.origin)));
+        await new Promise<void>((ready) => tlsFront.listen(0, "127.0.0.1", ready));
+        const tlsPort = (tlsFront.address() as AddressInfo).port;
+        const prevTls = process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+        process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+        try {
+          const tlsWs = await openWs(`wss://127.0.0.1:${tlsPort}/api/v1/voice/speech/ws`);
+          const tlsEcho = await new Promise<string>((resolve) => {
+            tlsWs.addEventListener("message", (event) => resolve(String(event.data)));
+            tlsWs.send("tls-ok");
+          });
+          assert.strictEqual(tlsEcho, "echo:tls-ok");
+          tlsWs.close(1000, "done");
+        } finally {
+          if (prevTls === undefined) delete process.env.NODE_TLS_REJECT_UNAUTHORIZED;
+          else process.env.NODE_TLS_REJECT_UNAUTHORIZED = prevTls;
+          await shutdownServer(tlsFront);
+        }
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
     } finally {
       await gateway.stop();
       await cartesia.stop();

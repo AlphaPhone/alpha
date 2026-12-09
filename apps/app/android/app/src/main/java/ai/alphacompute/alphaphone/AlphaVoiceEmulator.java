@@ -56,7 +56,7 @@ final class AlphaVoiceEmulator {
  }
 
  static boolean effectiveEchoCancelled(boolean hardwareAec, boolean emulator, boolean debugFeedActive) {
-  return hardwareAec || emulator || (BuildConfig.DEBUG && debugFeedActive);
+  return hardwareAec || (BuildConfig.DEBUG && (emulator || debugFeedActive));
  }
 
  private static String lower(String value) {

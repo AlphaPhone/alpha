@@ -90,7 +90,8 @@ public final class AlphaUnifiedVoiceEmulatorTest {
 
   List<JSONObject> events = new CopyOnWriteArrayList<>();
   CountDownLatch turnDoneLatch = new CountDownLatch(1);
-  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(context, origin, events, turnDoneLatch, null, null));
+  CountDownLatch speechCapturedLatch = new CountDownLatch(1);
+  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(context, origin, events, turnDoneLatch, null, null, speechCapturedLatch));
 
   long startBeginMs = SystemClock.elapsedRealtime();
   AlphaUnifiedVoiceBridge.StartResult started = bridge.start(
@@ -110,7 +111,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
    .putExtra("amplitude", 0.35f);
   context.sendBroadcast(inject);
 
-  Thread.sleep(360);
+  assertTrue("Expected capture loop to ingest injected broadcast audio", speechCapturedLatch.await(8, TimeUnit.SECONDS));
   bridge.setMuted("emu-sess-1", true);
 
   JSONArray messages = new JSONArray().put(new JSONObject().put("role", "user").put("content", "hello"));
@@ -176,7 +177,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   });
 
   List<JSONObject> events = new CopyOnWriteArrayList<>();
-  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(context, origin, events, null, playbackStarted, bargeInSeen));
+  bridge = new AlphaUnifiedVoiceBridge(new EmulatorHost(context, origin, events, null, playbackStarted, bargeInSeen, null));
 
   AlphaUnifiedVoiceBridge.StartResult started = bridge.start(
    new AlphaUnifiedVoiceBridge.StartConfig("emu-sess-barge", "staging", "cred-1", "voice-a", false, true, false)
@@ -191,7 +192,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
    .setPackage(context.getPackageName())
    .putExtra("mode", "speech")
    .putExtra("durationMs", 450)
-   .putExtra("amplitude", 0.45f)
+   .putExtra("amplitude", 0.65f)
    .putExtra("transcript", "wait what time is it");
   context.sendBroadcast(inject);
 
@@ -303,6 +304,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
   private final CountDownLatch turnDoneLatch;
   private final CountDownLatch audioStartLatch;
   private final CountDownLatch bargeInLatch;
+  private final CountDownLatch speechCapturedLatch;
   private final AtomicLong epoch = new AtomicLong(1L);
 
   EmulatorHost(
@@ -311,7 +313,8 @@ public final class AlphaUnifiedVoiceEmulatorTest {
    List<JSONObject> events,
    CountDownLatch turnDoneLatch,
    CountDownLatch audioStartLatch,
-   CountDownLatch bargeInLatch
+   CountDownLatch bargeInLatch,
+   CountDownLatch speechCapturedLatch
   ) {
    this.context = context;
    this.origin = origin;
@@ -319,6 +322,7 @@ public final class AlphaUnifiedVoiceEmulatorTest {
    this.turnDoneLatch = turnDoneLatch;
    this.audioStartLatch = audioStartLatch;
    this.bargeInLatch = bargeInLatch;
+   this.speechCapturedLatch = speechCapturedLatch;
   }
 
   @Override public Context context() { return context; }
@@ -344,6 +348,9 @@ public final class AlphaUnifiedVoiceEmulatorTest {
    if ("turnDone".equals(type) && turnDoneLatch != null) turnDoneLatch.countDown();
    if ("audioStart".equals(type) && audioStartLatch != null) audioStartLatch.countDown();
    if ("bargeIn".equals(type) && bargeInLatch != null) bargeInLatch.countDown();
+   if ("level".equals(type) && speechCapturedLatch != null && payload.optDouble("peak", 0.0d) > 0.05d) {
+    speechCapturedLatch.countDown();
+   }
   }
  }
 }

@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
 // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
-import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
+import { closeAll, later, open, press, underAct, until } from "./alpha.tsx";
+import { scene, type Scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { phoneVoiceBridge, type VoiceEvent, type VoicePreview, VoiceBridge } from "../src/platform/voice.vibe";
-import { closeAll, later, open, press, underAct, until } from "./alpha.tsx";
-import { scene, type Scene } from "./fakes/scene.ts";
-import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);

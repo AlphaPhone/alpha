@@ -96,8 +96,17 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   if (authority != null) authority.close();
  }
 
+ @Override @PluginMethod public void prewarmCloudSpeech(PluginCall call) {
+  String environment = call.getString("environment");
+  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  if (bridge != null && environment != null && !environment.isBlank()) {
+   bridge.prewarm(environment);
+  }
+  super.prewarmCloudSpeech(call);
+ }
+
  @Override @PluginMethod public void startCloudSpeech(PluginCall call) {
-  boolean emulatorOverride = AlphaVoiceEmulator.isEmulator() || (BuildConfig.DEBUG && AlphaDebugAudioFeed.shared().isActive());
+  boolean emulatorOverride = BuildConfig.DEBUG && (AlphaVoiceEmulator.isEmulator() || AlphaDebugAudioFeed.shared().isActive());
   if (!emulatorOverride || getPermissionState("microphone") != PermissionState.GRANTED) {
    super.startCloudSpeech(call);
    return;
@@ -249,6 +258,44 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
   AlphaUnifiedVoiceBridge bridge = unifiedBridge;
   if (bridge != null) {
    bridge.setOutputMuted(call.getString("sessionId"), Boolean.TRUE.equals(call.getBoolean("muted", false)));
+  }
+  call.resolve();
+ }
+
+ @PluginMethod public void streamUnifiedTextTurn(PluginCall call) {
+  if (!unifiedForeground || sensitiveSurfaceActive()) {
+   call.reject("Voice is not in the foreground", "paused");
+   return;
+  }
+  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  if (bridge == null) {
+   call.reject("Unified voice unavailable", "unavailable");
+   return;
+  }
+  String turnId = call.getString("turnId");
+  if (turnId == null || turnId.isBlank()) turnId = UUID.randomUUID().toString();
+  String sessionId = call.getString("sessionId");
+  if (sessionId == null || sessionId.isBlank()) sessionId = "text:" + turnId.trim();
+  String environment = call.getString("environment", "production");
+  String credentialId = call.getString("credentialId", "");
+  String text = call.getString("text");
+  JSArray rawMessages = call.getArray("messages");
+  JSONArray messages = rawMessages;
+  String voiceId = call.getString("voiceId");
+  Integer maxTokens = call.getInt("maxTokens");
+  try {
+   bridge.streamTextTurn(sessionId, environment, credentialId, turnId, text, messages, voiceId, maxTokens);
+   call.resolve(new JSObject().put("sessionId", sessionId).put("turnId", turnId.trim()));
+  } catch (Exception failure) {
+   String message = failure.getMessage() == null ? "Unified text turn unavailable" : failure.getMessage();
+   call.reject(message, "unavailable");
+  }
+ }
+
+ @PluginMethod public void cancelUnifiedTextTurn(PluginCall call) {
+  AlphaUnifiedVoiceBridge bridge = unifiedBridge;
+  if (bridge != null) {
+   bridge.cancelTextTurn(call.getString("turnId"));
   }
   call.resolve();
  }

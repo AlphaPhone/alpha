@@ -9,7 +9,11 @@ import path from "node:path";
 import { pipeline } from "node:stream";
 import { Effect, Schema } from "effect";
 import { PayloadTooLargeError } from "vibestack/emulate";
-import { type RunningAlphaVoiceGateway, startAlphaVoiceGateway } from "./alpha-voice-gateway.ts";
+import {
+  type RunningAlphaVoiceGateway,
+  startAlphaVoiceGateway,
+  tunnelUpgradeToUpstream,
+} from "./alpha-voice-gateway.ts";
 import { prepared } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
 import {
@@ -264,6 +268,9 @@ async function startFront(state: string, upstream: URL) {
     forwarded.on("error", () => (outgoing.headersSent ? outgoing.destroy() : outgoing.writeHead(502).end()));
     outgoing.on("close", () => forwarded.destroy());
     incoming.pipe(forwarded);
+  });
+  front.on("upgrade", (incoming, socket, head) => {
+    tunnelUpgradeToUpstream(incoming, socket, head, upstream);
   });
   const api = `https://localhost:${await listening(front)}`;
   return { api, caFile, stop: () => new Promise<void>((done) => { front.close(() => done()); front.closeAllConnections(); }) };

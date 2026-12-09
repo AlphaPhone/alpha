@@ -391,6 +391,11 @@ export class StreamingPcmPlayer {
     return this.#muted;
   }
 
+  /** Eagerly create and resume the underlying AudioContext inside a user gesture to avoid browser autoplay silence. @throws {never} */
+  unlock(): void {
+    this.#ensureContext();
+  }
+
   /** Prepare lifecycle callbacks for a new streaming reply turn. @throws {never} */
   beginTurn(onStart?: () => void, onEnd?: () => void): void {
     this.#started = false;
@@ -684,6 +689,8 @@ export async function streamUnifiedVoiceHttp(
 export interface BrowserUnifiedVoiceOptions {
   readonly sharedPlayer?: StreamingPcmPlayer;
   readonly onReady?: () => void;
+  readonly onSttInterim?: (text: string) => void;
+  readonly onSttFinal?: (text: string, endOfTurn: boolean) => void;
 }
 
 /** Browser-side unified voice transport managing persistent WS `/api/v1/alpha/voice/stream`, HTTP NDJSON fallback, and gapless playback. */
@@ -724,6 +731,8 @@ interface WsMessageContext {
   readonly player: StreamingPcmPlayer;
   readonly getSampleRate: () => number;
   readonly setReady: (sampleRate?: number) => void;
+  readonly onSttInterim?: (text: string) => void;
+  readonly onSttFinal?: (text: string, endOfTurn: boolean) => void;
   readonly getActiveTurn: () => PendingWsTurn | undefined;
   readonly clearActiveTurn: (turn: PendingWsTurn) => void;
   readonly failActiveTurn: (reason: Error & UnifiedVoiceError) => void;
@@ -755,12 +764,20 @@ function handleWsServerMessage(data: unknown, ctx: WsMessageContext): void {
     return;
   }
   const turn = ctx.getActiveTurn();
-  if (turn === undefined || turn.settled || turn.draining) return;
-  if (kind === "stt_final" && typeof parsed.text === "string") {
-    turn.transcript = parsed.text;
-    turn.onTranscript?.(parsed.text);
+  if (kind === "stt_interim" && typeof parsed.text === "string") {
+    if (turn === undefined || turn.settled) ctx.onSttInterim?.(parsed.text);
     return;
   }
+  if (kind === "stt_final" && typeof parsed.text === "string") {
+    if (turn !== undefined && !turn.settled && !turn.draining) {
+      turn.transcript = parsed.text;
+      turn.onTranscript?.(parsed.text);
+    } else {
+      ctx.onSttFinal?.(parsed.text, parsed.endOfTurn !== false);
+    }
+    return;
+  }
+  if (turn === undefined || turn.settled || turn.draining) return;
   if (kind === "llm_delta" && typeof parsed.delta === "string" && parsed.turnId === turn.turnId) {
     turn.text += parsed.delta;
     turn.onTextDelta(parsed.delta);
@@ -839,6 +856,8 @@ export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedV
       if (rate !== undefined) outputSampleRate = rate;
       options.onReady?.();
     },
+    onSttInterim: options.onSttInterim,
+    onSttFinal: options.onSttFinal,
     getActiveTurn: () => activeWsTurn,
     clearActiveTurn: (turn) => {
       if (activeWsTurn === turn) activeWsTurn = undefined;

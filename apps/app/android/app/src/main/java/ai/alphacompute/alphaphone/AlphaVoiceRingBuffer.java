@@ -68,7 +68,7 @@ final class AlphaVoiceRingBuffer {
   size += usable;
  }
 
- synchronized byte[] drainUpTo(int maxBytes) {
+ synchronized byte[] peekUpTo(int maxBytes) {
   int aligned = maxBytes & ~1;
   if (size <= 0 || aligned <= 0) return new byte[0];
   int take = Math.min(size, aligned) & ~1;
@@ -80,8 +80,24 @@ final class AlphaVoiceRingBuffer {
   if (remaining > 0) {
    System.arraycopy(buffer, 0, out, first, remaining);
   }
-  head = (head + take) % buffer.length;
-  size -= take;
+  return out;
+ }
+
+ synchronized int consume(int byteCount) {
+  int aligned = byteCount & ~1;
+  if (size <= 0 || aligned <= 0) return 0;
+  int drop = Math.min(size, aligned) & ~1;
+  if (drop <= 0) return 0;
+  head = (head + drop) % buffer.length;
+  size -= drop;
+  return drop;
+ }
+
+ synchronized byte[] drainUpTo(int maxBytes) {
+  byte[] out = peekUpTo(maxBytes);
+  if (out.length > 0) {
+   consume(out.length);
+  }
   return out;
  }
 

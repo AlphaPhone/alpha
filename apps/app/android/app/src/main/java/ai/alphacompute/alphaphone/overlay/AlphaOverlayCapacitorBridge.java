@@ -281,6 +281,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "   { name: 'commitUnifiedVoice', rtype: 'promise' }, { name: 'cancelUnifiedVoice', rtype: 'promise' },"
             + "   { name: 'stopUnifiedVoice', rtype: 'promise' }, { name: 'setUnifiedVoiceMuted', rtype: 'promise' },"
             + "   { name: 'setUnifiedVoiceOutputMuted', rtype: 'promise' },"
+            + "   { name: 'streamUnifiedTextTurn', rtype: 'promise' }, { name: 'cancelUnifiedTextTurn', rtype: 'promise' },"
             + "   { name: 'addListener' }, { name: 'removeListener' }"
             + "  ]},"
             + "  { name: 'AlphaDevice', methods: ["
@@ -546,14 +547,17 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             case "AlphaContext" -> handleContext(callId, method);
             case "AlphaOverlayHost" -> handleOverlayHost(callId, method, options);
             case "AlphaMediaEnrollment" -> handleMediaEnrollment(callId, method, options, source);
-            case "AlphaVoiceCloud", "ElizaCloudSpeech" -> speechHost.dispatch(
-                plugin,
-                method,
-                callId,
-                options,
-                data -> resolveCall(callId, data),
-                (code, msg) -> rejectCall(callId, code, msg)
-            );
+            case "AlphaVoiceCloud", "ElizaCloudSpeech" -> {
+                JSONObject finalOptions = options;
+                runWorker(callId, () -> speechHost.dispatch(
+                    plugin,
+                    method,
+                    callId,
+                    finalOptions,
+                    data -> resolveCall(callId, data),
+                    (code, msg) -> rejectCall(callId, code, msg)
+                ));
+            }
             default -> {
                 JSONObject finalOptions = options;
                 runWorker(callId, () -> {

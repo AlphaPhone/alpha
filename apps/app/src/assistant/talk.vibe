@@ -262,9 +262,13 @@ export interface Board {
   /** Replace the loaded page, carrying only the words readers still hold, and close a newly redacted preview. */
   takeHistory(ticket: number, conversation: number, lines: readonly Line[], redacted: ReadonlySet<string>, bounds: HistoryBounds, readers: readonly HistoryReference[], shape?: (page: ReadonlyArray<Line>) => ReadonlyArray<Line>): number | undefined
   /** Persist completed unified-voice messages under the active verified authority so they survive chat switches and restarts. */
-  recordUnifiedTurn(conversationId: string, lines: readonly Line[]): void
+  recordUnifiedTurn(conversationId: string, lines: readonly Line[], afterId?: string): void
   /** Persisted unified-voice lines recorded for `conversationId` under the current authority. */
   unifiedLinesFor(conversationId: string): ReadonlyArray<Line>
+  /** Persisted unified-voice lines for `conversationId` that have not yet been carried into a resident-agent turn. */
+  unsyncedUnifiedLinesFor(conversationId: string): ReadonlyArray<Line>
+  /** Mark unified-voice lines as synced once the resident agent has accepted a follow-up turn carrying them. */
+  markUnifiedSynced(conversationId: string, ids: ReadonlyArray<string>): void
   append(ticket: number, conversation: number, line: Line): void
   rename(ticket: number, line: Line, id: string): void
   drop(ticket: number, line: Line): void
@@ -316,6 +320,30 @@ function unifiedVoiceTurnsKey(authority: ArchiveAuthority): string {
 }
 
 const maxStoredUnifiedLines = 200
+const maxSyncedVoiceLines = 10
+const maxSyncedVoiceChars = 4_000
+
+/** Compact recent unified-voice turns into structured metadata for resident-agent follow-up turns without altering displayed user text. */
+export function recentVoiceTurnsPayload(lines: ReadonlyArray<Line>): {
+  readonly turns: ReadonlyArray<{ readonly role: "user" | "assistant"; readonly content: string }>
+  readonly ids: ReadonlyArray<string>
+} {
+  if (lines.length === 0) return { turns: [], ids: [] }
+  const picked: Line[] = []
+  let chars = 0
+  for (let i = lines.length - 1; i >= 0 && picked.length < maxSyncedVoiceLines; i -= 1) {
+    const line = lines[i]
+    if (line === undefined || line.text === "") continue
+    if (picked.length > 0 && chars + line.text.length > maxSyncedVoiceChars) break
+    picked.push(line)
+    chars += line.text.length
+  }
+  picked.reverse()
+  return {
+    turns: picked.map((line) => ({ role: line.mine ? "user" : "assistant", content: line.text })),
+    ids: picked.map((line) => line.id),
+  }
+}
 
 module pure {
   /** What was kept under `key`, or nothing. @throws {never} */
@@ -331,18 +359,43 @@ module pure {
   }
 
   /** Persisted unified-voice lines decoded from storage, or empty on missing/malformed payloads. @throws {never} */
-  export function decodeUnifiedLines(text: string | undefined): ReadonlyArray<{ readonly conversationId: string; readonly id: string; readonly mine: boolean; readonly text: string }> {
+  export function decodeUnifiedLines(text: string | undefined): ReadonlyArray<{
+    readonly conversationId: string
+    readonly id: string
+    readonly mine: boolean
+    readonly text: string
+    readonly afterId?: string
+    readonly synced?: boolean
+  }> {
     if (text === undefined) return []
     try {
       const found = JSON.parse(text) as { turns?: unknown }
-      return Array.isArray(found.turns)
-        ? found.turns.filter((one): one is { conversationId: string; id: string; mine: boolean; text: string } =>
-          typeof one === "object" && one !== null
-          && typeof one.conversationId === "string" && one.conversationId !== ""
-          && typeof one.id === "string" && one.id !== ""
-          && typeof one.mine === "boolean"
-          && typeof one.text === "string" && one.text !== "")
-        : []
+      if (!Array.isArray(found.turns)) return []
+      const decoded: Array<{
+        readonly conversationId: string
+        readonly id: string
+        readonly mine: boolean
+        readonly text: string
+        readonly afterId?: string
+        readonly synced?: boolean
+      }> = []
+      for (const one of found.turns) {
+        if (typeof one !== "object" || one === null) continue
+        const row = one as Record<string, unknown>
+        if (typeof row.conversationId !== "string" || row.conversationId === "") continue
+        if (typeof row.id !== "string" || row.id === "") continue
+        if (typeof row.mine !== "boolean") continue
+        if (typeof row.text !== "string" || row.text === "") continue
+        decoded.push({
+          conversationId: row.conversationId,
+          id: row.id,
+          mine: row.mine,
+          text: row.text,
+          ...(typeof row.afterId === "string" ? { afterId: row.afterId } : {}),
+          ...(typeof row.synced === "boolean" ? { synced: row.synced } : {}),
+        })
+      }
+      return decoded
     } catch {
       return []
     }
@@ -392,43 +445,96 @@ function restoreEmailDrafts(remembered: ReadonlyArray<EmailDraftOffer>, records:
   })
 }
 
-type UnifiedStoredLine = { readonly conversationId: string; readonly id: string; readonly mine: boolean; readonly text: string }
+type UnifiedStoredLine = {
+  readonly conversationId: string
+  readonly id: string
+  readonly mine: boolean
+  readonly text: string
+  readonly afterId?: string
+  readonly synced?: boolean
+}
 
 /** Persisted authority-scoped store of unified-voice lines so they survive chat switches and restarts. */
 function createUnifiedVoiceStore(store: KeyValueStore.KeyValueStore) {
   let storeKey: string | undefined
   let entries: UnifiedStoredLine[] = []
+  const persist = () => {
+    const key = storeKey
+    if (key !== undefined) runFork(ignore(store.set(key, JSON.stringify({ turns: entries }))))
+  }
   return {
     load(key: string | undefined, remembered: readonly UnifiedStoredLine[]) {
       storeKey = key
       entries = [...remembered]
     },
-    record(conversationId: string, lines: readonly Line[]) {
+    record(conversationId: string, lines: readonly Line[], afterId?: string) {
       if (conversationId === "" || lines.length === 0) return
       let changed = false
+      let anchor = afterId
       for (const line of lines) {
-        if (line.text === "" || entries.some((entry) => entry.conversationId === conversationId && entry.id === line.id)) continue
-        entries.push({ conversationId, id: line.id, mine: line.mine, text: line.text })
+        if (line.text === "" || entries.some((entry) => entry.conversationId === conversationId && entry.id === line.id)) {
+          anchor = line.id
+          continue
+        }
+        entries.push({
+          conversationId,
+          id: line.id,
+          mine: line.mine,
+          text: line.text,
+          ...(anchor === undefined ? {} : { afterId: anchor }),
+          synced: false,
+        })
+        anchor = line.id
         changed = true
       }
       if (!changed) return
       if (entries.length > maxStoredUnifiedLines) entries = entries.slice(-maxStoredUnifiedLines)
-      const key = storeKey
-      if (key !== undefined) runFork(ignore(store.set(key, JSON.stringify({ turns: entries }))))
+      persist()
     },
     forConversation(conversationId: string): ReadonlyArray<Line> {
       return entries
         .filter((entry) => entry.conversationId === conversationId)
         .map((entry): Line => ({ id: entry.id, mine: entry.mine, text: entry.text }))
     },
-    mergeMissing(conversationId: string | undefined, incoming: ReadonlyMap<string, Line>, pageExtras: readonly Line[], numberId: (id: string) => void): ReadonlyArray<Line> {
-      if (conversationId === undefined) return []
+    unsyncedFor(conversationId: string): ReadonlyArray<Line> {
       return entries
-        .filter((entry) => entry.conversationId === conversationId && !incoming.has(entry.id) && !pageExtras.some((other) => other.id === entry.id))
-        .map((entry): Line => {
-          numberId(entry.id)
-          return { id: entry.id, mine: entry.mine, text: entry.text }
-        })
+        .filter((entry) => entry.conversationId === conversationId && entry.synced !== true)
+        .map((entry): Line => ({ id: entry.id, mine: entry.mine, text: entry.text }))
+    },
+    markSynced(conversationId: string, ids: ReadonlyArray<string>) {
+      if (conversationId === "" || ids.length === 0) return
+      const marked = new Set(ids)
+      let changed = false
+      entries = entries.map((entry) => {
+        if (entry.conversationId !== conversationId || !marked.has(entry.id) || entry.synced === true) return entry
+        changed = true
+        return { ...entry, synced: true }
+      })
+      if (changed) persist()
+    },
+    mergeInto(conversationId: string | undefined, incomingLines: readonly Line[], incoming: ReadonlyMap<string, Line>, pageExtras: readonly Line[], numberId: (id: string) => void): ReadonlyArray<Line> {
+      if (conversationId === undefined) return [...incomingLines, ...pageExtras]
+      const storedForChat = entries.filter((entry) => entry.conversationId === conversationId)
+      if (storedForChat.length === 0) return [...incomingLines, ...pageExtras]
+      const storedIds = new Set(storedForChat.map((entry) => entry.id))
+      const nonUnifiedExtras = pageExtras.filter((line) => !storedIds.has(line.id))
+      const extraIds = new Set(nonUnifiedExtras.map((line) => line.id))
+      const merged: Line[] = [...incomingLines, ...nonUnifiedExtras]
+      for (const entry of storedForChat) {
+        if (incoming.has(entry.id) || extraIds.has(entry.id)) continue
+        numberId(entry.id)
+        const line: Line = { id: entry.id, mine: entry.mine, text: entry.text }
+        if (entry.afterId === "") {
+          merged.splice(0, 0, line)
+        } else if (entry.afterId !== undefined) {
+          const at = merged.findIndex((one) => one.id === entry.afterId)
+          if (at >= 0) merged.splice(at + 1, 0, line)
+          else merged.push(line)
+        } else {
+          merged.push(line)
+        }
+      }
+      return merged
     },
   }
 }
@@ -611,8 +717,7 @@ export const talk = Layer.effect(Talk, effect {
     takeHistory: (ticket, conversation, lines, redacted, bounds, readers, shape) => {
       const incoming = new Map(lines.map((line) => [line.id, line]))
       const pageExtras = board.page(ticket).filter((line) => !incoming.has(line.id))
-      const persistedUnified = unifiedStore.mergeMissing(records[conversation - 1]?.record.id, incoming, pageExtras, (id) => { board.messageNumber(id) })
-      const raw = [...lines, ...pageExtras, ...persistedUnified]
+      const raw = unifiedStore.mergeInto(records[conversation - 1]?.record.id, lines, incoming, pageExtras, (id) => { board.messageNumber(id) })
       const merged = shape === undefined ? raw : shape(raw)
       const preview = seen.preview
       if (preview !== undefined && previewOrigin === undefined) previewOrigin = findPreviewOrigin(seen.pages, preview)
@@ -638,8 +743,10 @@ export const talk = Layer.effect(Talk, effect {
       board.change(closed === undefined ? { pages } : { pages, preview: undefined })
       return closed
     },
-    recordUnifiedTurn: (conversationId, lines) => unifiedStore.record(conversationId, lines),
+    recordUnifiedTurn: (conversationId, lines, afterId) => unifiedStore.record(conversationId, lines, afterId),
     unifiedLinesFor: (conversationId) => unifiedStore.forConversation(conversationId),
+    unsyncedUnifiedLinesFor: (conversationId) => unifiedStore.unsyncedFor(conversationId),
+    markUnifiedSynced: (conversationId, ids) => unifiedStore.markSynced(conversationId, ids),
     append: (ticket, conversation, line) => {
       const current = board.page(ticket)
       if (!current.some((one) => one.id === line.id)) board.putPage(ticket, conversation, [...current, line])

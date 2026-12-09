@@ -26,8 +26,14 @@ public final class AlphaUnifiedVoiceTest {
   byte[] tail = ring.snapshotTail(6);
   assertArrayEquals(new byte[] { 15, 16, 17, 18, 19, 20 }, tail);
 
-  byte[] head = ring.drainUpTo(6);
-  assertArrayEquals(new byte[] { 5, 6, 7, 8, 9, 10 }, head);
+  byte[] peeked = ring.peekUpTo(6);
+  assertArrayEquals(new byte[] { 5, 6, 7, 8, 9, 10 }, peeked);
+  assertEquals(16, ring.size());
+  assertEquals(4, ring.consume(4));
+  assertEquals(12, ring.size());
+
+  byte[] head = ring.drainUpTo(2);
+  assertArrayEquals(new byte[] { 9, 10 }, head);
   assertEquals(10, ring.size());
 
   ring.retainOnlyTail(4);
@@ -64,6 +70,55 @@ public final class AlphaUnifiedVoiceTest {
    if (d.bargeInTriggered) retriggered++;
   }
   assertEquals(1, retriggered);
+ }
+
+ @Test public void vadRejectsLoudspeakerEchoAndAecWarmupWhileAllowingHumanBargeIn() {
+  AlphaVoiceVad vad = new AlphaVoiceVad();
+  vad.onPlaybackStarted();
+
+  byte[] warmupTransient = AlphaDebugAudioFeed.synthesizeSpeechBurst(160, 0.40f);
+  int warmupTriggers = 0;
+  for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= warmupTransient.length; i++) {
+   int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
+   AlphaVoiceVad.Decision d = vad.processPcm16(warmupTransient, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, i * 32L);
+   if (d.bargeInTriggered) warmupTriggers++;
+  }
+  assertEquals(0, warmupTriggers);
+
+  byte[] speakerEcho = AlphaDebugAudioFeed.synthesizeSpeechBurst(640, 0.25f);
+  int echoTriggers = 0;
+  for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= speakerEcho.length; i++) {
+   int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
+   AlphaVoiceVad.Decision d = vad.processPcm16(speakerEcho, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, 200L + i * 32L);
+   if (d.bargeInTriggered) echoTriggers++;
+  }
+  assertEquals(0, echoTriggers);
+  assertTrue(vad.echoFloorRms() > 0.02f);
+
+  byte[] humanVoice = AlphaDebugAudioFeed.synthesizeSpeechBurst(320, 0.70f);
+  int humanTriggers = 0;
+  for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= humanVoice.length; i++) {
+   int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
+   AlphaVoiceVad.Decision d = vad.processPcm16(humanVoice, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, 900L + i * 32L);
+   if (d.bargeInTriggered) humanTriggers++;
+  }
+  assertEquals(1, humanTriggers);
+ }
+
+ @Test public void vadDetectsEndOfSpeechSilenceForHandsFreeHttpFallback() {
+  AlphaVoiceVad vad = new AlphaVoiceVad();
+  byte[] speech = AlphaDebugAudioFeed.synthesizeSpeechBurst(256, 0.35f);
+  byte[] silence = new byte[AlphaUnifiedVoiceWire.PCM_FRAME_BYTES];
+  for (int offset = 0; offset + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= speech.length; offset += AlphaUnifiedVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(speech, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, false);
+   assertFalse(d.endOfSpeechTriggered);
+  }
+  int endpoints = 0;
+  for (int i = 0; i < AlphaVoiceVad.SILENCE_ENDPOINT_FRAMES + 4; i++) {
+   AlphaVoiceVad.Decision d = vad.processPcm16(silence, 0, silence.length, false);
+   if (d.endOfSpeechTriggered) endpoints++;
+  }
+  assertEquals(1, endpoints);
  }
 
  @Test public void emulatorDetectionDistinguishesEmulatorFromPhysicalPhone() {

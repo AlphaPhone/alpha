@@ -11,7 +11,7 @@ import { VoiceBridge } from "../src/platform/voice.vibe";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { together, untimed, whole } from "../src/runtime/reactor.vibe";
 import { shell } from "../src/shell/shell.vibe";
-import { placeOf, VoiceWords, voicing } from "../src/voice/voice.vibe";
+import { needsResidentAgent, placeOf, VoiceWords, voicing } from "../src/voice/voice.vibe";
 import { normalizeSpokenDomains } from "../src/voice/spoken-domain.ts";
 import { DictationClock } from "../src/voice/dictation-clock.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -2067,6 +2067,36 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   }
 
+  async function endVoiceConversation(alpha: Alpha, area: ReturnType<typeof assistant.runtime>) {
+    await press("Stop voice conversation");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
+  }
+
+  async function withUnifiedPageFetch(
+    handler: (url: string, body: Record<string, unknown>) => Response,
+    run: () => Promise<void>,
+  ) {
+    const meta = Object.assign(document.createElement("meta"), { name: "alpha-cloud-speech", content: "/cloud" });
+    document.head.append(meta);
+    const priorDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
+    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: () => Promise.resolve({ getTracks: () => [], getAudioTracks: () => [] }) } });
+    const originalFetch = globalThis.fetch;
+    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (!url.endsWith("/api/v1/alpha/voice/turn")) return originalFetch(input, init);
+      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      return Promise.resolve(handler(url, body));
+    });
+    try {
+      await run();
+    } finally {
+      vi.unstubAllGlobals();
+      meta.remove();
+      if (priorDevices) Object.defineProperty(navigator, "mediaDevices", priorDevices);
+      else Reflect.deleteProperty(navigator, "mediaDevices");
+    }
+  }
+
   // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"
   it("over the Cloud relay, Send within the gap commits the finished sentence immediately with zero gap wait, Alpha answers it, and Talk stays listening", async () => {
     const { world, alpha, area, state, heard } = await startCloudTalk();
@@ -2096,8 +2126,7 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await press("Send voice message");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening" && s.mic === "On");
     expect(world.ask.said).toEqual([asked]);
-    await press("Stop voice conversation");
-    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
+    await endVoiceConversation(alpha, area);
   });
 
   // spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
@@ -2123,10 +2152,6 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
 
   // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn"
   it("in Local Voice + Cloud LLM mode, streams unified NDJSON clauses directly into local Paradee TTS before the LLM finishes", async () => {
-    const meta = Object.assign(document.createElement("meta"), { name: "alpha-cloud-speech", content: "/cloud" });
-    document.head.append(meta);
-    const priorDevices = Object.getOwnPropertyDescriptor(navigator, "mediaDevices");
-    Object.defineProperty(navigator, "mediaDevices", { configurable: true, value: { getUserMedia: () => Promise.resolve({ getTracks: () => [], getAudioTracks: () => [] }) } });
     const restGate = Promise.withResolvers<void>();
     const encoder = new TextEncoder();
     const seenRequests: Array<{ readonly url: string; readonly body: Record<string, unknown> }> = [];
@@ -2134,55 +2159,47 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await raiseSheet(alpha);
     await press("Talk");
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
-    const originalFetch = globalThis.fetch;
-    vi.stubGlobal("fetch", (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-      if (!url.endsWith("/api/v1/alpha/voice/turn")) return originalFetch(input, init);
-      const body = typeof init?.body === "string" ? (JSON.parse(init.body) as Record<string, unknown>) : {};
-      seenRequests.push({ url, body });
-      const turnId = typeof body.turnId === "string" ? body.turnId : "turn-1";
-      const stream = new ReadableStream<Uint8Array>({
-        async start(controller) {
-          controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "Sunlight scatters across tiny air molecules, and " })}\n`));
-          await restGate.promise;
-          controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "shorter blue waves reach our eyes at 3 pm." })}\n`));
-          controller.enqueue(encoder.encode(`${JSON.stringify({
-            t: "done",
-            turnId,
-            transcript: "Why is the sky blue?",
-            text: "Sunlight scatters across tiny air molecules, and shorter blue waves reach our eyes at 3 pm.",
-            audioChunks: 0,
-          })}\n`));
-          controller.close();
-        },
-      });
-      return Promise.resolve(new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } }));
-    });
     try {
-      await drawn(() => speakUtterance(world, "Why is the sky blue?"));
-      await settleComposer(alpha, () => world.voice.spoken.length === 1);
-      expect(seenRequests.some((req) => req.url === "/cloud/api/v1/alpha/voice/turn" && req.body.tts === false && req.body.text === "Why is the sky blue?")).toBe(true);
-      expect(world.voice.spoken).toEqual([
-        { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
-      ]);
-      expect(document.querySelector("[data-alpha-voice-reply]")?.textContent).toContain("Sunlight scatters across tiny air molecules,");
-      expect(world.ask.said).toEqual([]);
+      await withUnifiedPageFetch((url, body) => {
+        seenRequests.push({ url, body });
+        const turnId = typeof body.turnId === "string" ? body.turnId : "turn-1";
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "Sunlight scatters across tiny air molecules, and " })}\n`));
+            await restGate.promise;
+            controller.enqueue(encoder.encode(`${JSON.stringify({ t: "llm_delta", turnId, delta: "shorter blue waves reach our eyes at 3 pm." })}\n`));
+            controller.enqueue(encoder.encode(`${JSON.stringify({
+              t: "done",
+              turnId,
+              transcript: "Why is the sky blue?",
+              text: "Sunlight scatters across tiny air molecules, and shorter blue waves reach our eyes at 3 pm.",
+              audioChunks: 0,
+            })}\n`));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+      }, async () => {
+        await drawn(() => speakUtterance(world, "Why is the sky blue?"));
+        await settleComposer(alpha, () => world.voice.spoken.length === 1);
+        expect(seenRequests.some((req) => req.url === "/cloud/api/v1/alpha/voice/turn" && req.body.tts === false && req.body.text === "Why is the sky blue?")).toBe(true);
+        expect(world.voice.spoken).toEqual([
+          { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
+        ]);
+        expect(document.querySelector("[data-alpha-voice-reply]")?.textContent).toContain("Sunlight scatters across tiny air molecules,");
+        expect(world.ask.said).toEqual([]);
 
-      restGate.resolve();
-      await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
-      expect(world.voice.spoken).toEqual([
-        { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
-        { text: "and shorter blue waves reach our eyes at three P M.", append: true, replace: false, channel: "local" },
-      ]);
-      expect(world.ask.said).toEqual([]);
-      await press("Stop voice conversation");
-      await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
+        restGate.resolve();
+        await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
+        expect(world.voice.spoken).toEqual([
+          { text: "Sunlight scatters across tiny air molecules,", append: false, replace: true, channel: "local" },
+          { text: "and shorter blue waves reach our eyes at three P M.", append: true, replace: false, channel: "local" },
+        ]);
+        expect(world.ask.said).toEqual([]);
+        await endVoiceConversation(alpha, area);
+      });
     } finally {
       restGate.resolve();
-      vi.unstubAllGlobals();
-      meta.remove();
-      if (priorDevices) Object.defineProperty(navigator, "mediaDevices", priorDevices);
-      else Reflect.deleteProperty(navigator, "mediaDevices");
     }
   });
 
@@ -2213,7 +2230,132 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
     await later(alpha, CLOUD_TURN_GAP_MS);
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.sent === 1 && s.turn === 2 && s.phase === "Listening");
     expect(world.ask.said).toEqual([asked]);
-    await press("Stop voice conversation");
+    await endVoiceConversation(alpha, area);
+  });
+
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Talk keeps what it sends in the selected Ask Alpha conversation"
+  it("routes needsResidentAgent accurately, passes settleUnified history to resident-agent follow-ups via metadata.recentVoiceTurns, and interleaves unified turns chronologically on reload", async () => {
+    const conversational = [
+      "How do musical notes work in a scale?",
+      "Tell me about major historical events of Rome.",
+      "How do you calculate cylinder volume with radius three?",
+      "Explain how a lithium battery works.",
+      "Let us call it a day and relax.",
+      "Read me a short poem about winter.",
+    ];
+    for (const phrase of conversational) expect(needsResidentAgent(phrase), phrase).toBe(false);
+
+    const residentNeeded = [
+      "What is the weather today?",
+      "Give me today's breaking news.",
+      "Turn up the volume.",
+      "Check my battery level.",
+      "Take a note about buying milk.",
+      "Text Sarah that I am running late.",
+      "Call Mom right now.",
+      "Open my calendar.",
+      "Remind me at five.",
+      "What is on my screen?",
+      "Save that for later.",
+    ];
+    for (const phrase of residentNeeded) expect(needsResidentAgent(phrase), phrase).toBe(true);
+
+    const { world, alpha, area } = await openPhoneTalk(false);
+    const seenMetadata: unknown[] = [];
+    world.ask.metadata = seenMetadata;
+    await raiseSheet(alpha);
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+    await withUnifiedPageFetch((_url, body) => {
+      const turnId = typeof body.turnId === "string" ? body.turnId : "turn-u1";
+      const lines = [
+        JSON.stringify({ t: "llm_delta", turnId, delta: "Blue light scatters more strongly across air molecules." }),
+        JSON.stringify({ t: "done", turnId, transcript: "Why is the sky blue?", text: "Blue light scatters more strongly across air molecules.", audioChunks: 0 }),
+      ];
+      return new Response(`${lines.join("\n")}\n`, { status: 200, headers: { "content-type": "application/x-ndjson" } });
+    }, async () => {
+      await drawn(() => speakUtterance(world, "Why is the sky blue?"));
+      await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1 && s.turn === 2);
+      expect(world.ask.said).toEqual([]);
+
+      world.ask.nextReplyChunks = ["Saved to your notes."];
+      await drawn(() => speakUtterance(world, "Save that to a note"));
+      await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 2 && s.turn === 3);
+      expect(world.ask.said).toEqual(["Save that to a note"]);
+
+      const lastMeta = seenMetadata.at(-1) as { readonly recentVoiceTurns?: ReadonlyArray<{ readonly role: string; readonly content: string }> } | undefined;
+      expect(lastMeta?.recentVoiceTurns).toEqual([
+        { role: "user", content: "Why is the sky blue?" },
+        { role: "assistant", content: "Blue light scatters more strongly across air molecules." },
+      ]);
+
+      const board = await area.runPromise(Effect.map(Talk, (t) => t.board));
+      const storedRecord = board.known(1);
+      expect(storedRecord).toBeDefined();
+      if (storedRecord !== undefined) {
+        board.recordUnifiedTurn(storedRecord.record.id, [
+          { id: "u-anchor-user", mine: true, text: "Anchored voice question" },
+          { id: "u-anchor-reply", mine: false, text: "Anchored voice answer" },
+        ], "srv-before");
+        board.takeHistory(
+          999,
+          1,
+          [
+            { id: "srv-before", mine: true, text: "Earlier server message" },
+            { id: "srv-after", mine: false, text: "Later server reply" },
+          ],
+          new Set(),
+          {},
+          [],
+        );
+        const orderedIds = board.page(999).map((line) => line.id);
+        expect(orderedIds.indexOf("srv-before")).toBeLessThan(orderedIds.indexOf("u-anchor-user"));
+        expect(orderedIds.indexOf("u-anchor-reply")).toBeLessThan(orderedIds.indexOf("srv-after"));
+      }
+      await endVoiceConversation(alpha, area);
+    });
+  });
+
+  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+  it("recovers cleanly on Send in dead silence (utteranceEmpty), keeps Send mounted during Transcribing, and handles Enter/Escape shortcuts", async () => {
+    const { world, alpha, area } = await openPhoneTalk(false);
+    await raiseSheet(alpha);
+    await press("Talk");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
+
+    await press("Send voice message");
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && !s.heard && s.sent === 0);
+    expect(world.ask.said).toEqual([]);
+
+    const stopGate = Promise.withResolvers<void>();
+    world.voice.liveCaptureStopGate = () => stopGate.promise;
+    await drawn(() => {
+      world.voice.emitLocal?.("liveCaptureFrames", {
+        captureId: world.voice.activeMicSession,
+        peak: 0.45,
+        vad: [{ type: "speech-start" }],
+      });
+      world.voice.hearSoFar?.("Commit with Enter key");
+    });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.heard);
+
+    await drawn(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Transcribing");
+    const sendControl = button("Send voice message");
+    expect(sendControl).toBeDefined();
+    expect(sendControl?.disabled).toBe(true);
+
+    await drawn(() => world.voice.hearFinal?.("Commit with Enter key"));
+    world.voice.liveCaptureStopGate = undefined;
+    stopGate.resolve();
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.sent === 1);
+    expect(world.ask.said).toEqual(["Commit with Enter key"]);
+
+    await drawn(() => {
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
   });
 
