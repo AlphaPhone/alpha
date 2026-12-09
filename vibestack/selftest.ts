@@ -1750,6 +1750,55 @@ function eachCheckD() {
       }), /tool installation changed/);
     `], left.root);
     assert.equal(publication.status, 0, publication.stderr);
+    const hardlinked = install("first");
+    const managerFile = path.join(hardlinked.root, "node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js");
+    fs.mkdirSync(path.dirname(managerFile), { recursive: true });
+    fs.writeFileSync(managerFile, 'export const QUINT_EVALUATOR_VERSION = "0.1.0";\n');
+    const quintHome = scratch({ "rust-evaluator-0.1.0/quint_evaluator": "#!/bin/sh\nexit 0\n" });
+    fs.chmodSync(path.join(quintHome, "rust-evaluator-0.1.0/quint_evaluator"), 0o755);
+    const xdgCache = scratch({});
+    const peerDir = scratch({});
+    for (const pass of ["fresh", "warm"] as const) {
+      const linkRun = await exec(process.execPath, ["--input-type=module", "--eval", `
+        import assert from "node:assert/strict";
+        import fs from "node:fs";
+        import path from "node:path";
+        import { entry, installedProgram, recall, steady, store } from "./vibestack/cache.ts";
+        import { installedEvaluator } from "./vibestack/installed.ts";
+        const memory = { root: ".", fresh: false, used: new Set() };
+        const source = fs.realpathSync("node_modules/@informalsystems/quint/cli.cjs");
+        const manager = fs.realpathSync("node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js");
+        const peerDir = ${JSON.stringify(peerDir)};
+        const item = await entry(".", "action", ${JSON.stringify(`hardlink-${pass}`)}, { key: ${JSON.stringify(pass)} });
+        const evaluator = installedEvaluator(".");
+        assert.ok(evaluator);
+        await steady(async () => {
+          const program = installedProgram(".", "quint");
+          assert.ok(program.id);
+          store(memory, item, ${JSON.stringify(`ok-${pass}`)}, { program, began: performance.now() });
+          const peerCli = path.join(peerDir, ${JSON.stringify(`peer-cli-${pass}.cjs`)});
+          const peerMgr = path.join(peerDir, ${JSON.stringify(`peer-mgr-${pass}.js`)});
+          fs.linkSync(source, peerCli);
+          fs.linkSync(manager, peerMgr);
+          assert.equal(evaluator.unchanged(), true, "a hardlink ctime bump on binaryManager.js keeps the evaluator unchanged");
+        });
+        assert.equal(recall(memory, item), ${JSON.stringify(`ok-${pass}`)}, "a hardlink ctime bump on a pnpm store file keeps the program certified");
+        if (${JSON.stringify(pass)} === "warm") {
+          const peerCli = path.join(peerDir, "peer-cli-tamper.cjs");
+          fs.linkSync(source, peerCli);
+          await assert.rejects(steady(async () => {
+            installedProgram(".", "quint");
+            fs.chmodSync(source, 0o700);
+          }), /tool installation changed/);
+          fs.chmodSync(source, 0o644);
+          const eval2 = installedEvaluator(".");
+          assert.ok(eval2);
+          fs.appendFileSync(manager, "// edited\\n");
+          assert.equal(eval2.unchanged(), false, "editing binaryManager.js invalidates the evaluator");
+        }
+      `], hardlinked.root, { ...process.env, QUINT_HOME: quintHome, XDG_CACHE_HOME: xdgCache });
+      assert.equal(linkRun.status, 0, linkRun.stderr);
+    }
     const results = [];
     for (const selection of ["left", "right"]) {
       const project = install("first", selection);
@@ -2626,13 +2675,11 @@ pure def selected(which: bool): Set[Field] = {
 }
 
 function eachCheckB() {
-  test("lists, nested helpers, an imported library, laws, step rules and the proof ledger work together", async () => {
+  test("lists, nested helpers, an imported library, laws and step rules work together", async () => {
     const shop = (edit?: (files: Record<string, string>) => void) => fixtures(["lib", "shop"], edit);
     const plainRoot = shop();
-    const recorded = shop((f) => { f["src/count.ts"] = 'import { type Cart } from "../gen/shop.ts";\n//@ pure\nexport function count(c: Cart): number {\n  //@ ensures \\result === c.count\n  return c.count;\n}\n'; });
-    const [plain, recording, wrongStep, wrongLaw, importsMachine, circle] = await Promise.all([
+    const [plain, wrongStep, wrongLaw, importsMachine, circle] = await Promise.all([
       run(plainRoot),
-      run(recorded, "unproved"),
       run(shop((f) => { f["spec/shop.md"] = f["spec/shop.md"].replace("count: c.count }", "count: c.count - 1 }"); })),
       run(shop((f) => { f["spec/lib.md"] = f["spec/lib.md"].replace("total(List(n)) == n", "total(List(n)) == n + 1"); })),
       run(shop((f) => { f["spec/other.md"] = ruleSpec('import shop.* from "./shop"\npure val two = 2', "Uses a machine", "Other", "Group"); })),
@@ -2644,6 +2691,15 @@ function eachCheckB() {
     // `every` reaches Dafny as a quantifier over the members, as `some` does, not as Std.Collections.Seq.All (print.ts, LIST_HELPERS).
     assert.match(fs.readFileSync(path.join(plainRoot, "gen/proof/shop/shop.dfy"), "utf8"), /\n  !\(\(exists l :: l in c\.lines && !\(\(exists t :: t in l\.tags && \(exists m :: m in c\.lines/);
     assert.match(read("gen/proof/shop/shop.scaffold.dfy", plainRoot), /^lemma (\w+)_ensures\((\w+): Cart(?:, (\w+): \w+)*\)\n(?:  ensures .*\n)+\{\n  if inv\(\2\)(?: && \w+\(.*\))? \{\n    var after := \1\(\2.*\);\n  \}\n\}$/m, plain.text);
+    assert.equal(wrongStep.said("always", /^a step breaks/)?.ok, false, wrongStep.text);
+    assert.equal(wrongLaw.said("always", /^the law .* is false for \{"n":/)?.ok, false, wrongLaw.text);
+    assert.ok(importsMachine.said("model", /is imported under a name/), importsMachine.text);
+    assert.ok(circle.said("model", /import each other in a circle/), circle.text);
+  });
+
+  test("the proof ledger records unproved shop obligations, propagates them to src contracts, and invalidates on spec edits", async () => {
+    const recorded = fixtures(["lib", "shop"], (f) => { f["src/count.ts"] = 'import { type Cart } from "../gen/shop.ts";\n//@ pure\nexport function count(c: Cart): number {\n  //@ ensures \\result === c.count\n  return c.count;\n}\n'; });
+    const recording = await run(recorded, "unproved");
     // Once the unproved obligations are recorded, only the review is left.
     // Hand-written code proved against the shop says that it rests on what is simulated only there.
     assert.match(recording.said("proof", /^spec\/lock\.json: [1-9]\d* added, 0 removed\n/)?.detail ?? "", /^    \+ shop\.ts: /m, recording.text);
@@ -2657,10 +2713,6 @@ function eachCheckB() {
     fs.appendFileSync(path.join(recorded, "spec/lib.md"), `\n### Two\n\n${F}quint\npure val two = 2\n${F}\n`);
     const moved = await run(recorded);
     assert.equal(moved.said("proof", /^shop\.ts: \d+ of \d+ obligations not proved; the \d+ accepted earlier were accepted for another text/)?.ok, false, moved.text);
-    assert.equal(wrongStep.said("always", /^a step breaks/)?.ok, false, wrongStep.text);
-    assert.equal(wrongLaw.said("always", /^the law .* is false for \{"n":/)?.ok, false, wrongLaw.text);
-    assert.ok(importsMachine.said("model", /is imported under a name/), importsMachine.text);
-    assert.ok(circle.said("model", /import each other in a circle/), circle.text);
   });
 
   test("a proof cannot be forged through what an earlier check left in gen/proof", async () => {
@@ -7083,7 +7135,7 @@ function eachCheck() {
     const hasCreateCli = fs.existsSync(createCli);
     const plugin = scratch({});
     if (hasCreateCli) {
-      const scaffolded = spawnSync(process.execPath, [createCli, "probe", "--target", "everything-dev", "--no-install", "--no-dev", "--vibestack-version", "0.0.0"], { cwd: plugin, encoding: "utf8" });
+      const scaffolded = spawnSync(process.execPath, [createCli, "probe", "--target", "everything-dev", "--no-install", "--no-dev", "--vibestack-version", "0.0.0"], { cwd: plugin, encoding: "utf8", env: { ...process.env, CREATE_VIBESTACK_BOS: path.join(project, "packages/create-vibestack/test/fixtures/bos-init-stub.mjs") } });
       assert.equal(scaffolded.status, 0, scaffolded.stderr);
       fs.symlinkSync(scratchModules, path.join(plugin, "probe/node_modules"), "dir");
     }
@@ -7109,7 +7161,7 @@ function eachCheck() {
       checkLint(linted(vibeConfig.replace(options.replace("tseslint }", "tseslint, vibelang }"), `${options.replace("tseslint }", "tseslint, vibelang }")}\n  ignores: ["packages/flows/src/"],`), true, { "packages/flows/package.json": '{"name":"@repo/flows"}\n', "packages/flows/src/greeter.vibe": "" })),
       checkLint(built),
       checkLint(away),
-      hasCreateCli ? checkLint(path.join(plugin, "probe")) : Promise.resolve({ status: "ok" as const, detail: "" }),
+      hasCreateCli ? checkLint(path.join(plugin, "probe")) : Promise.resolve(undefined),
       checkLint(hidden),
       checkLint(unbuilt),
       checkLint(linted(TS_ESLINT_CONFIG_JS, true, nest)),
@@ -7134,7 +7186,7 @@ function eachCheck() {
     const advice = 'apply vibestackConfig from vibestack/eslint to all of the project\'s own code, ignore none of it, and keep the code/*, barrel/*, machine/* and no-console rules at "error" (only the user may loosen the lint)';
     assert.deepEqual([ignoring?.status, ignoring?.detail], ["fail", `apps/app/src/main.ts is ignored by eslint.config.js: ${advice}`], "an ignores entry that covers the project's own code fails, naming the file");
     assert.deepEqual([narrowed?.status, narrowed?.detail], ["fail", "eslint.config.js applies vibestackConfig but its own option leaves out packages/kit/src/index.ts, so its rules for the project's own code never reach it: add \"packages/kit/**\" to vibestackConfig's own option, which names the project's own code (only the user may loosen the lint)"], "an own that leaves a package out fails, naming its file and telling to add its directory to own");
-    assert.deepEqual([everything?.status, ignoredParent?.status, ignoredParent?.detail.startsWith("eslint.config.js lints apps/app/src/main.ts, packages/kit/src/index.ts with no-console off: "), unbuiltOutput?.status], ["ok", "fail", true, "ok"], "a new everything-dev project holds its plugins to the rules, a project inside a directory its parent repository ignores is still judged, and outside git, build output .gitignore leaves out is not the project's own code");
+    assert.deepEqual([everything?.status, ignoredParent?.status, ignoredParent?.detail.startsWith("eslint.config.js lints apps/app/src/main.ts, packages/kit/src/index.ts with no-console off: "), unbuiltOutput?.status], [undefined, "fail", true, "ok"], "a new everything-dev project lints with the shell's Biome (typescript-eslint does not support its TypeScript 7), so doctor has no ESLint config to judge, a project inside a directory its parent repository ignores is still judged, and outside git, build output .gitignore leaves out is not the project's own code");
     assert.deepEqual([nested?.detail, nestedIgnored?.detail], ["code/* and no-console are errors in the 3 source files of the workspace packages", `packages/kit/sub/src/s.ts is ignored by eslint.config.js: ${advice}`], "a file of a package nested in another is asked about and named once");
     assert.match(overridden?.detail ?? "", /^eslint\.config\.js lints apps\/app\/src\/main\.ts, packages\/kit\/src\/index\.ts with code\/secrets, barrel\/no-subpath-imports off and no-console warn: /, "a rule turned off or to a warning after vibestackConfig fails, naming the files it fails together");
     assert.deepEqual([foreign?.status, foreign?.detail.startsWith("eslint.config.js lints apps/app/src/main.ts, packages/kit/src/index.ts with code/comments, code/effects, code/tests, code/secrets, code/hazards, code/console not set: ")], ["fail", true], "a config that does not use vibestackConfig fails");
@@ -7615,6 +7667,9 @@ function eachCheck() {
     fs.mkdirSync(path.join(installed, "node_modules"));
     for (const entry of fs.readdirSync(nodeModules).filter((name) => name !== ".bin"))
       fs.symlinkSync(path.join(nodeModules, entry), path.join(installed, "node_modules", entry), fs.statSync(path.join(nodeModules, entry)).isDirectory() ? "dir" : "file");
+    const driverImport = await exec(process.execPath, ["--input-type=module", "-e",
+      'import assert from "node:assert/strict"; import { effectDriver } from "vibestack/testing/conformance"; assert.equal(typeof effectDriver, "function");'], consumer);
+    assert.equal(driverImport.status, 0, driverImport.stderr);
     const binaries = path.join(consumer, "node_modules/.bin");
     fs.mkdirSync(binaries, { recursive: true });
     fs.symlinkSync(path.join(nodeModules, ".pnpm"), path.join(consumer, "node_modules/.pnpm"), "dir");
@@ -10707,7 +10762,7 @@ await win.close();
   test("vibestack emulate and qa CLI commands audit, capture, verify, plan, record, and invalidate cache", verifyEmulateAndQaCli);
 }
 
-const LANES = process.env.CI ? Math.min(4, os.availableParallelism()) : Math.max(4, Math.min(8, os.availableParallelism()));
+const LANES = process.env.CI ? Math.max(4, Math.min(6, os.availableParallelism() * 2)) : Math.max(4, Math.min(8, os.availableParallelism()));
 const REST_LANES = LANES;
 const SHARDS = {
   [toolShards.a]: () => { eachCheckA(); eachCheckD(); },

@@ -58,18 +58,21 @@ describe("detectTargetPresets & remote layering", () => {
 
     const unlocked = detectTargetPresets(root);
     expect(unlocked.setup).toEqual(["cargo fetch"]);
-    expect(unlocked.setupInputs).toEqual(expect.arrayContaining(["Cargo.toml", "Cargo.lock", "**/Cargo.toml", "rust-toolchain.toml"]));
+    expect(unlocked.setupInputs).toEqual(expect.arrayContaining(["Cargo.toml", "Cargo.lock", "**/Cargo.toml", "**/Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"]));
     expect(unlocked.lazyOutputs).toEqual(expect.arrayContaining(["target/**", "**/target/**", "gen/traces/**"]));
     expect(unlocked.provision).toContain("which sccache || cargo install sccache --locked");
     expect(unlocked.provision).toContain("rustup component add clippy rustfmt");
+    expect(unlocked.provision).toContain("which cargo-nextest || cargo install cargo-nextest --locked");
+    expect(unlocked.provision).toContain("which cargo-audit || cargo install cargo-audit --locked");
     expect(unlocked.env).toEqual(["RUSTC_WRAPPER=sccache", "CARGO_INCREMENTAL=0"]);
     expect(unlocked.memoryGb).toBe(8);
+    expect(unlocked.cpus).toBe(4);
 
     writeFiles(root, { "Cargo.lock": "version = 4\n" });
     expect(detectTargetPresets(root).setup).toEqual(["cargo fetch --locked"]);
   });
 
-  it("detects Python preset with lockfile-aware uv sync and gates pyright/ty on stages.types", () => {
+  it("detects Python preset with lockfile-aware uv sync, default pyright provisioning, and hybrid owner sync", () => {
     const root = makeTempDir("vs-preset-py-");
     writeFiles(root, {
       "pyproject.toml": '[project]\nname = "analytics"\nversion = "0.1.0"\n',
@@ -77,11 +80,11 @@ describe("detectTargetPresets & remote layering", () => {
 
     const unlocked = detectTargetPresets(root);
     expect(unlocked.setup).toEqual(["uv sync"]);
-    expect(unlocked.setupInputs).toEqual(expect.arrayContaining(["pyproject.toml", "uv.lock", ".python-version"]));
-    expect(unlocked.lazyOutputs).toEqual(expect.arrayContaining([".venv/**", "**/.venv/**", "**/__pycache__/**", "gen/traces/**"]));
+    expect(unlocked.setupInputs).toEqual(expect.arrayContaining(["pyproject.toml", "uv.lock", "**/uv.lock", "**/pyrightconfig.json", "**/ruff.toml", ".python-version"]));
+    expect(unlocked.lazyOutputs).toEqual(expect.arrayContaining([".venv/**", "**/.venv/**", "**/__pycache__/**", ".pytest_cache/**", ".hypothesis/**", ".ty_cache/**", "gen/traces/**"]));
     expect(unlocked.provision).toContain("which uv || curl -LsSf https://astral.sh/uv/install.sh | sh");
     expect(unlocked.provision).toContain("which ruff || uv tool install ruff");
-    expect(unlocked.provision).not.toContain("which pyright || uv tool install pyright");
+    expect(unlocked.provision).toContain("which pyright || uv tool install pyright");
     expect(unlocked.memoryGb).toBe(6);
 
     writeFiles(root, {
@@ -93,11 +96,23 @@ describe("detectTargetPresets & remote layering", () => {
     expect(withPyright.provision).toContain("which pyright || uv tool install pyright");
 
     writeFiles(root, {
-      "vibestack.json": JSON.stringify({ defaults: { lang: "python" }, stages: { types: "ty" } }),
+      "vibestack.json": JSON.stringify({ defaults: { lang: "python" }, stages: { types: "ty", verify: "crosshair" } }),
     });
     const withTy = detectTargetPresets(root);
     expect(withTy.provision).toContain("which ty || uv tool install ty");
+    expect(withTy.provision).toContain("which crosshair || uv tool install crosshair-tool");
     expect(withTy.provision).not.toContain("which pyright || uv tool install pyright");
+
+    const hybridPy = makeTempDir("vs-preset-hybrid-py-");
+    writeFiles(hybridPy, {
+      "package.json": JSON.stringify({ name: "hybrid", private: true }),
+      "vibestack.json": JSON.stringify({
+        spec: { owners: { api: { dir: "apps/api", lang: "python" } } },
+      }),
+      "apps/api/pyproject.toml": '[project]\nname = "api"\n',
+      "apps/api/uv.lock": "version = 1\n",
+    });
+    expect(detectTargetPresets(hybridPy).setup).toContain('(cd "apps/api" && uv sync --frozen)');
   });
 
   it("detects Foundry preset with forge install and gates halmos on verify=halmos", () => {
@@ -234,6 +249,8 @@ describe("detectTargetPresets & remote layering", () => {
     expect(implicit.provision).toEqual([
       "which sccache || cargo install sccache --locked",
       "rustup component add clippy rustfmt",
+      "which cargo-nextest || cargo install cargo-nextest --locked",
+      "which cargo-audit || cargo install cargo-audit --locked",
       doctor,
     ]);
 

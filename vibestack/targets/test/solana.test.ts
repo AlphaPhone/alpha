@@ -5,12 +5,19 @@ import type { ResolvedOwnerConfig } from "../../config.ts";
 import type { Model } from "../../gen.ts";
 import type { Spec } from "../../parse.ts";
 import {
+  checkCodamaSdkHash,
   computeIdlHash,
   normalizeToCodama,
+  readRecordedSdkHash,
   validateCodamaParity,
   type CodamaRootNode,
 } from "../solana-idl.ts";
-import { checkAnchorIdlDrift, parseCargoAuditJson, solanaTarget } from "../solana.ts";
+import {
+  checkAnchorIdlDrift,
+  parseCargoAuditJson,
+  solanaProptestCasesForMode,
+  solanaTarget,
+} from "../solana.ts";
 import {
   compileSpecMarkdown,
   createTempTracker,
@@ -240,7 +247,7 @@ function validAnchor030Idl() {
 }
 
 describe("Solana Codama IDL parity and TargetBackend", () => {
-  it("passes all 6 structural parity checks for valid Codama v1 and Anchor 0.30+ IDLs", async () => {
+  it.concurrent("passes all 6 structural parity checks for valid Codama v1 and Anchor 0.30+ IDLs", async () => {
     const { model } = await compileSpecMd("vault", SOLANA_VAULT_SPEC);
     const idl = validCodamaIdl();
     const idlHash = computeIdlHash(idl);
@@ -254,7 +261,7 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
     expect(validateCodamaParity(model.ir, anchorIdl)).toEqual([]);
   });
 
-  it("enforces all 6 failure modes: instruction, width/unbounded int, P0 signer, account fields, errors, SDK hash", async () => {
+  it.concurrent("enforces all 6 failure modes: instruction, width/unbounded int, P0 signer, account fields, errors, SDK hash", async () => {
     const { model } = await compileSpecMd("vault", SOLANA_VAULT_SPEC);
 
     const missingIx = structuredClone(validCodamaIdl());
@@ -333,7 +340,7 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
     expect(unboundedIssues.some((i) => i.code === "account-unbounded-int")).toBe(true);
   });
 
-  it("emits spec metadata and exposes TargetBackend metadata, typecheck parity gate, and hooks", async () => {
+  it.concurrent("emits spec metadata and exposes TargetBackend metadata, typecheck parity gate, and hooks", async () => {
     const { specs, models } = await compileSpecMd("vault", SOLANA_VAULT_SPEC);
     const root = makeTempDir("vs-solana-owner-");
     const ownerDir = path.join(root, "programs", "vault");
@@ -698,4 +705,145 @@ describe("Solana Codama IDL parity and TargetBackend", () => {
       process.env.PATH = prevPath;
     }
   }, 180_000);
+
+  it.concurrent("skips Anchor discriminator args in Codama parity, fails loudly on malformed cargo-audit JSON, and scales proptest cases", async () => {
+    const { model } = await compileSpecMd("vault", SOLANA_VAULT_SPEC);
+    const idlWithDisc = structuredClone(validCodamaIdl());
+    (idlWithDisc.program.instructions[0].arguments as unknown[]).unshift({
+      kind: "instructionArgumentNode",
+      name: "discriminator",
+      type: { kind: "numberTypeNode", format: "u64" },
+    });
+    expect(validateCodamaParity(model.ir, idlWithDisc)).toEqual([]);
+
+    for (const bad of ["", "{bad", "{}"]) {
+      const parsed = parseCargoAuditJson(bad);
+      expect(parsed.ok).toBe(false);
+      expect(parsed.advisories.length).toBeGreaterThan(0);
+    }
+
+    expect(solanaProptestCasesForMode("normal")).toBe(256);
+    expect(solanaProptestCasesForMode("nightly")).toBe(2048);
+
+    const sdkDir = makeTempDir("vs-solana-sdk-helper-");
+    expect(readRecordedSdkHash(sdkDir)).toBeUndefined();
+    fs.writeFileSync(path.join(sdkDir, ".vibestack-idl-hash"), "deadbeef\n", "utf8");
+    expect(readRecordedSdkHash(sdkDir)).toBe("deadbeef");
+    const stale = checkCodamaSdkHash(validCodamaIdl(), { sdkDir, subject: "idl.json" });
+    expect(stale?.code).toBe("sdk-stale");
+  });
+
+  it.concurrent("wires sdk-stale in typecheck & verify, guards malformed idl.json, and scopes verify to active owner models", async () => {
+    const { specs, models } = await compileSpecMd("vault", SOLANA_VAULT_SPEC);
+    const { model: otherModel } = await compileSpecMd("other", UNBOUNDED_SOLANA_SPEC);
+    const combinedModels = new Map(models);
+    combinedModels.set("other", otherModel);
+
+    const root = makeTempDir("vs-solana-sdk-wiring-");
+    const ownerDir = path.join(root, "programs", "vault");
+    const sdkDir = path.join(ownerDir, "sdk");
+    fs.mkdirSync(path.join(ownerDir, "gen"), { recursive: true });
+    fs.mkdirSync(sdkDir, { recursive: true });
+    fs.writeFileSync(path.join(ownerDir, "codama.json"), JSON.stringify({ idl: "idl.json", sdkDir: "sdk" }), "utf8");
+    const idl = validCodamaIdl();
+    fs.writeFileSync(path.join(ownerDir, "idl.json"), JSON.stringify(idl), "utf8");
+    fs.writeFileSync(path.join(sdkDir, ".vibestack-idl-hash"), "0000stale\n", "utf8");
+
+    const owner = makeSolanaOwnerConfig();
+    const emitted = await solanaTarget.emitOwner({
+      root,
+      ownerDir,
+      namespace: "vault",
+      owner,
+      specs,
+      models,
+      needed: ["vault", "num"],
+    });
+    writeEmittedFiles(path.join(ownerDir, "gen"), emitted.files);
+
+    const tcStale = await solanaTarget.typecheck({
+      root,
+      ownerDir,
+      dirPrefix: "programs/vault",
+      owner,
+      memory: makeMemory(root),
+    });
+    expect(tcStale?.ok).toBe(false);
+    expect(tcStale?.detail).toContain("sdk-stale");
+
+    const skipVerifyOwner = makeSolanaOwnerConfig({
+      stages: { types: "anchor", tests: "cargo", explore: "skip", verify: "none", audit: "skip" },
+    });
+    const runVerify = (cfg = skipVerifyOwner) => solanaTarget.verify?.({
+      root,
+      ownerDir,
+      dirPrefix: "programs/vault",
+      owner: cfg,
+      specs,
+      models: combinedModels,
+      memory: makeMemory(root),
+    });
+
+    const verifyStale = await runVerify();
+    expect(verifyStale?.ok).toBe(false);
+    expect(verifyStale?.detail).toContain("sdk-stale");
+
+    fs.writeFileSync(path.join(sdkDir, ".vibestack-idl-hash"), computeIdlHash(idl), "utf8");
+    expect(await runVerify()).toBeUndefined();
+
+    fs.writeFileSync(path.join(ownerDir, "idl.json"), "{invalid json", "utf8");
+    const verifyBadJson = await runVerify(owner);
+    expect(verifyBadJson?.ok).toBe(false);
+    expect(verifyBadJson?.detail).toContain("[invalid-idl]");
+  });
+
+  it("runs Trident and cargo-audit alongside verify: kani without early-return skip", async () => {
+    const root = makeTempDir("vs-solana-kani-combo-");
+    const ownerDir = path.join(root, "programs", "vault");
+    fs.mkdirSync(ownerDir, { recursive: true });
+    fs.writeFileSync(path.join(ownerDir, "Cargo.toml"), '[package]\nname = "sol-kani"\nversion = "0.1.0"\nedition = "2021"\n', "utf8");
+    fs.writeFileSync(path.join(ownerDir, "Cargo.lock"), "version = 4\n", "utf8");
+    fs.writeFileSync(path.join(ownerDir, "Trident.toml"), "[fuzz]\n", "utf8");
+
+    const fakeBin = path.join(root, "fake-kani-combo");
+    fs.mkdirSync(fakeBin, { recursive: true });
+    const tridentLog = path.join(root, "trident-ran.txt");
+    fs.writeFileSync(
+      path.join(fakeBin, "cargo-kani"),
+      '#!/bin/sh\nif [ "$1" = "--version" ] || [ "$2" = "--version" ]; then echo "kani 0.56.0"; exit 0; fi\nexit 0\n',
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(fakeBin, "trident"),
+      `#!/bin/sh\nprintf '%s' "$*" > "${tridentLog}"\nexit 0\n`,
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(fakeBin, "cargo-audit"),
+      '#!/bin/sh\nif [ "$1" = "--version" ] || [ "$2" = "--version" ]; then echo "cargo-audit 0.22.0"; exit 0; fi\necho \'{"vulnerabilities":{"list":[{"advisory":{"id":"RUSTSEC-2025-4242","title":"Combo bug"},"package":{"name":"demo","version":"0.1.0"}}]}}\'\nexit 0\n',
+      { mode: 0o755 },
+    );
+
+    const prevPath = process.env.PATH ?? "";
+    try {
+      process.env.PATH = `${fakeBin}${path.delimiter}${prevPath}`;
+      const res = await solanaTarget.verify?.({
+        root,
+        ownerDir,
+        dirPrefix: "programs/vault",
+        owner: makeSolanaOwnerConfig({
+          stages: { types: "anchor", tests: "cargo", explore: "skip", verify: "kani", audit: "auto" },
+        }),
+        specs: [],
+        models: new Map(),
+        memory: makeMemory(root),
+        mode: "nightly",
+      } as Parameters<NonNullable<typeof solanaTarget.verify>>[0]);
+      expect(fs.readFileSync(tridentLog, "utf8")).toBe("fuzz run");
+      expect(res?.ok).toBe(false);
+      expect(res?.detail).toContain("RUSTSEC-2025-4242");
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
 });

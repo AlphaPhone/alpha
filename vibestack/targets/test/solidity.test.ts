@@ -7,6 +7,7 @@ import { emitSolidityModule } from "../../gen/solidity.ts";
 import type { Spec } from "../../parse.ts";
 import {
   checkWagmiAbiSync,
+  forgeTestArgsForMode,
   parseAderynJson,
   parseForgeTestJson,
   parseHalmosOutput,
@@ -382,8 +383,17 @@ function runFoundryVaultTests(
   });
 }
 
+function makeMinimalFoundryProject(prefix: string): { root: string; contractsDir: string } {
+  const root = makeTempDir(prefix);
+  const contractsDir = path.join(root, "contracts");
+  fs.mkdirSync(path.join(contractsDir, "src"), { recursive: true });
+  fs.mkdirSync(path.join(contractsDir, "test"), { recursive: true });
+  fs.writeFileSync(path.join(contractsDir, "foundry.toml"), '[profile.default]\nsrc = "src"\ntest = "test"\nout = "out"\n', "utf8");
+  return { root, contractsDir };
+}
+
 describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
-  it("emits I<Name>.sol and <Name>ConformanceBase.t.sol with bounded types, events, errors, snapshot, and citations", async () => {
+  it.concurrent("emits I<Name>.sol and <Name>ConformanceBase.t.sol with bounded types, events, errors, snapshot, and citations", async () => {
     const { specs, models, model } = await compileSpecMd("vault", VAULT_SPEC_MD);
     const emitted = emitSolidityModule(model.ir);
 
@@ -444,7 +454,7 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
     expect(emitted.replayContent).not.toContain("forge-std/Test.sol");
   });
 
-  it("hard-refuses raw unbounded Quint int in state structs and transition parameters", async () => {
+  it.concurrent("hard-refuses raw unbounded Quint int in state structs and transition parameters", async () => {
     const { model: badState } = await compileSpecMd("badState", UNBOUNDED_STATE_SPEC_MD);
     expect(() => emitSolidityModule(badState.ir)).toThrow(/State\.balance.*std\/num\.md/);
 
@@ -594,11 +604,7 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
   });
 
   it("enforces forge fmt --check, wires verify: kontrol, and honors nightly mode in verify", async () => {
-    const root = makeTempDir("vs-sol-fmt-kontrol-");
-    const contractsDir = path.join(root, "contracts");
-    fs.mkdirSync(path.join(contractsDir, "src"), { recursive: true });
-    fs.mkdirSync(path.join(contractsDir, "test"), { recursive: true });
-    fs.writeFileSync(path.join(contractsDir, "foundry.toml"), '[profile.default]\nsrc = "src"\ntest = "test"\nout = "out"\n', "utf8");
+    const { root, contractsDir } = makeMinimalFoundryProject("vs-sol-fmt-kontrol-");
     fs.writeFileSync(
       path.join(contractsDir, "src", "Unformatted.sol"),
       "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.28;\ncontract Unformatted{function x()external pure returns(uint256){return 1;}}\n",
@@ -877,4 +883,323 @@ describe("Mode-2 EVM/Solidity emitter and TargetBackend", () => {
       process.env.PATH = prevPath;
     }
   }, 120_000);
+
+  it.concurrent("emits revert stubs for untranslated always/step rules and checks translated step rules", async () => {
+    const stepSpec = `# Counter Rules
+
+## Types
+
+### Types
+
+\`\`\`quint
+import num.* from "./num"
+
+type Address = str
+type State = { count: U64, items: List[U64] }
+\`\`\`
+
+## Initial state
+
+### Initial
+
+\`\`\`quint
+pure val initial: State = { count: 0, items: List() }
+\`\`\`
+
+## Transitions
+
+### Increment
+
+\`\`\`quint
+pure def inc(s: State, delta: U64, by: Address): State = {
+  ...s,
+  count: s.count + delta
+}
+\`\`\`
+
+## Rules
+
+### Count never negative
+
+\`\`\`quint
+pure def alwaysNonNegative(s: State): bool = s.count >= 0
+\`\`\`
+
+### Items sum non-negative
+
+\`\`\`quint
+pure def alwaysItemsSumNonNeg(s: State): bool = s.items.foldl(0, (a, b) => a + b) >= 0
+\`\`\`
+
+### Count monotonic
+
+\`\`\`quint
+pure def stepMonotonic(before: State, after: State): bool = after.count >= before.count
+\`\`\`
+
+### Complex step
+
+\`\`\`quint
+pure def stepComplex(before: State, after: State): bool = after.items.foldl(0, (a, b) => a + b) >= before.items.foldl(0, (a, b) => a + b)
+\`\`\`
+`;
+    const { model } = await compileSpecMd("counterRules", stepSpec);
+    const emitted = emitSolidityModule(model.ir);
+    expect(emitted.conformanceContent).toContain('require((snap.count >= 0), "alwaysNonNegative violated");');
+    expect(emitted.conformanceContent).toContain('revert("untranslated invariant alwaysItemsSumNonNeg');
+    expect(emitted.conformanceContent).toContain("function check_stepMonotonic(ICounterRules.StateSnapshot memory prevSnap, ICounterRules.StateSnapshot memory snap) public pure virtual");
+    expect(emitted.conformanceContent).toContain('require((snap.count >= prevSnap.count), "stepMonotonic violated");');
+    expect(emitted.conformanceContent).toContain('revert("untranslated step rule stepComplex');
+  });
+
+  it.concurrent("fails loudly on malformed Slither/Aderyn JSON, scales fuzz runs by mode, and enforces Wagmi multi-config + missing out/", () => {
+    for (const bad of ["", "{not-json", "{}"]) {
+      const s = parseSlitherJson(bad);
+      expect(s.ok).toBe(false);
+      expect(s.findings[0]?.check).toBe("parse-error");
+      const a = parseAderynJson(bad);
+      expect(a.ok).toBe(false);
+      expect(a.findings[0]?.check).toBe("parse-error");
+    }
+
+    expect(forgeTestArgsForMode("normal")).toContain("256");
+    expect(forgeTestArgsForMode("nightly")).toContain("2048");
+
+    const root = makeTempDir("vs-sol-wagmi-multi-");
+    const contractsDir = path.join(root, "contracts");
+    const webDir = path.join(root, "apps", "web");
+    fs.mkdirSync(path.join(contractsDir, "src"), { recursive: true });
+    fs.mkdirSync(path.join(webDir, "src", "gen"), { recursive: true });
+    fs.writeFileSync(path.join(contractsDir, "src", "Vault.sol"), "pragma solidity ^0.8.28; contract Vault {}\n", "utf8");
+    fs.writeFileSync(
+      path.join(webDir, "wagmi.config.ts"),
+      `export default [{ out: "src/gen/a.ts" }, { out: "src/gen/b.ts" }];\n`,
+      "utf8",
+    );
+
+    const missingOut = checkWagmiAbiSync(root, contractsDir);
+    expect(missingOut.checked).toBe(true);
+    expect(missingOut.ok).toBe(false);
+    expect(missingOut.message).toContain("forge build");
+
+    fs.mkdirSync(path.join(contractsDir, "out", "Vault.sol"), { recursive: true });
+    fs.writeFileSync(
+      path.join(contractsDir, "out", "Vault.sol", "Vault.abi.json"),
+      JSON.stringify([{ type: "function", name: "ping", inputs: [] }]),
+      "utf8",
+    );
+    fs.writeFileSync(
+      path.join(webDir, "src", "gen", "a.ts"),
+      `export const abi = [{ type: "function", name: "ping", inputs: [] }] as const;\n`,
+      "utf8",
+    );
+    const secondMissing = checkWagmiAbiSync(root, contractsDir);
+    expect(secondMissing.ok).toBe(false);
+    expect(secondMissing.message).toContain("src/gen/b.ts");
+
+    fs.writeFileSync(
+      path.join(webDir, "src", "gen", "b.ts"),
+      `export const abi = [{ type: "function", name: "ping", inputs: [] }] as const;\n`,
+      "utf8",
+    );
+    expect(checkWagmiAbiSync(root, contractsDir).ok).toBe(true);
+  });
+
+  it.concurrent("invokes the live user contract in Foundry replay and detects stateSnapshot divergence", async () => {
+    const counterSpec = `# Counter
+
+## Types
+
+### Counter types
+
+\`\`\`quint
+import num.* from "./num"
+
+type Address = str
+type State = { count: U64 }
+\`\`\`
+
+## Initial state
+
+### Zero count
+
+\`\`\`quint
+pure val initial: State = { count: 0 }
+\`\`\`
+
+## Transitions
+
+### Increment
+
+\`\`\`quint
+pure def inc(s: State, delta: U64, by: Address): State = { count: s.count + delta }
+\`\`\`
+`;
+    const { specs, models, model } = await compileSpecMd("counter", counterSpec);
+    const root = makeTempDir("vs-sol-live-replay-");
+    const contractsDir = path.join(root, "contracts");
+    const owner = makeSolidityOwnerConfig();
+    const emitted = await solidityTarget.emitOwner({
+      root,
+      ownerDir: contractsDir,
+      namespace: "counter",
+      owner,
+      specs,
+      models,
+      needed: ["counter", "num"],
+    });
+    fs.mkdirSync(path.join(contractsDir, "lib", "forge-std", "src"), { recursive: true });
+    fs.writeFileSync(
+      path.join(contractsDir, "foundry.toml"),
+      [
+        "[profile.default]",
+        'src = "src"',
+        'test = "test"',
+        'out = "out"',
+        'libs = ["lib"]',
+        'remappings = ["forge-std/=lib/forge-std/src/"]',
+        'fs_permissions = [{ access = "read", path = "./out" }]',
+        "",
+      ].join("\n"),
+      "utf8",
+    );
+    fs.writeFileSync(path.join(contractsDir, "lib", "forge-std", "src", "Test.sol"), FORGE_STD_TEST_STUB, "utf8");
+    for (const file of emitted.files) {
+      const dest = path.join(contractsDir, file.path);
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      fs.writeFileSync(dest, file.content, "utf8");
+    }
+    const writeCounterSol = (extra: string) => {
+      fs.writeFileSync(
+        path.join(contractsDir, "src", "Counter.sol"),
+        [
+          "// SPDX-License-Identifier: MIT",
+          "pragma solidity ^0.8.28;",
+          "",
+          'import {ICounter} from "./gen/ICounter.sol";',
+          "",
+          "contract Counter is ICounter {",
+          "    uint64 public count;",
+          "",
+          "    function inc(uint64 delta) external override {",
+          `        count += delta${extra};`,
+          "    }",
+          "",
+          "    function stateSnapshot() external view override returns (StateSnapshot memory) {",
+          "        return StateSnapshot({count: count});",
+          "    }",
+          "}",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+    };
+    writeCounterSol("");
+
+    const mem = makeMemory(root);
+    const tc1 = await solidityTarget.typecheck({ root, ownerDir: contractsDir, dirPrefix: "contracts", owner, memory: mem });
+    expect(tc1?.ok, tc1?.detail).toBe(true);
+
+    const counterSpecObj = specs.find((s) => s.name === "counter")!;
+    const traces = [[
+      { state: { count: 0 } },
+      { event: { type: "inc", delta: 5, by: "alice" }, state: { count: 5 } },
+      { event: { type: "inc", delta: 3, by: "bob" }, state: { count: 8 } },
+    ]];
+
+    const passRes = await solidityTarget.replay?.({
+      root,
+      ownerDir: contractsDir,
+      owner,
+      spec: counterSpecObj,
+      model,
+      traces,
+      wireRoundtrip: true,
+      memory: mem,
+    });
+    expect(passRes?.ok, passRes?.detail).toBe(true);
+
+    writeCounterSol(" + 1");
+    const tc2 = await solidityTarget.typecheck({ root, ownerDir: contractsDir, dirPrefix: "contracts", owner, memory: makeMemory(root) });
+    expect(tc2?.ok, tc2?.detail).toBe(true);
+
+    const failRes = await solidityTarget.replay?.({
+      root,
+      ownerDir: contractsDir,
+      owner,
+      spec: counterSpecObj,
+      model,
+      traces,
+      wireRoundtrip: false,
+      memory: makeMemory(root),
+    });
+    expect(failRes?.ok).toBe(false);
+    expect(failRes?.detail).toContain("diverged from Quint");
+  }, 120_000);
+
+  it("runs static audit alongside halmos and under verify: none", async () => {
+    const { root, contractsDir } = makeMinimalFoundryProject("vs-sol-audit-combo-");
+    fs.writeFileSync(
+      path.join(contractsDir, "test", "Check.halmos.t.sol"),
+      "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.28;\ncontract Check {\n    function check_ok() public pure {}\n}\n",
+      "utf8",
+    );
+
+    const fakeBin = path.join(root, "fake-combo-bin");
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.writeFileSync(
+      path.join(fakeBin, "halmos"),
+      '#!/bin/sh\nif [ "$1" = "--version" ]; then echo "halmos 0.2.0"; exit 0; fi\necho "[PASS] check_ok() (paths: 1)"\nexit 0\n',
+      { mode: 0o755 },
+    );
+    fs.writeFileSync(
+      path.join(fakeBin, "aderyn"),
+      [
+        "#!/bin/sh",
+        'if [ "$1" = "--version" ]; then echo "aderyn 0.6.0"; exit 0; fi',
+        'out=""',
+        'while [ $# -gt 0 ]; do',
+        '  if [ "$1" = "-o" ]; then out="$2"; shift 2; else shift; fi',
+        "done",
+        'printf \'{"high_issues":{"issues":[{"title":"Bad","detector_name":"bad-op","description":"bad","instances":[{}]}]}}\' > "$out"',
+        "exit 0",
+        "",
+      ].join("\n"),
+      { mode: 0o755 },
+    );
+
+    const prevPath = process.env.PATH ?? "";
+    try {
+      process.env.PATH = `${fakeBin}${path.delimiter}${prevPath}`;
+      const combo = await solidityTarget.verify?.({
+        root,
+        ownerDir: contractsDir,
+        dirPrefix: "contracts",
+        owner: makeSolidityOwnerConfig({
+          stages: { types: "forge", tests: "forge", explore: "skip", verify: "halmos", audit: "auto" },
+        }),
+        specs: [],
+        models: new Map(),
+        memory: makeMemory(root),
+      });
+      expect(combo?.ok).toBe(false);
+      expect(combo?.detail).toContain("bad-op");
+
+      const noneWithAudit = await solidityTarget.verify?.({
+        root,
+        ownerDir: contractsDir,
+        dirPrefix: "contracts",
+        owner: makeSolidityOwnerConfig({
+          stages: { types: "forge", tests: "forge", explore: "skip", verify: "none", audit: "auto" },
+        }),
+        specs: [],
+        models: new Map(),
+        memory: makeMemory(root),
+      });
+      expect(noneWithAudit?.ok).toBe(false);
+      expect(noneWithAudit?.detail).toContain("bad-op");
+    } finally {
+      process.env.PATH = prevPath;
+    }
+  });
 });

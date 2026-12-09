@@ -628,6 +628,21 @@ function translateAlwaysInvariant(
   return translateSolidityExpr(fun.expr.expr, stateParam, interfaceName, variantToEnum, new Map());
 }
 
+function translateStepInvariant(
+  ctx: TypeEmitContext,
+  ruleName: string,
+  interfaceName: string,
+  variantToEnum: ReadonlyMap<string, string>,
+): string | undefined {
+  const fun = ctx.ir.funs.find((f) => f.name === ruleName);
+  if (!fun?.expr || fun.expr.kind !== "lambda" || !Array.isArray(fun.expr.params) || fun.expr.params.length !== 2) {
+    return undefined;
+  }
+  const prevParam = String(fun.expr.params[0].name);
+  const nextParam = String(fun.expr.params[1].name);
+  return translateSolidityExpr(fun.expr.expr, nextParam, interfaceName, variantToEnum, new Map([[prevParam, "prevSnap"]]));
+}
+
 function isDispatchableSolType(solType: string, plainEnums: ReadonlySet<string>): boolean {
   return isSolidityValueType(solType) || solType === "string" || solType === "bytes" || plainEnums.has(solType);
 }
@@ -782,6 +797,7 @@ function emitConformanceBase(ctx: TypeEmitContext, pascalName: string, interface
         lines.push(`        require(${translated}, ${JSON.stringify(`${rule} violated`)});`);
       } else {
         lines.push("        snap;");
+        lines.push(`        revert(${JSON.stringify(`untranslated invariant ${rule}: override invariant_${solIdent(rule)}() in subclass`)});`);
       }
     }
     lines.push("    }");
@@ -790,14 +806,24 @@ function emitConformanceBase(ctx: TypeEmitContext, pascalName: string, interface
   for (const stepRule of ir.roles.steps) {
     const origin = ir.origin(stepRule.name);
     const citation = origin ? `${ir.source}, "${origin.rule}"` : `${ir.source}, "${stepRule.name}"`;
+    const translated = ir.roles.stateType && !stepRule.via && !stepRule.out
+      ? translateStepInvariant(ctx, stepRule.name, interfaceName, variantToEnum)
+      : undefined;
     lines.push("");
     lines.push(`    // ${citation}`);
-    lines.push(`    function check_${solIdent(stepRule.name)}() public view virtual {`);
-    if (ir.roles.stateType) {
-      lines.push(`        ${interfaceName}.StateSnapshot memory snap = target.stateSnapshot();`);
-      lines.push("        snap;");
+    if (ir.roles.stateType && translated) {
+      lines.push(`    function check_${solIdent(stepRule.name)}(${interfaceName}.StateSnapshot memory prevSnap, ${interfaceName}.StateSnapshot memory snap) public pure virtual {`);
+      lines.push(`        require(${translated}, ${JSON.stringify(`${stepRule.name} violated`)});`);
+      lines.push("    }");
+    } else {
+      lines.push(`    function check_${solIdent(stepRule.name)}() public view virtual {`);
+      if (ir.roles.stateType) {
+        lines.push(`        ${interfaceName}.StateSnapshot memory snap = target.stateSnapshot();`);
+        lines.push("        snap;");
+      }
+      lines.push(`        revert(${JSON.stringify(`untranslated step rule ${stepRule.name}: override check_${solIdent(stepRule.name)}() in subclass`)});`);
+      lines.push("    }");
     }
-    lines.push("    }");
   }
 
   lines.push("}");
@@ -821,7 +847,11 @@ function replayReturnType(solType: string, interfaceName: string, plainEnums: Re
   return `${qualified} memory`;
 }
 
-function buildReplayDecoders(ctx: TypeEmitContext, interfaceName: string): string[] {
+function buildReplayDecoders(
+  ctx: TypeEmitContext,
+  interfaceName: string,
+  extraTypes: readonly string[] = [],
+): { readonly lines: string[]; readonly decoderFor: (solType: string) => string } {
   const helpers = new Map<string, string[]>();
 
   const ensureDecoder = (solType: string): string => {
@@ -963,15 +993,33 @@ function buildReplayDecoders(ctx: TypeEmitContext, interfaceName: string): strin
   if (ctx.ir.roles.stateType && ctx.structFields.has("StateSnapshot")) {
     ensureDecoder("StateSnapshot");
   }
+  for (const t of extraTypes) ensureDecoder(t);
 
-  return [...helpers.values()].flatMap((block) => ["", ...block]);
+  return {
+    lines: [...helpers.values()].flatMap((block) => ["", ...block]),
+    decoderFor: ensureDecoder,
+  };
 }
 
 function emitReplayContract(ctx: TypeEmitContext, pascalName: string, interfaceName: string): string {
   const { ir } = ctx;
   const variantToEnum = buildVariantToEnumMap(ctx);
   const vmName = `I${pascalName}ReplayVm`;
-  const decoderLines = buildReplayDecoders(ctx, interfaceName);
+
+  const transitionParams = ir.roles.transitions.map((t) => ({
+    transition: t,
+    fnName: toSolidityCamel(t.name),
+    hasSender: t.params.some((p) => p.name === SENDER),
+    nonSender: t.params
+      .filter((p) => p.name !== SENDER)
+      .map((p) => ({
+        name: p.name,
+        solType: mapSolidityType(ctx, p.type, `transition ${t.name} parameter ${p.name}`, `${t.name}_${p.name}`),
+      })),
+  }));
+
+  const extraParamTypes = transitionParams.flatMap((tp) => tp.nonSender.map((p) => p.solType));
+  const { lines: decoderLines, decoderFor } = buildReplayDecoders(ctx, interfaceName, extraParamTypes);
 
   const invariantChecks: string[] = [];
   if (ir.roles.stateType) {
@@ -987,6 +1035,45 @@ function emitReplayContract(ctx: TypeEmitContext, pascalName: string, interfaceN
     (t) => `        if (h == keccak256(bytes(${JSON.stringify(t.name)}))) return true;`,
   );
 
+  const dispatchBranches: string[] = [];
+  let dispatchUsesRaw = false;
+  let dispatchUsesSender = false;
+  for (const tp of transitionParams) {
+    const prefix = dispatchBranches.length === 0 ? "if" : "} else if";
+    dispatchBranches.push(`        ${prefix} (h == keccak256(bytes(${JSON.stringify(tp.transition.name)}))) {`);
+    if (tp.hasSender) {
+      dispatchUsesSender = true;
+      dispatchBranches.push("            if (senderAddr != address(0)) VM.prank(senderAddr);");
+    }
+    const callArgs: string[] = [];
+    for (const p of tp.nonSender) {
+      dispatchUsesRaw = true;
+      const argVar = `arg_${solIdent(p.name)}`;
+      const decFn = decoderFor(p.solType);
+      const retType = replayReturnType(p.solType, interfaceName, ctx.plainEnums);
+      if (p.solType.endsWith("[]")) {
+        dispatchBranches.push(
+          `            ${retType} ${argVar} = ${decFn}(raw, string.concat(argsPrefix, ${JSON.stringify(`.${p.name}`)}), string.concat(argsPrefix, ${JSON.stringify(`.${p.name}__len`)}));`,
+        );
+      } else {
+        dispatchBranches.push(
+          `            ${retType} ${argVar} = ${decFn}(raw, string.concat(argsPrefix, ${JSON.stringify(`.${p.name}`)}));`,
+        );
+      }
+      callArgs.push(argVar);
+    }
+    dispatchBranches.push(`            target.${tp.fnName}(${callArgs.join(", ")});`);
+  }
+  const dispatchBody = dispatchBranches.length
+    ? [
+        "        bytes32 h = keccak256(bytes(eventType));",
+        ...(!dispatchUsesRaw ? ["        raw;", "        argsPrefix;"] : []),
+        ...(!dispatchUsesSender ? ["        senderAddr;"] : []),
+        ...dispatchBranches,
+        "        }",
+      ]
+    : ["        eventType;", "        raw;", "        argsPrefix;", "        senderAddr;", "        target;"];
+
   const lines: string[] = [
     "// SPDX-License-Identifier: MIT",
     `// Generated from ${ir.source}; do not edit.`,
@@ -996,6 +1083,8 @@ function emitReplayContract(ctx: TypeEmitContext, pascalName: string, interfaceN
     "",
     `interface ${vmName} {`,
     "    function envOr(string calldata name, string calldata defaultValue) external view returns (string memory);",
+    "    function getCode(string calldata artifactPath) external view returns (bytes memory);",
+    "    function prank(address msgSender) external;",
     "    function parseJsonUint(string calldata json, string calldata key) external pure returns (uint256);",
     "    function parseJsonInt(string calldata json, string calldata key) external pure returns (int256);",
     "    function parseJsonBool(string calldata json, string calldata key) external pure returns (bool);",
@@ -1016,6 +1105,23 @@ function emitReplayContract(ctx: TypeEmitContext, pascalName: string, interfaceN
       ? ["        bytes32 h = keccak256(bytes(eventType));", ...eventChecks, "        return false;"]
       : ["        eventType;", "        return false;"]),
     "    }",
+    "",
+    `    function _deployReplayTarget() internal virtual returns (${interfaceName}) {`,
+    '        string memory artifact = VM.envOr("VIBESTACK_REPLAY_ARTIFACT", "");',
+    `        if (bytes(artifact).length == 0) return ${interfaceName}(address(0));`,
+    "        bytes memory code = VM.getCode(artifact);",
+    "        address deployed;",
+    "        // forge-lint: disable-next-line(asm-keccak256)",
+    "        assembly {",
+    "            deployed := create(0, add(code, 0x20), mload(code))",
+    "        }",
+    '        require(deployed != address(0), "failed to deploy replay target artifact");',
+    `        return ${interfaceName}(deployed);`,
+    "    }",
+    "",
+    `    function _dispatchReplayEvent(string memory eventType, string memory raw, string memory argsPrefix, address senderAddr, ${interfaceName} target) internal virtual {`,
+    ...dispatchBody,
+    "    }",
   ];
 
   if (ir.roles.stateType) {
@@ -1029,26 +1135,48 @@ function emitReplayContract(ctx: TypeEmitContext, pascalName: string, interfaceN
 
   lines.push(
     "",
-    "    function test_replayQuintTraces() public view {",
+    "    function test_replayQuintTraces() public {",
     '        string memory raw = VM.envOr("VIBESTACK_REPLAY_JSON", "");',
     "        if (bytes(raw).length == 0) return;",
+    '        bool checkWire = keccak256(bytes(VM.envOr("VIBESTACK_WIRE_ROUNDTRIP", "1"))) != keccak256(bytes("0"));',
     '        uint256 count = VM.parseJsonUint(raw, ".stepCount");',
     '        require(count > 0, "empty replay fixture");',
+    `        ${interfaceName} target = ${interfaceName}(address(0));`,
+    "        uint256 currentTrace = type(uint256).max;",
     "        for (uint256 i = 0; i < count; i++) {",
     '            string memory prefix = string.concat(".steps[", _uintToString(i), "]");',
+    '            uint256 traceIdx = VM.parseJsonUint(raw, string.concat(prefix, ".traceIndex"));',
+    "            if (traceIdx != currentTrace) {",
+    "                currentTrace = traceIdx;",
+    "                target = _deployReplayTarget();",
+    "            }",
     '            if (VM.parseJsonBool(raw, string.concat(prefix, ".hasEvent"))) {',
     '                string memory eventType = VM.parseJsonString(raw, string.concat(prefix, ".eventType"));',
     '                require(_isKnownEvent(eventType), "unknown transition event");',
+    '                if (address(target) != address(0) && VM.parseJsonBool(raw, string.concat(prefix, ".hasArgs"))) {',
+    '                    address senderAddr = VM.parseJsonAddress(raw, string.concat(prefix, ".senderAddr"));',
+    '                    _dispatchReplayEvent(eventType, raw, string.concat(prefix, ".args"), senderAddr, target);',
+    "                }",
     "            }",
     ...(ir.roles.stateType
       ? [
           `            ${interfaceName}.StateSnapshot memory snap = _decode_StateSnapshot(raw, string.concat(prefix, ".state"));`,
-          "            bytes memory encoded = abi.encode(snap);",
-          `            ${interfaceName}.StateSnapshot memory rt = abi.decode(encoded, (${interfaceName}.StateSnapshot));`,
-          '            require(keccak256(abi.encode(rt)) == keccak256(encoded), "ABI roundtrip mismatch");',
-          "            _checkReplayInvariants(rt);",
+          "            if (checkWire) {",
+          "                bytes memory encoded = abi.encode(snap);",
+          `                ${interfaceName}.StateSnapshot memory rt = abi.decode(encoded, (${interfaceName}.StateSnapshot));`,
+          '                require(keccak256(abi.encode(rt)) == keccak256(encoded), "ABI roundtrip mismatch");',
+          "                _checkReplayInvariants(rt);",
+          "            } else {",
+          "                _checkReplayInvariants(snap);",
+          "            }",
+          "            if (address(target) != address(0)) {",
+          `                ${interfaceName}.StateSnapshot memory actual = target.stateSnapshot();`,
+          '                require(keccak256(abi.encode(actual)) == keccak256(abi.encode(snap)), "contract stateSnapshot diverged from Quint");',
+          "            }",
         ]
-      : []),
+      : [
+          "            if (checkWire) {}",
+        ]),
     "        }",
     "    }",
     "}",

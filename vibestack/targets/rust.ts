@@ -814,7 +814,7 @@ async function typecheckRustOwner(req: TypecheckRequest): Promise<StageOutcome |
 }
 
 function rustTestSubcommand(): string[] {
-  return findRustBin("cargo-nextest") ? ["nextest", "run"] : ["test"];
+  return findRustBin("cargo-nextest") ? ["nextest", "run", "--no-tests=warn"] : ["test"];
 }
 
 async function testRustOwner(req: TestRequest): Promise<StageOutcome | undefined> {
