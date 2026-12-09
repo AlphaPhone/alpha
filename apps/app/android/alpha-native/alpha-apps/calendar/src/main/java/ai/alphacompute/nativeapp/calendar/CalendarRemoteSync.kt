@@ -246,6 +246,7 @@ interface CalendarRemoteSyncClient {
     suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? = null
     suspend fun updateAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? = null
     suspend fun deleteAgentEvent(eventId: String): Boolean = false
+    suspend fun deleteAgentEvent(event: CalendarEvent): Boolean = deleteAgentEvent(event.eventId)
 }
 
 object NoOpCalendarRemoteSyncClient : CalendarRemoteSyncClient {
@@ -400,7 +401,7 @@ class BinderCalendarRemoteSyncClient(
 
     override suspend fun createAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? {
         if (!agentLive && !agentProbe.isConnected) return null
-        val body = CalendarSyncJsonParser.buildAgentEventBody(event, zone)
+        val body = CalendarSyncJsonParser.buildCreateEventBody(event, zone)
         val response = runCatching {
             agentProbe.request(
                 BrokerRequestFrame(
@@ -412,17 +413,30 @@ class BinderCalendarRemoteSyncClient(
             )
         }.getOrNull() ?: return null
         if (!response.isSuccess) return null
-        val createdId = BinderJsonCodec.extractStringField(response.bodyJson, "id") ?: event.eventId
+        val parsed = CalendarSyncJsonParser.parseMutationEvent(response.bodyJson)
+        val createdId = parsed?.eventId ?: BinderJsonCodec.extractStringField(response.bodyJson, "id") ?: event.eventId
         return event.copy(
             id = "agent-$createdId",
             eventId = createdId,
-            source = CalendarSource.AGENT,
+            calendarId = parsed?.calendarId ?: event.calendarId,
+            source = parsed?.source ?: event.source,
+            providerVersion = parsed?.providerVersion ?: event.providerVersion,
+            grantId = parsed?.grantId ?: event.grantId,
+            cancellationMode = parsed?.cancellationMode ?: event.cancellationMode,
+            backedByLifeOps = true,
         )
     }
 
     override suspend fun updateAgentEvent(event: CalendarEvent, zone: ZoneId): CalendarEvent? {
         if (!agentLive && !agentProbe.isConnected) return null
-        val body = CalendarSyncJsonParser.buildAgentEventBody(event, zone)
+        val expectedVersion = event.providerVersion?.takeIf { it.isNotBlank() }
+            ?: resolveProviderVersion(event, zone)
+            ?: return null
+        val body = CalendarSyncJsonParser.buildUpdateEventBody(
+            event = event,
+            zone = zone,
+            expectedProviderVersion = expectedVersion,
+        )
         val encodedId = urlEncode(event.eventId)
         val response = runCatching {
             agentProbe.request(
@@ -434,22 +448,74 @@ class BinderCalendarRemoteSyncClient(
                 ),
             )
         }.getOrNull() ?: return null
-        return if (response.isSuccess) event else null
+        if (!response.isSuccess) return null
+        val parsed = CalendarSyncJsonParser.parseMutationEvent(response.bodyJson)
+        return event.copy(
+            providerVersion = parsed?.providerVersion ?: event.providerVersion,
+            calendarId = parsed?.calendarId ?: event.calendarId,
+            grantId = parsed?.grantId ?: event.grantId,
+            backedByLifeOps = true,
+        )
     }
 
     override suspend fun deleteAgentEvent(eventId: String): Boolean {
+        return deleteAgentEvent(
+            CalendarEvent(
+                id = "agent-$eventId",
+                eventId = eventId,
+                calendarId = "agent-primary",
+                calendarName = "Alpha Agent",
+                source = CalendarSource.AGENT,
+                title = "",
+                startEpochMs = System.currentTimeMillis(),
+                endEpochMs = System.currentTimeMillis() + 3_600_000L,
+                backedByLifeOps = true,
+            ),
+        )
+    }
+
+    override suspend fun deleteAgentEvent(event: CalendarEvent): Boolean {
         if (!agentLive && !agentProbe.isConnected) return false
-        val encodedId = urlEncode(eventId)
+        val expectedVersion = event.providerVersion?.takeIf { it.isNotBlank() }
+            ?: resolveProviderVersion(event, ZoneId.systemDefault())
+            ?: return false
+        val encodedId = urlEncode(event.eventId)
+        val query = CalendarSyncJsonParser.buildDeleteEventQuery(
+            event = event,
+            expectedProviderVersion = expectedVersion,
+        )
         val response = runCatching {
             agentProbe.request(
                 BrokerRequestFrame(
                     callId = nextCallId("cal-del"),
                     method = "DELETE",
-                    path = "${CalendarRemoteRoutes.AGENT_CALENDAR_EVENTS}/$encodedId",
+                    path = "${CalendarRemoteRoutes.AGENT_CALENDAR_EVENTS}/$encodedId?$query",
                 ),
             )
         }.getOrNull() ?: return false
         return response.isSuccess
+    }
+
+    private suspend fun resolveProviderVersion(event: CalendarEvent, zone: ZoneId): String? {
+        val windowStart = (event.startEpochMs - 86_400_000L).coerceAtLeast(0L)
+        val windowEnd = maxOf(event.endEpochMs, event.startEpochMs) + 86_400_000L
+        val timeMin = urlEncode(Instant.ofEpochMilli(windowStart).toString())
+        val timeMax = urlEncode(Instant.ofEpochMilli(windowEnd).toString())
+        val tz = urlEncode(zone.id)
+        val feedResp = runCatching {
+            agentProbe.request(
+                BrokerRequestFrame(
+                    callId = nextCallId("cal-ver"),
+                    method = "GET",
+                    path = "${CalendarRemoteRoutes.AGENT_CALENDAR_FEED}?timeMin=$timeMin&timeMax=$timeMax&timeZone=$tz",
+                ),
+            )
+        }.getOrNull() ?: return null
+        if (!feedResp.isSuccess) return null
+        return CalendarSyncJsonParser.parseLifeOpsFeed(feedResp.bodyJson)
+            .firstOrNull { it.eventId == event.eventId }
+            ?.providerVersion
+            ?.takeIf { it.isNotBlank() }
     }
 
     private fun urlEncode(value: String): String =
@@ -459,10 +525,24 @@ class BinderCalendarRemoteSyncClient(
 }
 
 object CalendarSyncJsonParser {
-    fun buildAgentEventBody(event: CalendarEvent, zone: ZoneId): String {
+    private val VALID_CANCELLATION_MODES = setOf(
+        CalendarEvent.DEFAULT_CANCELLATION_MODE,
+        CalendarEvent.DECLINE_CANCELLATION_MODE,
+        CalendarEvent.REMOVE_COPY_CANCELLATION_MODE,
+    )
+
+    fun buildAgentEventBody(event: CalendarEvent, zone: ZoneId): String =
+        buildCreateEventBody(event, zone)
+
+    fun buildCreateEventBody(
+        event: CalendarEvent,
+        zone: ZoneId,
+        idempotencyKey: String = "native-cal-${UUID.randomUUID().toString().take(12)}",
+    ): String {
         val startIso = Instant.ofEpochMilli(event.startEpochMs).toString()
         val endIso = Instant.ofEpochMilli(event.endEpochMs).toString()
         val tz = if (event.isAllDay) "UTC" else zone.id
+        val explicitCalendarId = normalizeLifeOpsCalendarId(event.calendarId)
         return buildString {
             append("""{"title":"""").append(BinderJsonCodec.escape(event.title)).append('"')
             append(""","description":"""").append(BinderJsonCodec.escape(event.description)).append('"')
@@ -471,9 +551,71 @@ object CalendarSyncJsonParser {
             append(""","endAt":"""").append(BinderJsonCodec.escape(endIso)).append('"')
             append(""","isAllDay":""").append(event.isAllDay)
             append(""","timeZone":"""").append(BinderJsonCodec.escape(tz)).append('"')
-            append(""","idempotencyKey":"native-cal-""").append(UUID.randomUUID().toString().take(12)).append('"')
+            if (explicitCalendarId != null) {
+                append(""","calendarId":"""").append(BinderJsonCodec.escape(explicitCalendarId)).append('"')
+            }
+            if (!event.grantId.isNullOrBlank()) {
+                append(""","grantId":"""").append(BinderJsonCodec.escape(event.grantId)).append('"')
+            }
+            append(""","idempotencyKey":"""").append(BinderJsonCodec.escape(idempotencyKey)).append('"')
             append('}')
         }
+    }
+
+    fun buildUpdateEventBody(
+        event: CalendarEvent,
+        zone: ZoneId,
+        expectedProviderVersion: String,
+        idempotencyKey: String = "native-cal-upd-${UUID.randomUUID().toString().take(12)}",
+    ): String {
+        val startIso = Instant.ofEpochMilli(event.startEpochMs).toString()
+        val endIso = Instant.ofEpochMilli(event.endEpochMs).toString()
+        val tz = if (event.isAllDay) "UTC" else zone.id
+        val explicitCalendarId = normalizeLifeOpsCalendarId(event.calendarId)
+        return buildString {
+            append("""{"title":"""").append(BinderJsonCodec.escape(event.title)).append('"')
+            append(""","notes":"""").append(BinderJsonCodec.escape(event.description)).append('"')
+            append(""","location":"""").append(BinderJsonCodec.escape(event.location)).append('"')
+            append(""","startAt":"""").append(BinderJsonCodec.escape(startIso)).append('"')
+            append(""","endAt":"""").append(BinderJsonCodec.escape(endIso)).append('"')
+            append(""","isAllDay":""").append(event.isAllDay)
+            append(""","timeZone":"""").append(BinderJsonCodec.escape(tz)).append('"')
+            if (explicitCalendarId != null) {
+                append(""","calendarId":"""").append(BinderJsonCodec.escape(explicitCalendarId)).append('"')
+            }
+            if (!event.grantId.isNullOrBlank()) {
+                append(""","grantId":"""").append(BinderJsonCodec.escape(event.grantId)).append('"')
+            }
+            append(""","expectedProviderVersion":"""").append(BinderJsonCodec.escape(expectedProviderVersion)).append('"')
+            append(""","idempotencyKey":"""").append(BinderJsonCodec.escape(idempotencyKey)).append('"')
+            append('}')
+        }
+    }
+
+    fun buildDeleteEventQuery(
+        event: CalendarEvent,
+        expectedProviderVersion: String,
+        idempotencyKey: String = "native-cal-del-${UUID.randomUUID().toString().take(12)}",
+    ): String {
+        val mode = event.cancellationMode.takeIf { it in VALID_CANCELLATION_MODES }
+            ?: CalendarEvent.DEFAULT_CANCELLATION_MODE
+        val params = mutableListOf(
+            "expectedProviderVersion" to expectedProviderVersion,
+            "idempotencyKey" to idempotencyKey,
+            "cancellationMode" to mode,
+            "notifyAttendees" to "false",
+        )
+        normalizeLifeOpsCalendarId(event.calendarId)?.let { params += "calendarId" to it }
+        event.grantId?.takeIf { it.isNotBlank() }?.let { params += "grantId" to it }
+        return params.joinToString("&") { (k, v) ->
+            "${encodeQueryParam(k)}=${encodeQueryParam(v)}"
+        }
+    }
+
+    fun parseMutationEvent(json: String?): CalendarEvent? {
+        if (json.isNullOrBlank()) return null
+        val eventSlice = extractObjectSlice(json, "event") ?: return null
+        return parseLifeOpsEventObject(eventSlice)
     }
 
     fun parseLifeOpsCalendars(json: String?): List<CalendarAccount> {
@@ -483,14 +625,22 @@ object CalendarSyncJsonParser {
             val id = BinderJsonCodec.extractStringField(obj, "id", "calendarId") ?: return@mapNotNull null
             val summary = BinderJsonCodec.extractStringField(obj, "summary", "title", "name") ?: "Alpha Calendar"
             val account = BinderJsonCodec.extractStringField(obj, "accountEmail", "provider") ?: "Alpha Agent"
+            val provider = BinderJsonCodec.extractStringField(obj, "provider")
+            val grantId = BinderJsonCodec.extractStringField(obj, "grantId")?.takeIf { it.isNotBlank() }
             val writable = !obj.contains("\"readOnly\":true") && !obj.contains("\"writable\":false")
+            val source = if (provider.equals("google", ignoreCase = true)) {
+                CalendarSource.GOOGLE_CLOUD
+            } else {
+                CalendarSource.AGENT
+            }
             CalendarAccount(
                 id = id,
                 displayName = summary,
                 accountName = account,
-                source = CalendarSource.AGENT,
+                source = source,
                 writable = writable,
                 isPrimary = obj.contains("\"primary\":true"),
+                grantId = grantId,
             )
         }
     }
@@ -498,39 +648,87 @@ object CalendarSyncJsonParser {
     fun parseLifeOpsFeed(json: String?): List<CalendarEvent> {
         if (json.isNullOrBlank()) return emptyList()
         val arraySlice = extractArraySlice(json, "events") ?: return emptyList()
-        return splitTopLevelObjects(arraySlice).mapNotNull { obj ->
-            val id = BinderJsonCodec.extractStringField(obj, "id") ?: return@mapNotNull null
-            val title = BinderJsonCodec.extractStringField(obj, "title", "summary") ?: "Untitled event"
-            val startRaw = BinderJsonCodec.extractStringField(obj, "startAt") ?: return@mapNotNull null
-            val endRaw = BinderJsonCodec.extractStringField(obj, "endAt") ?: startRaw
-            val isAllDay = obj.contains("\"isAllDay\":true") || (startRaw.length == 10 && !startRaw.contains('T'))
-            val startMs = parseIsoEpochMs(startRaw, isAllDay) ?: return@mapNotNull null
-            val endMs = parseIsoEpochMs(endRaw, isAllDay)?.takeIf { it > startMs }
-                ?: if (isAllDay) startMs + 86_400_000L else startMs + 3_600_000L
-            val calId = BinderJsonCodec.extractStringField(obj, "calendarId") ?: "agent-primary"
-            val calSummary = BinderJsonCodec.extractStringField(obj, "calendarSummary") ?: "Alpha Agent"
-            val provider = BinderJsonCodec.extractStringField(obj, "provider")
-            val source = if (provider.equals("google", ignoreCase = true)) {
-                CalendarSource.GOOGLE_CLOUD
-            } else {
-                CalendarSource.AGENT
-            }
-            CalendarEvent(
-                id = "agent-$id",
-                eventId = id,
-                calendarId = calId,
-                calendarName = calSummary,
-                source = source,
-                title = title,
-                description = BinderJsonCodec.extractStringField(obj, "description").orEmpty(),
-                location = BinderJsonCodec.extractStringField(obj, "location").orEmpty(),
-                startEpochMs = startMs,
-                endEpochMs = endMs,
-                isAllDay = isAllDay,
-                editable = source == CalendarSource.AGENT,
-            )
-        }
+        return splitTopLevelObjects(arraySlice).mapNotNull(::parseLifeOpsEventObject)
     }
+
+    private fun parseLifeOpsEventObject(obj: String): CalendarEvent? {
+        val id = BinderJsonCodec.extractStringField(obj, "id") ?: return null
+        val title = BinderJsonCodec.extractStringField(obj, "title", "summary") ?: "Untitled event"
+        val startRaw = BinderJsonCodec.extractStringField(obj, "startAt") ?: return null
+        val endRaw = BinderJsonCodec.extractStringField(obj, "endAt") ?: startRaw
+        val isAllDay = obj.contains("\"isAllDay\":true") || (startRaw.length == 10 && !startRaw.contains('T'))
+        val startMs = parseIsoEpochMs(startRaw, isAllDay) ?: return null
+        val endMs = parseIsoEpochMs(endRaw, isAllDay)?.takeIf { it > startMs }
+            ?: if (isAllDay) startMs + 86_400_000L else startMs + 3_600_000L
+        val calId = BinderJsonCodec.extractStringField(obj, "calendarId") ?: "agent-primary"
+        val calSummary = BinderJsonCodec.extractStringField(obj, "calendarSummary") ?: "Alpha Agent"
+        val provider = BinderJsonCodec.extractStringField(obj, "provider")
+        val grantId = BinderJsonCodec.extractStringField(obj, "grantId")?.takeIf { it.isNotBlank() }
+        val source = if (provider.equals("google", ignoreCase = true)) {
+            CalendarSource.GOOGLE_CLOUD
+        } else {
+            CalendarSource.AGENT
+        }
+        val providerVersion = extractProviderVersion(obj)
+        val cancellationMode = resolveCancellationMode(obj, provider)
+        val editable = !obj.contains("\"readOnly\":true") && !obj.contains("\"writable\":false")
+        return CalendarEvent(
+            id = "agent-$id",
+            eventId = id,
+            calendarId = calId,
+            calendarName = calSummary,
+            source = source,
+            title = title,
+            description = BinderJsonCodec.extractStringField(obj, "description").orEmpty(),
+            location = BinderJsonCodec.extractStringField(obj, "location").orEmpty(),
+            startEpochMs = startMs,
+            endEpochMs = endMs,
+            isAllDay = isAllDay,
+            editable = editable,
+            providerVersion = providerVersion,
+            grantId = grantId,
+            cancellationMode = cancellationMode,
+            backedByLifeOps = true,
+        )
+    }
+
+    private fun extractProviderVersion(obj: String): String? {
+        val metadataSlice = extractObjectSlice(obj, "metadata")
+        val metadataEtag = metadataSlice?.let { BinderJsonCodec.extractStringField(it, "etag") }?.takeIf { it.isNotBlank() }
+        if (metadataEtag != null) return metadataEtag
+        val directVersion = BinderJsonCodec.extractStringField(obj, "providerVersion", "etag")?.takeIf { it.isNotBlank() }
+        if (directVersion != null) return directVersion
+        return BinderJsonCodec.extractStringField(obj, "updatedAt")?.takeIf { it.isNotBlank() }
+    }
+
+    private fun resolveCancellationMode(obj: String, provider: String?): String {
+        val explicit = BinderJsonCodec.extractStringField(obj, "cancellationMode")?.takeIf { it in VALID_CANCELLATION_MODES }
+        if (explicit != null) return explicit
+        if (provider.equals("google", ignoreCase = true)) {
+            val organizerSlice = extractObjectSlice(obj, "organizer")
+            if (organizerSlice != null && organizerSlice.contains("\"self\":false")) {
+                return CalendarEvent.DECLINE_CANCELLATION_MODE
+            }
+            val attendeesSlice = extractArraySlice(obj, "attendees")
+            if (attendeesSlice != null) {
+                val ownAttendee = splitTopLevelObjects(attendeesSlice).firstOrNull { it.contains("\"self\":true") }
+                if (ownAttendee != null && !ownAttendee.contains("\"organizer\":true") &&
+                    (organizerSlice == null || !organizerSlice.contains("\"self\":true"))
+                ) {
+                    return CalendarEvent.DECLINE_CANCELLATION_MODE
+                }
+            }
+        }
+        return CalendarEvent.DEFAULT_CANCELLATION_MODE
+    }
+
+    private fun normalizeLifeOpsCalendarId(calendarId: String?): String? {
+        val clean = calendarId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return if (clean == "agent-primary" || clean == "local-primary" || clean == "google-primary") null else clean
+    }
+
+    private fun encodeQueryParam(raw: String): String =
+        URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
 
     fun parseGoogleCloudEvents(json: String?, accountEmail: String?): List<CalendarEvent> {
         if (json.isNullOrBlank()) return emptyList()

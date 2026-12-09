@@ -30,6 +30,7 @@ data class MessageBubble(
     val timeLabel: String,
     val dateGroup: String = "Today",
     val deliveryLabel: String? = null,
+    val timestampEpochMs: Long = 0L,
 )
 
 data class MessageThread(
@@ -73,6 +74,8 @@ data class MessagesUiState(
     val attachmentVisit: MessageAttachmentVisit? = null,
     val digestDismissed: Boolean = false,
     val lastSendError: String? = null,
+    val isDraftingReply: Boolean = false,
+    val replyDraftStatus: String? = null,
 ) {
     val activeThread: MessageThread?
         get() = activeThreadId?.let { id -> threads.firstOrNull { it.id == id } }
@@ -271,6 +274,7 @@ object MessagesOrganizer {
 class MessagesStore(
     private val smsProvider: SmsSystemProvider = NoOpSmsSystemProvider(),
     initialThreads: List<MessageThread> = emptyList(),
+    private val replyDraftClient: MessagesReplyDraftClient = NoOpMessagesReplyDraftClient,
 ) {
     private val _uiState = MutableStateFlow(MessagesUiState(threads = initialThreads))
     val uiState: StateFlow<MessagesUiState> = _uiState.asStateFlow()
@@ -341,6 +345,8 @@ class MessagesStore(
                 composerText = "",
                 attachmentVisit = null,
                 lastSendError = null,
+                isDraftingReply = false,
+                replyDraftStatus = null,
             )
         }
     }
@@ -352,6 +358,8 @@ class MessagesStore(
                 composerText = "",
                 attachmentVisit = null,
                 lastSendError = null,
+                isDraftingReply = false,
+                replyDraftStatus = null,
             )
         }
     }
@@ -374,8 +382,67 @@ class MessagesStore(
         _uiState.update { it.copy(lastSendError = null) }
     }
 
+    fun dismissReplyDraftStatus() {
+        _uiState.update { it.copy(replyDraftStatus = null) }
+    }
+
     fun updateComposer(text: String) {
-        _uiState.update { it.copy(composerText = text) }
+        _uiState.update { it.copy(composerText = text, replyDraftStatus = null) }
+    }
+
+    suspend fun generateAiReplyDraft(): Boolean {
+        val current = _uiState.value
+        val thread = current.activeThread ?: return false
+        if (current.composerText.isNotBlank()) return false
+        if (!MessagesReplyDraftCodec.canDraftForThread(thread)) {
+            return false
+        }
+        _uiState.update { it.copy(isDraftingReply = true, replyDraftStatus = null) }
+        val result = replyDraftClient.requestReplyDraft(thread)
+        return when (result) {
+            is MessagesReplyDraftOutcome.Drafted -> {
+                var applied = false
+                _uiState.update { state ->
+                    if (state.activeThreadId == thread.id && state.composerText.isBlank()) {
+                        applied = true
+                        state.copy(
+                            composerText = result.draft,
+                            isDraftingReply = false,
+                            replyDraftStatus = null,
+                        )
+                    } else {
+                        state.copy(isDraftingReply = false)
+                    }
+                }
+                applied
+            }
+            MessagesReplyDraftOutcome.Empty -> {
+                _uiState.update { state ->
+                    if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
+                        state.copy(isDraftingReply = false)
+                    } else {
+                        state.copy(
+                            isDraftingReply = false,
+                            replyDraftStatus = "No reply needed for this thread.",
+                        )
+                    }
+                }
+                false
+            }
+            is MessagesReplyDraftOutcome.Error -> {
+                _uiState.update { state ->
+                    if (state.activeThreadId != thread.id || state.composerText.isNotBlank()) {
+                        state.copy(isDraftingReply = false)
+                    } else {
+                        state.copy(
+                            isDraftingReply = false,
+                            replyDraftStatus = result.message,
+                        )
+                    }
+                }
+                false
+            }
+        }
     }
 
     fun dismissDigest() {
@@ -457,6 +524,7 @@ class MessagesStore(
             timeLabel = "Just now",
             dateGroup = "Today",
             deliveryLabel = delivery,
+            timestampEpochMs = epochClock * 1_000L,
         )
 
         _uiState.update { state ->
