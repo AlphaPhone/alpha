@@ -1,5 +1,4 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import http from "node:http";
 import { OWNER_EXCLUSIVE_DISCLOSURE_GATE } from "@elizaos/core";
 import { type AgentAction, asRecord, readBoolean, readNumber, readString } from "./types.ts";
 
@@ -10,6 +9,7 @@ export const CONTACTS_SEARCH_ACTION = "CONTACTS_SEARCH";
 export const CONTACTS_DEFAULT_LIMIT = 10;
 export const CONTACTS_MAX_LIMIT = 20;
 
+const BRIDGE_FETCH_CAP = 50;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const CONTACTS_CONTEXTS = ["general", "contacts"];
@@ -273,111 +273,76 @@ function decodeContact(raw: unknown): ContactEntry | undefined {
 /** Authenticated `127.0.0.1` loopback HTTP client for Android Headless Core's `AlphaContactsBridge`. */
 export class AndroidLoopbackContactsBackend implements ContactsBackend {
   readonly kind = "android-loopback" as const;
-  private readonly hostHeader: string;
-  private readonly port: number;
-  private readonly basePath: string;
-  private readonly token: string;
-  private readonly timeoutMs: number;
+  private readonly endpointOrigin: string;
+  private readonly pathPrefix: string;
+  private readonly authHeader: string;
+  private readonly requestTimeoutMs: number;
 
   constructor(config: AndroidLoopbackContactsConfig) {
-    const url = parseLoopbackUrl(config.baseUrl);
-    const token = config.token.trim();
-    if (token.length < 16) {
+    const parsed = parseLoopbackUrl(config.baseUrl);
+    const cleanedToken = config.token.trim();
+    if (cleanedToken.length < 16) {
       throw new ContactsError(500, "CONTACTS_INVALID_BRIDGE_TOKEN", "ALPHA_CONTACTS_BRIDGE_TOKEN must be a non-empty bearer token.");
     }
-    this.port = Number(url.port);
-    this.hostHeader = `127.0.0.1:${this.port}`;
-    this.basePath = url.pathname.replace(/\/+$/, "");
-    this.token = token;
-    this.timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.endpointOrigin = `http://127.0.0.1:${Number(parsed.port)}`;
+    this.pathPrefix = parsed.pathname.replace(/\/+$/, "");
+    this.authHeader = `Bearer ${cleanedToken}`;
+    this.requestTimeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   }
 
-  private requestGetJson(endpoint: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
-    const requestPath = `${this.basePath}${endpoint}`;
-    return new Promise<Record<string, unknown>>((resolve, reject) => {
-      if (signal?.aborted) {
-        reject(new ContactsError(499, "ABORTED", "Contacts request was aborted."));
-        return;
-      }
-      const headers: Record<string, string> = {
-        Host: this.hostHeader,
-        Authorization: `Bearer ${this.token}`,
-        Accept: "application/json",
-      };
-      let settled = false;
-      const succeed = (value: Record<string, unknown>) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener("abort", onAbort);
-        resolve(value);
-      };
-      const fail = (error: ContactsError) => {
-        if (settled) return;
-        settled = true;
-        signal?.removeEventListener("abort", onAbort);
-        reject(error);
-      };
-      const onAbort = () => {
-        req.destroy();
-        fail(new ContactsError(499, "ABORTED", "Contacts request was aborted."));
-      };
-      const req = http.request(
-        { host: "127.0.0.1", port: this.port, method: "GET", path: requestPath, headers, timeout: this.timeoutMs },
-        (res) => {
-          const chunks: Buffer[] = [];
-          let totalBytes = 0;
-          res.on("data", (chunk: Buffer) => {
-            totalBytes += chunk.length;
-            if (totalBytes > MAX_RESPONSE_BYTES) {
-              req.destroy();
-              fail(new ContactsError(502, "CONTACTS_RESPONSE_TOO_LARGE", "Contacts bridge response exceeded size limit."));
-              return;
-            }
-            chunks.push(chunk);
-          });
-          res.on("error", (error) => {
-            fail(new ContactsError(502, "CONTACTS_UNREACHABLE", `Contacts bridge response stream error: ${error.message}`));
-          });
-          res.on("close", () => {
-            if (!settled && !res.complete) {
-              fail(new ContactsError(502, "CONTACTS_UNREACHABLE", "Contacts bridge closed before completing response."));
-            }
-          });
-          res.on("end", () => {
-            const status = res.statusCode ?? 502;
-            const rawText = Buffer.concat(chunks).toString("utf8");
-            let parsed: Record<string, unknown>;
-            try {
-              parsed = asRecord(rawText.trim() === "" ? {} : JSON.parse(rawText));
-            } catch {
-              fail(new ContactsError(502, "CONTACTS_MALFORMED_JSON", "Contacts bridge returned invalid JSON."));
-              return;
-            }
-            if (status < 200 || status >= 300 || parsed.ok === false) {
-              const code = readString(parsed, "code") ?? "CONTACTS_UPSTREAM_ERROR";
-              const message = readString(parsed, "error") ?? `Contacts bridge returned HTTP ${status}.`;
-              fail(new ContactsError(status >= 400 ? status : 502, code, message));
-              return;
-            }
-            succeed(parsed);
-          });
+  private static classifyFetchError(caught: unknown, signal: AbortSignal | undefined, label: string): ContactsError {
+    if (signal?.aborted) {
+      return new ContactsError(499, "ABORTED", "Contacts request was aborted.");
+    }
+    if (caught instanceof Error && (caught.name === "TimeoutError" || caught.name === "AbortError")) {
+      return new ContactsError(504, "CONTACTS_TIMEOUT", "Contacts bridge request timed out.");
+    }
+    const detail = caught instanceof Error ? caught.message : "unknown transport error";
+    return new ContactsError(502, "CONTACTS_UNREACHABLE", `${label}: ${detail}`);
+  }
+
+  private async requestGetJson(endpoint: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    if (signal?.aborted) {
+      throw new ContactsError(499, "ABORTED", "Contacts request was aborted.");
+    }
+    const deadline = AbortSignal.timeout(this.requestTimeoutMs);
+    const requestSignal = signal === undefined ? deadline : AbortSignal.any([signal, deadline]);
+    let reply: Response;
+    try {
+      reply = await fetch(`${this.endpointOrigin}${this.pathPrefix}${endpoint}`, {
+        method: "GET",
+        signal: requestSignal,
+        headers: {
+          Authorization: this.authHeader,
+          Accept: "application/json",
         },
-      );
-      signal?.addEventListener("abort", onAbort, { once: true });
-      req.on("timeout", () => {
-        req.destroy();
-        fail(new ContactsError(504, "CONTACTS_TIMEOUT", "Contacts bridge request timed out."));
       });
-      req.on("error", (error) => {
-        fail(new ContactsError(502, "CONTACTS_UNREACHABLE", `Contacts bridge unreachable: ${error.message}`));
-      });
-      req.on("close", () => {
-        if (!settled) {
-          fail(new ContactsError(502, "CONTACTS_UNREACHABLE", "Contacts bridge closed before receiving a response."));
-        }
-      });
-      req.end();
-    });
+    } catch (caught) {
+      throw AndroidLoopbackContactsBackend.classifyFetchError(caught, signal, "Contacts bridge unreachable");
+    }
+
+    let rawBytes: ArrayBuffer;
+    try {
+      rawBytes = await reply.arrayBuffer();
+    } catch (caught) {
+      throw AndroidLoopbackContactsBackend.classifyFetchError(caught, signal, "Contacts bridge response stream error");
+    }
+    if (rawBytes.byteLength > MAX_RESPONSE_BYTES) {
+      throw new ContactsError(502, "CONTACTS_RESPONSE_TOO_LARGE", "Contacts bridge response exceeded size limit.");
+    }
+    const bodyText = new TextDecoder("utf-8").decode(rawBytes);
+    let decoded: Record<string, unknown>;
+    try {
+      decoded = asRecord(bodyText.trim() === "" ? {} : JSON.parse(bodyText));
+    } catch {
+      throw new ContactsError(502, "CONTACTS_MALFORMED_JSON", "Contacts bridge returned invalid JSON.");
+    }
+    if (!reply.ok || decoded.ok === false) {
+      const errCode = readString(decoded, "code") ?? "CONTACTS_UPSTREAM_ERROR";
+      const errMessage = readString(decoded, "error") ?? `Contacts bridge returned HTTP ${reply.status}.`;
+      throw new ContactsError(reply.status >= 400 ? reply.status : 502, errCode, errMessage);
+    }
+    return decoded;
   }
 
   async getStatus(signal?: AbortSignal): Promise<ContactsStatus> {
@@ -499,7 +464,7 @@ export function contactsActions(backend: ContactsBackend): readonly AgentAction[
         return refusal(`Contacts limit must be an integer between 1 and ${CONTACTS_MAX_LIMIT}.`, "INVALID_ARGUMENT");
       }
       try {
-        const fetchLimit = Math.min(CONTACTS_MAX_LIMIT, Math.max(limit * 2, 25));
+        const fetchLimit = Math.min(BRIDGE_FETCH_CAP, Math.max(limit * 2, 25));
         const candidates = await backend.search(query, fetchLimit);
         const resolved = resolveContacts(candidates, query, limit);
         if (resolved.kind === "none") {

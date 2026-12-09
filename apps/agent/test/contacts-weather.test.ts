@@ -55,13 +55,15 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
       expect(allowedActions).toContain(CONTACTS_SEARCH_ACTION);
       expect(allowedActions).toContain(WEATHER_LOOKUP_ACTION);
 
-      const hostDir = path.resolve(import.meta.dirname, "../host");
-      for (const file of ["policy.json", "policy.macos.json"]) {
-        const parsed = JSON.parse(readFileSync(path.join(hostDir, file), "utf8")) as {
-          readonly actions: { readonly allowed: readonly string[] };
-        };
-        expect(parsed.actions.allowed).toContain(CONTACTS_SEARCH_ACTION);
-        expect(parsed.actions.allowed).toContain(WEATHER_LOOKUP_ACTION);
+      const policyPaths = [
+        path.resolve(import.meta.dirname, "../host/policy.json"),
+        path.resolve(import.meta.dirname, "../host/policy.macos.json"),
+      ];
+      for (const policyPath of policyPaths) {
+        const raw = JSON.parse(readFileSync(policyPath, "utf8")) as Record<string, unknown>;
+        const actionConfig = raw.actions as { readonly allowed: readonly string[] };
+        expect(actionConfig.allowed).toContain(CONTACTS_SEARCH_ACTION);
+        expect(actionConfig.allowed).toContain(WEATHER_LOOKUP_ACTION);
       }
     } finally {
       await signal.dispose();
