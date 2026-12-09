@@ -31,12 +31,14 @@ import {
 import {
   BYTES_ALIASES,
   checkCodamaArrayNode,
+  checkCodamaSdkHash,
   checkScalarCodamaParity,
   computeIdlHash,
   indexDefinedTypes,
   normalizeName,
   normalizeToCodama,
   PUBKEY_ALIASES,
+  readRecordedSdkHash,
   resolveAccountFieldsOrReport,
   SOLANA_INT_FORMATS,
   unwrapCodamaType,
@@ -110,6 +112,47 @@ function discoverIdlFiles(ownerDir: string): string[] {
   return [...new Set(found)];
 }
 
+function discoverCodamaSdkDirs(ownerDir: string): string[] {
+  const codamaCfg = path.join(ownerDir, "codama.json");
+  if (!fs.existsSync(codamaCfg)) return [];
+  let parsed: Record<string, unknown>;
+  try {
+    parsed = JSON.parse(fs.readFileSync(codamaCfg, "utf8")) as Record<string, unknown>;
+  } catch {
+    return [];
+  }
+  const found: string[] = [];
+  if (typeof parsed.sdkDir === "string" && parsed.sdkDir.trim()) {
+    found.push(path.resolve(ownerDir, parsed.sdkDir.trim()));
+  }
+  const scripts = parsed.scripts;
+  if (scripts && typeof scripts === "object" && !Array.isArray(scripts)) {
+    for (const entryCfg of Object.values(scripts as Record<string, unknown>)) {
+      if (!entryCfg || typeof entryCfg !== "object" || Array.isArray(entryCfg)) continue;
+      const args = (entryCfg as { args?: unknown }).args;
+      if (!Array.isArray(args)) continue;
+      for (const arg of args) {
+        if (typeof arg !== "string" || !arg.trim()) continue;
+        const resolved = path.resolve(ownerDir, arg.trim());
+        if (fs.existsSync(resolved) && readRecordedSdkHash(resolved) !== undefined) {
+          found.push(resolved);
+        }
+      }
+    }
+  }
+  return [...new Set(found)];
+}
+
+function collectCodamaSdkMarkerFiles(ownerDir: string): string[] {
+  const files: string[] = [];
+  for (const sdkDir of discoverCodamaSdkDirs(ownerDir)) {
+    for (const name of [".vibestack-idl-hash", "codama.hash", ".idl-hash", "index.ts", "index.js"]) {
+      const candidate = path.join(sdkDir, name);
+      if (fs.existsSync(candidate)) files.push(candidate);
+    }
+  }
+  return files;
+}
 interface MetaParityTarget {
   readonly subject: string;
   readonly unboundedCode: "arg-unbounded-int" | "account-unbounded-int";
@@ -298,14 +341,20 @@ function checkSpecMetaAgainstIdl(
 function solanaFastStamps(root: string, ownerDir: string, clock?: { maxCtimeMs: number }): readonly [string, string][] {
   return computeOwnerFastStamps(
     root,
-    [...collectSolanaFiles(ownerDir), ...discoverIdlFiles(ownerDir)],
+    [...collectSolanaFiles(ownerDir), ...discoverIdlFiles(ownerDir), ...collectCodamaSdkMarkerFiles(ownerDir)],
     clock,
-    ["rustc", "cargo", "cargo-build-sbf", "anchor", "cargo-kani", "cargo-audit", "cargo-deny"].map((name) => ({ name, path: findBinary(name) })),
+    ["rustc", "cargo", "cargo-build-sbf", "anchor", "cargo-kani", "cargo-audit", "cargo-deny", "cargo-nextest", "trident"].map((name) => ({ name, path: findBinary(name) })),
   );
 }
 
 function solanaInputFingerprint(ownerDir: string, kind: "types" | "tests" | "driver", mode: TestProfile): string | undefined {
-  return computeOwnerFingerprint(ownerDir, [...collectSolanaFiles(ownerDir), ...discoverIdlFiles(ownerDir)], "solana-v1", kind, mode);
+  return computeOwnerFingerprint(
+    ownerDir,
+    [...collectSolanaFiles(ownerDir), ...discoverIdlFiles(ownerDir), ...collectCodamaSdkMarkerFiles(ownerDir)],
+    "solana-v2",
+    kind,
+    mode,
+  );
 }
 
 function toolVersion(name: string, args: string[], cwd: string): Promise<string | undefined> {
@@ -341,29 +390,34 @@ async function fingerprintSolidityOrSolanaToolVersions(ownerDir: string): Promis
   };
 }
 
-function runCodamaTypecheckParity(ownerDir: string): StageOutcome | undefined {
-  const idlFiles = discoverIdlFiles(ownerDir);
-  if (!idlFiles.length) return undefined;
-
+function readOwnerSpecMetas(ownerDir: string): SolanaSpecMeta[] {
   const genDir = path.join(ownerDir, "gen");
   const metas: SolanaSpecMeta[] = [];
-  if (fs.existsSync(genDir)) {
-    for (const file of fs.readdirSync(genDir).sort()) {
-      if (!file.endsWith("_spec_meta.json")) continue;
-      try {
-        metas.push(JSON.parse(fs.readFileSync(path.join(genDir, file), "utf8")) as SolanaSpecMeta);
-      } catch {
-        continue;
-      }
+  if (!fs.existsSync(genDir)) return metas;
+  for (const file of fs.readdirSync(genDir).sort()) {
+    if (!file.endsWith("_spec_meta.json")) continue;
+    try {
+      metas.push(JSON.parse(fs.readFileSync(path.join(genDir, file), "utf8")) as SolanaSpecMeta);
+    } catch {
+      continue;
     }
   }
+  return metas;
+}
 
+function evaluateCodamaIdlFiles(
+  idlFiles: readonly string[],
+  sdkDirs: readonly string[],
+  checkParsed: (parsed: unknown) => CodamaParityIssue[],
+  summaryForCount: (count: number) => string,
+  hashCheck = false,
+): StageOutcome | undefined {
   const allIssues: CodamaParityIssue[] = [];
   for (const idlFile of idlFiles) {
     let parsed: unknown;
     try {
       parsed = JSON.parse(fs.readFileSync(idlFile, "utf8")) as unknown;
-      computeIdlHash(parsed);
+      if (hashCheck) computeIdlHash(parsed);
     } catch (error) {
       allIssues.push({
         code: "invalid-idl",
@@ -373,20 +427,32 @@ function runCodamaTypecheckParity(ownerDir: string): StageOutcome | undefined {
       });
       continue;
     }
-    for (const meta of metas) {
-      allIssues.push(...checkSpecMetaAgainstIdl(meta, parsed));
+    allIssues.push(...checkParsed(parsed));
+    for (const sdkDir of sdkDirs) {
+      const sdkIssue = checkCodamaSdkHash(parsed, { sdkDir, subject: path.basename(idlFile) });
+      if (sdkIssue) allIssues.push(sdkIssue);
     }
   }
+  if (!allIssues.length) return undefined;
+  return {
+    ok: false,
+    summary: summaryForCount(allIssues.length),
+    detail: allIssues.map((i) => `[${i.code}] ${i.message}`).join("\n"),
+    cacheable: false,
+  };
+}
 
-  if (allIssues.length) {
-    return {
-      ok: false,
-      summary: `Solana Codama IDL parity failed with ${allIssues.length} issue(s)`,
-      detail: allIssues.map((i) => `[${i.code}] ${i.message}`).join("\n"),
-      cacheable: false,
-    };
-  }
-  return undefined;
+function runCodamaTypecheckParity(ownerDir: string): StageOutcome | undefined {
+  const idlFiles = discoverIdlFiles(ownerDir);
+  if (!idlFiles.length) return undefined;
+  const metas = readOwnerSpecMetas(ownerDir);
+  return evaluateCodamaIdlFiles(
+    idlFiles,
+    discoverCodamaSdkDirs(ownerDir),
+    (parsed) => metas.flatMap((meta) => checkSpecMetaAgainstIdl(meta, parsed)),
+    (count) => `Solana Codama IDL parity failed with ${count} issue(s)`,
+    true,
+  );
 }
 
 async function typecheckSolanaOwner(req: TypecheckRequest): Promise<StageOutcome | undefined> {
@@ -598,6 +664,10 @@ async function replaySolanaOwner(req: ReplayRequest): Promise<StageOutcome> {
   return outcome ?? { ok: false, summary: `Solana replay produced no outcome for ${req.spec.name}`, cacheable: false };
 }
 
+export function solanaProptestCasesForMode(mode: TestProfile): number {
+  return mode === "nightly" ? 2048 : 256;
+}
+
 async function testSolanaOwner(req: TestRequest): Promise<StageOutcome | undefined> {
   const cargoToml = path.join(req.ownerDir, "Cargo.toml");
   const genManifest = path.join(req.ownerDir, "gen", "Cargo.toml");
@@ -610,7 +680,7 @@ async function testSolanaOwner(req: TestRequest): Promise<StageOutcome | undefin
   const inputHash = solanaInputFingerprint(req.ownerDir, "tests", req.mode);
   const cacheRec = !req.fresh && inputHash
     ? await entry(req.root, "tests", req.dirPrefix, {
-      format: "solana-tests-v3",
+      format: "solana-tests-v4",
       fp: JSON.stringify(toolFp),
       inputs: inputHash,
       mode: req.mode,
@@ -622,7 +692,7 @@ async function testSolanaOwner(req: TestRequest): Promise<StageOutcome | undefin
   }
 
   const useNextest = Boolean(findBinary("cargo-nextest"));
-  const runner = useNextest ? ["nextest", "run"] : ["test"];
+  const runner = useNextest ? ["nextest", "run", "--no-tests=pass"] : ["test"];
   const wsMode = hasOwner && isWorkspaceManifest(cargoToml);
   const suites: { readonly args: string[]; readonly failMsg: string }[] = [];
 
@@ -638,8 +708,12 @@ async function testSolanaOwner(req: TestRequest): Promise<StageOutcome | undefin
     });
   }
 
+  const testEnv: Record<string, string> = {
+    ...(process.env.PROPTEST_CASES ? {} : { PROPTEST_CASES: String(solanaProptestCasesForMode(req.mode)) }),
+  };
+
   for (const suite of suites) {
-    const res = await runCargoCommand(suite.args, req.ownerDir, undefined, req.memory.actionSignal);
+    const res = await runCargoCommand(suite.args, req.ownerDir, testEnv, req.memory.actionSignal);
     if (!res.ok) return { ok: false, summary: suite.failMsg, detail: res.output, cacheable: false };
   }
 
@@ -730,13 +804,18 @@ export async function checkAnchorIdlDrift(
 
 export function parseCargoAuditJson(stdout: string): { readonly ok: boolean; readonly advisories: readonly string[] } {
   const start = stdout.indexOf("{");
-  if (start < 0) return { ok: true, advisories: [] };
+  if (start < 0) {
+    return { ok: false, advisories: ["[parse-error] cargo-audit produced no JSON output"] };
+  }
   try {
     const parsed = JSON.parse(stdout.slice(start)) as {
       vulnerabilities?: {
         list?: { advisory?: { id?: string; title?: string }; package?: { name?: string; version?: string } }[];
       };
-    };
+    } | null;
+    if (!parsed || typeof parsed !== "object" || !("vulnerabilities" in parsed)) {
+      return { ok: false, advisories: ["[parse-error] cargo-audit JSON report is missing `vulnerabilities`"] };
+    }
     const list = Array.isArray(parsed.vulnerabilities?.list) ? parsed.vulnerabilities.list : [];
     const advisories = list.map((v) => {
       const id = v.advisory?.id ?? "RUSTSEC";
@@ -745,8 +824,11 @@ export function parseCargoAuditJson(stdout: string): { readonly ok: boolean; rea
       return `[${id}]${pkg} ${title}`;
     });
     return { ok: advisories.length === 0, advisories };
-  } catch {
-    return { ok: true, advisories: [] };
+  } catch (error) {
+    return {
+      ok: false,
+      advisories: [`[parse-error] cargo-audit produced malformed JSON: ${error instanceof Error ? error.message : String(error)}`],
+    };
   }
 }
 
@@ -800,15 +882,6 @@ export async function runCargoSecurityAudit(req: VerifyRequest, explicit: boolea
     if (r.status !== 0 && !r.stdout.includes('"vulnerabilities"') && !baseArgs.includes("--no-fetch") && /network|fetch|git|connect|resolve/i.test(firstOut)) {
       r = await exec(auditExe, offlineArgs, req.ownerDir, process.env, undefined, req.memory.actionSignal);
     }
-    const parsed = parseCargoAuditJson(r.stdout);
-    if (!parsed.ok) {
-      return {
-        ok: false,
-        summary: `cargo-audit found ${parsed.advisories.length} advisory(ies)`,
-        detail: parsed.advisories.join("\n"),
-        cacheable: false,
-      };
-    }
     if (r.stopped || (r.status !== 0 && !r.stdout.includes('"vulnerabilities"'))) {
       const out = `${r.stdout}\n${r.stderr}`.trim();
       if (!explicit && /advisory database|couldn't fetch|not found/i.test(out)) {
@@ -821,6 +894,15 @@ export async function runCargoSecurityAudit(req: VerifyRequest, explicit: boolea
         cacheable: false,
       };
     }
+    const parsed = parseCargoAuditJson(r.stdout);
+    if (!parsed.ok) {
+      return {
+        ok: false,
+        summary: `cargo-audit found ${parsed.advisories.length} advisory(ies)`,
+        detail: parsed.advisories.join("\n"),
+        cacheable: false,
+      };
+    }
     summaries.push("cargo-audit passed (0 advisories)");
   }
 
@@ -829,23 +911,20 @@ export async function runCargoSecurityAudit(req: VerifyRequest, explicit: boolea
 
 async function verifySolanaOwner(req: VerifyRequest): Promise<StageOutcome | undefined> {
   const idlFiles = discoverIdlFiles(req.ownerDir);
+  const sdkDirs = discoverCodamaSdkDirs(req.ownerDir);
   if (idlFiles.length) {
-    const allIssues: CodamaParityIssue[] = [];
-    for (const idlFile of idlFiles) {
-      const parsed = JSON.parse(fs.readFileSync(idlFile, "utf8")) as unknown;
-      for (const model of req.models.values()) {
-        if (model.kind || model.name === "num") continue;
-        allIssues.push(...validateCodamaParity(model.ir, parsed));
-      }
-    }
-    if (allIssues.length) {
-      return {
-        ok: false,
-        summary: `Codama IDL parity check found ${allIssues.length} issue(s)`,
-        detail: allIssues.map((i) => `[${i.code}] ${i.message}`).join("\n"),
-        cacheable: false,
-      };
-    }
+    const ownedModules = new Set(readOwnerSpecMetas(req.ownerDir).map((m) => m.module));
+    const activeModels = [...req.models.values()].filter((model) => {
+      if (model.kind || model.name === "num") return false;
+      return ownedModules.size === 0 || ownedModules.has(model.name);
+    });
+    const parityFail = evaluateCodamaIdlFiles(
+      idlFiles,
+      sdkDirs,
+      (parsed) => activeModels.flatMap((model) => validateCodamaParity(model.ir, parsed)),
+      (count) => `Codama IDL parity check found ${count} issue(s)`,
+    );
+    if (parityFail) return parityFail;
   }
 
   const isNightly = (req as VerifyRequest & { readonly mode?: TestProfile }).mode === "nightly"
@@ -870,16 +949,22 @@ async function verifySolanaOwner(req: VerifyRequest): Promise<StageOutcome | und
     }
   }
 
-  if (mode === "audit") {
-    if (auditMode === "skip") return undefined;
-    return runCargoSecurityAudit(req, true);
-  }
+  const summaries: string[] = [];
+  let allCacheable = true;
+  const collectOutcome = (outcome: StageOutcome | undefined): StageOutcome | undefined => {
+    if (!outcome) return undefined;
+    if (!outcome.ok) return outcome;
+    summaries.push(outcome.summary);
+    if (outcome.cacheable === false) allCacheable = false;
+    return undefined;
+  };
 
   if (mode === "kani" || mode === "verus") {
     const kept = inputs
       ? await entry(req.root, "action", `solana-verify-${mode}:${req.dirPrefix}`, { format: `solana-verify-${mode}-v1`, fp: JSON.stringify(fp), inputs }, false)
       : undefined;
-    return runKaniOrVerusVerify({ mode, req, kept, allowMissingLocally: true, kaniArgs: ["kani", "--workspace"] });
+    const failed = collectOutcome(await runKaniOrVerusVerify({ mode, req, kept, allowMissingLocally: true, kaniArgs: ["kani", "--workspace"] }));
+    if (failed) return failed;
   }
 
   const hasTrident = fs.existsSync(path.join(req.ownerDir, "Trident.toml"))
@@ -887,34 +972,42 @@ async function verifySolanaOwner(req: VerifyRequest): Promise<StageOutcome | und
   if (hasTrident && isNightly) {
     const tridentExe = findBinary("trident");
     if (!tridentExe) {
-      return {
+      const failed = collectOutcome({
         ok: !process.env.CI,
         summary: "Trident skipped (not installed; install with `cargo install trident-cli`)",
         detail: "Install Trident CLI (`cargo install trident-cli`) to run nightly Solana fuzzing.",
         cacheable: false,
-      };
+      });
+      if (failed) return failed;
+    } else {
+      const kept = inputs
+        ? await entry(req.root, "action", `solana-verify-trident:${req.dirPrefix}`, { format: "solana-verify-trident-v1", fp: JSON.stringify(fp), inputs }, false)
+        : undefined;
+      if (kept && recall<boolean>(req.memory, kept)) {
+        summaries.push("Trident fuzz campaign passed (cached)");
+      } else {
+        const failed = collectOutcome(await runVerifyTool(
+          tridentExe,
+          ["fuzz", "run"],
+          req.ownerDir,
+          "Trident fuzz campaign passed",
+          "Trident fuzz campaign found counterexamples",
+          req.memory.actionSignal,
+          () => { if (kept) store(req.memory, kept, true); },
+        ));
+        if (failed) return failed;
+      }
     }
-    const kept = inputs
-      ? await entry(req.root, "action", `solana-verify-trident:${req.dirPrefix}`, { format: "solana-verify-trident-v1", fp: JSON.stringify(fp), inputs }, false)
-      : undefined;
-    if (kept && recall<boolean>(req.memory, kept)) {
-      return { ok: true, summary: "Trident fuzz campaign passed (cached)", detail: "", cacheable: true };
-    }
-    return runVerifyTool(
-      tridentExe,
-      ["fuzz", "run"],
-      req.ownerDir,
-      "Trident fuzz campaign passed",
-      "Trident fuzz campaign found counterexamples",
-      req.memory.actionSignal,
-      () => { if (kept) store(req.memory, kept, true); },
-    );
   }
 
-  if (auditMode !== "skip" && auditMode !== undefined) {
-    return runCargoSecurityAudit(req, false);
+  if (auditMode !== "skip" && (mode === "audit" || auditMode !== undefined)) {
+    const failed = collectOutcome(await runCargoSecurityAudit(req, mode === "audit"));
+    if (failed) return failed;
   }
 
+  if (summaries.length) {
+    return { ok: true, summary: summaries.join("; "), detail: "", cacheable: allCacheable };
+  }
   return undefined;
 }
 

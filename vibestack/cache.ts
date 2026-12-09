@@ -353,6 +353,42 @@ function writeOnceAtomic(target: string, bytes: Buffer, expectedDigest: string) 
   writeWhole(target, bytes);
 }
 
+function buildSourceDirs(graphDirs: readonly string[], isolatedRoot: string) {
+  return graphDirs.map((dir, index) => ({
+    prefix: dir + path.sep,
+    dst: path.join(isolatedRoot, "packages", String(index)),
+  })).sort((a, b) => b.prefix.length - a.prefix.length);
+}
+
+function verifyHardlinkCtimeOnly(
+  file: string,
+  prevDev: bigint,
+  prevIno: bigint,
+  prevSize: bigint,
+  prevMtimeNs: bigint,
+  sourceDirs: readonly { prefix: string; dst: string }[],
+): fs.BigIntStats | undefined {
+  let realFile: string;
+  let stat: fs.BigIntStats;
+  try {
+    stat = fs.statSync(file, { bigint: true });
+    if (!stat.isFile() || stat.nlink < 2n) return undefined;
+    if (stat.dev !== prevDev || stat.ino !== prevIno || stat.size !== prevSize || stat.mtimeNs !== prevMtimeNs) return undefined;
+    realFile = fs.realpathSync(file);
+  } catch { return undefined; }
+  const owner = sourceDirs.find((entry) => realFile.startsWith(entry.prefix));
+  if (!owner) return undefined;
+  const copyPath = path.join(owner.dst, realFile.slice(owner.prefix.length));
+  try {
+    const copyStat = fs.statSync(copyPath, { bigint: true });
+    if (!copyStat.isFile() || (stat.mode & 0o700n) !== (copyStat.mode & 0o700n)) return undefined;
+    if (!fs.readFileSync(file).equals(fs.readFileSync(copyPath))) return undefined;
+    const after = fs.statSync(file, { bigint: true });
+    if (!after.isFile() || after.dev !== prevDev || after.ino !== prevIno || after.size !== prevSize || after.mtimeNs !== prevMtimeNs) return undefined;
+    return after;
+  } catch { return undefined; }
+}
+
 function verifyObservedFiles(
   observations: Map<string, string>,
   links: Map<string, string>,
@@ -361,10 +397,7 @@ function verifyObservedFiles(
 ): boolean {
   if (sameFiles(observations, links)) return true;
   if (!sameFiles([], links)) return false;
-  const sourceDirs = graph.map((node, index) => ({
-    prefix: node.dir + path.sep,
-    dst: path.join(isolatedRoot, "packages", String(index)),
-  })).sort((a, b) => b.prefix.length - a.prefix.length);
+  const sourceDirs = buildSourceDirs(graph.map((node) => node.dir), isolatedRoot);
   for (const [file, expectedStamp] of observations) {
     const current = fileStamp(file);
     if (current === expectedStamp) continue;
@@ -372,24 +405,28 @@ function verifyObservedFiles(
     const prev = expectedStamp.split(":");
     const next = current.split(":");
     if (prev.length !== 5 || next.length !== 5 || prev[0] !== next[0] || prev[1] !== next[1] || prev[2] !== next[2] || prev[3] !== next[3]) return false;
-    let realFile: string;
-    let stat: fs.BigIntStats;
-    try {
-      stat = fs.statSync(file, { bigint: true });
-      if (!stat.isFile() || stat.nlink < 2n) return false;
-      realFile = fs.realpathSync(file);
-    } catch { return false; }
-    const owner = sourceDirs.find((entry) => realFile.startsWith(entry.prefix));
-    if (!owner) return false;
-    const copyPath = path.join(owner.dst, realFile.slice(owner.prefix.length));
-    try {
-      const copyStat = fs.statSync(copyPath, { bigint: true });
-      if (!copyStat.isFile() || (stat.mode & 0o700n) !== (copyStat.mode & 0o700n)) return false;
-      if (!fs.readFileSync(file).equals(fs.readFileSync(copyPath))) return false;
-      const after = fs.statSync(file, { bigint: true });
-      if (!after.isFile() || `${after.dev}:${after.ino}:${after.size}:${after.mtimeNs}` !== `${prev[0]}:${prev[1]}:${prev[2]}:${prev[3]}`) return false;
-      observations.set(file, formatStamp(after));
-    } catch { return false; }
+    const after = verifyHardlinkCtimeOnly(file, BigInt(prev[0]), BigInt(prev[1]), BigInt(prev[2]), BigInt(prev[3]), sourceDirs);
+    if (!after) return false;
+    observations.set(file, formatStamp(after));
+  }
+  return true;
+}
+
+function verifyParsedSourceFiles(
+  parsedFiles: ParsedStamp[],
+  parsedLinks: readonly ParsedStamp[],
+  sourceDirs: readonly { prefix: string; dst: string }[],
+): boolean {
+  if (sameParsed(parsedFiles, true) && sameParsed(parsedLinks, false)) return true;
+  if (!sameParsed(parsedLinks, false)) return false;
+  for (let i = 0; i < parsedFiles.length; i++) {
+    const entry = parsedFiles[i];
+    if (sameParsed([entry], true)) continue;
+    const [file, empty, dev, ino, size, mtimeNs] = entry;
+    if (empty) return false;
+    const after = verifyHardlinkCtimeOnly(file, dev, ino, size, mtimeNs, sourceDirs);
+    if (!after) return false;
+    parsedFiles[i] = [file, false, after.dev, after.ino, after.size, after.mtimeNs, after.ctimeNs];
   }
   return true;
 }
@@ -541,15 +578,16 @@ function readProgram(index: string, key: string, needsScript: boolean): { id: st
   const isoIndex = isoIndexPath(index);
   try {
     const data: unknown = JSON.parse(zstdDecompressBounded(fs.readFileSync(index)).toString("utf8"));
-    if (!Array.isArray(data) || data.length !== 5) {
+    if (!Array.isArray(data) || data.length !== 6) {
       fs.rmSync(index, { force: true });
       fs.rmSync(isoIndex, { force: true });
       return undefined;
     }
-    const [saved, id, rawSourceFiles, rawSourceLinks, isolated] = data;
+    const [saved, id, rawSourceFiles, rawSourceLinks, isolated, rawGraphDirs] = data;
     const sourceFiles = readStampList(rawSourceFiles);
     const sourceLinks = readStampList(rawSourceLinks);
-    if (saved !== key || typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) || !sourceFiles?.length || !sourceLinks) return undefined;
+    if (saved !== key || typeof id !== "string" || !/^[a-f0-9]{64}$/.test(id) || !sourceFiles?.length || !sourceLinks
+      || !Array.isArray(rawGraphDirs) || !rawGraphDirs.every((d): d is string => typeof d === "string")) return undefined;
     const programsRootRaw = path.join(path.dirname(LASTING), "programs", "1");
     const programsRoot = (fs.existsSync(programsRootRaw) ? fs.realpathSync(programsRootRaw) : programsRootRaw) + path.sep;
     if (typeof isolated !== "object" || !isolated || typeof isolated.dir !== "string" || typeof isolated.entry !== "string"
@@ -560,7 +598,8 @@ function readProgram(index: string, key: string, needsScript: boolean): { id: st
     if (!fs.statSync(isoIndex, { throwIfNoEntry: false })?.isFile()) return undefined;
     const parsedSourceFiles = parseStamps(sourceFiles);
     const parsedSourceLinks = parseStamps(sourceLinks);
-    const unchangedSource = () => sameParsed(parsedSourceFiles, true) && sameParsed(parsedSourceLinks, false);
+    const sourceDirs = buildSourceDirs(rawGraphDirs, isolated.dir);
+    const unchangedSource = () => verifyParsedSourceFiles(parsedSourceFiles, parsedSourceLinks, sourceDirs);
     if (!unchangedSource() || !fs.existsSync(isolated.entry) || (isolated.script !== undefined && !fs.existsSync(isolated.script))) return undefined;
     let parsedIsolated: { files: ParsedStamp[]; links: ParsedStamp[] } | null | undefined;
     const unchangedIsolated = () => {
@@ -1119,7 +1158,7 @@ export function installedProgram(root: string, tool: keyof typeof TOOL_PACKAGES)
     const commandPath = process.env.PATH;
     const resolvedNode = resolvedNodeForShim(exe);
     const nodeOptions = nodeFlags();
-    const indexKey = sha("install-v4", tool, programSource ??= code([`cache${ext}`, `installed${ext}`, `run${ext}`]), scriptDigest, import.meta.dirname, path.resolve(exe), searchPath ?? "", resolvedNode, nodeOptions ?? "", process.execPath, process.version, process.platform, process.arch);
+    const indexKey = sha("install-v5", tool, programSource ??= code([`cache${ext}`, `installed${ext}`, `run${ext}`]), scriptDigest, import.meta.dirname, path.resolve(exe), searchPath ?? "", resolvedNode, nodeOptions ?? "", process.execPath, process.version, process.platform, process.arch);
     const name = `installed-${indexKey.slice(0, 24)}.json.zst`;
     const cacheDir = path.dirname(LASTING);
     const directory = path.join(cacheDir, "installations");
@@ -1171,16 +1210,18 @@ export function installedProgram(root: string, tool: keyof typeof TOOL_PACKAGES)
           const parsedSourceLinks = parseStamps(sourceLinksSnapshot);
           const parsedIsolatedFiles = parseStamps(isolatedFiles);
           const parsedIsolatedLinks = parseStamps(isolatedLinks);
+          const graphDirs = graph.map((node) => node.dir);
+          const sourceDirs = buildSourceDirs(graphDirs, isolated.dir);
           installed = {
             id,
             isolated,
-            unchangedSource: () => sameParsed(parsedSourceFiles, true) && sameParsed(parsedSourceLinks, false),
+            unchangedSource: () => verifyParsedSourceFiles(parsedSourceFiles, parsedSourceLinks, sourceDirs),
             unchangedIsolated: () => sameParsed(parsedIsolatedFiles, true) && sameParsed(parsedIsolatedLinks, false),
           };
           if (!isUnsure()) {
             try {
               writeWhole(isoIndex, zstdFast(JSON.stringify([encodeStamps(isolatedFiles), encodeStamps(isolatedLinks)])));
-              writeWhole(index, zstdFast(JSON.stringify([indexKey, id, encodeStamps(sourceFilesSnapshot), encodeStamps(sourceLinksSnapshot), isolated])));
+              writeWhole(index, zstdFast(JSON.stringify([indexKey, id, encodeStamps(sourceFilesSnapshot), encodeStamps(sourceLinksSnapshot), isolated, graphDirs])));
               cleanup(isolated);
             } catch { /* optional cache */ }
           }
@@ -1486,9 +1527,9 @@ export const withTracesTools = <T>(runsTools: boolean, run: () => T): T => trace
 const EXPLORE_CODE = ["explore", "chromium", "testing/profile", "run", "util"] as const;
 const PLAIN_TESTS_ROOTS = [
   "testing/check", "testing/generate", "testing/vitest", "testing/index", "conformance",
-  "machine", "vite", "alchemy", "chromium", "eslint",
+  "machine", "vite", "alchemy", "chromium",
   "stories/meta", "stories/storybook", "stories/cli",
-  "design/eslint", "design/tokens", "design/project", "design/cli",
+  "design/tokens", "design/project", "design/cli",
 ] as const;
 const PLAIN_TRACES_ROOTS = ["conform", "conform-worker", "conformance", "machine", "testing/index", "testing/conformance"] as const;
 const existingTools = (names: readonly string[]) => names.map((f) => f + ext).filter((f) => tools.has(f));

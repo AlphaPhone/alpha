@@ -3,8 +3,8 @@ import path from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { ResolvedOwnerConfig } from "../../config.ts";
 import { ensureTargetsLoaded, getTarget } from "../index.ts";
-import { emitKotlinModule, kotlinTarget } from "../kotlin.ts";
-import { emitSwiftModule, swiftTarget } from "../swift.ts";
+import { buildKotlinReplayMain, emitKotlinModule, kotlinTarget } from "../kotlin.ts";
+import { emitSwiftModule, extractNativeModuleSpec, serializeExactJson, swiftTarget } from "../swift.ts";
 import {
   compileSpecMarkdown,
   createTempTracker,
@@ -103,7 +103,7 @@ async function expectCustomTestPass(
 }
 
 describe("Swift and Kotlin TargetBackends", () => {
-  it("registers swiftTarget and kotlinTarget in the target registry", async () => {
+  it.concurrent("registers swiftTarget and kotlinTarget in the target registry", async () => {
     await ensureTargetsLoaded(["swift", "kotlin"]);
     expect(getTarget("swift")).toBe(swiftTarget);
     expect(getTarget("kotlin")).toBe(kotlinTarget);
@@ -113,7 +113,7 @@ describe("Swift and Kotlin TargetBackends", () => {
     expect(kotlinTarget.isTestFile?.("src/Counter.kt")).toBe(false);
   });
 
-  it("emits idiomatic Swift 6, typechecks with swiftc 6.3.1, replays Quint traces, and runs self-tests + custom testCommand", async () => {
+  it.concurrent("emits idiomatic Swift 6, typechecks with swiftc 6.3.1, replays Quint traces, and runs self-tests + custom testCommand", async () => {
     const { specs, models, model } = await compileSpecMarkdown(makeTempDir, "counter", COUNTER_SPEC_MD, "vs-swift");
     const emittedMod = emitSwiftModule(model.ir);
 
@@ -230,6 +230,118 @@ describe("Swift and Kotlin TargetBackends", () => {
     expect(fp.version).not.toBe("unknown");
     expect(swiftTarget.fastStamps?.(root, ownerDir).length).toBeGreaterThan(0);
     expect(swiftTarget.inputFingerprint?.(ownerDir, "types", "normal")).toBeTruthy();
+
+    // Standalone user .swift files without Package.swift are also typechecked
+    fs.mkdirSync(path.join(ownerDir, "Sources"), { recursive: true });
+    fs.writeFileSync(path.join(ownerDir, "Sources", "BadUser.swift"), "let broken: Int = \"not-an-int\"\n", "utf8");
+    const badUserTc = await swiftTarget.typecheck({
+      root,
+      ownerDir,
+      dirPrefix: "ios",
+      owner,
+      memory: makeTestMemory(root),
+    });
+    expect(badUserTc?.ok).toBe(false);
+    fs.rmSync(path.join(ownerDir, "Sources", "BadUser.swift"), { force: true });
+  }, 60_000);
+
+  it.concurrent("validates bounded ints and bigint precision, preserves Kotlin enum wireName and JSON escapes, and emits real Kotlin trace replay", async () => {
+    const BOUNDED_ENUM_SPEC = `# Bounded Ledger
+
+## Types
+
+### Ledger types
+
+\`\`\`quint
+import num.* from "./num"
+
+type U8 = int
+type Status = open_order | closed_order
+
+type State = {
+  status: Status,
+  level: U8
+}
+\`\`\`
+
+## Initial state
+
+### Initial
+
+\`\`\`quint
+pure val initial: State = { status: open_order, level: 1 }
+\`\`\`
+
+## Transitions
+
+### Set level
+
+\`\`\`quint
+pure def canBump(s: State, delta: U8): bool =
+  s.status == open_order and delta > 0 and s.level + delta <= 255
+
+pure def bump(s: State, delta: U8): State =
+  { ...s, level: s.level + delta }
+\`\`\`
+
+## Rules
+
+### Level non-negative
+
+\`\`\`quint
+pure def alwaysValid(s: State): bool = s.level >= 0
+\`\`\`
+`;
+    const { specs, models, model } = await compileSpecMarkdown(makeTempDir, "ledger", BOUNDED_ENUM_SPEC, "vs-nat-bounds");
+    const swiftMod = emitSwiftModule(model.ir);
+    const ktMod = emitKotlinModule(model.ir);
+    const nativeSpec = extractNativeModuleSpec(model.ir);
+
+    expect(swiftMod.bridgeContent).toContain("Int64(255)");
+    expect(ktMod.bridgeContent).toContain('enum class Status(val wireName: String)');
+    expect(ktMod.bridgeContent).toContain('OpenOrder("open_order")');
+    expect(ktMod.bridgeContent).toContain('it.wireName == _s || it.name == _s');
+    expect(ktMod.bridgeContent).toContain("in 0L..255L");
+    expect(ktMod.bridgeContent).toContain("'u' -> {");
+    expect(ktMod.bridgeContent).toContain("src[pos] == '.'");
+
+    const replayMain = buildKotlinReplayMain(nativeSpec);
+    expect(replayMain).toContain("LedgerSpec._parseJson(line)");
+    expect(replayMain).toContain("LedgerSpec._decodeEventRaw(evObj)");
+    expect(replayMain).toContain("LedgerSpec.enabled(current, ev");
+    expect(replayMain).toContain("LedgerSpec.step(current, ev");
+    expect(replayMain).toContain("LedgerSpec.stepInv(before, current)");
+    expect(replayMain).toContain("state mismatch Kotlin=");
+
+    expect(serializeExactJson({ big: 9007199254740993n })).toBe('{"big":9007199254740993}');
+    expect(() => serializeExactJson({ huge: 1n << 63n })).toThrow(/overflows signed 64-bit/);
+
+    const root = makeTempDir("vs-swift-bounds-");
+    const ownerDir = path.join(root, "ios");
+    const owner = makeSwiftOwner();
+    const emitted = await swiftTarget.emitOwner({
+      root,
+      ownerDir,
+      namespace: "ios",
+      owner,
+      specs,
+      models,
+      needed: ["ledger"],
+    });
+    writeEmittedFiles(path.join(ownerDir, "gen"), emitted.files);
+
+    const ledgerSpec = specs.find((s) => s.name === "ledger")!;
+    const oobReplay = await swiftTarget.replay?.({
+      root,
+      ownerDir,
+      owner,
+      spec: ledgerSpec,
+      model,
+      traces: [[{ state: { status: "open_order", level: 300 } }]],
+      memory: makeTestMemory(root),
+    });
+    expect(oobReplay?.ok).toBe(false);
+    expect(oobReplay?.detail).toContain("U8");
   }, 60_000);
 
   it("emits idiomatic Kotlin, handles missing toolchain gracefully, and supports ./gradlew, kotlinc, and testCommand", async () => {
@@ -323,6 +435,12 @@ describe("Swift and Kotlin TargetBackends", () => {
       expect(gradleTc?.ok, gradleTc?.detail).toBe(true);
       expect(fs.readFileSync(gradleLog, "utf8")).toContain("compileKotlin");
 
+      // Stale JUnit XML files are cleared before running Gradle tests
+      const junitDir = path.join(ownerDir, "build", "test-results", "test");
+      fs.mkdirSync(junitDir, { recursive: true });
+      const staleXml = path.join(junitDir, "TEST-StaleOldTest.xml");
+      fs.writeFileSync(staleXml, "<testsuite name=\"Stale\"/>\n", "utf8");
+
       const gradleTests = await kotlinTarget.runTests?.({
         root,
         ownerDir,
@@ -335,34 +453,76 @@ describe("Swift and Kotlin TargetBackends", () => {
       });
       expect(gradleTests?.ok, gradleTests?.detail).toBe(true);
       expect(fs.readFileSync(gradleLog, "utf8")).toContain("test");
+      expect(fs.existsSync(staleXml)).toBe(false);
 
-      // Mock kotlinc + java on PATH for replay
+      // Fake kotlinc + java that inspects generated ReplayMain.kt and fails on wrong trace state
       const fakeBin = path.join(root, "fake-kt");
       fs.mkdirSync(fakeBin, { recursive: true });
+      const compiledMainCopy = path.join(root, "compiled-replay-main.kt");
       fs.writeFileSync(
         path.join(fakeBin, "kotlinc"),
-        `#!/bin/sh\nif [ "$1" = "-version" ]; then echo "kotlinc-jvm 2.1.0"; exit 0; fi\nexit 0\n`,
+        `#!/bin/sh\nif [ "$1" = "-version" ]; then echo "kotlinc-jvm 2.1.0"; exit 0; fi\nfor arg in "$@"; do case "$arg" in *ReplayMain.kt) cp "$arg" "${compiledMainCopy}" ;; esac; done\nexit 0\n`,
         { mode: 0o755 },
       );
       fs.writeFileSync(
         path.join(fakeBin, "java"),
-        `#!/bin/sh\nif [ "$1" = "-version" ]; then echo "openjdk 21"; exit 0; fi\nexit 0\n`,
+        [
+          "#!/bin/sh",
+          'if [ "$1" = "-version" ]; then echo "openjdk 21"; exit 0; fi',
+          `grep -q '_parseJson(line)' "${compiledMainCopy}" || { echo "missing _parseJson" >&2; exit 1; }`,
+          `grep -q 'CounterSpec.step(' "${compiledMainCopy}" || { echo "missing step()" >&2; exit 1; }`,
+          'if grep -q \'"count":99\' "$VIBESTACK_REPLAY_TRACES"; then echo "step 1: state mismatch Kotlin=State(mode=Ready, count=3) vs Quint=State(mode=Ready, count=99)" >&2; exit 1; fi',
+          "exit 0",
+          "",
+        ].join("\n"),
         { mode: 0o755 },
       );
       process.env.PATH = `${fakeBin}${path.delimiter}${prevPath}`;
 
-      const replayOk = await kotlinTarget.replay?.({
-        root,
-        ownerDir,
-        owner,
-        spec: counterSpec,
-        model,
-        traces: [[{ state: { mode: "Ready", count: 0 } }]],
-        wireRoundtrip: true,
-        memory: mem,
-      });
+      const runKtReplay = (expectedCount: number) => {
+        const ktTraces = [[
+          { state: { mode: "Ready", count: 0 } },
+          { event: { type: "increment", delta: 3 }, state: { mode: "Ready", count: expectedCount } },
+        ]];
+        return kotlinTarget.replay?.({
+          root,
+          ownerDir,
+          owner,
+          spec: counterSpec,
+          model,
+          traces: ktTraces,
+          wireRoundtrip: true,
+          memory: mem,
+        });
+      };
+
+      const replayOk = await runKtReplay(3);
       expect(replayOk?.ok, replayOk?.detail).toBe(true);
       expect(replayOk?.summary).toContain("generated Kotlin agrees with Quint");
+
+      const replayBad = await runKtReplay(99);
+      expect(replayBad?.ok).toBe(false);
+      expect(replayBad?.detail).toContain("state mismatch");
+
+      // User .kt files without Gradle manifest are also compiled via kotlinc
+      const standaloneDir = path.join(root, "android-standalone");
+      fs.mkdirSync(path.join(standaloneDir, "src"), { recursive: true });
+      fs.writeFileSync(path.join(standaloneDir, "src", "User.kt"), "fun hello(): Int = 1\n", "utf8");
+      const kotlincLog = path.join(root, "kotlinc-user-args.txt");
+      fs.writeFileSync(
+        path.join(fakeBin, "kotlinc"),
+        `#!/bin/sh\nif [ "$1" = "-version" ]; then echo "kotlinc-jvm 2.1.0"; exit 0; fi\nprintf '%s' "$*" > "${kotlincLog}"\nexit 0\n`,
+        { mode: 0o755 },
+      );
+      const userKtTc = await kotlinTarget.typecheck({
+        root,
+        ownerDir: standaloneDir,
+        dirPrefix: "android-standalone",
+        owner: makeKotlinOwner({ dir: "android-standalone" }),
+        memory: makeTestMemory(root),
+      });
+      expect(userKtTc?.ok, userKtTc?.detail).toBe(true);
+      expect(fs.readFileSync(kotlincLog, "utf8")).toContain("User.kt");
 
       await expectCustomTestPass(kotlinTarget, root, ownerDir, "android", makeKotlinOwner({ testCommand: "echo custom-kotlin-ok" }), specs, mem);
 

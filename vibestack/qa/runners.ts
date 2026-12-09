@@ -2,10 +2,11 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { TargetLang } from "../config.ts";
+import { cacheDirectory, type TargetLang } from "../config.ts";
 import { heading } from "../parse.ts";
 import { findBin, onPath } from "../run.ts";
-import { fileCitations, readRawCargoPackageName, scanPythonTestDefs } from "../util.ts";
+import { withCargoLock } from "../targets/shared.ts";
+import { fileCitations, findCodeBraceBlockEnd, readRawCargoPackageName, scanPythonTestDefs, scanRustTestFns } from "../util.ts";
 import type { QaStory } from "./stories.ts";
 
 export type QaRunnerId = "vitest" | "cargo" | "pytest" | "foundry" | "swift" | "gradle";
@@ -69,7 +70,7 @@ const SAFE_IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const SAFE_TARGET_NAME_RE = /^[A-Za-z0-9_-]+$/;
 const SAFE_SWIFT_FILTER_RE = /^[A-Za-z_][A-Za-z0-9_.]*$/;
 const SAFE_GRADLE_FILTER_RE = /^[A-Za-z_][A-Za-z0-9_.*$]*$/;
-const MISSING_PREBUILD_ERROR_RE = /(?:Cannot find module|Failed to resolve import|ERR_MODULE_NOT_FOUND|ENOENT|Could not resolve)[^\n]*(?:(?:^|[/'"`\s])(?:gen|generated|dist\/test-web|dist)\/|theme\.css)/i;
+const MISSING_PREBUILD_ERROR_RE = /(?:Cannot find module|Failed to resolve import|ERR_MODULE_NOT_FOUND|ENOENT|Could not resolve)[^\n]*(?:(?:^|[/'"`\s])(?:gen|generated|dist\/test-web|dist)\/|theme\.css)|ModuleNotFoundError:\s*No module named ['"]gen(?:\.|['"])|can't find crate for `[A-Za-z0-9_]*gen`|unresolved import `[A-Za-z0-9_]*gen/i;
 
 function toPosix(rel: string): string {
   return rel.split(path.sep).join("/");
@@ -146,7 +147,13 @@ export function resolveSafeGradlewPath(root: string, ownerDir: string): string |
 export function detectMissingPrebuildRemediation(messages: readonly string[]): string | undefined {
   for (const msg of messages) {
     if (MISSING_PREBUILD_ERROR_RE.test(msg)) {
-      return "Remediation: generated or built artifacts appear missing (e.g. gen/, generated/, dist/). Run `pnpm gen` or `pnpm build` before `vibestack qa run`.";
+      if (/ModuleNotFoundError:\s*No module named ['"]gen/i.test(msg)) {
+        return "Remediation: generated Python modules in gen/ appear missing. Run `vibestack gen` (or `pnpm gen`) before `vibestack qa run`.";
+      }
+      if (/can't find crate for `[A-Za-z0-9_]*gen`|unresolved import `[A-Za-z0-9_]*gen/i.test(msg)) {
+        return "Remediation: generated Rust crate in gen/ appears missing or unbuilt. Run `vibestack gen` and `cargo build` before `vibestack qa run`.";
+      }
+      return "Remediation: generated or built artifacts appear missing (e.g. gen/, generated/, dist/). Run `vibestack gen` / `pnpm gen` or `pnpm build` before `vibestack qa run`.";
     }
   }
   return undefined;
@@ -155,6 +162,12 @@ export function detectMissingPrebuildRemediation(messages: readonly string[]): s
 const MAX_VITEST_OUTPUT_CHARS = 64 * 1024;
 const DEFAULT_VITEST_TIMEOUT_MS = 300_000;
 const SIGKILL_GRACE_MS = 5_000;
+
+function qaSpawnLimits(): { readonly timeoutMs: number; readonly maxOutputChars: number } {
+  const configuredTimeout = Number(process.env.VIBESTACK_QA_TIMEOUT_MS);
+  const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : DEFAULT_VITEST_TIMEOUT_MS;
+  return { timeoutMs, maxOutputChars: MAX_VITEST_OUTPUT_CHARS };
+}
 
 interface SpawnResult {
   readonly exitCode: number;
@@ -339,21 +352,6 @@ interface PolyglotTestSpan {
   readonly endLine: number;
 }
 
-function findSpanBraceEnd(lines: readonly string[], startIdx: number): number {
-  let depth = 0;
-  let opened = false;
-  for (let i = startIdx; i < lines.length; i += 1) {
-    for (const ch of lines[i]!) {
-      if (ch === "{") { depth += 1; opened = true; }
-      else if (ch === "}") {
-        depth -= 1;
-        if (opened && depth <= 0) return i + 1;
-      }
-    }
-  }
-  return lines.length;
-}
-
 function scanKotlinTestFns(lines: readonly string[]): { name: string; lineIdx: number }[] {
   const found: { name: string; lineIdx: number }[] = [];
   let sawTestAnno = false;
@@ -385,20 +383,7 @@ function readExistingLines(absFile: string): { text: string; lines: string[] } |
 function parsePolyglotTestSpans(lines: readonly string[], runnerId: QaRunnerId): { spans: PolyglotTestSpan[]; isSkippable: (t: string) => boolean } {
   const spans: PolyglotTestSpan[] = [];
   if (runnerId === "cargo") {
-    let sawTestAttr = false;
-    for (let i = 0; i < lines.length; i += 1) {
-      const trimmed = lines[i]!.trim();
-      if (/^#\[(?:\s*[A-Za-z0-9_]+::)*test\b/.test(trimmed)) { sawTestAttr = true; continue; }
-      if (sawTestAttr) {
-        const m = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(trimmed);
-        if (m) {
-          spans.push({ name: m[1]!, startLine: i + 1, endLine: findSpanBraceEnd(lines, i) });
-          sawTestAttr = false;
-          continue;
-        }
-        if (trimmed && !trimmed.startsWith("#[") && !trimmed.startsWith("//")) sawTestAttr = false;
-      }
-    }
+    spans.push(...scanRustTestFns(lines));
     return { spans, isSkippable: (t) => !t || t.startsWith("//") || t.startsWith("/*") || t.startsWith("*") || t.startsWith("#[") };
   }
   if (runnerId === "pytest") {
@@ -408,7 +393,7 @@ function parsePolyglotTestSpans(lines: readonly string[], runnerId: QaRunnerId):
   if (runnerId === "foundry") {
     for (let i = 0; i < lines.length; i += 1) {
       const m = /^\s*function\s+((?:test|invariant)[A-Za-z0-9_]*)\s*\(/.exec(lines[i]!);
-      if (m) spans.push({ name: m[1]!, startLine: i + 1, endLine: findSpanBraceEnd(lines, i) });
+      if (m) spans.push({ name: m[1]!, startLine: i + 1, endLine: findCodeBraceBlockEnd(lines, i, ".sol") });
     }
     return { spans, isSkippable: (t) => !t || t.startsWith("//") || t.startsWith("/*") || t.startsWith("*") };
   }
@@ -422,7 +407,7 @@ function parsePolyglotTestSpans(lines: readonly string[], runnerId: QaRunnerId):
         spans.push({
           name: currentClass ? `${currentClass}.${fnMatch[1]!}` : fnMatch[1]!,
           startLine: i + 1,
-          endLine: findSpanBraceEnd(lines, i),
+          endLine: findCodeBraceBlockEnd(lines, i, ".swift"),
         });
       }
     }
@@ -430,7 +415,7 @@ function parsePolyglotTestSpans(lines: readonly string[], runnerId: QaRunnerId):
   }
   if (runnerId === "gradle") {
     for (const fn of scanKotlinTestFns(lines)) {
-      spans.push({ name: fn.name, startLine: fn.lineIdx + 1, endLine: findSpanBraceEnd(lines, fn.lineIdx) });
+      spans.push({ name: fn.name, startLine: fn.lineIdx + 1, endLine: findCodeBraceBlockEnd(lines, fn.lineIdx, ".kt") });
     }
     return { spans, isSkippable: isCStyleAnnotationSkippable };
   }
@@ -513,7 +498,11 @@ function summarizeAssertions(
       messages.push(detail ? `${a.fullName}: ${detail}` : a.fullName);
     }
   }
-  const passed = !hasFailed && fallbackPassed;
+  const allSkipped = assertions.length > 0 && assertions.every((a) => a.status === "skipped");
+  if (allSkipped) {
+    messages.push(`all ${assertions.length} test(s) were skipped or not executed`);
+  }
+  const passed = !hasFailed && !allSkipped && fallbackPassed;
   if (!passed && messages.length === 0 && fallbackMessage) messages.push(fallbackMessage);
   return {
     passed,
@@ -609,6 +598,79 @@ function missingToolOutcome(runnerId: QaRunnerId, stderr: string, remediation: s
   return { runnerId, exitCode: 127, stdout: "", stderr, durationMs: 0, fileResults: new Map(), remediation };
 }
 
+interface SpawnAccumulator {
+  overallExit: number;
+  anyTimedOut: boolean;
+  readonly stdout: string[];
+  readonly stderr: string[];
+}
+
+function recordSpawn(acc: SpawnAccumulator, res: SpawnResult): void {
+  if (res.timedOut) acc.anyTimedOut = true;
+  if (res.exitCode !== 0) acc.overallExit = res.exitCode;
+  if (res.stdout) acc.stdout.push(res.stdout);
+  if (res.stderr) acc.stderr.push(res.stderr);
+}
+
+function finalizeAccBatchOutcome(
+  runnerId: QaRunnerId,
+  acc: SpawnAccumulator,
+  started: number,
+  fileResults: Map<string, QaFileOutcome>,
+): QaBatchOutcome {
+  const stdout = acc.stdout.join("\n");
+  const stderr = acc.stderr.join("\n");
+  const remediation = detectMissingPrebuildRemediation([stderr, stdout]);
+  return {
+    runnerId,
+    exitCode: acc.overallExit,
+    timedOut: acc.anyTimedOut,
+    stdout,
+    stderr,
+    durationMs: Math.round(performance.now() - started),
+    fileResults,
+    ...(remediation ? { remediation } : {}),
+  };
+}
+
+function recordFoundryFileResult(
+  parsed: ReadonlyMap<string, QaFileOutcome>,
+  relFile: string,
+  localRel: string,
+  res: SpawnResult,
+  durationMs: number,
+  timeoutMs: number,
+  fileResults: Map<string, QaFileOutcome>,
+): void {
+  const matched = parsed.get(localRel)
+    ?? parsed.get(relFile)
+    ?? [...parsed.entries()].find(([k]) => k.endsWith(`/${localRel}`))?.[1];
+  if (matched && !res.timedOut) {
+    fileResults.set(relFile, matched);
+    return;
+  }
+  const fallbackMsg = res.timedOut ? `forge test timed out after ${timeoutMs}ms` : `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
+  fileResults.set(relFile, summarizeAssertions([], res.exitCode === 0 && !res.timedOut, durationMs, fallbackMsg));
+}
+
+async function runClassJunitRunner(
+  runnerId: QaRunnerId,
+  bin: string,
+  args: readonly string[],
+  req: QaBatchRequest,
+  started: number,
+  readXmlReports: () => readonly string[],
+): Promise<QaBatchOutcome> {
+  const res = await spawnSafe(bin, args, req.ownerDir, undefined, qaSpawnLimits());
+  const durationMs = Math.round(performance.now() - started);
+  const assertionsByFile = new Map<string, QaAssertionResult[]>(req.testFiles.map((f) => [f, []]));
+  const classToFile = buildClassToFileMap(req.root, req.testFiles);
+  for (const xml of readXmlReports()) {
+    appendJunitClassAssertions(xml, req.testFiles, assertionsByFile, classToFile);
+  }
+  return finalizeClassJunitBatch(runnerId, req.testFiles, assertionsByFile, res, durationMs);
+}
+
 function finalizeClassJunitBatch(
   runnerId: QaRunnerId,
   testFiles: readonly string[],
@@ -617,23 +679,49 @@ function finalizeClassJunitBatch(
   durationMs: number,
 ): QaBatchOutcome {
   const fileResults = new Map<string, QaFileOutcome>();
-  const fallbackMsg = `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
+  const fallbackMsg = res.timedOut
+    ? `${runnerId} batch timed out`
+    : `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
   for (const f of testFiles) {
     const list = assertionsByFile.get(f) ?? [];
-    if (list.length > 0 || res.exitCode !== 0) {
-      fileResults.set(f, summarizeAssertions(list, res.exitCode === 0, durationMs, fallbackMsg));
+    if (list.length > 0 || res.exitCode !== 0 || res.timedOut) {
+      fileResults.set(f, summarizeAssertions(list, res.exitCode === 0 && !res.timedOut, durationMs, fallbackMsg));
     }
   }
-  return { runnerId, exitCode: res.exitCode, stdout: res.stdout, stderr: res.stderr, durationMs, fileResults };
+  const remediation = detectMissingPrebuildRemediation([res.stderr, res.stdout]);
+  return {
+    runnerId,
+    exitCode: res.exitCode,
+    timedOut: res.timedOut,
+    stdout: res.stdout,
+    stderr: res.stderr,
+    durationMs,
+    fileResults,
+    ...(remediation ? { remediation } : {}),
+  };
+}
+
+function buildClassToFileMap(root: string, testFiles: readonly string[]): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const relFile of testFiles) {
+    const loaded = readExistingLines(path.join(root, relFile));
+    if (!loaded) continue;
+    for (const line of loaded.lines) {
+      const m = /^\s*(?:public\s+|internal\s+|private\s+|open\s+|final\s+)*(?:class|struct)\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(line);
+      if (m && !map.has(m[1]!)) map.set(m[1]!, relFile);
+    }
+  }
+  return map;
 }
 
 function appendJunitClassAssertions(
   xml: string,
   testFiles: readonly string[],
   assertionsByFile: Map<string, QaAssertionResult[]>,
+  classToFile?: ReadonlyMap<string, string>,
 ): void {
   for (const tc of parseJunitXml(xml)) {
-    const mapped = mapClassTestToRelFile(tc.classname, testFiles);
+    const mapped = mapClassTestToRelFile(tc.classname, testFiles, classToFile);
     if (!mapped) continue;
     assertionsByFile.get(mapped)!.push({
       fullName: tc.classname ? `${tc.classname}.${tc.name}` : tc.name,
@@ -722,12 +810,9 @@ export const vitestRunner: QaRunner = {
     ];
 
     try {
-      const configuredTimeout = Number(process.env.VIBESTACK_QA_TIMEOUT_MS);
-      const timeoutMs = Number.isFinite(configuredTimeout) && configuredTimeout > 0 ? configuredTimeout : DEFAULT_VITEST_TIMEOUT_MS;
-      const result = await spawnSafe(vitestBin, args, req.ownerDir, undefined, {
-        timeoutMs,
-        maxOutputChars: MAX_VITEST_OUTPUT_CHARS,
-      });
+      const limits = qaSpawnLimits();
+      const timeoutMs = limits.timeoutMs;
+      const result = await spawnSafe(vitestBin, args, req.ownerDir, undefined, limits);
       const durationMs = Math.round(performance.now() - started);
       const fileResults = new Map<string, QaFileOutcome>();
       const realRoot = fs.realpathSync(req.root);
@@ -1030,7 +1115,7 @@ function resolveRustSurgicalFunctions(absFile: string, stories: readonly QaStory
       let sawTestAttr = false;
       for (let i = 0; i < lines.length; i++) {
         const trimmed = lines[i]!.trim();
-        if (/^#\[(?:\s*[A-Za-z0-9_]+::)*test\b/.test(trimmed)) {
+        if (/^#\[(?:\s*[A-Za-z0-9_]+::)*(?:test|rstest|proptest)\b/.test(trimmed)) {
           sawTestAttr = true;
           continue;
         }
@@ -1069,12 +1154,17 @@ export const cargoRunner: QaRunner = {
       );
     }
 
-    const cargoPathEnv = envWithPrependedPath(cargoBin);
+    const basePathEnv = envWithPrependedPath(cargoBin);
+    const sccacheBin = !process.env.RUSTC_WRAPPER ? findToolchainBin("sccache", cargoExtraDirs) : undefined;
+    const cargoPathEnv: Record<string, string> = {
+      ...basePathEnv,
+      ...(sccacheBin ? { RUSTC_WRAPPER: sccacheBin } : {}),
+    };
+    const limits = qaSpawnLimits();
     const useNextest = Boolean(findToolchainBin("cargo-nextest", cargoExtraDirs));
     const started = performance.now();
     const fileResults = new Map<string, QaFileOutcome>();
-    const outputs = { stdout: [] as string[], stderr: [] as string[] };
-    let overallExit = 0;
+    const acc: SpawnAccumulator = { overallExit: 0, anyTimedOut: false, stdout: [], stderr: [] };
 
     const byPackage = new Map<string, CargoFileTarget[]>();
     for (const relFile of req.testFiles) {
@@ -1098,14 +1188,12 @@ export const cargoRunner: QaRunner = {
         "--",
         "--nocapture",
       ];
-      const res = await spawnSafe(cargoBin, args, req.ownerDir, cargoPathEnv);
+      const res = await withCargoLock(req.ownerDir, () => spawnSafe(cargoBin, args, req.ownerDir, cargoPathEnv, limits));
       const assertions = parseCargoTestOutput(res.stdout, res.stderr);
       const fileDurationMs = Math.round(performance.now() - fileStart);
-      if (res.exitCode !== 0) overallExit = res.exitCode;
-      if (res.stdout) outputs.stdout.push(res.stdout);
-      if (res.stderr) outputs.stderr.push(res.stderr);
-      const fallbackMsg = `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
-      fileResults.set(target.relFile, summarizeAssertions(assertions, res.exitCode === 0, fileDurationMs, fallbackMsg));
+      recordSpawn(acc, res);
+      const fallbackMsg = res.timedOut ? `cargo test timed out after ${limits.timeoutMs}ms` : `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
+      fileResults.set(target.relFile, summarizeAssertions(assertions, res.exitCode === 0 && !res.timedOut, fileDurationMs, fallbackMsg));
     };
 
     for (const [pkgKey, pkgTargets] of byPackage) {
@@ -1127,20 +1215,19 @@ export const cargoRunner: QaRunner = {
             ...pkgArgs,
             ...targetArgs,
           ];
-          const res = await spawnSafe(cargoBin, args, req.ownerDir, { ...cargoPathEnv, NEXTEST_EXPERIMENTAL_LIBTEST_JSON: "1" });
+          const res = await withCargoLock(req.ownerDir, () =>
+            spawnSafe(cargoBin, args, req.ownerDir, { ...cargoPathEnv, NEXTEST_EXPERIMENTAL_LIBTEST_JSON: "1" }, limits));
           const batchDurationMs = Math.round(performance.now() - batchStart);
-          if (res.exitCode !== 0) overallExit = res.exitCode;
-          if (res.stdout) outputs.stdout.push(res.stdout);
-          if (res.stderr) outputs.stderr.push(res.stderr);
+          recordSpawn(acc, res);
 
           const events = parseCargoNextestJsonWithTargets(res.stdout);
-          const fallbackMsg = `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
+          const fallbackMsg = res.timedOut ? `cargo nextest timed out after ${limits.timeoutMs}ms` : `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
           if (wholeTargets.length === 1) {
             const single = wholeTargets[0]!;
             const assertions = events.length > 0
               ? events.map((e) => e.assertion)
               : parseCargoTestOutput(res.stdout, res.stderr);
-            fileResults.set(single.relFile, summarizeAssertions(assertions, res.exitCode === 0, batchDurationMs, fallbackMsg));
+            fileResults.set(single.relFile, summarizeAssertions(assertions, res.exitCode === 0 && !res.timedOut, batchDurationMs, fallbackMsg));
           } else {
             const byFile = new Map<string, QaAssertionResult[]>();
             for (const t of wholeTargets) byFile.set(t.relFile, []);
@@ -1153,9 +1240,9 @@ export const cargoRunner: QaRunner = {
             }
             for (const t of wholeTargets) {
               const assertions = byFile.get(t.relFile) ?? [];
-              const filePassed = assertions.length > 0
+              const filePassed = !res.timedOut && (assertions.length > 0
                 ? assertions.every((a) => a.status !== "failed")
-                : res.exitCode === 0;
+                : res.exitCode === 0);
               const fileDur = assertions.reduce((sum, a) => sum + a.durationMs, 0) || batchDurationMs;
               fileResults.set(t.relFile, summarizeAssertions(assertions, filePassed, fileDur, fallbackMsg));
             }
@@ -1176,15 +1263,14 @@ export const cargoRunner: QaRunner = {
             "--",
             ...(target.surgicalFns ?? []),
           ];
-          const res = await spawnSafe(cargoBin, args, req.ownerDir, { ...cargoPathEnv, NEXTEST_EXPERIMENTAL_LIBTEST_JSON: "1" });
+          const res = await withCargoLock(req.ownerDir, () =>
+            spawnSafe(cargoBin, args, req.ownerDir, { ...cargoPathEnv, NEXTEST_EXPERIMENTAL_LIBTEST_JSON: "1" }, limits));
           const fileDurationMs = Math.round(performance.now() - fileStart);
-          if (res.exitCode !== 0) overallExit = res.exitCode;
-          if (res.stdout) outputs.stdout.push(res.stdout);
-          if (res.stderr) outputs.stderr.push(res.stderr);
+          recordSpawn(acc, res);
           let assertions = parseCargoNextestJson(res.stdout);
           if (assertions.length === 0) assertions = parseCargoTestOutput(res.stdout, res.stderr);
-          const fallbackMsg = `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
-          fileResults.set(target.relFile, summarizeAssertions(assertions, res.exitCode === 0, fileDurationMs, fallbackMsg));
+          const fallbackMsg = res.timedOut ? `cargo nextest timed out after ${limits.timeoutMs}ms` : `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
+          fileResults.set(target.relFile, summarizeAssertions(assertions, res.exitCode === 0 && !res.timedOut, fileDurationMs, fallbackMsg));
         }
         continue;
       }
@@ -1202,13 +1288,14 @@ export const cargoRunner: QaRunner = {
           ...pkgArgs,
           ...targetArgs,
         ];
-        const buildRes = await spawnSafe(cargoBin, buildArgs, req.ownerDir, cargoPathEnv);
+        const buildRes = await withCargoLock(req.ownerDir, () => spawnSafe(cargoBin, buildArgs, req.ownerDir, cargoPathEnv, limits));
         const buildDurationMs = Math.round(performance.now() - buildStart);
-        if (buildRes.stderr) outputs.stderr.push(buildRes.stderr);
+        if (buildRes.timedOut) acc.anyTimedOut = true;
+        if (buildRes.stderr) acc.stderr.push(buildRes.stderr);
 
-        if (buildRes.exitCode !== 0) {
-          overallExit = buildRes.exitCode;
-          const compileMsg = `${buildRes.stderr}\n${buildRes.stdout}`.trim().slice(-2000);
+        if (buildRes.exitCode !== 0 || buildRes.timedOut) {
+          acc.overallExit = buildRes.exitCode;
+          const compileMsg = buildRes.timedOut ? `cargo test --no-run timed out after ${limits.timeoutMs}ms` : `${buildRes.stderr}\n${buildRes.stdout}`.trim().slice(-2000);
           for (const target of concreteTargets) {
             fileResults.set(target.relFile, summarizeAssertions([], false, buildDurationMs, compileMsg));
           }
@@ -1232,19 +1319,17 @@ export const cargoRunner: QaRunner = {
               const res = await spawnSafe(executable, binArgs, target.crateDir, {
                 ...cargoPathEnv,
                 CARGO_MANIFEST_DIR: target.crateDir,
-              });
+              }, limits);
               const fileDurationMs = Math.round(performance.now() - fileStart);
               return { target, res, fileDurationMs };
             }),
           );
 
           for (const { target, res, fileDurationMs } of runResults) {
-            if (res.exitCode !== 0) overallExit = res.exitCode;
-            if (res.stdout) outputs.stdout.push(res.stdout);
-            if (res.stderr) outputs.stderr.push(res.stderr);
+            recordSpawn(acc, res);
             const assertions = parseCargoTestOutput(res.stdout, res.stderr);
-            const fallbackMsg = `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
-            fileResults.set(target.relFile, summarizeAssertions(assertions, res.exitCode === 0, fileDurationMs, fallbackMsg));
+            const fallbackMsg = res.timedOut ? `cargo test binary timed out after ${limits.timeoutMs}ms` : `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
+            fileResults.set(target.relFile, summarizeAssertions(assertions, res.exitCode === 0 && !res.timedOut, fileDurationMs, fallbackMsg));
           }
 
           for (const target of unmatched) {
@@ -1258,14 +1343,7 @@ export const cargoRunner: QaRunner = {
       }
     }
 
-    return {
-      runnerId: "cargo",
-      exitCode: overallExit,
-      stdout: outputs.stdout.join("\n"),
-      stderr: outputs.stderr.join("\n"),
-      durationMs: Math.round(performance.now() - started),
-      fileResults,
-    };
+    return finalizeAccBatchOutcome("cargo", acc, started, fileResults);
   },
 };
 
@@ -1274,9 +1352,12 @@ export const cargoRunner: QaRunner = {
 // ---------------------------------------------------------------------------
 
 function resolvePytestInvocation(root: string, ownerDir: string): { bin: string; prefixArgs: string[] } | undefined {
+  const venvRel = process.platform === "win32"
+    ? path.join(".venv", "Scripts", "pytest.exe")
+    : path.join(".venv", "bin", "pytest");
   const venvCandidates = [
-    path.join(ownerDir, ".venv", "bin", "pytest"),
-    path.join(root, ".venv", "bin", "pytest"),
+    path.join(ownerDir, venvRel),
+    path.join(root, venvRel),
   ];
   for (const candidate of venvCandidates) {
     if (isExecutableFile(candidate)) return { bin: candidate, prefixArgs: [] };
@@ -1343,11 +1424,48 @@ function initBatchState(): {
 }
 
 export function buildQaPytestEnv(ownerDir: string): Record<string, string> {
-  const pycacheDir = path.join(ownerDir, ".spec-cache", "pycache");
+  const pycacheDir = path.join(cacheDirectory(ownerDir), "pycache");
   return {
     PYTHONPATH: buildPytestPythonPath(ownerDir),
     PYTHONPYCACHEPREFIX: pycacheDir,
   };
+}
+
+function resolvePythonSurgicalNodeIds(
+  absFile: string,
+  localRel: string,
+  stories: readonly QaStory[],
+  specDir: string,
+): string[] | undefined {
+  const fns = resolvePythonSurgicalFunctions(absFile, stories, specDir);
+  if (!fns?.length) return undefined;
+  const loaded = readExistingLines(absFile);
+  if (!loaded) return fns.map((fn) => `${localRel}::${fn}`);
+  const classForLine = new Map<number, string>();
+  let activeClass: { name: string; indent: number } | undefined;
+  for (let i = 0; i < loaded.lines.length; i += 1) {
+    const raw = loaded.lines[i]!;
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith("#")) continue;
+    const indent = raw.length - raw.trimStart().length;
+    if (activeClass && indent <= activeClass.indent) activeClass = undefined;
+    const cls = /^class\s+([A-Za-z_][A-Za-z0-9_]*)\b/.exec(trimmed);
+    if (cls) {
+      activeClass = { name: cls[1]!, indent };
+      continue;
+    }
+    if (activeClass) classForLine.set(i + 1, activeClass.name);
+  }
+  const spans = scanPythonTestDefs(loaded.lines);
+  const byName = new Map<string, string[]>();
+  for (const span of spans) {
+    const cls = classForLine.get(span.startLine);
+    const nodeId = cls ? `${localRel}::${cls}::${span.name}` : `${localRel}::${span.name}`;
+    const list = byName.get(span.name) ?? [];
+    list.push(nodeId);
+    byName.set(span.name, list);
+  }
+  return fns.flatMap((fn) => byName.get(fn) ?? [`${localRel}::${fn}`]);
 }
 
 export const pytestRunner: QaRunner = {
@@ -1368,90 +1486,75 @@ export const pytestRunner: QaRunner = {
     }
 
     const { started, fileResults, allStdout, allStderr } = initBatchState();
-    let overallExit = 0;
+    const limits = qaSpawnLimits();
+    const acc: SpawnAccumulator = { overallExit: 0, anyTimedOut: false, stdout: allStdout, stderr: allStderr };
 
-    const surgicalByFile = new Map<string, string[]>();
-    for (const relFile of req.testFiles) {
-      const fns = resolvePythonSurgicalFunctions(
+    const ownerRelFiles = req.testFiles.map((relFile) => ({
+      relFile,
+      localRel: ownerRelativePath(relFile, req.ownerRelPrefix),
+    }));
+    const targets: string[] = [];
+    for (const { relFile, localRel } of ownerRelFiles) {
+      const nodeIds = resolvePythonSurgicalNodeIds(
         path.join(req.root, relFile),
+        localRel,
         req.storiesByFile.get(relFile) ?? [],
         req.specDir,
       );
-      if (fns?.length) surgicalByFile.set(relFile, fns);
+      if (nodeIds?.length) targets.push(...nodeIds);
+      else targets.push(localRel);
     }
 
-    const groups: Array<{ files: string[]; kExpr?: string }> = [];
-    const wholeFiles: string[] = [];
-    for (const relFile of req.testFiles) {
-      const fns = surgicalByFile.get(relFile);
-      if (fns?.length) groups.push({ files: [relFile], kExpr: fns.join(" or ") });
-      else wholeFiles.push(relFile);
-    }
-    if (wholeFiles.length) groups.unshift({ files: wholeFiles });
+    const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-qa-pytest-"));
+    const reportFile = path.join(reportDir, "junit.xml");
+    try {
+      const args = [
+        ...inv.prefixArgs,
+        `--junitxml=${reportFile}`,
+        "--",
+        ...targets,
+      ];
+      const groupStart = performance.now();
+      const pytestEnv = buildQaPytestEnv(req.ownerDir);
+      fs.mkdirSync(pytestEnv.PYTHONPYCACHEPREFIX!, { recursive: true });
+      const res = await spawnSafe(inv.bin, args, req.ownerDir, pytestEnv, limits);
+      const groupDur = Math.round(performance.now() - groupStart);
+      recordSpawn(acc, res);
 
-    for (const group of groups) {
-      const reportDir = fs.mkdtempSync(path.join(os.tmpdir(), "vibestack-qa-pytest-"));
-      const reportFile = path.join(reportDir, "junit.xml");
-      const ownerRelFiles = group.files.map((relFile) => ({
-        relFile,
-        localRel: ownerRelativePath(relFile, req.ownerRelPrefix),
-      }));
+      const assertionsByFile = new Map<string, QaAssertionResult[]>();
+      for (const f of req.testFiles) assertionsByFile.set(f, []);
 
-      try {
-        const args = [
-          ...inv.prefixArgs,
-          `--junitxml=${reportFile}`,
-          ...(group.kExpr ? ["-k", group.kExpr] : []),
-          "--",
-          ...ownerRelFiles.map((f) => f.localRel),
-        ];
-        const groupStart = performance.now();
-        const pytestEnv = buildQaPytestEnv(req.ownerDir);
-        fs.mkdirSync(pytestEnv.PYTHONPYCACHEPREFIX!, { recursive: true });
-        const res = await spawnSafe(inv.bin, args, req.ownerDir, pytestEnv);
-        const groupDur = Math.round(performance.now() - groupStart);
-        if (res.exitCode !== 0) overallExit = res.exitCode;
-        if (res.stdout) allStdout.push(res.stdout);
-        if (res.stderr) allStderr.push(res.stderr);
-
-        const assertionsByFile = new Map<string, QaAssertionResult[]>();
-        for (const f of group.files) assertionsByFile.set(f, []);
-
-        if (fs.existsSync(reportFile)) {
-          const xml = fs.readFileSync(reportFile, "utf8");
-          for (const tc of parseJunitXml(xml)) {
-            const mapped = mapPytestCaseToRelFile(tc, ownerRelFiles);
-            if (!mapped) continue;
-            assertionsByFile.get(mapped)!.push({
-              fullName: tc.classname ? `${tc.classname}::${tc.name}` : tc.name,
-              title: tc.name,
-              status: tc.status,
-              durationMs: tc.durationMs,
-              failureMessages: tc.failureMessages,
-            });
-          }
+      if (fs.existsSync(reportFile)) {
+        const xml = fs.readFileSync(reportFile, "utf8");
+        for (const tc of parseJunitXml(xml)) {
+          const mapped = mapPytestCaseToRelFile(tc, ownerRelFiles);
+          if (!mapped) continue;
+          assertionsByFile.get(mapped)!.push({
+            fullName: tc.classname ? `${tc.classname}::${tc.name}` : tc.name,
+            title: tc.name,
+            status: tc.status,
+            durationMs: tc.durationMs,
+            failureMessages: tc.failureMessages,
+          });
         }
-
-        const fallbackMsg = `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
-        for (const f of group.files) {
-          const list = assertionsByFile.get(f) ?? [];
-          if (list.length > 0 || res.exitCode !== 0) {
-            fileResults.set(f, summarizeAssertions(list, res.exitCode === 0, groupDur, fallbackMsg));
-          }
-        }
-      } finally {
-        fs.rmSync(reportDir, { recursive: true, force: true });
       }
+
+      const fallbackMsg = res.timedOut
+        ? `pytest batch timed out after ${limits.timeoutMs}ms`
+        : `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
+      for (const f of req.testFiles) {
+        const list = assertionsByFile.get(f) ?? [];
+        if (list.length > 0 || res.exitCode !== 0 || res.timedOut) {
+          const outcome = summarizeAssertions(list, res.exitCode === 0 && !res.timedOut, groupDur, fallbackMsg);
+          if (!outcome.passed && acc.overallExit === 0) acc.overallExit = 1;
+          fileResults.set(f, outcome);
+        }
+      }
+    } finally {
+      fs.rmSync(reportDir, { recursive: true, force: true });
     }
 
-    return {
-      runnerId: "pytest",
-      exitCode: overallExit,
-      stdout: allStdout.join("\n"),
-      stderr: allStderr.join("\n"),
-      durationMs: Math.round(performance.now() - started),
-      fileResults,
-    };
+    return finalizeAccBatchOutcome("pytest", acc, started, fileResults);
   },
 };
 
@@ -1589,8 +1692,11 @@ export const foundryRunner: QaRunner = {
     const forgePathEnv = envWithPrependedPath(forgeBin);
 
     const { started, fileResults, allStdout, allStderr } = initBatchState();
-    let overallExit = 0;
+    const limits = qaSpawnLimits();
+    const acc: SpawnAccumulator = { overallExit: 0, anyTimedOut: false, stdout: allStdout, stderr: allStderr };
 
+    const wholeFiles: { relFile: string; localRel: string }[] = [];
+    const surgicalFiles: { relFile: string; localRel: string; fns: string[] }[] = [];
     for (const relFile of req.testFiles) {
       const localRel = ownerRelativePath(relFile, req.ownerRelPrefix);
       const fns = resolveSoliditySurgicalFunctions(
@@ -1598,42 +1704,43 @@ export const foundryRunner: QaRunner = {
         req.storiesByFile.get(relFile) ?? [],
         req.specDir,
       );
+      if (fns?.length) surgicalFiles.push({ relFile, localRel, fns });
+      else wholeFiles.push({ relFile, localRel });
+    }
+
+    if (wholeFiles.length > 0) {
+      const pathPattern = wholeFiles.length === 1
+        ? wholeFiles[0]!.localRel
+        : `^(?:${wholeFiles.map((f) => f.localRel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|")})$`;
+      const args = ["test", "--json", "--match-path", pathPattern];
+      const batchStart = performance.now();
+      const res = await spawnSafe(forgeBin, args, req.ownerDir, forgePathEnv, limits);
+      const batchDur = Math.round(performance.now() - batchStart);
+      recordSpawn(acc, res);
+      const parsed = parseFoundryTestJson(res.stdout);
+      for (const { relFile, localRel } of wholeFiles) {
+        recordFoundryFileResult(parsed, relFile, localRel, res, batchDur, limits.timeoutMs, fileResults);
+      }
+    }
+
+    for (const { relFile, localRel, fns } of surgicalFiles) {
       const args = [
         "test",
         "--json",
         "--match-path",
         localRel,
-        ...(fns?.length ? ["--match-test", `^(?:${fns.join("|")})$`] : []),
+        "--match-test",
+        `^(?:${fns.join("|")})$`,
       ];
-
       const fileStart = performance.now();
-      const res = await spawnSafe(forgeBin, args, req.ownerDir, forgePathEnv);
+      const res = await spawnSafe(forgeBin, args, req.ownerDir, forgePathEnv, limits);
       const fileDur = Math.round(performance.now() - fileStart);
-      if (res.exitCode !== 0) overallExit = res.exitCode;
-      if (res.stdout) allStdout.push(res.stdout);
-      if (res.stderr) allStderr.push(res.stderr);
-
+      recordSpawn(acc, res);
       const parsed = parseFoundryTestJson(res.stdout);
-      const matched = parsed.get(localRel)
-        ?? parsed.get(relFile)
-        ?? [...parsed.entries()].find(([k]) => k.endsWith(`/${localRel}`))?.[1];
-
-      if (matched) {
-        fileResults.set(relFile, matched);
-      } else {
-        const fallbackMsg = `${res.stderr}\n${res.stdout}`.trim().slice(-2000);
-        fileResults.set(relFile, summarizeAssertions([], res.exitCode === 0, fileDur, fallbackMsg));
-      }
+      recordFoundryFileResult(parsed, relFile, localRel, res, fileDur, limits.timeoutMs, fileResults);
     }
 
-    return {
-      runnerId: "foundry",
-      exitCode: overallExit,
-      stdout: allStdout.join("\n"),
-      stderr: allStderr.join("\n"),
-      durationMs: Math.round(performance.now() - started),
-      fileResults,
-    };
+    return finalizeAccBatchOutcome("foundry", acc, started, fileResults);
   },
 };
 
@@ -1664,9 +1771,15 @@ function resolveSwiftSurgicalFilters(absFile: string, stories: readonly QaStory[
   });
 }
 
-function mapClassTestToRelFile(classname: string, testFiles: readonly string[]): string | undefined {
+function mapClassTestToRelFile(
+  classname: string,
+  testFiles: readonly string[],
+  classToFile?: ReadonlyMap<string, string>,
+): string | undefined {
   const simpleClass = classname.split(".").at(-1) ?? classname;
   if (simpleClass) {
+    const byDecl = classToFile?.get(simpleClass);
+    if (byDecl) return byDecl;
     const exact = testFiles.find((f) => path.basename(f, path.extname(f)) === simpleClass);
     if (exact) return exact;
   }
@@ -1714,14 +1827,8 @@ export const swiftRunner: QaRunner = {
         reportFile,
         ...(swiftFilter ? ["--filter", swiftFilter] : []),
       ];
-      const res = await spawnSafe(swiftBin, args, req.ownerDir);
-      const durationMs = Math.round(performance.now() - started);
-
-      const assertionsByFile = new Map<string, QaAssertionResult[]>(req.testFiles.map((f) => [f, []]));
-      if (fs.existsSync(reportFile)) {
-        appendJunitClassAssertions(fs.readFileSync(reportFile, "utf8"), req.testFiles, assertionsByFile);
-      }
-      return finalizeClassJunitBatch("swift", req.testFiles, assertionsByFile, res, durationMs);
+      return await runClassJunitRunner("swift", swiftBin, args, req, started, () =>
+        fs.existsSync(reportFile) ? [fs.readFileSync(reportFile, "utf8")] : []);
     } finally {
       fs.rmSync(reportDir, { recursive: true, force: true });
     }
@@ -1788,11 +1895,12 @@ export const gradleRunner: QaRunner = {
   async runBatch(req: QaBatchRequest): Promise<QaBatchOutcome> {
     for (const relFile of req.testFiles) assertPathWithinRoot(req.root, relFile);
     const gradlew = resolveSafeGradlewPath(req.root, req.ownerDir);
-    if (!gradlew) {
+    const gradleBin = gradlew ?? onPath("gradle");
+    if (!gradleBin) {
       return missingToolOutcome(
         "gradle",
-        `gradlew not found in ${req.ownerDir}`,
-        "Ensure an executable ./gradlew wrapper exists inside the Gradle project directory.",
+        `gradlew not found in ${req.ownerDir} and gradle not found on PATH`,
+        "Ensure an executable ./gradlew wrapper exists inside the Gradle project directory or install gradle on PATH.",
       );
     }
 
@@ -1807,18 +1915,19 @@ export const gradleRunner: QaRunner = {
       }
     }
 
+    for (const staleXml of findGradleJunitXmlFiles(req.ownerDir)) {
+      try { fs.unlinkSync(staleXml); } catch { /* ignore */ }
+    }
+
     const started = performance.now();
     const args = ["test", ...testFilterArgs, "--continue"];
-    const res = await spawnSafe(gradlew, args, req.ownerDir);
-    const durationMs = Math.round(performance.now() - started);
-
-    const assertionsByFile = new Map<string, QaAssertionResult[]>(req.testFiles.map((f) => [f, []]));
-    for (const xmlPath of findGradleJunitXmlFiles(req.ownerDir)) {
-      let xml: string;
-      try { xml = fs.readFileSync(xmlPath, "utf8"); } catch { continue; }
-      appendJunitClassAssertions(xml, req.testFiles, assertionsByFile);
-    }
-    return finalizeClassJunitBatch("gradle", req.testFiles, assertionsByFile, res, durationMs);
+    return await runClassJunitRunner("gradle", gradleBin, args, req, started, () => {
+      const xmls: string[] = [];
+      for (const xmlPath of findGradleJunitXmlFiles(req.ownerDir)) {
+        try { xmls.push(fs.readFileSync(xmlPath, "utf8")); } catch { continue; }
+      }
+      return xmls;
+    });
   },
 };
 

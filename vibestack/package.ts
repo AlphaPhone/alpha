@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { loadConfig, type ResolvedVibestackConfig } from "./config.ts";
-import { detectNativeMode, findUniffiCrateDir } from "./device-native.ts";
+import { cargoHasUniffiFeature, detectNativeMode, findUniffiCrateDir } from "./device-native.ts";
 import { exec, onPath, parseCommandString } from "./run.ts";
 import { packageScripts } from "./util.ts";
 
@@ -88,15 +88,46 @@ function cargoIsWorkspace(cwd: string): boolean {
   }
 }
 
+function resolveCargoTargetRoot(cwd: string, resolvedRoot: string): string {
+  const envTarget = process.env.CARGO_TARGET_DIR?.trim();
+  if (envTarget) return path.resolve(cwd, envTarget);
+  for (let cur = path.resolve(cwd); ; cur = path.dirname(cur)) {
+    if (cargoIsWorkspace(cur)) return path.join(cur, "target");
+    if (cur === resolvedRoot || path.dirname(cur) === cur) break;
+  }
+  return path.join(cwd, "target");
+}
+
+function cargoArtifactPattern(cwd: string, resolvedRoot: string, subPattern: string): string {
+  const targetDir = resolveCargoTargetRoot(cwd, resolvedRoot);
+  const rel = path.relative(cwd, targetDir).replaceAll(path.sep, "/");
+  if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+    return `${targetDir.replaceAll(path.sep, "/")}/${subPattern}`;
+  }
+  return `${rel}/${subPattern}`;
+}
+
+function findAnchorRootForOwner(cwd: string, resolvedRoot: string, lang?: string): string | undefined {
+  if (isFile(path.join(cwd, "Anchor.toml"))) return cwd;
+  if (lang === "solana") {
+    for (let cur = path.resolve(cwd); ; cur = path.dirname(cur)) {
+      if (isFile(path.join(cur, "Anchor.toml"))) return cur;
+      if (cur === resolvedRoot || path.dirname(cur) === cur) break;
+    }
+  }
+  return undefined;
+}
+
 function resolveSimpleArtifactPattern(cwd: string, pattern: string): string[] {
+  const isAbs = path.isAbsolute(pattern);
   const norm = pattern.replaceAll("\\", "/");
   if (!norm.includes("*")) {
-    const full = path.join(cwd, norm);
+    const full = isAbs ? pattern : path.join(cwd, norm);
     return fs.existsSync(full) ? [norm] : [];
   }
   const dirPart = path.posix.dirname(norm);
   const filePart = path.posix.basename(norm);
-  const absDir = dirPart === "." ? cwd : path.join(cwd, dirPart);
+  const absDir = isAbs ? dirPart : (dirPart === "." ? cwd : path.join(cwd, dirPart));
   if (!isDir(absDir)) return [];
   const regex = new RegExp(`^${filePart.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*")}$`);
   return fs.readdirSync(absDir)
@@ -136,6 +167,62 @@ function collectOwnerCandidates(resolvedRoot: string, config?: ResolvedVibestack
   return candidates;
 }
 
+function planNativeShellSteps(
+  owner: string,
+  cwd: string,
+  resolvedRoot: string,
+  nativeMode: ReturnType<typeof detectNativeMode>,
+): PackageStep[] {
+  if (nativeMode === "capacitor") {
+    return [{
+      target: "capacitor",
+      owner,
+      label: "pnpm exec cap sync (production)",
+      kind: "command",
+      command: "pnpm",
+      args: ["exec", "cap", "sync"],
+      env: { NODE_ENV: "production" },
+      cwd,
+    }];
+  }
+  if (nativeMode === "tauri") {
+    return [{
+      target: "tauri",
+      owner,
+      label: "cargo tauri build",
+      kind: "command",
+      command: "cargo",
+      args: ["tauri", "build"],
+      cwd,
+    }];
+  }
+  if (nativeMode !== "uniffi") return [];
+  const crateDir = findUniffiCrateDir(cwd) ?? cwd;
+  const featureArgs = cargoHasUniffiFeature(crateDir) ? ["--features", "uniffi"] : [];
+  const steps: PackageStep[] = [{
+    target: "uniffi",
+    owner,
+    label: "cargo build --release (uniffi)",
+    kind: "command",
+    command: "cargo",
+    args: ["build", "--release", ...featureArgs],
+    cwd: crateDir,
+    expectedArtifacts: [cargoArtifactPattern(crateDir, resolvedRoot, "release/lib*")],
+  }];
+  const pkgScript = findUniffiPackageScript(cwd);
+  if (pkgScript) {
+    steps.push({
+      target: "uniffi",
+      owner,
+      label: `verify ${pkgScript} (XCFramework/AAR packaging)`,
+      kind: "verify-manifest",
+      cwd,
+      manifestPath: path.join(cwd, pkgScript),
+    });
+  }
+  return steps;
+}
+
 export function planPackage(root: string, opts: PlanPackageOptions = {}): PackageStep[] {
   const resolvedRoot = path.resolve(root);
   const hasBin = opts.hasBin ?? ((name: string) => Boolean(onPath(name)));
@@ -153,52 +240,7 @@ export function planPackage(root: string, opts: PlanPackageOptions = {}): Packag
 
   for (const { owner, cwd, lang } of candidates) {
     const nativeMode = detectNativeMode(cwd);
-
-    if (nativeMode === "capacitor") {
-      rawSteps.push({
-        target: "capacitor",
-        owner,
-        label: "npx cap sync (production)",
-        kind: "command",
-        command: "npx",
-        args: ["cap", "sync"],
-        env: { NODE_ENV: "production" },
-        cwd,
-      });
-    } else if (nativeMode === "tauri") {
-      rawSteps.push({
-        target: "tauri",
-        owner,
-        label: "cargo tauri build",
-        kind: "command",
-        command: "cargo",
-        args: ["tauri", "build"],
-        cwd,
-      });
-    } else if (nativeMode === "uniffi") {
-      const crateDir = findUniffiCrateDir(cwd) ?? cwd;
-      rawSteps.push({
-        target: "uniffi",
-        owner,
-        label: "cargo build --release (uniffi)",
-        kind: "command",
-        command: "cargo",
-        args: ["build", "--release"],
-        cwd: crateDir,
-        expectedArtifacts: ["target/release/lib*"],
-      });
-      const pkgScript = findUniffiPackageScript(cwd);
-      if (pkgScript) {
-        rawSteps.push({
-          target: "uniffi",
-          owner,
-          label: `verify ${pkgScript} (XCFramework/AAR packaging)`,
-          kind: "verify-manifest",
-          cwd,
-          manifestPath: path.join(cwd, pkgScript),
-        });
-      }
-    }
+    rawSteps.push(...planNativeShellSteps(owner, cwd, resolvedRoot, nativeMode));
 
     const bosManifests = cwd === resolvedRoot ? bosManifestsAtRoot : findBosAppManifests(cwd);
     if (bosManifests.length > 0) {
@@ -226,13 +268,19 @@ export function planPackage(root: string, opts: PlanPackageOptions = {}): Packag
       }
     }
 
-    const hasAnchor = isFile(path.join(cwd, "Anchor.toml"));
+    const anchorRoot = findAnchorRootForOwner(cwd, resolvedRoot, lang);
+    const hasAnchor = Boolean(anchorRoot);
     const hasFoundry = isFile(path.join(cwd, "foundry.toml"));
     const hasCargo = isFile(path.join(cwd, "Cargo.toml"));
     const hasPyproject = isFile(path.join(cwd, "pyproject.toml"));
+    const hasSwiftPkg = isFile(path.join(cwd, "Package.swift"));
+    const hasGradle = isFile(path.join(cwd, "build.gradle.kts"))
+      || isFile(path.join(cwd, "build.gradle"))
+      || isFile(path.join(cwd, "settings.gradle.kts"))
+      || isFile(path.join(cwd, "settings.gradle"));
     const hasPackageJson = isFile(path.join(cwd, "package.json"));
 
-    if (hasAnchor) {
+    if (hasAnchor && anchorRoot) {
       if (hasBin("anchor")) {
         rawSteps.push({
           target: "solana",
@@ -241,8 +289,11 @@ export function planPackage(root: string, opts: PlanPackageOptions = {}): Packag
           kind: "command",
           command: "anchor",
           args: ["build"],
-          cwd,
-          expectedArtifacts: ["target/deploy/*.so", "target/idl/*.json"],
+          cwd: anchorRoot,
+          expectedArtifacts: [
+            cargoArtifactPattern(anchorRoot, resolvedRoot, "deploy/*.so"),
+            cargoArtifactPattern(anchorRoot, resolvedRoot, "idl/*.json"),
+          ],
         });
       } else if (hasBin("cargo-build-sbf")) {
         rawSteps.push({
@@ -253,7 +304,7 @@ export function planPackage(root: string, opts: PlanPackageOptions = {}): Packag
           command: "cargo",
           args: ["build-sbf"],
           cwd,
-          expectedArtifacts: ["target/deploy/*.so"],
+          expectedArtifacts: [cargoArtifactPattern(cwd, resolvedRoot, "deploy/*.so")],
         });
       } else {
         rawSteps.push({
@@ -264,6 +315,7 @@ export function planPackage(root: string, opts: PlanPackageOptions = {}): Packag
           command: "cargo",
           args: ["build", "--release"],
           cwd,
+          expectedArtifacts: [cargoArtifactPattern(cwd, resolvedRoot, "release")],
         });
       }
     } else if (hasCargo && nativeMode !== "tauri" && nativeMode !== "uniffi") {
@@ -277,7 +329,34 @@ export function planPackage(root: string, opts: PlanPackageOptions = {}): Packag
         command: "cargo",
         args: ["build", "--release", ...(isWs ? ["--workspace"] : []), ...(hasLock ? ["--locked"] : [])],
         cwd,
-        expectedArtifacts: ["target/release"],
+        expectedArtifacts: [cargoArtifactPattern(cwd, resolvedRoot, "release")],
+      });
+    }
+
+    if (hasSwiftPkg) {
+      rawSteps.push({
+        target: "swift",
+        owner,
+        label: "swift build -c release",
+        kind: "command",
+        command: "swift",
+        args: ["build", "-c", "release"],
+        cwd,
+        expectedArtifacts: [".build/release"],
+      });
+    }
+
+    if (hasGradle) {
+      const wrapperName = process.platform === "win32" ? "gradlew.bat" : "gradlew";
+      const hasWrapper = isFile(path.join(cwd, wrapperName));
+      rawSteps.push({
+        target: "kotlin",
+        owner,
+        label: hasWrapper ? `./${wrapperName} assemble` : "gradle assemble",
+        kind: "command",
+        command: hasWrapper ? `./${wrapperName}` : "gradle",
+        args: ["assemble"],
+        cwd,
       });
     }
 
@@ -319,7 +398,7 @@ export function planPackage(root: string, opts: PlanPackageOptions = {}): Packag
       }
     }
 
-    if (!hasEverythingDev && !hasAnchor && !hasFoundry && !hasCargo && !hasPyproject && nativeMode === "web") {
+    if (!hasEverythingDev && !hasAnchor && !hasFoundry && !hasCargo && !hasPyproject && !hasSwiftPkg && !hasGradle && nativeMode === "web") {
       const studioBuild = cwd === resolvedRoot ? config?.studio.build : undefined;
       const scripts = hasPackageJson ? packageScripts(cwd) : {};
       const jsTarget = lang === "vibelang" ? "vibelang" : "ts";

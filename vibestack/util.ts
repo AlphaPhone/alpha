@@ -1430,11 +1430,12 @@ export function dependencyFiles(root: string, keep: (file: string) => boolean): 
 
 const TEST_FILE_PATTERNS = [
   /^test\/(?!drivers\/).*\.test\.[^/.]+$/,
-  /^tests\/.*\.rs$/,
-  /^tests?\/(?:.*\/)?(?:test_[^/]+\.py|[^/]+_test\.py)$/,
-  /^test\/.*\.t\.sol$/,
-  /^Tests\/.*Tests\.swift$/,
-  /^src\/test\/.*Test\.kt$/,
+  /^(?:.*\/)?tests\/.*\.rs$/,
+  /^(?:.*\/)?[^/]+_test\.rs$/,
+  /^(?:.*\/)?tests?\/(?:.*\/)?(?:test_[^/]+\.py|[^/]+_test\.py)$/,
+  /^(?:.*\/)?tests?\/.*\.t\.sol$/,
+  /^(?:.*\/)?Tests\/.*Tests\.swift$/,
+  /^(?:.*\/)?src\/(?:test|androidTest)\/.*Test\.kt$/,
 ] as const;
 
 /** A test of a package across supported targets, excluding conformance drivers. */
@@ -1576,4 +1577,192 @@ export function scanPythonTestDefs(lines: readonly string[]): { name: string; st
     spans.push({ name: match[2]!, startLine: i + 1, endLine });
   }
   return spans;
+}
+
+/** Discover Cargo workspace member relative directories under `ownerRoot` (expanding `foo/*` globs). */
+export function discoverCargoWorkspaceMembers(
+  ownerRoot: string,
+  options?: { readonly excludeDirs?: ReadonlySet<string>; readonly dirPrefix?: string; readonly skipWithSpec?: boolean },
+): string[] {
+  const cargoPath = path.join(ownerRoot, "Cargo.toml");
+  if (!fs.existsSync(cargoPath)) return [];
+  let cargoText: string;
+  try {
+    cargoText = fs.readFileSync(cargoPath, "utf8");
+  } catch {
+    return [];
+  }
+  const members = parseTomlStringArray(cargoText, /^\[workspace\]$/i, "members");
+  if (members.length === 0) return [];
+  const normRel = (rel: string) => rel.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  const excluded = new Set(parseTomlStringArray(cargoText, /^\[workspace\]$/i, "exclude").map(normRel));
+  const dirPrefix = options?.dirPrefix ?? "";
+  const excludeDirs = options?.excludeDirs;
+  const skipWithSpec = options?.skipWithSpec ?? false;
+
+  const out: string[] = [];
+  const addCandidate = (raw: string): void => {
+    const norm = normRel(raw);
+    if (!norm || norm === "gen" || norm.startsWith("..") || excluded.has(norm)) return;
+    const repoRel = dirPrefix ? `${dirPrefix}${norm}` : norm;
+    if (excludeDirs && (excludeDirs.has(repoRel) || excludeDirs.has(norm))) return;
+    const abs = path.join(ownerRoot, norm);
+    if (!fs.statSync(abs, { throwIfNoEntry: false })?.isDirectory()) return;
+    if (skipWithSpec && fs.existsSync(path.join(abs, "spec"))) return;
+    out.push(norm);
+  };
+
+  for (const rawPattern of members) {
+    const pattern = normRel(rawPattern);
+    if (!pattern) continue;
+    if (!pattern.includes("*")) {
+      addCandidate(pattern);
+      continue;
+    }
+    if (pattern.endsWith("/*")) {
+      const parent = pattern.slice(0, -2);
+      const parentAbs = path.join(ownerRoot, parent);
+      if (!fs.statSync(parentAbs, { throwIfNoEntry: false })?.isDirectory()) continue;
+      for (const entry of fs.readdirSync(parentAbs, { withFileTypes: true })) {
+        if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "target") continue;
+        const memberRel = parent ? `${parent}/${entry.name}` : entry.name;
+        if (fs.existsSync(path.join(ownerRoot, memberRel, "Cargo.toml"))) {
+          addCandidate(memberRel);
+        }
+      }
+    }
+  }
+  return [...new Set(out)].sort();
+}
+
+/** Find the 1-based closing line of a `{ ... }` block starting at 0-based `startIdx`, ignoring strings and comments. */
+export function findCodeBraceBlockEnd(lines: readonly string[], startIdx: number, ext = ".rs"): number {
+  let depth = 0;
+  let opened = false;
+  let blockCommentDepth = 0;
+  let inTripleQuote = false;
+  let rawHashes = -1;
+  const isRust = ext === ".rs";
+  const supportsTriple = ext === ".swift" || ext === ".kt";
+
+  for (let i = startIdx; i < lines.length; i += 1) {
+    const line = lines[i]!;
+    let k = 0;
+    while (k < line.length) {
+      const ch = line[k]!;
+      const next = line[k + 1];
+
+      if (blockCommentDepth > 0) {
+        if (isRust && ch === "/" && next === "*") { blockCommentDepth += 1; k += 2; continue; }
+        if (ch === "*" && next === "/") { blockCommentDepth -= 1; k += 2; continue; }
+        k += 1;
+        continue;
+      }
+      if (rawHashes >= 0) {
+        if (ch === '"') {
+          let matched = 0;
+          while (matched < rawHashes && line[k + 1 + matched] === "#") matched += 1;
+          if (matched === rawHashes) {
+            rawHashes = -1;
+            k += 1 + rawHashes;
+            continue;
+          }
+        }
+        k += 1;
+        continue;
+      }
+      if (inTripleQuote) {
+        if (ch === '"' && next === '"' && line[k + 2] === '"') {
+          inTripleQuote = false;
+          k += 3;
+          continue;
+        }
+        k += 1;
+        continue;
+      }
+      if (ch === "/" && next === "/") break;
+      if (ch === "/" && next === "*") {
+        blockCommentDepth = 1;
+        k += 2;
+        continue;
+      }
+      if (supportsTriple && ch === '"' && next === '"' && line[k + 2] === '"') {
+        inTripleQuote = true;
+        k += 3;
+        continue;
+      }
+      if (isRust && (ch === "r" || (ch === "b" && next === "r"))) {
+        const prefixLen = ch === "b" ? 2 : 1;
+        const prev = k > 0 ? line[k - 1]! : " ";
+        if (!/[A-Za-z0-9_]/.test(prev)) {
+          let h = 0;
+          while (line[k + prefixLen + h] === "#") h += 1;
+          if (line[k + prefixLen + h] === '"') {
+            rawHashes = h;
+            k += prefixLen + h + 1;
+            continue;
+          }
+        }
+      }
+      if (ch === '"') {
+        k += 1;
+        while (k < line.length) {
+          if (line[k] === "\\") { k += 2; continue; }
+          if (line[k] === '"') { k += 1; break; }
+          k += 1;
+        }
+        continue;
+      }
+      if (ch === "'") {
+        if (isRust) {
+          if (next === "\\" && k + 2 < line.length) {
+            let end = k + 3;
+            while (end < line.length && line[end] !== "'" && end - k < 12) end += 1;
+            if (line[end] === "'") { k = end + 1; continue; }
+          } else if (next !== undefined && next !== "'" && line[k + 2] === "'") {
+            k += 3;
+            continue;
+          }
+        } else {
+          k += 1;
+          while (k < line.length) {
+            if (line[k] === "\\") { k += 2; continue; }
+            if (line[k] === "'") { k += 1; break; }
+            k += 1;
+          }
+          continue;
+        }
+      }
+      if (ch === "{") {
+        depth += 1;
+        opened = true;
+      } else if (ch === "}") {
+        depth -= 1;
+        if (opened && depth <= 0) return i + 1;
+      }
+      k += 1;
+    }
+  }
+  return lines.length;
+}
+
+export function scanRustTestFns(lines: readonly string[]): { name: string; startLine: number; endLine: number }[] {
+  const fns: { name: string; startLine: number; endLine: number }[] = [];
+  let sawTestAttr = false;
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (/^#\[(?:\s*[A-Za-z0-9_]+::)*(?:test|rstest|proptest)\b/.test(trimmed)) {
+      sawTestAttr = true;
+      continue;
+    }
+    if (!sawTestAttr) continue;
+    const m = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(trimmed);
+    if (m) {
+      fns.push({ name: m[1]!, startLine: i + 1, endLine: findCodeBraceBlockEnd(lines, i, ".rs") });
+      sawTestAttr = false;
+    } else if (trimmed && !trimmed.startsWith("#[") && !trimmed.startsWith("//") && !trimmed.startsWith("/*")) {
+      sawTestAttr = false;
+    }
+  }
+  return fns;
 }

@@ -14,11 +14,11 @@ import { generateTests } from "../../testing/generate.ts";
 import { isKind, readSpecs } from "../../parse.ts";
 import { tsTarget } from "../ts.ts";
 
-const REPO_ROOT = path.resolve(import.meta.dirname, "../../../../..");
-const MACHINE_SRC = path.join(REPO_ROOT, "packages/vibestack/src/machine.ts");
+const REPO_ROOT = path.resolve(import.meta.dirname, "../../..");
+const MACHINE_SRC = path.join(REPO_ROOT, "vibestack/machine.ts");
 const TSC_BIN = path.join(REPO_ROOT, "node_modules/.bin/tsc");
 const VIBELANG_BIN = path.join(REPO_ROOT, "node_modules/.bin/vibelang");
-const REACT_TYPES = path.join(REPO_ROOT, "packages/studio/node_modules/@types/react");
+const REACT_TYPES = path.join(REPO_ROOT, "vibestack/studio/node_modules/@types/react");
 
 const SHARED_TS = `// GENERATED from spec/shared.md by vibestack/spec.ts. Do not edit.
 export type Tag = "A" | "B";
@@ -59,7 +59,7 @@ export function canCredit(current: Ledger, account: string, amount: Amount, by: 
 
 export function credit(current: Ledger, account: string, amount: Amount, by: Role): Stepped {
   const nextBalances = Object.assign(Object.create(null), current.balances) as Record<string, number>;
-  nextBalances[account] = (Object.hasOwn(nextBalances, account) ? nextBalances[account] : 0) + Number(amount);
+  nextBalances[account] = (Object.hasOwn(nextBalances, account) ? (nextBalances[account] as number) : 0) + Number(amount);
   const nextRoles = Object.assign(Object.create(null), current.roleCounts) as Record<Role, number>;
   nextRoles[by] = (Object.hasOwn(nextRoles, by) ? nextRoles[by] : 0) + 1;
   return {
@@ -183,6 +183,8 @@ function writeTsConfig(dir: string, include: string[]) {
       module: "nodenext",
       moduleResolution: "nodenext",
       strict: true,
+      // Projects that index strictly (the everything.dev template's api, for one) compile what gen/ holds too.
+      noUncheckedIndexedAccess: true,
       noEmit: true,
       rewriteRelativeImportExtensions: true,
       erasableSyntaxOnly: true,
@@ -216,6 +218,14 @@ async function emitAndTypecheckGen(dir: string, files: Record<string, string>): 
 }
 
 describe("Wave 1C TypeScript & VibeLang faces", () => {
+  it.concurrent("ships conformance.ts and machine.ts, which gen/ copies into a project, compiling under noUncheckedIndexedAccess", async () => {
+    const dir = makeWorkspace("vibestack-shipped-ts-");
+    fs.copyFileSync(path.join(REPO_ROOT, "vibestack/conformance.ts"), path.join(dir, "gen/_conformance.ts"));
+    writeTsConfig(dir, ["gen/_machine.ts", "gen/_conformance.ts"]);
+    const tsc = await execAsync(TSC_BIN, ["--noEmit", "-p", path.join(dir, "tsconfig.json")]);
+    expect(tsc.status, `${tsc.stdout}\n${tsc.stderr}`).toBe(0);
+  });
+
   it.concurrent("reserves StandardSchemas and StandardJsonSchemas in ADAPTER", () => {
     expect(ADAPTER).toContain("StandardSchemas");
     expect(ADAPTER).toContain("StandardJsonSchemas");
