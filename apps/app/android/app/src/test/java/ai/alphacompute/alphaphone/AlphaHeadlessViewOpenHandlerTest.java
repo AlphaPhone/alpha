@@ -694,6 +694,222 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertFalse(AlphaHeadlessViewOpenHandler.isSensitiveForegroundTarget("com.google.android.apps.nexuslauncher", ""));
     }
 
+    @Test public void sanitizeBrowserOpenUrlAllowsOnlyHttpAndHttpsWithoutCredentials() {
+        assertEquals("https://example.com", AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("https://example.com"));
+        assertEquals(
+            "https://en.wikipedia.org/wiki/Taco?lang=en#top",
+            AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("  https://en.wikipedia.org/wiki/Taco?lang=en#top  ")
+        );
+        assertEquals("http://localhost:8080/status", AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("http://localhost:8080/status"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("javascript:alert(1)"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("file:///etc/passwd"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("content://sms/inbox"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("intent://scan/#Intent;scheme=zxing;end"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("data:text/html,<h1>x</h1>"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("tel:+15551234567"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("https://user:pass@example.com/secret"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("https://example.com/bad\nline"));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl("   "));
+        assertNull(AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(null));
+    }
+
+    @Test public void extractPreparedBrowserOpenMatchesClientIdAndPicksLastValidEntry() throws Exception {
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+        JSONArray results = new JSONArray()
+            .put(browserOpenResult("other-client", "https://ignored.example.com", true, false))
+            .put(browserOpenResult(clientId, "javascript:alert(1)", true, false))
+            .put(browserOpenResult(clientId, "https://first.example.com/tacos", false, false))
+            .put(browserOpenResult(clientId, "https://second.example.com/recipes", true, true));
+
+        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen extracted =
+            AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(results, clientId);
+        assertNotNull(extracted);
+        assertEquals("https://second.example.com/recipes", extracted.url());
+        assertTrue(extracted.atOnce());
+        assertEquals(clientId, extracted.clientId());
+        assertFalse(extracted.requestKey().isEmpty());
+
+        JSONArray gatedOnly = new JSONArray()
+            .put(browserOpenResult(clientId, "https://example.com/review-me", false, false));
+        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen gated =
+            AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(gatedOnly, clientId);
+        assertNotNull(gated);
+        assertEquals("https://example.com/review-me", gated.url());
+        assertFalse(gated.atOnce());
+
+        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen turnOne =
+            AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(gatedOnly, clientId, "msg-1");
+        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen turnTwo =
+            AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(gatedOnly, clientId, "msg-2");
+        assertNotNull(turnOne);
+        assertNotNull(turnTwo);
+        assertFalse(turnOne.requestKey().equals(turnTwo.requestKey()));
+    }
+
+    @Test public void executeBrowserOpenAtOnceLaunchesNativeBrowserImmediatelyAndCollapsesOverlay() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor executor = new RecordingExecutor(Set.of("ai.alphacompute.native.browser"));
+        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen prepared =
+            new AlphaHeadlessViewOpenHandler.PreparedBrowserOpen(
+                "https://example.com/taco-night",
+                true,
+                "alpha-headless-client-1",
+                "k1"
+            );
+        boolean[] reviewerCalled = new boolean[] { false };
+        boolean opened = AlphaHeadlessViewOpenHandler.executeBrowserOpen(
+            prepared,
+            policy,
+            executor,
+            (title, detail, approveLabel, cancelLabel, choose) -> {
+                reviewerCalled[0] = true;
+                choose.accept(false);
+            }
+        );
+
+        assertTrue(opened);
+        assertFalse(reviewerCalled[0]);
+        assertEquals(1, executor.agentOpenPackages.size());
+        assertEquals("ai.alphacompute.native.browser", executor.agentOpenPackages.get(0));
+        assertEquals("alpha://browser/open?url=https%3A%2F%2Fexample.com%2Ftaco-night", executor.agentOpenUris.get(0));
+        JSONObject payload = new JSONObject(executor.agentOpenPayloads.get(0));
+        assertEquals("Browser", payload.getString("view"));
+        assertEquals("https://example.com/taco-night", payload.getString("url"));
+        assertEquals(1, executor.collapseCalls);
+    }
+
+    @Test public void executeBrowserOpenGatedRequiresExplicitOwnerApproval() {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor declinedExecutor = new RecordingExecutor(Set.of("ai.alphacompute.native.browser"));
+        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen prepared =
+            new AlphaHeadlessViewOpenHandler.PreparedBrowserOpen(
+                "https://example.com/menu",
+                false,
+                "alpha-headless-client-2",
+                "k2"
+            );
+
+        List<String> reviewPrompt = new ArrayList<>();
+        boolean declined = AlphaHeadlessViewOpenHandler.executeBrowserOpen(
+            prepared,
+            policy,
+            declinedExecutor,
+            (title, detail, approveLabel, cancelLabel, choose) -> {
+                reviewPrompt.add(title);
+                reviewPrompt.add(detail);
+                reviewPrompt.add(approveLabel);
+                reviewPrompt.add(cancelLabel);
+                choose.accept(false);
+            }
+        );
+        assertFalse(declined);
+        assertEquals(List.of("Open this page?", "https://example.com/menu", "Open", "Cancel"), reviewPrompt);
+        assertTrue(declinedExecutor.agentOpenPackages.isEmpty());
+        assertEquals(0, declinedExecutor.collapseCalls);
+
+        assertFalse(AlphaHeadlessViewOpenHandler.executeBrowserOpen(prepared, policy, declinedExecutor, null));
+        assertTrue(declinedExecutor.agentOpenPackages.isEmpty());
+
+        RecordingExecutor approvedExecutor = new RecordingExecutor(Set.of("ai.alphacompute.native.browser"));
+        boolean approved = AlphaHeadlessViewOpenHandler.executeBrowserOpen(
+            prepared,
+            policy,
+            approvedExecutor,
+            (title, detail, approveLabel, cancelLabel, choose) -> choose.accept(true)
+        );
+        assertTrue(approved);
+        assertEquals(List.of("ai.alphacompute.native.browser"), approvedExecutor.agentOpenPackages);
+        assertEquals(List.of("alpha://browser/open?url=https%3A%2F%2Fexample.com%2Fmenu"), approvedExecutor.agentOpenUris);
+        assertEquals(1, approvedExecutor.collapseCalls);
+    }
+
+    @Test public void sseViewScannerExtractsBothViewsAndBrowserOpenAcrossChunkedLines() throws Exception {
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+        JSONObject viewsEvent = new JSONObject()
+            .put("type", "reply_ready")
+            .put("actionResults", new JSONArray().put(viewsResult("req-v1", clientId, "notes", null)));
+        JSONObject browserEvent = new JSONObject()
+            .put("type", "done")
+            .put("actionResults", new JSONArray().put(browserOpenResult(clientId, "https://example.com/news", true, false)));
+        String sse = "data: " + viewsEvent + "\n\ndata: " + browserEvent + "\n";
+
+        AlphaHeadlessViewOpenHandler.SseViewScanner scanner = new AlphaHeadlessViewOpenHandler.SseViewScanner(clientId);
+        byte[] raw = sse.getBytes(StandardCharsets.UTF_8);
+        int mid = raw.length / 2;
+        byte[] first = new byte[mid];
+        byte[] second = new byte[raw.length - mid];
+        System.arraycopy(raw, 0, first, 0, mid);
+        System.arraycopy(raw, mid, second, 0, second.length);
+        scanner.acceptChunk(first);
+        scanner.acceptChunk(second);
+        scanner.finish();
+
+        assertNotNull(scanner.latest());
+        assertEquals("req-v1", scanner.latest().requestId());
+        assertEquals("notes", scanner.latest().viewId());
+        assertNotNull(scanner.latestBrowserOpen());
+        assertEquals("https://example.com/news", scanner.latestBrowserOpen().url());
+        assertTrue(scanner.latestBrowserOpen().atOnce());
+    }
+
+    @Test public void enrichTurnPayloadPreservesBrowserObservationSelectedObject() throws Exception {
+        String clientId = AlphaHeadlessViewOpenHandler.newClientId();
+        JSONObject payload = new JSONObject()
+            .put("text", "Summarize this page")
+            .put("metadata", new JSONObject()
+                .put("observation", new JSONObject()
+                    .put("view", "browser")
+                    .put("revision", 4)
+                    .put("sensitive", false)
+                    .put("selectedObject", new JSONObject()
+                        .put("kind", "browser-tab")
+                        .put("id", "tab-42")
+                        .put("revision", "4"))));
+
+        AlphaHeadlessViewOpenHandler.enrichTurnPayload(
+            payload,
+            clientId,
+            List.of("home", "browser", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false
+        );
+
+        JSONObject meta = payload.getJSONObject("metadata");
+        JSONObject obs = meta.getJSONObject("observation");
+        assertEquals("browser", obs.getString("view"));
+        assertEquals(4, obs.getInt("revision"));
+        assertFalse(obs.getBoolean("sensitive"));
+        assertEquals("America/Los_Angeles", obs.getString("timeZone"));
+        JSONObject selected = obs.getJSONObject("selectedObject");
+        assertEquals("browser-tab", selected.getString("kind"));
+        assertEquals("tab-42", selected.getString("id"));
+        assertEquals("4", selected.getString("revision"));
+        assertEquals(clientId, meta.getString("viewClientId"));
+        assertEquals("America/Los_Angeles", meta.getJSONObject("voiceUi").getString("uiTimeZone"));
+    }
+
+    private static JSONObject browserOpenResult(
+        String clientId,
+        String url,
+        boolean atOnce,
+        boolean wrapInValues
+    ) throws Exception {
+        JSONObject scope = new JSONObject()
+            .put("actionName", "BROWSER_OPEN")
+            .put("mode", "open")
+            .put("clientId", clientId)
+            .put("atOnce", atOnce)
+            .put("operation", new JSONObject()
+                .put("type", "browser_navigate")
+                .put("url", url));
+        JSONObject data = wrapInValues ? new JSONObject().put("values", scope) : scope;
+        return new JSONObject()
+            .put("action", "BROWSER_OPEN")
+            .put("data", data);
+    }
+
     private static JSONObject viewsResult(String requestId, String clientId, String viewId, String subview) throws Exception {
         JSONObject binding = new JSONObject()
             .put("requestId", requestId)

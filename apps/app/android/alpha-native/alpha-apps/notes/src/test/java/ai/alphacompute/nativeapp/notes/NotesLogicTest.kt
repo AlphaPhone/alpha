@@ -586,7 +586,7 @@ class NotesLogicTest {
     }
 
     @Test
-    fun contextBuilderOmitsRawBodyAndAgentOpenNavigatesCreatesAndReportsMissing() {
+    fun contextBuilderOmitsRawBodyAndAgentOpenNavigatesCreatesAndReportsMissing() = runTest {
         val store = createStore(initialSeedNotes = fixtureNotes())
         val created = store.createNote(
             initialTitle = "Budget",

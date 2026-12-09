@@ -43,7 +43,6 @@ object AlphaBinderContract {
     const val PATH_CONTROL_STATE = "/api/alpha/control/state"
     const val PATH_NOTIFICATIONS_STATUS = "/api/alpha/notifications/status"
     const val PATH_NOTES_ASK = "/api/notes/ask"
-    const val PATH_PHONE_LOOKUP = "/api/views/phone/lookup"
 
     const val INLINE_BODY_LIMIT_BYTES = 65_536
     const val MAX_PFD_BODY_BYTES = 16 * 1024 * 1024
@@ -276,11 +275,6 @@ object BinderJsonCodec {
         return """{"title":"${escape(title)}","body":"${escape(body)}","uncheckedItems":[$itemsJson],"source":"native-notes"}"""
     }
 
-    fun buildPhoneLookupRequestBody(phoneNumber: String, displayName: String?): String {
-        val namePart = if (displayName.isNullOrBlank()) "null" else "\"${escape(displayName)}\""
-        return """{"phoneNumber":"${escape(phoneNumber)}","displayName":$namePart,"source":"native-phone"}"""
-    }
-
     fun extractStringField(json: String?, vararg keys: String): String? {
         if (json.isNullOrBlank()) return null
         for (key in keys) {
@@ -413,7 +407,7 @@ interface AlphaAgentTransport {
         attachments: List<String>,
         images: List<ChatImageAttachment> = emptyList(),
     ): AssistantAgentReply = sendAssistantPrompt(prompt, threadId)
-    suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight?
+    suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
     suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis
 }
 
@@ -541,33 +535,6 @@ class LocalFirstAgentBackend(
                     modelLabel = modelLabel,
                 )
             }
-        }
-    }
-
-    fun lookupCaller(phoneNumber: String, displayName: String?): CallAgentInsight? {
-        val digits = phoneNumber.filter { it.isDigit() }
-        return when {
-            digits.endsWith("8902410") -> CallAgentInsight(
-                label = "Blue Bottle Roasters",
-                detail = "Verified local pickup line · Called about espresso beans order",
-                isVoicemailSummary = false,
-            )
-            digits.endsWith("5550194") || displayName?.contains("Priya", ignoreCase = true) == true -> CallAgentInsight(
-                label = "Voicemail summary",
-                detail = "Lab results are ready; call front desk before 5:00 PM to confirm pharmacy.",
-                isVoicemailSummary = true,
-            )
-            digits.endsWith("5550148") -> CallAgentInsight(
-                label = "Voicemail summary",
-                detail = "Courier is at the south lobby gate with package #KC-4821.",
-                isVoicemailSummary = true,
-            )
-            displayName == null && digits.length >= 7 -> CallAgentInsight(
-                label = "Local caller lookup",
-                detail = "No spam reports on device · Local area code",
-                isVoicemailSummary = false,
-            )
-            else -> null
         }
     }
 
@@ -868,29 +835,7 @@ class ResilientAlphaAgentTransport(
         )
     }
 
-    override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? {
-        if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            val frame = BrokerRequestFrame(
-                callId = nextCallId("phone"),
-                method = "POST",
-                path = AlphaBinderContract.PATH_PHONE_LOOKUP,
-                bodyJson = BinderJsonCodec.buildPhoneLookupRequestBody(phoneNumber, displayName),
-            )
-            val response = runCatching { probe.request(frame) }.getOrNull()
-            if (response?.isSuccess == true) {
-                val label = BinderJsonCodec.extractStringField(response.bodyJson, "label", "caller")
-                val detail = BinderJsonCodec.extractStringField(response.bodyJson, "detail", "summary")
-                if (!label.isNullOrBlank() && !detail.isNullOrBlank()) {
-                    return CallAgentInsight(
-                        label = label,
-                        detail = detail,
-                        isVoicemailSummary = response.bodyJson.contains("\"isVoicemailSummary\":true"),
-                    )
-                }
-            }
-        }
-        return localBackend.lookupCaller(phoneNumber, displayName)
-    }
+    override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? = null
 
     override suspend fun analyzeNote(title: String, body: String, uncheckedItems: List<String>): NoteAgentAnalysis {
         if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {

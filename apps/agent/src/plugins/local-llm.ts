@@ -1122,6 +1122,23 @@ function compactLocalProposalParameters(tool: LocalWireTool, maxToolChars: numbe
   return fits(compact) ? compact : undefined;
 }
 
+function stripPropertyDescriptions(parameters: unknown): unknown {
+  const rec = asRecord(parameters);
+  const properties = asRecord(rec.properties);
+  if (Object.keys(properties).length === 0) return parameters;
+  const trimmed: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(properties)) {
+    const field = asRecord(value);
+    if ("description" in field) {
+      const { description: _dropped, ...rest } = field;
+      trimmed[key] = rest;
+    } else {
+      trimmed[key] = value;
+    }
+  }
+  return { ...rec, properties: trimmed };
+}
+
 function compactLocalUdsTools(tools: readonly LocalWireTool[]): readonly LocalWireTool[] {
   const screenProposal = tools.find((tool) => offersNamedScreenAction(tool));
   if (screenProposal === undefined && JSON.stringify(tools).length <= MAX_LOCAL_TOOLS_CHARS) return tools;
@@ -1133,9 +1150,12 @@ function compactLocalUdsTools(tools: readonly LocalWireTool[]): readonly LocalWi
     const description = tool === screenProposal
       ? LOCAL_SCREEN_PROPOSAL
       : tool.function.description?.slice(0, MAX_LOCAL_TOOL_DESC_CHARS);
+    const parameters = tool !== screenProposal && LOCAL_TOOL_PRIORITY.has(tool.function.name)
+      ? stripPropertyDescriptions(tool.function.parameters)
+      : tool.function.parameters;
     const slim: LocalWireTool = {
       ...tool,
-      function: { ...tool.function, ...(description === undefined ? {} : { description }) },
+      function: { ...tool.function, ...(description === undefined ? {} : { description }), parameters },
     };
     const sep = out.length > 0 ? 1 : 0;
     const remaining = MAX_LOCAL_TOOLS_CHARS - chars - sep;

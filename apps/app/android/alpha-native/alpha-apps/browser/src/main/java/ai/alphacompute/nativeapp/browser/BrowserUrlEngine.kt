@@ -59,6 +59,60 @@ object BrowserUrlEngine {
         "intent",
         "android-app",
     )
+    private val SENSITIVE_HOST_TOKENS = listOf(
+        "bank",
+        "chase",
+        "wellsfargo",
+        "bofa",
+        "bankofamerica",
+        "citibank",
+        "capitalone",
+        "amex",
+        "paypal",
+        "venmo",
+        "stripe",
+        "coinbase",
+        "schwab",
+        "fidelity",
+        "vanguard",
+        "1password",
+        "bitwarden",
+        "lastpass",
+        "dashlane",
+        "keepass",
+        "protonpass",
+        "accounts.google",
+        "login.microsoftonline",
+        "appleid.apple",
+        "okta",
+        "auth0",
+        "duosecurity",
+        "authy",
+        "passkey",
+    )
+    private val SENSITIVE_EXACT_DOMAINS = setOf(
+        "citi.com",
+    )
+    private val SENSITIVE_SUBDOMAIN_LABELS = setOf(
+        "auth",
+        "login",
+        "signin",
+        "sso",
+        "oauth",
+        "accounts",
+        "account",
+        "identity",
+        "vault",
+        "passwords",
+        "password",
+        "checkout",
+        "pay",
+        "billing",
+    )
+    private val SENSITIVE_PATH_PATTERN = Regex(
+        "(?:^|[^a-z0-9])(?:signin|sign-in|login|log-in|logout|log-out|signout|sign-out|oauth|oauth2|sso|authorize|password|passwords|passcode|passkey|2fa|mfa|totp|otp|recovery|reset-password|checkout|payment|payments|billing|vault|credentials)(?:$|[^a-z0-9])",
+        RegexOption.IGNORE_CASE,
+    )
 
     fun resolveOmniboxInput(
         rawInput: String,
@@ -144,6 +198,34 @@ object BrowserUrlEngine {
     fun isSecureUrl(rawUrl: String?): Boolean {
         val clean = sanitizeWebUrl(rawUrl) ?: return false
         return clean.startsWith("https://", ignoreCase = true)
+    }
+
+    fun isSensitivePageUrl(rawUrl: String?): Boolean {
+        val clean = sanitizeWebUrl(rawUrl) ?: return true
+        val parsed = runCatching { URI(clean) }.getOrNull() ?: return true
+        val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return true
+        if (scheme != "http" && scheme != "https") return true
+        val host = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+        if (host.isEmpty()) return true
+        if (SENSITIVE_EXACT_DOMAINS.any { domain -> host == domain || host.endsWith(".$domain") }) return true
+        if (SENSITIVE_HOST_TOKENS.any { token -> host.contains(token) }) return true
+        val labels = host.split('.')
+        if (labels.size >= 3 && labels.dropLast(2).any { it in SENSITIVE_SUBDOMAIN_LABELS }) {
+            return true
+        }
+        val pathAndQuery = buildString {
+            append(parsed.path.orEmpty())
+            if (!parsed.query.isNullOrEmpty()) {
+                append('?')
+                append(parsed.query)
+            }
+        }
+        return SENSITIVE_PATH_PATTERN.containsMatchIn(pathAndQuery)
+    }
+
+    fun isEligibleForPageTextExtraction(rawUrl: String?): Boolean {
+        val clean = sanitizeWebUrl(rawUrl) ?: return false
+        return !isSensitivePageUrl(clean)
     }
 
     fun displayHost(rawUrl: String?): String {
