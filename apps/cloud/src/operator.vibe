@@ -1,4 +1,5 @@
 // spec/cloud/rollout.md, "Story: Deploy an environment without reading a secret into the repository"; spec/cloud/rollout.md, "Story: Keep every secret private and fitting its environment"; spec/cloud/provisioning.md, "Story: Bring a deployment up, one confirmed step at a time"
+import { isTelegramApplicationId } from "@repo/deployment"
 import { parseProfile, type CloudEnvironment, type CloudProfile, type EnvironmentProfile } from "@elizaos/cloud"
 import { ChildProcess } from "effect/process"
 import { ChildProcessSpawner } from "effect/process/ChildProcessSpawner"
@@ -11,6 +12,7 @@ import { hostedClouds, hostedProfileProblems, type HostedCloudUnknown } from "./
 import { reconcileResources } from "./cloudflare.vibe"
 import { base64urlBytes, canonicalUnpaddedHexKey, canonicalUnpaddedSealingKey, entitlementKey, entitlementPublicKey, entitlementPublicKeyMatches, hexKey, isEntitlementKey, isExampleEntitlementPublicKey, isHexKey, randomKey, sealingKey, sealingKeyBytes } from "./keys.ts"
 import { PROFILE_ASSET } from "./profile-asset.ts"
+import { slackNotifications } from "./slack-events.vibe"
 import { assetsDirectory, leakedElizaHost, renderEnvironment, type CloudResources } from "./wrangler.vibe"
 
 schema CloudResourcesSchema {
@@ -28,8 +30,10 @@ schema ResourcesFileSchema {
 /** A step of the operator's command could not be carried out; the message says which and why, and holds no secret. */
 export error OperatorFailed { problem: string, message?: string }
 
+/** Alpha's Slack app, as the Worker publishes its registration and relays its events. */
+const slackSecrets = ["SLACK_CLIENT_ID", "SLACK_APP_ID", "SLACK_APP_TOKEN", "SLACK_SIGNING_SECRET"]
 /** The secrets each environment's operator supplies. */
-const providedSecrets = ["DATABASE_URL", "INFERENCE_CACHE_URL", "INFERENCE_CACHE_TOKEN", "GOOGLE_CLIENT_SECRET", "GOOGLE_CONNECT_CLIENT_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "CEREBRAS_API_KEY", "CARTESIA_API_KEY", "GOOGLE_MAPS_API_KEY"]
+const providedSecrets = ["DATABASE_URL", "INFERENCE_CACHE_URL", "INFERENCE_CACHE_TOKEN", "GOOGLE_CLIENT_SECRET", "GOOGLE_CONNECT_CLIENT_SECRET", "STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET", "CEREBRAS_API_KEY", "CARTESIA_API_KEY", "GOOGLE_MAPS_API_KEY", ...slackSecrets, "TELEGRAM_API_ID"]
 /** The secrets the operator command generates once and keeps in the secrets file; it never rotates one. */
 const internalSecrets = ["CLOUD_DIGEST_KEY", "CLOUD_SEALING_KEY", "CLOUD_ENTITLEMENT_KEY", "EMAIL_CODE_SECRET", "GOOGLE_CONNECT_TOKEN_KEY"]
 /** The API Worker's secrets, each by the secrets file entry it is read from. */
@@ -133,6 +137,9 @@ export function secretProblems(values: Readonly<Record<string, string>>, environ
   if (stripe && (!/^(sk|rk)_(live|test)_/.test(stripe) || !paymentKeyFits(environment === "production", /^(sk|rk)_live_/.test(stripe))))
     problems.push(environment === "production" ? "STRIPE_SECRET_KEY must be a live key in production" : "STRIPE_SECRET_KEY must be a test key in staging")
   if (values.DATABASE_URL && !/^postgres(ql)?:\/\//.test(values.DATABASE_URL)) problems.push("DATABASE_URL must be a postgres:// URL")
+  if (slackSecrets.every((name) => values[name]) && !slackNotifications(values))
+    problems.push("the Slack values must be Alpha's Slack app: a client ID, an app ID, an xapp- app-level token and a 32-hex signing secret")
+  if (values.TELEGRAM_API_ID && !isTelegramApplicationId(Number(values.TELEGRAM_API_ID))) problems.push("TELEGRAM_API_ID must be a positive 32-bit Telegram application ID")
   if (values.CLOUD_ENTITLEMENT_KEY && !isEntitlementKey(values.CLOUD_ENTITLEMENT_KEY)) problems.push("CLOUD_ENTITLEMENT_KEY must be a PKCS #8 EC P-256 private key")
   if (values.CLOUD_SEALING_KEY && sealingKeyBytes(values.CLOUD_SEALING_KEY) !== 32) problems.push("CLOUD_SEALING_KEY must hold exactly 32 base64 bytes")
   if (values.GOOGLE_CONNECT_TOKEN_KEY && !isHexKey(values.GOOGLE_CONNECT_TOKEN_KEY)) problems.push("GOOGLE_CONNECT_TOKEN_KEY must be 64 hex characters")

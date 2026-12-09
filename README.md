@@ -1294,9 +1294,9 @@ because signed apps use them for sign-in and verified App Links.
   first deploy. A conflict is resolved in Cloudflare, never by renaming.
 - **Each deploy, in order:** `pnpm cloud check`, `preflight`, `migrate`,
   `register`, `prices`, `deploy` (`--component api|edge` for one Worker; the
-  API first) and `smoke`, whose every gate must pass. Then by hand: `/api/health`,
-  `/api/v1/subscriptions/plans` (Plus and Pro) and `/api/v1/auth/methods` on
-  the API host and `/.well-known/assetlinks.json` (naming
+  API first), `smoke` and `smoke --messaging`, whose every gate must pass.
+  Then by hand: `/api/health`, `/api/v1/subscriptions/plans` (Plus and Pro)
+  and `/api/v1/auth/methods` on the API host and `/.well-known/assetlinks.json` (naming
   `ai.alphacompute.alphaphone`) on the web host answer. Check that Stripe's
   test webhook returns 200 and that Cloudflare Email Sending records the
   delivered code. Sign in, chat, talk and subscribe with a test card on a
