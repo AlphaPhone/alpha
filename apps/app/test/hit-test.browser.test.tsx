@@ -8920,6 +8920,8 @@ describe("Browser hit-test", () => {
     const loadedUrl = "https://example.com/browser-fixture?search=retained-search";
     const loadedTitle = "Fixture article title";
     const loadedContent = "Fixture article content";
+    const secondUrl = "https://example.org/second-retained-page?private=fixture";
+    const secondContent = "Second retained fixture document";
     const repeatTerm = "lighthouse";
     const privateUrl = "https://private.example.com/private-fixture";
     const privateTitle = "Fixture private tab title";
@@ -8931,6 +8933,7 @@ describe("Browser hit-test", () => {
     world.browser.pages = new Map([
       [loadedUrl, { title: loadedTitle, markup: `<article>${loadedContent} <p>${repeatTerm} ${repeatTerm} ${repeatTerm}</p></article>` }],
       [privateUrl, { title: privateTitle, markup: `<article>${privateContent}</article>` }],
+      [secondUrl, { title: loadedTitle, markup: `<article>${secondContent}</article>` }],
     ]);
     const restoration = Promise.withResolvers<void>();
     world.browser.holdRestore = restoration.promise;
@@ -9141,6 +9144,63 @@ describe("Browser hit-test", () => {
     await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
     expect(visits()).toEqual(before);
     loadedControls("browser-page", "Tabs");
+
+    await actThin("Tabs");
+    await actThin("New tab");
+    await address.fill(secondUrl);
+    await userEvent.keyboard("{Enter}");
+    await expect.element(page.getByRole("img", { name: "Secure connection", exact: true })).toBeVisible();
+    await expect.poll(() => {
+      const shown = world.browser.shown;
+      return shown === undefined ? [] : world.browser.tabs.get(shown.id)?.history;
+    }).toEqual([secondUrl]);
+    const secondTab = world.browser.shown?.id;
+    expect(secondTab).toBeTypeOf("string");
+    const twoLoaded = visits();
+    await actThin("Tabs");
+    const retainedTarget = "Open tab in position 2";
+    const retainedId = () => thinOffer()?.controls.find(({ label }) => label === retainedTarget)?.id;
+    await expect.poll(retainedId).toBeTypeOf("string");
+    const retainedOffer = thinOffer();
+    const describedTabs = seeScreen(document);
+    expect(describedTabs?.controls.some(({ control }) => control.label === retainedTarget)).toBe(true);
+    const wire = JSON.stringify([retainedOffer, describedTabs?.text, describedTabs?.controls.map(({ control }) => control)]);
+    for (const withheld of [loadedUrl, loadedTitle, loadedContent, secondUrl, secondContent]) {
+      expect(wire).not.toContain(withheld);
+    }
+    const targetPresentation = Promise.withResolvers<void>();
+    const pendingTarget = retainedId() ?? "";
+    try {
+      world.browser.holdPresentation = (id) => id === loadedTab ? targetPresentation.promise : undefined;
+      expect(thinBridge()?.perform(pendingTarget)).toBe("pending");
+      await expect.element(editAddress).toBeVisible();
+      expect(thinBridge()?.status(pendingTarget)).toBe("pending");
+    } finally {
+      delete world.browser.holdPresentation;
+      targetPresentation.resolve();
+    }
+    await expect.poll(() => thinBridge()?.status(pendingTarget)).toBe("applied");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(twoLoaded);
+
+    await actThin("Tabs");
+    const secondLabel = "Open tab in position 3";
+    const secondId = () => thinOffer()?.controls.find(({ label }) => label === secondLabel)?.id;
+    await expect.poll(secondId).toBeTypeOf("string");
+    const clippedTab = secondId() ?? "";
+    try {
+      await page.viewport(390, 340);
+      await expect.poll(secondId).toBeUndefined();
+      expect(thinBridge()?.perform(clippedTab)).toBe("refused");
+    } finally {
+      await page.viewport(390, 844);
+    }
+    expect(thinBridge()?.perform(pendingTarget)).toBe("refused");
+    await page.getByRole("button", { name: `Close tab 3, ${loadedTitle}`, exact: true }).click();
+    await expect.poll(() => world.browser.tabs.has(secondTab ?? "")).toBe(false);
+    await actThin("Back to page");
+    await expect.poll(() => world.browser.shown?.id).toBe(loadedTab);
+    expect(visits()).toEqual(before);
 
     const bookmarks = page.getByRole("tab", { name: "Bookmarks", exact: true });
     const history = page.getByRole("tab", { name: "History", exact: true });

@@ -2960,6 +2960,45 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(browser, offered.replace("New tab", "New private tab")));
         assertNull(ThinNotesObservation.offer(browser, offered.replace("New tab", "Close current tab")));
 
+        String positionLabel = "Open tab in position 1";
+        String positionId = "103c9ba6-2ea3-437b-8ad9-5a32b699de17";
+        String position = "{\"role\":\"button\",\"label\":\"%s\",\"id\":\"%s\"}".formatted(positionLabel, positionId);
+        String withPosition = offered.replace("]}", "," + position + "]}");
+        var switcherWithPosition = ThinNotesObservation.offer(browser, withPosition);
+        assertNotNull(switcherWithPosition);
+        assertEquals("Tabs", switcherWithPosition.publicTitle());
+        assertEquals(List.of("Back to page", "New tab", positionLabel),
+            switcherWithPosition.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        var tabButton = switcherWithPosition.controls().getLast();
+        assertEquals(new ThinNotesObservation.Control(positionId, "button", positionLabel, null, false), tabButton);
+        assertTrue(ThinNotesObservation.opensBrowserTabPosition(browser, "browser-switcher", tabButton.role(), tabButton.label()));
+        assertNull(ThinNotesObservation.offer(otherCarrier, withPosition));
+        assertNull(ThinNotesObservation.offer(files, withPosition.replace("\"view\":\"browser\",\"layer\":\"browser-switcher\"",
+            "\"view\":\"files\",\"layer\":\"files-library\"")));
+        assertNull(ThinNotesObservation.offer(browser, withPosition.replace("browser-switcher", "browser-page")));
+        var app = browser.app();
+        var differentPackage = new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(), "com.example.browser",
+            app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly());
+        assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(differentPackage, ThinNotesObservation.APP_ACTION), withPosition));
+        for (String malformed : List.of("Open tab in position 0", "Open tab in position 01", "Open tab in position 9", "Open tab in position 1 title",
+            "open tab in position 1", " Open tab in position 1")) {
+            assertNull(ThinNotesObservation.offer(browser, withPosition.replace(positionLabel, malformed)));
+        }
+        for (String metadata : List.of("\"disabled\":false", "\"value\":\"https://example.test/private\"", "\"consequence\":\"outward\"", "\"private\":false")) {
+            assertNull(ThinNotesObservation.offer(browser, withPosition.replace(position, position.substring(0, position.length() - 1) + "," + metadata + "}")));
+        }
+        assertNull(ThinNotesObservation.offer(browser, withPosition.replace(position, position.replace("\"button\"", "\"field\""))));
+        assertNull(ThinNotesObservation.offer(browser, withPosition.replace(",\"id\":\"" + positionId + "\"", "")));
+        assertNull(ThinNotesObservation.offer(browser, withPosition.replace(positionId, "b54c40df-7eb4-4cfe-ad11-6095294b63c2")));
+        assertNull(ThinNotesObservation.offer(browser, withPosition.replace("]}", "," + position.replace(positionId, "103c9ba6-2ea3-437b-8ad9-5a32b699de18") + "]}")));
+        var allPositions = new ArrayList<String>();
+        for (int ordinal = 1; ordinal <= 8; ordinal++) {
+            allPositions.add(position.replace(positionLabel, "Open tab in position " + ordinal).replace(positionId, new UUID(0L, ordinal).toString()));
+        }
+        assertNotNull(ThinNotesObservation.offer(browser, offered.replace("]}", "," + String.join(",", allPositions.subList(1, 8)) + "]}")));
+        assertNull(ThinNotesObservation.offer(browser, offered.replace("]}", "," + String.join(",", allPositions) + "]}")));
+        assertNull(ThinNotesObservation.offer(browser, offered.replaceFirst("(?s)\\[.*\\]", "[" + String.join(",", allPositions) + "]")));
+
         String menuOffer = offered.replace("browser-switcher", "browser-menu")
             .replace("Back to page", "Close menu").replace("New tab", "Library, bookmarks and history");
         var menu = ThinNotesObservation.offer(browser, menuOffer);

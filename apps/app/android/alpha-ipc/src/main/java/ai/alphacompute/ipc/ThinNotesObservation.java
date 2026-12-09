@@ -110,6 +110,9 @@ public final class ThinNotesObservation {
     private static final Set<String> ROLES = Set.of("button", "field", "toggle", "tab", "link", "option");
     private static final Set<String> CONSEQUENCES = Set.of("outward", "destructive");
     private static final Set<String> BROWSER_FIND_STEPS = Set.of("Previous match", "Next match");
+    private static final String BROWSER_TAB_POSITION = "Open tab in position";
+    private static final Pattern BROWSER_TAB_POSITION_LABEL = Pattern.compile(BROWSER_TAB_POSITION + " [1-8]");
+    private static final int MAX_BROWSER_OTHER_TABS = 7;
     private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
     private static final String REMINDERS_SORT_FILTER = "reminders-sort-filter";
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
@@ -492,6 +495,12 @@ public final class ThinNotesObservation {
             && "browser-find".equals(layer) && "button".equals(role) && label != null && BROWSER_FIND_STEPS.contains(label);
     }
 
+    public static boolean opensBrowserTabPosition(Profile profile, String layer, String role, String label) {
+        return profile != null && "browser".equals(profile.app().id()) && "ai.alphacompute.browser".equals(profile.app().applicationId())
+            && APP_ACTION.equals(profile.carrier()) && "browser-switcher".equals(layer) && "button".equals(role)
+            && label != null && BROWSER_TAB_POSITION_LABEL.matcher(label).matches();
+    }
+
     private static boolean photosAlbumNameLayer(String layer) {
         return "photos-new-album".equals(layer) || "photos-rename-album".equals(layer);
     }
@@ -725,7 +734,7 @@ public final class ThinNotesObservation {
                     : !scanDocument && controls.length() > 1))) return null;
             if (fileScannedLinks && (!files || !APP_ACTION.equals(profile.carrier()) || controls.length() != 1)) return null;
             if ((browserAddress || browserMenu) && (!browser || controls.length() > 3)) return null;
-            if (browserSwitcher && (!browser || controls.length() > 2)) return null;
+            if (browserSwitcher && (!browser || controls.length() > MAX_BROWSER_OTHER_TABS + 2)) return null;
             if ((browserFind || browserLibrary) && (!browser || controls.length() > 4)) return null;
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
@@ -888,6 +897,7 @@ public final class ThinNotesObservation {
             var clockRows = clockTimers || clockAlarms ? new ClockRows() : null;
             boolean videoSoundSeen = false;
             int scannerControls = 0;
+            int browserTabPositions = 0;
             for (int index = 0; index < controls.length(); index++) {
                 JSONObject control = controls.optJSONObject(index);
                 if (control == null || !(control.opt("role") instanceof String role) || !ROLES.contains(role)
@@ -899,7 +909,8 @@ public final class ThinNotesObservation {
                     && !("button".equals(role) && ("Close filter controls".equals(label) || "Apply filter".equals(label)))) return null;
                 if (browserAddress && !("field".equals(role) && "Address".equals(label))
                     && !("button".equals(role) && ("Clear address".equals(label) || "Cancel editing".equals(label)))) return null;
-                if (browserSwitcher && !("button".equals(role) && ("Back to page".equals(label) || "New tab".equals(label)))) return null;
+                boolean browserPositionLabel = label.stripLeading().regionMatches(true, 0, BROWSER_TAB_POSITION, 0, BROWSER_TAB_POSITION.length());
+                if (browserSwitcher && !browserPositionLabel && !("button".equals(role) && ("Back to page".equals(label) || "New tab".equals(label)))) return null;
                 if (browserMenu && !("button".equals(role) && ("Close menu".equals(label) || "Find in page".equals(label)
                     || "Library, bookmarks and history".equals(label)))) return null;
                 boolean browserFindStep = browser && BROWSER_FIND_STEPS.contains(label);
@@ -924,6 +935,8 @@ public final class ThinNotesObservation {
                 boolean disabled = Boolean.TRUE.equals(control.opt("disabled"));
                 String consequence = control.opt("consequence") instanceof String value ? value : null;
                 String id = control.opt(ID) instanceof String value ? value : null;
+                if (browserPositionLabel && (!opensBrowserTabPosition(profile, layer, role, label)
+                    || control.length() != 3 || id == null || ++browserTabPositions > MAX_BROWSER_OTHER_TABS)) return null;
                 if (label.stripLeading().regionMatches(true, 0, CALENDAR_EVENT_POSITION, 0, CALENDAR_EVENT_POSITION.length())
                     && (!"calendar".equals(profile.app().id()) || !"ai.alphacompute.calendar".equals(profile.app().applicationId())
                         || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer) || !"button".equals(role)
