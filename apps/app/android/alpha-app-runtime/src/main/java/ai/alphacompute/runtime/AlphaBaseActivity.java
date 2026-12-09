@@ -477,6 +477,7 @@ public abstract class AlphaBaseActivity extends BridgeActivity {
             || ThinNotesObservation.retriesWorkflowRun(profile, layer, role, label)
             || ThinNotesObservation.clearsPhotoFilter(profile, layer, role, label)
             || ThinNotesObservation.opensBuiltInPhotoAlbum(profile, layer, role, label)
+            || ThinNotesObservation.opensPhotoAlbumMedia(profile, layer, role, label)
             || ThinNotesObservation.stepsBrowserFind(profile, layer, role, label)
             || ThinNotesObservation.opensBrowserTabPosition(profile, layer, role, label)
             || ThinNotesObservation.readsSlackSearch(profile, layer, role, label)

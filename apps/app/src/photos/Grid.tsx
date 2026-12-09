@@ -1,7 +1,7 @@
 // spec/app/photos/index.md, "While Photos is open, the owner can pinch the grid between three, four and five columns"
 import type { Effect, ManagedRuntime } from "effect";
 import { Check, Heart, Image, Play } from "lucide-react";
-import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type TouchEvent, type UIEvent } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type MouseEvent, type RefCallback, type TouchEvent, type UIEvent } from "react";
 import { Button, cn, dockClearance, focusRing } from "@repo/ui";
 import type { Density } from "../../gen/app__photos.ts";
 import { headingOf } from "../runtime/ui.tsx";
@@ -133,14 +133,20 @@ function useThumbnails(runtime: ManagedRuntime.ManagedRuntime<ThumbnailContext, 
 }
 
 type Placed = { readonly number: number; readonly row: Row; readonly captureTime?: string };
+export type MediaGridScreen = (tile: Placed, position: number) => {
+  readonly label: string;
+  readonly destination: "photos-still-viewer" | "photos-clip-viewer";
+  readonly bind: RefCallback<HTMLButtonElement>;
+} | undefined;
 
 /**
  * One line of the grid, which stays in flow at the same height between visible visits. Only a present line takes the
  * images, the selection and the time, so a line off screen is skipped whenever the window or a thumbnail batch changes.
  */
-const ThumbnailLine = memo(function ThumbnailLine({ line, members, observe, style, present, images, selection, trashed, now, interactive, focus }: {
+const ThumbnailLine = memo(function ThumbnailLine({ line, members, index, observe, style, present, images, selection, trashed, now, interactive, focus, screen }: {
   readonly line: readonly Placed[];
   readonly members: string;
+  readonly index: number;
   readonly observe: (node: HTMLDivElement | null, members: string) => (() => void) | undefined;
   readonly style: string;
   readonly present: boolean;
@@ -150,12 +156,14 @@ const ThumbnailLine = memo(function ThumbnailLine({ line, members, observe, styl
   readonly now?: number;
   readonly interactive: boolean;
   readonly focus: (button: HTMLButtonElement | null) => void;
+  readonly screen?: MediaGridScreen;
 }) {
   const mark = useCallback((node: HTMLDivElement | null) => observe(node, members), [observe, members]);
-  return <div ref={mark} data-alpha-grid-line={members} className={cn("mb-0.5 grid gap-0.5 [content-visibility:auto]", style)}>
-    {present ? line.map(({ number, row, captureTime }) =>
-      <Tile key={number} number={number} row={row} image={images?.get(number)} selected={selection?.has(number)} trashed={trashed} captureTime={captureTime}
-        daysLeft={now !== undefined && row.kind === "phone" ? trashDaysLeft(row.item.expiresAt, now) : undefined} interactive={interactive} focus={focus} />)
+  return <div ref={mark} data-alpha-grid-line={members} data-alpha-grid-start={screen ? index : undefined} className={cn("mb-0.5 grid gap-0.5 [content-visibility:auto]", style)}>
+    {present ? line.map((tile, offset) =>
+      <Tile key={tile.number} number={tile.number} row={tile.row} image={images?.get(tile.number)} selected={selection?.has(tile.number)} trashed={trashed} captureTime={tile.captureTime}
+        daysLeft={now !== undefined && tile.row.kind === "phone" ? trashDaysLeft(tile.row.item.expiresAt, now) : undefined} interactive={interactive} focus={focus}
+        privateLabels={screen !== undefined} position={index + offset + 1} screen={screen?.(tile, index + offset)} />)
       : <span aria-hidden className="aspect-square" />}
   </div>;
 });
@@ -170,6 +178,9 @@ type TileProps = {
   readonly captureTime?: string;
   readonly interactive: boolean;
   readonly focus: (button: HTMLButtonElement | null) => void;
+  readonly privateLabels: boolean;
+  readonly position: number;
+  readonly screen?: ReturnType<MediaGridScreen>;
 };
 
 const timeOfDay = new Intl.DateTimeFormat(undefined, { timeStyle: "short" });
@@ -192,13 +203,17 @@ export function trashDaysLabel(days: number): string {
   return `${days} ${days === 1 ? "day" : "days"} left`;
 }
 
-const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLeft, captureTime, interactive, focus }: TileProps) {
+const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLeft, captureTime, interactive, focus, privateLabels, position, screen }: TileProps) {
   const video = row.kind === "phone" ? row.item.kind === "video" : row.item.mimeType.startsWith("video/");
   const kind = video ? "Video" : "Photo";
   const name = row.item.name?.trim() || (captureTime === undefined ? kind : `${kind}, ${captureTime}`);
   const starred = !trashed && row.item.favorite === true;
   return (
-    <button ref={focus} type="button" data-alpha-media-key={number} aria-label={name} aria-pressed={selected}
+    <button ref={screen ? (button) => { focus(button); return screen.bind(button); } : focus} type="button"
+      data-alpha-media-key={number} data-alpha-media-position={screen ? position : undefined} aria-label={name} aria-pressed={selected}
+      data-screen-label={screen?.label} data-alpha-thin-control={screen?.destination}
+      data-screen-press-receipt={screen ? "" : undefined} data-screen-fully-visible={screen ? "" : undefined}
+      data-screen-withheld={privateLabels && !screen ? "" : undefined}
       aria-description={daysLeft === undefined ? undefined : trashDaysLabel(daysLeft)}
       disabled={!interactive}
       className={cn(focusRing, "relative grid aspect-square min-h-0 min-w-0 touch-pan-y place-items-center overflow-hidden bg-secondary focus-visible:z-10 focus-visible:-outline-offset-2")}>
@@ -209,7 +224,7 @@ const Tile = memo(function Tile({ number, row, image, selected, trashed, daysLef
       {daysLeft !== undefined && <span aria-hidden
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the expiry badge stays readable on a photo in either theme
         className="dark absolute bottom-1 left-1.5 rounded-sm bg-background/60 px-0.5 text-caption font-bold text-foreground">{daysLeft}d</span>}
-      {video && <span
+      {video && <span data-screen-withheld={privateLabels ? "" : undefined}
         // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": v121's video length is white on a dark plate over any frame
         className="dark absolute right-1.5 bottom-1.25 flex items-center gap-0.75 rounded-lg bg-background/70 px-1 py-0.5 text-badge font-semibold text-foreground tabular-nums"><Play aria-hidden className="size-2.75 fill-current" />{timing(row.item.duration ?? 0)}</span>}
       {selected !== undefined && <span aria-hidden
@@ -244,7 +259,8 @@ interface MediaGridProps {
   readonly day: number;
   /** Alpha's latest time, which Recently deleted counts the days left from. */
   readonly now?: number;
-  readonly open?: (number: number) => void;
+  readonly open?: (number: number, button?: HTMLButtonElement, trusted?: boolean) => void;
+  readonly screen?: MediaGridScreen;
   readonly start?: (number: number) => void;
   readonly more?: () => void;
 }
@@ -257,7 +273,7 @@ function mediaNumber(target: EventTarget | null): number | undefined {
 }
 
 /** The most recent photos come first in a grid, with day headings in the Library. */
-export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, density, runtime, revision, trash, resize, day, now, open, start, more }: MediaGridProps) {
+export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, density, runtime, revision, trash, resize, day, now, open, screen, start, more }: MediaGridProps) {
   const { connect, observeLine, visibleLines, images } = useThumbnails(runtime, revision, trash);
   const [focused, setFocused] = useState<number>();
   const [requested, setRequested] = useState<number>();
@@ -309,12 +325,13 @@ export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, den
     }));
   }, [rows, grouped, day, size.columns]);
   const order = useMemo(() => groups.flatMap(({ items }) => items.map(({ number }) => number)), [groups]);
-  function choose(event: MouseEvent<HTMLDivElement>, action: ((number: number) => void) | undefined) {
+  function choose(event: MouseEvent<HTMLDivElement>, action: MediaGridProps["open"]) {
     if (action === undefined) return;
     const number = mediaNumber(event.target);
     if (number === undefined) return;
     if (event.type === "contextmenu") event.preventDefault();
-    action(number);
+    const button = event.target instanceof Element ? event.target.closest("button[data-alpha-media-key]") : null;
+    action(number, button instanceof HTMLButtonElement ? button : undefined, event.isTrusted);
   }
   function tab(event: KeyboardEvent<HTMLDivElement>) {
     if (open === undefined || event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
@@ -390,7 +407,8 @@ export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, den
     if (pane.scrollHeight - pane.scrollTop - pane.clientHeight < pane.clientHeight / 2) more?.();
   }
   return (
-    <div ref={connect} data-alpha-app-scroll="photos" className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-3 [container-type:inline-size]", dockClearance)} onScroll={scrolled}
+    <div ref={connect} data-alpha-app-scroll="photos" data-screen-scrollport={screen ? "" : undefined}
+      className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-3 [container-type:inline-size]", dockClearance)} onScroll={scrolled}
       onClick={(event) => choose(event, open)} onContextMenu={(event) => choose(event, start)}
       onFocus={(event) => setFocused(mediaNumber(event.target))} onBlur={focusLeft} onKeyDown={tab}
       onTouchStart={startPinch} onTouchMove={movePinch} onTouchEnd={endPinch} onTouchCancel={letGoPinch}>
@@ -401,7 +419,7 @@ export const MediaGrid = memo(function MediaGrid({ rows, selection, grouped, den
             const first = line[0]?.number ?? 0;
             const present = (visibleLines === undefined ? index < thumbnailBatch : visibleLines === null || visibleLines.has(first))
               || line.some(({ number }) => number === focused || number === requested);
-            return <ThumbnailLine key={first} line={line} members={members} observe={observeLine} style={size.style} present={present}
+            return <ThumbnailLine key={first} line={line} members={members} index={index} observe={observeLine} style={size.style} present={present} screen={screen}
               images={present ? images : undefined} selection={present ? selection : undefined} now={present ? now : undefined}
               trashed={trash} interactive={open !== undefined} focus={focus} />;
           })}

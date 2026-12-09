@@ -2288,6 +2288,47 @@ public final class AlphaSuitePolicyTest {
         var full = ThinNotesObservation.offer(photos, offered.replace("[]", "[" + back + "," + tools + "]"));
         assertNotNull(full);
         assertEquals(List.of("Back to albums", "Photos tools"), full.controls().stream().map(ThinNotesObservation.Control::label).toList());
+
+        String mediaLabel = "Open media in position 1";
+        String mediaId = "95b2707a-a6c1-439a-bc3d-4d62dc0efa92";
+        String lastLabel = "Open media in position 999999999";
+        String lastId = "95b2707a-a6c1-439a-bc3d-4d62dc0efa93";
+        String media = back.replace("Back to albums", mediaLabel).replace(handle, mediaId);
+        String lastMedia = media.replace(mediaLabel, lastLabel).replace(mediaId, lastId);
+        String albumWithMedia = offered.replace("[]", "[" + String.join(",", back, tools, media, lastMedia) + "]");
+        var visibleItems = ThinNotesObservation.offer(photos, albumWithMedia);
+        assertNotNull(visibleItems);
+        assertEquals("Photo album", visibleItems.publicTitle());
+        assertEquals(List.of("Back to albums", "Photos tools", mediaLabel, lastLabel), visibleItems.controls().stream().map(ThinNotesObservation.Control::label).toList());
+        assertEquals(new ThinNotesObservation.Control(mediaId, "button", mediaLabel, null, false), visibleItems.controls().get(2));
+        assertTrue(ThinNotesObservation.opensPhotoAlbumMedia(photos, visibleItems.layer(), "button", mediaLabel));
+        assertNull(ThinNotesObservation.offer(otherCarrier, albumWithMedia));
+        var capture = ThinNotesObservation.profileFor(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_ACTIVITY);
+        assertNull(ThinNotesObservation.offer(capture, albumWithMedia));
+        var files = ThinNotesObservation.profileFor("ai.alphacompute.files", AlphaSuitePolicy.THIN_ACTIVITY);
+        assertNull(ThinNotesObservation.offer(files, albumWithMedia.replace("\"view\":\"photos\"", "\"view\":\"files\"").replace("photos-album-grid", "files-library")));
+        for (String layer : List.of("photos-sections", "photos-library-grid", "photos-still-viewer", "photos-clip-viewer")) {
+            assertNull(ThinNotesObservation.offer(photos, albumWithMedia.replace("photos-album-grid", layer)));
+        }
+        for (String invalid : List.of("Open media in position 0", "Open media in position 01", "Open media in position 1000000000",
+            "Open media in position 1 private name", "open media in position 1", " Open media in position 1", lastLabel)) {
+            assertNull(ThinNotesObservation.offer(photos, albumWithMedia.replace(mediaLabel + "\"", invalid + "\"")));
+        }
+        for (String metadata : List.of("\"value\":\"private name\"", "\"uri\":\"content://private\"", "\"disabled\":false", "\"consequence\":\"outward\"")) {
+            assertNull(ThinNotesObservation.offer(photos, albumWithMedia.replace(media, media.replace("\"id\":", metadata + ",\"id\":"))));
+        }
+        assertNull(ThinNotesObservation.offer(photos, albumWithMedia.replace(media, media.replace("\"button\"", "\"field\""))));
+        assertNull(ThinNotesObservation.offer(photos, albumWithMedia.replace(",\"id\":\"" + mediaId + "\"", "")));
+        assertNull(ThinNotesObservation.offer(photos, albumWithMedia.replace(mediaId, lastId)));
+
+        var controls = new ArrayList<>(List.of(back, tools));
+        for (int ordinal = 1; ordinal <= 59; ordinal++) {
+            controls.add(media.replace(mediaLabel, "Open media in position " + ordinal).replace(mediaId, new UUID(0L, ordinal).toString()));
+        }
+        var maximum = ThinNotesObservation.offer(photos, offered.replace("[]", "[" + String.join(",", controls.subList(0, 60)) + "]"));
+        assertNotNull(maximum);
+        assertEquals(60, maximum.controls().size());
+        assertNull(ThinNotesObservation.offer(photos, offered.replace("[]", "[" + String.join(",", controls) + "]")));
     }
 
     @Test public void photosNewAlbumOffersOnlyItsCurrentLocalDraft() {

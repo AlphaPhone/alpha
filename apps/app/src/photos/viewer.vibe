@@ -161,6 +161,17 @@ effect function loaded(ticket: number, photo: number): Viewer.Event!!(Viewer.Mac
   return { type: "loaded", ticket, ok: true, kind, duration, revision: try cache.revision(), favourite: item.favorite === true }
 }
 
+export effect function waitForGridItemDrawn(current: (state: Viewer.Viewer) => boolean, drawn: () => boolean): boolean!!Viewer.Machine {
+  const viewer = try Viewer.Machine
+  for (let check = 0; check < 80; check += 1) {
+    const state = try viewer.get()
+    if (!current(state) || state.read.status === "Failed") return false
+    if (state.read.status === "Loaded" && drawn()) return true
+    try sleep(50)
+  }
+  return false
+}
+
 /** Opens the single verified capture and confirms its mounted image or video before replying. */
 export effect function drawBorrowedCameraCapture(
   claimId: string, drawn: (kind: GrantedCameraCapture["kind"], source: string) => boolean,

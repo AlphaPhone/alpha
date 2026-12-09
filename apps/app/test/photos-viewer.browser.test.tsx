@@ -1021,7 +1021,47 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.element(favoritePhoto).toBeVisible();
   await expect.element(customAlbumPhoto).not.toBeInTheDocument();
   expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid" });
+  const openFirstMedia = "Open media in position 1";
+  await expect.poll(() => id(openFirstMedia)).not.toBe("");
+  const favoritesGrid = grid();
+  const favoriteMedia = id(openFirstMedia);
+  const drawn = seeScreen(document);
+  expect(drawn?.controls.some(({ control }) => control.label === openFirstMedia)).toBe(true);
+  expect(JSON.stringify([bridge?.read(), drawn?.text, drawn?.controls.map(({ control }) => control)]))
+    .not.toMatch(/Camera\.jpg|Clip\.mp4|data:image/u);
+
+  const favoriteTileBottom = favoritePhoto.element().getBoundingClientRect().bottom;
+  try {
+    await page.viewport(560, Math.round(favoriteTileBottom) - 12);
+    await expect.poll(() => id(openFirstMedia)).toBe("");
+    expect(bridge?.perform(favoriteMedia)).toBe("refused");
+  } finally {
+    await page.viewport(560, 915);
+  }
+
+  const photoRead = Promise.withResolvers<void>();
+  world.photos.readGate = photoRead.promise;
+  await expect.poll(() => id(openFirstMedia)).not.toBe("");
+  const photoHandle = id(openFirstMedia);
+  try {
+    expect(bridge?.perform(photoHandle)).toBe("pending");
+    await until(alpha, runtime, Viewer, (state) => state.read.status === "Loading" && state.kind === "Still");
+    expect(bridge?.status(photoHandle)).toBe("pending");
+  } finally {
+    delete world.photos.readGate;
+    photoRead.resolve();
+  }
+
+  await expect.poll(() => bridge?.status(photoHandle)).toBe("applied");
+  const mountedPhoto = viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']");
+  expect([mountedPhoto?.currentSrc, mountedPhoto?.naturalWidth, mountedPhoto?.naturalHeight])
+    .toEqual([original, originalCanvas.width, originalCanvas.height]);
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-viewer" });
   expect(JSON.stringify(bridge?.read())).not.toMatch(/Camera\.jpg|Clip\.mp4|data:image/u);
+  await goBack();
+  await expect.element(favoritePhoto).toBeVisible();
+  expect(grid()).toBe(favoritesGrid);
+  expect(bridge?.perform(photoHandle)).toBe("refused");
   await pressOffered("Back to albums");
   await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
   await expect.poll(() => favoritesCards.elements().length).toBe(2);
@@ -1084,8 +1124,13 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   expect(bridge?.perform(staleFavorite)).toBe("refused");
   await expect.element(customAlbumPhoto).toBeVisible();
   const origin = await runtime.runPromise(Library.use((machine) => machine.get()));
-  await press("Clip.mp4");
+  await expect.poll(() => id(openFirstMedia)).not.toBe("");
+  await pressOffered(openFirstMedia);
   await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.kind === "Clip");
+  const mountedClip = viewer()?.querySelector("video");
+  expect(mountedClip?.currentSrc).toBe(clip);
+  expect(mountedClip?.videoWidth).toBeGreaterThan(0);
+  expect([mountedClip?.paused, mountedClip?.currentTime]).toEqual([true, 0]);
   await readInfo("Video info", "Clip.mp4", "photos-video-info");
   await goBack();
   const returned = await runtime.runPromise(Library.use((machine) => machine.get()));
@@ -1096,6 +1141,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.element(page.getByRole("button", { name: albumBack.label, exact: true })).toBeEnabled();
   expect(albumRead?.offer).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [
     albumBack, { label: "Photos tools", role: "button", id: expect.any(String) as unknown },
+    { label: openFirstMedia, role: "button", id: expect.any(String) as unknown },
   ] });
   expect(JSON.stringify(albumRead)).not.toMatch(/Outdoor walks|Clip\.mp4|Camera\.jpg/u);
   expect(albumRead?.reviewOffer).toBeUndefined();

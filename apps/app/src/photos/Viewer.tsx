@@ -156,6 +156,7 @@ interface Props {
   readonly row?: Row;
   readonly inTrash: boolean;
   readonly stillScreenAllowed: boolean;
+  readonly privateScreenDetails?: boolean;
   readonly albumNamesFor: (itemId: string) => readonly string[];
   readonly onBack: () => void;
   readonly onBorrowedBack: (photo: number, ticket: number, returnNonce: string) => Promise<boolean>;
@@ -322,7 +323,7 @@ function ViewerActionBars({ runtime, state, showing, chrome, positionId, canSeek
   );
 }
 
-function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorrowedBack, backLabel, thinEditReady, clipCancel, bindClipCancel, stillCancel, stillOriginal, close, day, expiry, date, photosMenu, preview, canEditClip, allows, action, editAction, control }: ViewerControlHandlers & {
+function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorrowedBack, backLabel, thinEditReady, clipCancel, bindClipCancel, stillCancel, stillOriginal, close, day, expiry, date, privateScreenDetails, photosMenu, preview, canEditClip, allows, action, editAction, control }: ViewerControlHandlers & {
   readonly state: ViewerState;
   readonly clipEditor: boolean;
   readonly showing: boolean;
@@ -339,6 +340,7 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
   readonly day: string;
   readonly expiry: number | undefined;
   readonly date: Date | undefined;
+  readonly privateScreenDetails?: boolean;
   readonly photosMenu: readonly { readonly label: string; readonly icon: React.ReactNode; readonly select: () => void }[];
   readonly preview: EditView | undefined;
   readonly canEditClip: boolean;
@@ -350,7 +352,7 @@ function ViewerHeader({ state, clipEditor, showing, chrome, returnGrid, bindBorr
           data-alpha-thin-control={clipCancel ? "photos-clip-viewer" : stillCancel ? "photos-still-viewer" : bindBorrowedBack ? "" : returnGrid?.layer}
           data-alpha-thin-ready={stillCancel ? stillOriginal : undefined}
           onClick={close}>{state.editing && !clipEditor ? <X /> : <ChevronLeft />}</Button>
-        {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1">
+        {clipEditor ? <h1 className="flex-1 text-base font-normal">Edit video</h1> : state.editing ? <div className="flex-1"><h1 className="sr-only">Edit photo</h1></div> : <div className="min-w-0 flex-1" data-screen-withheld={privateScreenDetails ? "" : undefined}>
           <h1 className="truncate text-base font-semibold">{day}</h1>
           {expiry !== undefined ? <span className="block truncate text-caption text-muted-foreground">{trashDaysLabel(expiry)}</span>
             : date && <time className="block truncate text-caption text-muted-foreground" dateTime={date.toISOString()}>{formatTime.format(date)}</time>}
@@ -718,7 +720,7 @@ function useClipThinBindings({
 }
 
 /** The photo or video shown at full size, with its metadata, owner actions and preview. */
-export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, onBorrowedBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete }: Props) {
+export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenAllowed, privateScreenDetails, albumNamesFor, onBack, onBorrowedBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete }: Props) {
   const { state, can, send } = useMachine(runtime, wholeView, samePlaying);
   const positionId = useId();
   const [decodedClip, setDecodedClip] = useState<{ readonly readTicket: number; readonly uri: string; readonly loaded: boolean }>();
@@ -757,7 +759,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
   const preview = useStore(shelves.preview);
   if (!state || state.open === 0) return null;
   return <MediaViewerOpen runtime={runtime} before={before} after={after} row={row} inTrash={inTrash}
-    stillScreenAllowed={stillScreenAllowed} albumNamesFor={albumNamesFor} onBack={onBack} onBorrowedBack={onBorrowedBack} backToCamera={backToCamera}
+    stillScreenAllowed={stillScreenAllowed} privateScreenDetails={privateScreenDetails} albumNamesFor={albumNamesFor} onBack={onBack} onBorrowedBack={onBorrowedBack} backToCamera={backToCamera}
     gridBack={gridBack} onAddToAlbum={onAddToAlbum} onRecover={onRecover} onDelete={onDelete}
     state={state} can={can} send={send} positionId={positionId} decodedClip={decodedClip} setDecodedClip={setDecodedClip}
     decodedStill={decodedStill} setDecodedStill={setDecodedStill} decodedCrop={decodedCrop} setDecodedCrop={setDecodedCrop}
@@ -768,7 +770,7 @@ export function MediaViewer({ runtime, before, after, row, inTrash, stillScreenA
 }
 
 function MediaViewerOpen({
-  runtime, before, after, row, inTrash, stillScreenAllowed, albumNamesFor, onBack, onBorrowedBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete,
+  runtime, before, after, row, inTrash, stillScreenAllowed, privateScreenDetails, albumNamesFor, onBack, onBorrowedBack, backToCamera, gridBack, onAddToAlbum, onRecover, onDelete,
   state, can, send, positionId, decodedClip, setDecodedClip, decodedStill, setDecodedStill, decodedCrop, setDecodedCrop,
   dismissedRefusal, setDismissedRefusal, videoRef, viewerRef, infoRef, standalone, scrub, attachVideo, syncVideoPlaying,
   returnCropFocusRef, infoButtonRef, cropButton, mediaShelf, current, preview,
@@ -916,6 +918,11 @@ function MediaViewerOpen({
   const stillPreview = (revision: number, look: Look, turns: number) => `${itemVisit}:${revision}:${look}:${turns}`;
   const stillSource = state.editing ? edited?.image : current.uri;
   const decodedSource = decodedStill?.readTicket === state.read.ticket && decodedStill.uri === stillSource && decodedStill.loaded;
+  const gridItem = privateScreenDetails && showing && stillScreenAllowed && current.item !== undefined && !inTrash && !state.secure
+    && !state.info && !state.editing && !state.cropping && state.openedBy === "Owner" && state.origin === "LibraryItem"
+    && (thinClip === "photos-clip-viewer" || thinStill === "photos-still-viewer");
+  const gridDecoded = gridItem && (state.kind === "Clip" ? decoding?.loaded : decodedSource)
+    ? `${state.open}:${state.read.ticket}:${state.revision}` : undefined;
   const borrowedStill = borrowed && state.kind === "Still" && decodedSource ? "photos-camera-photo" : undefined;
   const bindBorrowedBack: RefCallback<HTMLButtonElement> | undefined =
     backToCamera && chrome && (borrowedStill !== undefined || thinClip === "photos-camera-video") ? (button) => {
@@ -989,16 +996,17 @@ function MediaViewerOpen({
   return (
     <div ref={syncVideoPlaying} role={clipEditor ? "group" : undefined} aria-label={clipEditor ? "Edit video" : name} data-alpha-subview={clipEditor ? "photos-clip-editor" : state.editing ? "photos-editor" : "photos-viewer"}
       data-alpha-thin-layer={thinClip ?? thinStill ?? borrowedStill} data-alpha-thin-ready={thinOpeningReady ? clipOpening : stillReady}
+      data-alpha-photo-grid-decoded={gridDecoded}
       data-alpha-thin-describe={borrowedStill !== undefined || thinClip === "photos-camera-video" ? "" : undefined}
       data-alpha-photo-editor-decoded={editorDecoded} data-alpha-photo-item={infoScope?.item}
       // eslint-disable-next-line better-tailwindcss/no-unknown-classes -- design.md, "Dark": the photo viewer and its controls keep their dark tokens in either app theme
       className={cn("dark absolute inset-0 z-50 flex min-h-0 flex-col bg-background text-foreground", fadeIn, state.editing && launcherTop, state.editing ? dockClearance : viewerReserve)}>
       <ViewerHeader state={state} clipEditor={clipEditor} showing={showing} chrome={chrome} returnGrid={returnGrid} bindBorrowedBack={bindBorrowedBack} backLabel={backLabel}
-        thinEditReady={thinEditReady} clipCancel={clipCancel} bindClipCancel={bindClipCancel} stillCancel={stillCancel} stillOriginal={stillOriginal} close={closeOwner} day={day} expiry={expiry} date={date}
+        thinEditReady={thinEditReady} clipCancel={clipCancel} bindClipCancel={bindClipCancel} stillCancel={stillCancel} stillOriginal={stillOriginal} close={closeOwner} day={day} expiry={expiry} date={date} privateScreenDetails={privateScreenDetails}
         photosMenu={photosMenu} preview={preview} canEditClip={canEditClip} allows={allows} action={action} editAction={editAction} control={control} />
       <MediaViewport state={state} current={current} name={name} showing={showing} editedImage={edited?.image}
         before={before} after={after} action={action} allows={allows} attachVideo={attachVideo} played={played} scrubbed={scrub.landed}
-        playOverlay={playOverlay} runtime={runtime}
+        playOverlay={playOverlay} runtime={runtime} privateScreenDetails={privateScreenDetails}
         onDecode={(loaded, uri = current.uri) => {
           const decoded = { readTicket: state.read.ticket, uri, loaded };
           if (state.kind === "Still") setDecodedStill({ ...decoded, revision: state.preview.revision });
@@ -1020,7 +1028,7 @@ function MediaViewerOpen({
         stillPreview={stillPreview} keepInfoButton={keepInfoButton} infoLabel={infoLabel} openInfoLayer={openInfoLayer} videoSound={videoSound} />
       </div>
       <InfoSheet open={state.info && loadedRow !== undefined} infoLabel={infoLabel} day={day} time={date && formatTime.format(date)}
-        facts={facts} privateDetails={standalone} infoRef={infoRef}
+        facts={facts} privateDetails={standalone || privateScreenDetails === true} infoRef={infoRef}
         scope={infoScope === undefined ? undefined : { ...infoScope, bindClose: (button) => bindInfo(button, "viewer") }}
         onClose={() => action({ type: "toggleInfo" })} returnFocus={() => infoButtonRef.current} />
     </div>
@@ -1069,6 +1077,7 @@ interface ViewportProps {
   readonly state: ViewerState;
   readonly current: MediaView;
   readonly name: string;
+  readonly privateScreenDetails?: boolean;
   readonly showing: boolean;
   readonly editedImage?: string;
   readonly before?: number;
@@ -1091,7 +1100,7 @@ interface PinchGesture {
 }
 
 /** The media area that turns pointer and keyboard input into viewer events. */
-function MediaViewport({ state, current, name, showing, editedImage, before, after, action, allows, attachVideo, played, scrubbed, playOverlay, runtime, onDecode }: ViewportProps) {
+function MediaViewport({ state, current, name, showing, editedImage, before, after, action, allows, attachVideo, played, scrubbed, playOverlay, runtime, onDecode, privateScreenDetails }: ViewportProps) {
   const imageRef = useRef<HTMLImageElement>(null);
   const frameRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<PanGesture | undefined>(undefined);
@@ -1279,11 +1288,11 @@ function MediaViewport({ state, current, name, showing, editedImage, before, aft
             </div>
           : !state.editing
             ? <div key={state.open} ref={frameRef} data-alpha-photo-frame="" className={cn("absolute inset-0 m-auto overflow-hidden [container-type:size]", swipeBack, mediaFrame)}>
-                <img ref={imageRef} src={current.uri} alt={name} draggable={false} decoding="async"
+                <img ref={imageRef} src={current.uri} alt={name} draggable={false} decoding="async" data-screen-withheld={privateScreenDetails ? "" : undefined}
                   onLoad={(event) => decodedImage(event.currentTarget, true)} onError={(event) => decodedImage(event.currentTarget, false)}
                   className={cn(stillFrame, state.zoom > 1 && "will-change-transform")} style={stillStyle(photoRatio ?? 1, state.zoom, state.pan)} />
               </div>
-            : <img key={state.open} ref={imageRef} src={editedImage ?? current.uri} alt={name} draggable={false} decoding="async"
+            : <img key={state.open} ref={imageRef} src={editedImage ?? current.uri} alt={name} draggable={false} decoding="async" data-screen-withheld={privateScreenDetails ? "" : undefined}
                 onLoad={(event) => decodedImage(event.currentTarget, true)} onError={(event) => decodedImage(event.currentTarget, false)}
                 className="size-full object-contain" style={{ transform: shownAt(state.zoom) }} />)}
         {playOverlay}
