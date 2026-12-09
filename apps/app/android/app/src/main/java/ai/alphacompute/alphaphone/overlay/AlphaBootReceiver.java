@@ -18,7 +18,8 @@ import android.util.Log;
  * {@code WRITE_SECURE_SETTINGS}, it switches {@code AlphaAccessibilityService} on once, during the phone's
  * first boot as Android counts boots, and never on a later boot, so cleared storage or an image update
  * that newly grants the permission never overrides the owner's choice. The headless {@code core} flavor
- * also starts the resident Node 26 agent and launches {@link AlphaFloatingOverlayService}.
+ * also starts the resident Node 26 agent and launches {@link AlphaFloatingOverlayService}, and the
+ * {@code launcher} flavor restarts the zero-cloud local resident agent when local AI mode is active.
  */
 public final class AlphaBootReceiver extends BroadcastReceiver {
     private static final String TAG = "AlphaBootReceiver";
@@ -44,7 +45,23 @@ public final class AlphaBootReceiver extends BroadcastReceiver {
         }
         Context appContext = context.getApplicationContext();
         if (imageGrantsSecureSettings(appContext) && phonesFirstBoot(appContext)) enableAccessibilityOnceOnFirstBoot(appContext);
-        if (BuildConfig.ALPHA_CORE_HEADLESS) bootstrapHeadlessCore(appContext, action);
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            bootstrapHeadlessCore(appContext, action);
+        } else if (AlphaAgentService.shouldUseLocalRunner(appContext)) {
+            restartLocalAgent(appContext, action);
+        }
+    }
+
+    /** Starts the zero-cloud local resident agent on boot, unlock, or package replacement for the launcher flavor. */
+    public static void restartLocalAgent(Context context, String trigger) {
+        if (context == null || BuildConfig.ALPHA_CORE_HEADLESS) return;
+        Context appContext = context.getApplicationContext();
+        try {
+            AlphaAgentService.startAgent(appContext);
+            Log.i(TAG, "Started zero-cloud local agent (" + trigger + ")");
+        } catch (RuntimeException unavailable) {
+            Log.w(TAG, "Local agent start deferred (" + trigger + "): " + unavailable.getMessage());
+        }
     }
 
     /** Starts the resident agent and the floating overlay of the headless core flavor. */
