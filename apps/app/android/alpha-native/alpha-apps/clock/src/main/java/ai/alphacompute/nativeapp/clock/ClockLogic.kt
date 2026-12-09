@@ -31,6 +31,7 @@ sealed interface ClockSyncEvent {
     data class DeleteTimer(val timerId: String) : ClockSyncEvent
     data class AddWorldCity(val cityId: String) : ClockSyncEvent
     data class RemoveWorldCity(val cityId: String) : ClockSyncEvent
+    data object SyncStopwatch : ClockSyncEvent
 }
 
 enum class ClockTab(val label: String) {
@@ -625,6 +626,10 @@ class ClockStore(
     private val alarmRevisions = LinkedHashMap<String, Int>()
     private val timerRevisions = LinkedHashMap<String, Int>()
     private var dirtyWorld = false
+    private var dirtyStopwatch = false
+    private var stopwatchRevision = 0
+    private var stopwatchUpdatedAtMs = 0L
+    private var stopwatchStartedWallMs: Long? = null
     private var remoteVersion = 0
 
     private val _uiState = MutableStateFlow(loadInitialState())
@@ -643,6 +648,12 @@ class ClockStore(
             pendingDeletedTimerIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DEL_TIMERS))
             pendingDeletedWorldIds += ClockJsonCodec.decodeStringSet(persistence.loadMeta(META_DEL_WORLD))
             dirtyWorld = persistence.loadMeta(META_DIRTY_WORLD) == "1"
+            dirtyStopwatch = persistence.loadMeta(META_DIRTY_STOPWATCH) == "1"
+            ClockJsonCodec.parseStopwatch(persistence.loadMeta(META_STOPWATCH_STATE))?.let { saved ->
+                stopwatchRevision = saved.revision
+                stopwatchUpdatedAtMs = saved.updatedAtMs
+                stopwatchStartedWallMs = if (saved.status == "running") saved.startedAtMs else null
+            }
             remoteVersion = persistence.loadMeta(META_REMOTE_VERSION)?.toIntOrNull() ?: 0
         }
         _uiState.update { it.copy(agentLive = agentClient?.isLive == true) }
@@ -665,10 +676,14 @@ class ClockStore(
             }
         }
         val loadedCities = persistence.loadWorldCities()
+        val loadedStopwatch = ClockJsonCodec.parseStopwatch(persistence.loadMeta(META_STOPWATCH_STATE))
+            ?.let { fromRemoteStopwatch(it, now, monotonicClockMs()) }
+            ?: StopwatchState()
         return ClockUiState(
             selectedTab = loadPersistedTab(),
             alarms = loadedAlarms,
             timers = loadedTimers,
+            stopwatch = loadedStopwatch,
             worldCities = loadedCities,
             canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
             nowEpochMs = now,
@@ -1245,31 +1260,37 @@ class ClockStore(
     fun startStopwatch() {
         val sw = _uiState.value.stopwatch
         if (sw.isRunning) return
+        val now = wallClockMs()
         val mono = monotonicClockMs()
+        val updated = sw.copy(
+            isRunning = true,
+            startedMonotonicMs = mono,
+        )
         _uiState.update { state ->
-            state.copy(
-                stopwatch = sw.copy(
-                    isRunning = true,
-                    startedMonotonicMs = mono,
-                ),
-            )
+            state.copy(stopwatch = updated)
         }
+        markStopwatchMutated(updated, now, startedWall = now)
+        onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
     }
 
     fun pauseStopwatch() {
         val sw = _uiState.value.stopwatch
         if (!sw.isRunning) return
-        val elapsed = sw.accumulatedMs + (monotonicClockMs() - sw.startedMonotonicMs).coerceAtLeast(0L)
+        val now = wallClockMs()
+        val rawElapsed = sw.accumulatedMs + (monotonicClockMs() - sw.startedMonotonicMs).coerceAtLeast(0L)
+        val maxLap = sw.laps.maxOfOrNull { it.totalElapsedMs } ?: 0L
+        val elapsed = maxOf(rawElapsed, maxLap)
+        val updated = sw.copy(
+            isRunning = false,
+            accumulatedMs = elapsed,
+            currentElapsedMs = elapsed,
+            startedMonotonicMs = 0L,
+        )
         _uiState.update { state ->
-            state.copy(
-                stopwatch = sw.copy(
-                    isRunning = false,
-                    accumulatedMs = elapsed,
-                    currentElapsedMs = elapsed,
-                    startedMonotonicMs = 0L,
-                ),
-            )
+            state.copy(stopwatch = updated)
         }
+        markStopwatchMutated(updated, now, startedWall = null)
+        onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
     }
 
     fun toggleStopwatch() {
@@ -1279,33 +1300,52 @@ class ClockStore(
     fun recordStopwatchLap(): StopwatchLap? {
         val sw = _uiState.value.stopwatch
         if (!sw.isRunning && sw.currentElapsedMs <= 0L) return null
-        val total = if (sw.isRunning) {
-            sw.accumulatedMs + (monotonicClockMs() - sw.startedMonotonicMs).coerceAtLeast(0L)
+        if (sw.laps.size >= ClockJsonCodec.MAX_STOPWATCH_LAPS) return null
+        val now = wallClockMs()
+        val mono = monotonicClockMs()
+        val rawTotal = if (sw.isRunning) {
+            sw.accumulatedMs + (mono - sw.startedMonotonicMs).coerceAtLeast(0L)
         } else {
             sw.currentElapsedMs
         }
         val previousTotal = sw.laps.firstOrNull()?.totalElapsedMs ?: 0L
+        val total = maxOf(rawTotal, previousTotal)
         val lapDuration = (total - previousTotal).coerceAtLeast(0L)
         val lap = StopwatchLap(
             number = sw.laps.size + 1,
             lapDurationMs = lapDuration,
             totalElapsedMs = total,
         )
+        val updated = sw.copy(
+            accumulatedMs = if (sw.isRunning) sw.accumulatedMs else maxOf(sw.accumulatedMs, total),
+            currentElapsedMs = total,
+            laps = listOf(lap) + sw.laps,
+        )
         _uiState.update { state ->
-            state.copy(
-                stopwatch = sw.copy(
-                    currentElapsedMs = total,
-                    laps = listOf(lap) + sw.laps,
-                ),
-            )
+            state.copy(stopwatch = updated)
         }
+        val startedWall = if (sw.isRunning) {
+            synchronized(metaLock) {
+                stopwatchStartedWallMs ?: (now - (mono - sw.startedMonotonicMs).coerceAtLeast(0L))
+            }
+        } else {
+            null
+        }
+        markStopwatchMutated(updated, now, startedWall = startedWall)
+        onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
         return lap
     }
 
     fun resetStopwatch() {
+        val sw = _uiState.value.stopwatch
+        if (!sw.isRunning && sw.accumulatedMs == 0L && sw.currentElapsedMs == 0L && sw.laps.isEmpty()) return
+        val now = wallClockMs()
+        val reset = StopwatchState()
         _uiState.update { state ->
-            state.copy(stopwatch = StopwatchState())
+            state.copy(stopwatch = reset)
         }
+        markStopwatchMutated(reset, now, startedWall = null)
+        onSyncEvent?.invoke(ClockSyncEvent.SyncStopwatch)
     }
 
     fun openAddCitySheet() {
@@ -1503,10 +1543,11 @@ class ClockStore(
             applyRemoteSnapshotLocked(remote, clearLocalDirty = false)
             val needsPush = hasPendingLocalChangesLocked(remote)
             if (needsPush) {
+                val now = wallClockMs()
                 val mergedState = _uiState.value
                 val remoteAlarmRevById = remote.alarms.associate { it.id to it.revision }
                 val remoteTimerRevById = remote.timers.associate { it.id to it.revision }
-                val (version, delAlarms, delTimers, almRevs, tmrRevs) = synchronized(metaLock) {
+                val (version, delAlarms, delTimers, almRevs, tmrRevs, stopwatchPayload) = synchronized(metaLock) {
                     val v = maxOf(remoteVersion, remote.version) + 1
                     val resolvedAlarmRevs = HashMap(alarmRevisions)
                     for (dirtyId in dirtyAlarmIds) {
@@ -1524,12 +1565,27 @@ class ClockStore(
                         resolvedTimerRevs[dirtyId] = bumped
                         timerRevisions[dirtyId] = bumped
                     }
+                    val swPayload = if (dirtyStopwatch) {
+                        val remoteSwRev = remote.stopwatch?.revision ?: 0
+                        stopwatchRevision = maxOf(stopwatchRevision, remoteSwRev + 1)
+                        buildRemoteStopwatchLocked(mergedState.stopwatch, now, stopwatchRevision)
+                    } else if (
+                        stopwatchRevision > 0 ||
+                        mergedState.stopwatch.isRunning ||
+                        mergedState.stopwatch.currentElapsedMs > 0L ||
+                        mergedState.stopwatch.laps.isNotEmpty()
+                    ) {
+                        buildRemoteStopwatchLocked(mergedState.stopwatch, now, stopwatchRevision)
+                    } else {
+                        null
+                    }
                     SyncPushBundle(
                         version = v,
                         deletedAlarms = pendingDeletedAlarmIds.toSet(),
                         deletedTimers = pendingDeletedTimerIds.toSet(),
                         alarmRevs = resolvedAlarmRevs,
                         timerRevs = resolvedTimerRevs,
+                        stopwatch = swPayload,
                     )
                 }
                 val body = ClockJsonCodec.encodeSyncSnapshotBody(
@@ -1541,7 +1597,8 @@ class ClockStore(
                     deletedTimerIds = delTimers,
                     alarmRevisions = almRevs,
                     timerRevisions = tmrRevs,
-                    nowMs = wallClockMs(),
+                    nowMs = now,
+                    stopwatch = stopwatchPayload,
                 )
                 val acked = client.syncSnapshot(body)
                 if (acked != null) {
@@ -1555,6 +1612,7 @@ class ClockStore(
                     pendingDeletedTimerIds.clear()
                     pendingDeletedWorldIds.clear()
                     dirtyWorld = false
+                    dirtyStopwatch = false
                     persistSyncMetaLocked()
                 }
             }
@@ -1591,6 +1649,28 @@ class ClockStore(
                     client.addWorldCity(city)
                 }
                 is ClockSyncEvent.RemoveWorldCity -> client.removeWorldCity(event.cityId)
+                ClockSyncEvent.SyncStopwatch -> {
+                    val now = wallClockMs()
+                    val sw = _uiState.value.stopwatch
+                    val (version, wire) = synchronized(metaLock) {
+                        (remoteVersion + 1) to buildRemoteStopwatchLocked(sw, now)
+                    }
+                    val firstAck = client.syncStopwatch(version, wire)
+                    val ackedSw = firstAck?.stopwatch
+                    if (firstAck != null && ackedSw != null && ackedSw.revision > wire.revision) {
+                        val (retryVersion, retryWire) = synchronized(metaLock) {
+                            stopwatchRevision = maxOf(stopwatchRevision, ackedSw.revision + 1)
+                            stopwatchUpdatedAtMs = now.coerceAtLeast(0L)
+                            val bumped = buildRemoteStopwatchLocked(sw, now, stopwatchRevision)
+                            persistence.putMeta(META_STOPWATCH_STATE, ClockJsonCodec.encodeStopwatch(bumped))
+                            persistSyncMetaLocked()
+                            (maxOf(remoteVersion, firstAck.version) + 1) to bumped
+                        }
+                        client.syncStopwatch(retryVersion, retryWire) ?: firstAck
+                    } else {
+                        firstAck
+                    }
+                }
             }
             if (snapshot != null) {
                 clearEventDirtyFlagsLocked(event)
@@ -1608,6 +1688,7 @@ class ClockStore(
         val deletedTimers: Set<String>,
         val alarmRevs: Map<String, Int>,
         val timerRevs: Map<String, Int>,
+        val stopwatch: ClockRemoteStopwatch?,
     )
 
     private fun hasPendingLocalChangesLocked(remote: ClockRemoteSnapshot): Boolean {
@@ -1623,6 +1704,7 @@ class ClockStore(
                 pendingDeletedTimerIds.isNotEmpty() ||
                 pendingDeletedWorldIds.isNotEmpty() ||
                 dirtyWorld ||
+                dirtyStopwatch ||
                 state.alarms.any { it.id !in remoteAlarmIds && it.id !in remoteDeletedAlarms && it.id !in syncedAlarmIds } ||
                 state.timers.any { it.id !in remoteTimerIds && it.id !in remoteDeletedTimers && it.id !in syncedTimerIds }
         }
@@ -1668,6 +1750,9 @@ class ClockStore(
                     syncedWorldCityIds.remove(event.cityId)
                     dirtyWorld = false
                 }
+                ClockSyncEvent.SyncStopwatch -> {
+                    dirtyStopwatch = false
+                }
             }
             persistSyncMetaLocked()
         }
@@ -1678,6 +1763,7 @@ class ClockStore(
         clearLocalDirty: Boolean,
     ) {
         val now = wallClockMs()
+        val mono = monotonicClockMs()
         val zone = zoneProvider()
         val currentState = _uiState.value
         val existingAlarmsById = currentState.alarms.associateBy { it.id }
@@ -1686,20 +1772,33 @@ class ClockStore(
         val remoteDeletedAlarms = remote.deletedAlarmIds.toSet()
         val remoteDeletedTimers = remote.deletedTimerIds.toSet()
 
-        val (knownAlarms, dirtyAlarms, pendingDelAlarms, knownTimers, dirtyTimers, pendingDelTimers, knownWorld, pendingDelWorld, isWorldDirty) =
-            synchronized(metaLock) {
-                SyncMetaView(
-                    knownAlarms = syncedAlarmIds.toSet(),
-                    dirtyAlarms = if (clearLocalDirty) emptySet() else dirtyAlarmIds.toSet(),
-                    pendingDelAlarms = if (clearLocalDirty) emptySet() else pendingDeletedAlarmIds.toSet(),
-                    knownTimers = syncedTimerIds.toSet(),
-                    dirtyTimers = if (clearLocalDirty) emptySet() else dirtyTimerIds.toSet(),
-                    pendingDelTimers = if (clearLocalDirty) emptySet() else pendingDeletedTimerIds.toSet(),
-                    knownWorld = syncedWorldCityIds.toSet(),
-                    pendingDelWorld = if (clearLocalDirty) emptySet() else pendingDeletedWorldIds.toSet(),
-                    isWorldDirty = !clearLocalDirty && dirtyWorld,
-                )
-            }
+        val metaView = synchronized(metaLock) {
+            SyncMetaView(
+                knownAlarms = syncedAlarmIds.toSet(),
+                dirtyAlarms = if (clearLocalDirty) emptySet() else dirtyAlarmIds.toSet(),
+                pendingDelAlarms = if (clearLocalDirty) emptySet() else pendingDeletedAlarmIds.toSet(),
+                knownTimers = syncedTimerIds.toSet(),
+                dirtyTimers = if (clearLocalDirty) emptySet() else dirtyTimerIds.toSet(),
+                pendingDelTimers = if (clearLocalDirty) emptySet() else pendingDeletedTimerIds.toSet(),
+                knownWorld = syncedWorldCityIds.toSet(),
+                pendingDelWorld = if (clearLocalDirty) emptySet() else pendingDeletedWorldIds.toSet(),
+                isWorldDirty = !clearLocalDirty && dirtyWorld,
+                isStopwatchDirty = !clearLocalDirty && dirtyStopwatch,
+                localStopwatchRev = stopwatchRevision,
+                localStopwatchUpdatedAtMs = stopwatchUpdatedAtMs,
+                localStopwatchStartedWallMs = stopwatchStartedWallMs,
+            )
+        }
+        val knownAlarms = metaView.knownAlarms
+        val dirtyAlarms = metaView.dirtyAlarms
+        val pendingDelAlarms = metaView.pendingDelAlarms
+        val knownTimers = metaView.knownTimers
+        val dirtyTimers = metaView.dirtyTimers
+        val pendingDelTimers = metaView.pendingDelTimers
+        val knownWorld = metaView.knownWorld
+        val pendingDelWorld = metaView.pendingDelWorld
+        val isWorldDirty = metaView.isWorldDirty
+        val isStopwatchDirty = metaView.isStopwatchDirty
 
         val mergedAlarms = LinkedHashMap<String, AlarmRecord>()
         for (remoteAlarm in remote.alarms) {
@@ -1785,6 +1884,29 @@ class ClockStore(
         val sortedAlarms = mergedAlarms.values.sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
         val sortedTimers = mergedTimers.values.sortedByDescending { it.createdAtMs }
         val sortedCities = mergedCities.values.sortedBy { it.sortOrder }
+        val remoteStopwatch = remote.stopwatch
+        val shouldApplyRemoteStopwatch = remoteStopwatch != null && !isStopwatchDirty && (
+            clearLocalDirty ||
+                metaView.localStopwatchRev == 0 ||
+                remoteStopwatch.revision > metaView.localStopwatchRev ||
+                (remoteStopwatch.revision == metaView.localStopwatchRev && remoteStopwatch.updatedAtMs >= metaView.localStopwatchUpdatedAtMs)
+            )
+        val mergedStopwatch = if (shouldApplyRemoteStopwatch) {
+            val sameRunningStopwatch = currentState.stopwatch.isRunning &&
+                remoteStopwatch.status == "running" &&
+                remoteStopwatch.revision == metaView.localStopwatchRev &&
+                remoteStopwatch.updatedAtMs == metaView.localStopwatchUpdatedAtMs &&
+                remoteStopwatch.startedAtMs == metaView.localStopwatchStartedWallMs &&
+                remoteStopwatch.accumulatedMs == currentState.stopwatch.accumulatedMs &&
+                remoteStopwatch.laps.size == currentState.stopwatch.laps.size
+            if (sameRunningStopwatch) {
+                currentState.stopwatch
+            } else {
+                fromRemoteStopwatch(remoteStopwatch, now, mono)
+            }
+        } else {
+            currentState.stopwatch
+        }
 
         synchronized(metaLock) {
             syncedAlarmIds.clear()
@@ -1809,6 +1931,16 @@ class ClockStore(
                     timerRevisions[remoteTimer.id] = remoteTimer.revision
                 }
             }
+            if (remoteStopwatch != null) {
+                if (!clearLocalDirty && dirtyStopwatch) {
+                    stopwatchRevision = maxOf(stopwatchRevision, remoteStopwatch.revision + 1)
+                } else if (shouldApplyRemoteStopwatch) {
+                    stopwatchRevision = remoteStopwatch.revision
+                    stopwatchUpdatedAtMs = remoteStopwatch.updatedAtMs
+                    stopwatchStartedWallMs = if (remoteStopwatch.status == "running") remoteStopwatch.startedAtMs else null
+                    persistence.putMeta(META_STOPWATCH_STATE, ClockJsonCodec.encodeStopwatch(remoteStopwatch))
+                }
+            }
             remoteVersion = maxOf(remoteVersion, remote.version)
             if (clearLocalDirty) {
                 dirtyAlarmIds.clear()
@@ -1817,6 +1949,7 @@ class ClockStore(
                 pendingDeletedTimerIds.clear()
                 pendingDeletedWorldIds.clear()
                 dirtyWorld = false
+                dirtyStopwatch = false
             }
             persistSyncMetaLocked()
         }
@@ -1825,6 +1958,7 @@ class ClockStore(
             state.copy(
                 alarms = sortedAlarms,
                 timers = sortedTimers,
+                stopwatch = mergedStopwatch,
                 worldCities = sortedCities,
                 nowEpochMs = now,
                 canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
@@ -1933,6 +2067,113 @@ class ClockStore(
         }
     }
 
+    private fun fromRemoteStopwatch(
+        remote: ClockRemoteStopwatch,
+        now: Long,
+        mono: Long,
+    ): StopwatchState {
+        if (remote.status == "reset") return StopwatchState()
+        val lapsDesc = remote.laps
+            .sortedByDescending { it.number }
+            .map { lap ->
+                StopwatchLap(
+                    number = lap.number,
+                    lapDurationMs = lap.splitMs,
+                    totalElapsedMs = lap.totalMs,
+                )
+            }
+        val acc = remote.accumulatedMs.coerceAtLeast(0L)
+        return if (remote.status == "running") {
+            val startedWall = remote.startedAtMs ?: now
+            val delta = (now - startedWall).coerceAtLeast(0L)
+            StopwatchState(
+                isRunning = true,
+                accumulatedMs = acc,
+                startedMonotonicMs = mono - delta,
+                currentElapsedMs = acc + delta,
+                laps = lapsDesc,
+            )
+        } else {
+            val maxLap = lapsDesc.maxOfOrNull { it.totalElapsedMs } ?: 0L
+            val settled = maxOf(acc, maxLap)
+            StopwatchState(
+                isRunning = false,
+                accumulatedMs = settled,
+                startedMonotonicMs = 0L,
+                currentElapsedMs = settled,
+                laps = lapsDesc,
+            )
+        }
+    }
+
+    private fun buildRemoteStopwatchLocked(
+        sw: StopwatchState,
+        now: Long,
+        revisionOverride: Int? = null,
+    ): ClockRemoteStopwatch {
+        val rev = (revisionOverride ?: stopwatchRevision).coerceAtLeast(0)
+        val updated = if (stopwatchUpdatedAtMs > 0L) stopwatchUpdatedAtMs else now.coerceAtLeast(0L)
+        val sortedLaps = sw.laps.sortedBy { it.number }.take(ClockJsonCodec.MAX_STOPWATCH_LAPS)
+        val wireLaps = ArrayList<ClockRemoteStopwatchLap>(sortedLaps.size)
+        var prevTotal = 0L
+        sortedLaps.forEachIndexed { idx, lap ->
+            val total = maxOf(lap.totalElapsedMs.coerceAtLeast(0L), prevTotal)
+            val split = (total - prevTotal).coerceAtLeast(0L)
+            wireLaps += ClockRemoteStopwatchLap(number = idx + 1, totalMs = total, splitMs = split)
+            prevTotal = total
+        }
+        if (sw.isRunning) {
+            val monoDelta = (monotonicClockMs() - sw.startedMonotonicMs).coerceAtLeast(0L)
+            val startedWall = (stopwatchStartedWallMs ?: (now - monoDelta)).coerceAtLeast(0L)
+            return ClockRemoteStopwatch(
+                status = "running",
+                startedAtMs = startedWall,
+                accumulatedMs = sw.accumulatedMs.coerceAtLeast(0L),
+                laps = wireLaps,
+                revision = rev,
+                updatedAtMs = updated,
+            )
+        }
+        val maxLap = wireLaps.lastOrNull()?.totalMs ?: 0L
+        if (sw.accumulatedMs > 0L || sw.currentElapsedMs > 0L || wireLaps.isNotEmpty()) {
+            val acc = maxOf(sw.accumulatedMs, sw.currentElapsedMs, maxLap).coerceAtLeast(0L)
+            return ClockRemoteStopwatch(
+                status = "paused",
+                startedAtMs = null,
+                accumulatedMs = acc,
+                laps = wireLaps,
+                revision = rev,
+                updatedAtMs = updated,
+            )
+        }
+        return ClockRemoteStopwatch(
+            status = "reset",
+            startedAtMs = null,
+            accumulatedMs = 0L,
+            laps = emptyList(),
+            revision = rev,
+            updatedAtMs = updated,
+        )
+    }
+
+    private fun markStopwatchMutated(
+        sw: StopwatchState,
+        now: Long,
+        startedWall: Long?,
+    ) {
+        synchronized(metaLock) {
+            stopwatchRevision += 1
+            stopwatchUpdatedAtMs = now.coerceAtLeast(0L)
+            stopwatchStartedWallMs = if (sw.isRunning) (startedWall ?: now).coerceAtLeast(0L) else null
+            dirtyStopwatch = true
+            persistence.putMeta(
+                META_STOPWATCH_STATE,
+                ClockJsonCodec.encodeStopwatch(buildRemoteStopwatchLocked(sw, now)),
+            )
+            persistSyncMetaLocked()
+        }
+    }
+
     private data class SyncMetaView(
         val knownAlarms: Set<String>,
         val dirtyAlarms: Set<String>,
@@ -1943,6 +2184,10 @@ class ClockStore(
         val knownWorld: Set<String>,
         val pendingDelWorld: Set<String>,
         val isWorldDirty: Boolean,
+        val isStopwatchDirty: Boolean,
+        val localStopwatchRev: Int,
+        val localStopwatchUpdatedAtMs: Long,
+        val localStopwatchStartedWallMs: Long?,
     )
 
     private fun markAlarmDirty(alarmId: String) {
@@ -1997,6 +2242,7 @@ class ClockStore(
         persistence.putMeta(META_DEL_TIMERS, ClockJsonCodec.encodeStringSet(pendingDeletedTimerIds))
         persistence.putMeta(META_DEL_WORLD, ClockJsonCodec.encodeStringSet(pendingDeletedWorldIds))
         persistence.putMeta(META_DIRTY_WORLD, if (dirtyWorld) "1" else "0")
+        persistence.putMeta(META_DIRTY_STOPWATCH, if (dirtyStopwatch) "1" else "0")
         persistence.putMeta(META_REMOTE_VERSION, remoteVersion.toString())
     }
 
@@ -2010,6 +2256,8 @@ class ClockStore(
         private const val META_DEL_TIMERS = "clock_del_timers"
         private const val META_DEL_WORLD = "clock_del_world"
         private const val META_DIRTY_WORLD = "clock_dirty_world"
+        private const val META_DIRTY_STOPWATCH = "clock_dirty_stopwatch"
+        private const val META_STOPWATCH_STATE = "clock_stopwatch_state"
         private const val META_REMOTE_VERSION = "clock_remote_version"
         private const val META_SELECTED_TAB = "clock_selected_tab"
     }
@@ -2116,6 +2364,12 @@ object ClockAgentOpenHandler {
                 store.closeAlarmDraft()
                 store.closeAddCitySheet()
                 store.selectTab(ClockTab.STOPWATCH)
+                when (target.queryOrPayload("action", "op")?.lowercase(Locale.ROOT)) {
+                    "start", "resume" -> store.startStopwatch()
+                    "stop", "pause" -> store.pauseStopwatch()
+                    "lap" -> store.recordStopwatchLap()
+                    "reset" -> store.resetStopwatch()
+                }
                 true
             }
             "world", "world_clock" -> {
