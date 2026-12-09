@@ -146,6 +146,12 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         expectedPackages.put("ai", "ai.alphacompute.os.settings");
         expectedPackages.put("updates", "ai.alphacompute.os.settings");
         expectedPackages.put("account", "ai.alphacompute.os.settings");
+        expectedPackages.put("passwords", "ai.alphacompute.os.settings");
+        expectedPackages.put("provider-keys", "ai.alphacompute.os.settings");
+        expectedPackages.put("sandboxed-play", "ai.alphacompute.os.settings");
+        expectedPackages.put("linux-terminal", "ai.alphacompute.os.settings");
+        expectedPackages.put("app store", "ai.alphacompute.os.settings");
+        expectedPackages.put("play store", "ai.alphacompute.os.settings");
 
         for (Map.Entry<String, String> entry : expectedPackages.entrySet()) {
             List<AlphaSuitePolicy.AppRule> candidates =
@@ -163,6 +169,16 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("alpha://reminders/new", AlphaHeadlessViewOpenHandler.resolveViewRoute("new-reminder").buildAlphaUri());
         assertEquals("local-ai", AlphaHeadlessViewOpenHandler.resolveViewRoute("ai").settingsRoute());
         assertEquals("updates", AlphaHeadlessViewOpenHandler.resolveViewRoute("updates").settingsRoute());
+        assertEquals("passwords", AlphaHeadlessViewOpenHandler.resolveViewRoute("passwords").settingsRoute());
+        assertEquals("passwords", AlphaHeadlessViewOpenHandler.resolveViewRoute("password vault").settingsRoute());
+        assertEquals("provider-keys", AlphaHeadlessViewOpenHandler.resolveViewRoute("provider-keys").settingsRoute());
+        assertEquals("provider-keys", AlphaHeadlessViewOpenHandler.resolveViewRoute("api keys").settingsRoute());
+        assertEquals("sandboxed-play", AlphaHeadlessViewOpenHandler.resolveViewRoute("sandboxed-play").settingsRoute());
+        assertEquals("sandboxed-play", AlphaHeadlessViewOpenHandler.resolveViewRoute("app store").settingsRoute());
+        assertEquals("sandboxed-play", AlphaHeadlessViewOpenHandler.resolveViewRoute("play store").settingsRoute());
+        assertEquals("sandboxed-play", AlphaHeadlessViewOpenHandler.resolveViewRoute("google play store").settingsRoute());
+        assertEquals("linux-terminal", AlphaHeadlessViewOpenHandler.resolveViewRoute("linux-terminal").settingsRoute());
+        assertEquals("linux-terminal", AlphaHeadlessViewOpenHandler.resolveViewRoute("linux terminal").settingsRoute());
     }
 
     @Test public void computesInstalledUiViewsWithinSchemaBounds() {
@@ -178,6 +194,10 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertTrue(full.contains("notes"));
         assertTrue(full.contains("settings"));
         assertTrue(full.contains("ai"));
+        assertTrue(full.contains("passwords"));
+        assertTrue(full.contains("provider-keys"));
+        assertTrue(full.contains("sandboxed-play"));
+        assertTrue(full.contains("linux-terminal"));
         assertTrue(full.contains("signal"));
 
         List<String> subset = AlphaHeadlessViewOpenHandler.computeAvailableUiViews(
@@ -500,6 +520,26 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "Opening AI Settings.",
             AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open AI settings", policy, executor)
         );
+        assertEquals(
+            "Opening Sandboxed Google Play.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open App Store", policy, executor)
+        );
+        assertEquals(
+            "Opening Sandboxed Google Play.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Play Store", policy, executor)
+        );
+        assertEquals(
+            "Opening Password Vault.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Passwords", policy, executor)
+        );
+        assertEquals(
+            "Opening Provider Keys.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Provider Keys", policy, executor)
+        );
+        assertEquals(
+            "Opening Linux Terminal.",
+            AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Linux Terminal", policy, executor)
+        );
 
         assertEquals(
             List.of(
@@ -524,8 +564,18 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             executor.agentOpenUris
         );
         assertEquals(List.of(false, false, false, false, false, false), executor.agentOpenHadCallback);
-        assertEquals(List.of("ai.alphacompute.os.settings:local-ai"), executor.settingsRoutes);
-        assertEquals(7, executor.collapseCalls);
+        assertEquals(
+            List.of(
+                "ai.alphacompute.os.settings:local-ai",
+                "ai.alphacompute.os.settings:sandboxed-play",
+                "ai.alphacompute.os.settings:sandboxed-play",
+                "ai.alphacompute.os.settings:passwords",
+                "ai.alphacompute.os.settings:provider-keys",
+                "ai.alphacompute.os.settings:linux-terminal"
+            ),
+            executor.settingsRoutes
+        );
+        assertEquals(12, executor.collapseCalls);
 
         assertNull(AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation("Open Email and reply to Bob", policy, executor));
 

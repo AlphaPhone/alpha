@@ -21,6 +21,8 @@ import android.content.pm.SigningInfo;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.UserManager;
@@ -53,6 +55,8 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONArray;
@@ -65,6 +69,7 @@ import org.json.JSONTokener;
  */
 final class LauncherUpdateCoordinator {
  static final String UPDATE_STATUS = "ai.alphacompute.alphaphone.UPDATE_STATUS";
+ static final String HEADLESS_BRIDGE_ID = "headless";
  private static final String STAGE_DIR_NAME = "ota-stage";
  private static final String QUARANTINE_FILE_NAME = "alpha-update-failures.json";
  private static final int UPDATE_MANIFEST_RECHECK_MILLIS = 10_000;
@@ -85,6 +90,21 @@ final class LauncherUpdateCoordinator {
   boolean inFront();
   boolean automaticUpdateReady();
   void openInstallSourceSettings(PluginCall call, JSObject result);
+  default boolean canLaunchConfirmation() {
+   Activity activity = activity();
+   return activity != null && !activity.isFinishing() && !activity.isDestroyed();
+  }
+  default boolean launchConfirmation(Intent confirm) {
+   Activity activity = activity();
+   if (activity == null || activity.isFinishing() || activity.isDestroyed()) return false;
+   activity.startActivity(confirm);
+   return true;
+  }
+  default void runConfirmationOnMain(Runnable task) {
+   Activity activity = activity();
+   if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+   activity.runOnUiThread(task);
+  }
  }
 
  private static final class UpdateOfferUnavailable extends IOException {
@@ -120,6 +140,23 @@ final class LauncherUpdateCoordinator {
   synchronized (LauncherUpdateCoordinator.class) {
    if (instance == null) instance = new LauncherUpdateCoordinator(context.getApplicationContext());
    return instance;
+  }
+ }
+
+ static void resetForTest() {
+  synchronized (LauncherUpdateCoordinator.class) {
+   if (instance != null) {
+    try { instance.context.unregisterReceiver(instance.statusReceiver); }
+    catch (RuntimeException ignored) {}
+    instance.checkWorker.shutdownNow();
+    instance.installWorker.shutdownNow();
+    instance = null;
+   }
+   UpdatePause.journal = null;
+   UpdatePause.context = null;
+   UpdatePause.liveOwner = null;
+   UpdatePause.heldCode = -1;
+   UpdatePause.heldDigest = null;
   }
  }
 
@@ -305,6 +342,8 @@ final class LauncherUpdateCoordinator {
 
  private final Context context;
  private final FailureQuarantine failureQuarantine;
+ private final Handler mainHandler = new Handler(Looper.getMainLooper());
+ private final BridgeClient headlessBridge;
  private final ExecutorService checkWorker = Executors.newSingleThreadExecutor();
  private final ExecutorService installWorker = Executors.newSingleThreadExecutor();
  private final AtomicBoolean updating = new AtomicBoolean();
@@ -334,11 +373,57 @@ final class LauncherUpdateCoordinator {
 
  private LauncherUpdateCoordinator(Context applicationContext) {
   this.context = applicationContext;
+  this.headlessBridge = createHeadlessBridge(applicationContext);
   this.failureQuarantine = new FailureQuarantine(
    new File(applicationContext.getNoBackupFilesDir(), QUARANTINE_FILE_NAME).toPath());
   if (UpdatePause.context == null) UpdatePause.configure(applicationContext);
   ContextCompat.registerReceiver(applicationContext, statusReceiver,
    new IntentFilter(UPDATE_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED);
+ }
+
+ BridgeClient headlessBridge() {
+  return headlessBridge;
+ }
+
+ private BridgeClient createHeadlessBridge(Context applicationContext) {
+  return new BridgeClient() {
+   @Override public String bridgeId() { return HEADLESS_BRIDGE_ID; }
+   @Override public void notifyListeners(String event, JSObject data) {}
+   @Override public Activity activity() { return null; }
+   @Override public boolean isDestroyed() { return false; }
+   @Override public boolean inFront() { return isUserUnlocked(applicationContext); }
+   @Override public boolean automaticUpdateReady() {
+    if (!isUserUnlocked(applicationContext)) return false;
+    try {
+     AudioManager audio = applicationContext.getSystemService(AudioManager.class);
+     if (audio == null || audio.getMode() != AudioManager.MODE_NORMAL || audio.isMusicActive()) return false;
+     if (AlphaNoteRecordingService.isActive() || AlphaNavigationService.activeSession() != null) return false;
+     return !isCallActive(applicationContext);
+    } catch (RuntimeException unavailable) {
+     return false;
+    }
+   }
+   @Override public void openInstallSourceSettings(PluginCall call, JSObject result) {
+    try {
+     AlphaDevicePlugin.openUpdatePermissionSettingsHeadless(applicationContext);
+     call.resolve(result);
+    } catch (RuntimeException unavailable) {
+     call.reject("Update unavailable");
+    }
+   }
+   @Override public boolean canLaunchConfirmation() {
+    return isUserUnlocked(applicationContext);
+   }
+   @Override public boolean launchConfirmation(Intent confirm) {
+    if (!isUserUnlocked(applicationContext) || confirm == null) return false;
+    Intent launch = new Intent(confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    applicationContext.startActivity(launch);
+    return true;
+   }
+   @Override public void runConfirmationOnMain(Runnable task) {
+    if (task != null) mainHandler.post(task);
+   }
+  };
  }
 
  private Path stageDir() {
@@ -451,22 +536,317 @@ final class LauncherUpdateCoordinator {
   if (BARRIER.currentActivation() == null) reconcileUpdate();
   synchronized (BARRIER.lock()) {
    UpdateBarrier.Preparation<BridgeClient> pending = BARRIER.currentActivation();
-   if (pending != null) return preparationPayload(pending, "headless").put("pending", true);
+   if (pending != null) return preparationPayload(pending, HEADLESS_BRIDGE_ID).put("pending", true);
    var record = UpdatePause.store().read();
-   JSObject result = new JSObject().put("bridgeId", "headless").put("pending", record != null);
    if (record != null) {
-    result.put("activationId", record.id).put("phase", "paused").put("canContinue", false);
-   } else {
-    result.put("idle", true);
-    UpdateBarrier.Settled settled = BARRIER.settledSnapshot();
-    if (settled != null) {
-     result.put("activationId", settled.activationId())
-      .put("outcome", settled.outcome())
-      .put("resume", false);
-    }
+    boolean canContinue = canContinueRecord(record);
+    return new JSObject()
+     .put("bridgeId", HEADLESS_BRIDGE_ID)
+     .put("pending", true)
+     .put("activationId", record.id)
+     .put("phase", "paused")
+     .put("canContinue", canContinue);
+   }
+   if (updating.get()) {
+    return new JSObject()
+     .put("bridgeId", HEADLESS_BRIDGE_ID)
+     .put("pending", true)
+     .put("phase", "downloading")
+     .put("canContinue", false);
+   }
+   JSObject result = new JSObject().put("bridgeId", HEADLESS_BRIDGE_ID).put("pending", false).put("idle", true);
+   UpdateBarrier.Settled settled = BARRIER.settledSnapshot();
+   if (settled != null) {
+    result.put("activationId", settled.activationId())
+     .put("outcome", settled.outcome())
+     .put("resume", false);
    }
    return result;
   }
+ }
+
+ private boolean canContinueRecord(RuntimeUpdatePause.Record record) throws Exception {
+  if (record == null || !record.committing || record.boot != updateBoot()) return false;
+  Intent confirm;
+  synchronized (uiLock) { confirm = record.session == updateSession ? updateConfirm : null; }
+  var session = context.getPackageManager().getPackageInstaller().getSessionInfo(record.session);
+  return confirm == null
+   ? readUpdateConfirmation(record, session) != null
+   : UpdatePause.binds(record, session) && !pastConfirmation(session, confirm);
+ }
+
+ /** Pure pre-validation for headless installUpdate requests; returns admitted inputs or an immediate reply/error. */
+ static HeadlessInstallPreflight preflightHeadlessInstall(
+   JSONObject options,
+   boolean selfUpdateAdmitted,
+   String automaticStatus,
+   long currentVersionCode
+ ) {
+  JSONObject data = options == null ? new JSONObject() : options;
+  Object automaticValue = data.opt("automatic");
+  if (automaticValue != null && automaticValue != JSONObject.NULL && !(automaticValue instanceof Boolean)) {
+   return HeadlessInstallPreflight.rejected("INVALID", "Update request is invalid");
+  }
+  boolean automatic = Boolean.TRUE.equals(automaticValue);
+  if (automatic && !"supported".equals(automaticStatus)) {
+   String status = automaticStatus == null || automaticStatus.isBlank() ? "unsupported" : automaticStatus;
+   return HeadlessInstallPreflight.resolved(new JSObject().put("status", status));
+  }
+  if (!selfUpdateAdmitted) {
+   return HeadlessInstallPreflight.permissionRequired(!automatic);
+  }
+  String manifestSha256 = optNullableString(data, "manifestSha256");
+  if (manifestSha256 != null && !AlphaUtil.isSha256Hex(manifestSha256)) {
+   return HeadlessInstallPreflight.resolved(new JSObject().put("status", "offer-unavailable"));
+  }
+  if (automatic && manifestSha256 == null) {
+   return HeadlessInstallPreflight.resolved(new JSObject().put("status", "offer-unavailable"));
+  }
+  String apkUrl = optNullableString(data, "apkUrl");
+  String sha256 = optNullableString(data, "sha256");
+  long sizeBytes = manifestWholeNumber(data.opt("sizeBytes"));
+  long versionCode = manifestWholeNumber(data.opt("versionCode"));
+  if (apkUrl == null || !AlphaUtil.isSha256Hex(sha256)
+    || sizeBytes <= 0 || sizeBytes > LauncherUpdatePolicy.UPDATE_MAX_BYTES || versionCode <= currentVersionCode) {
+   return HeadlessInstallPreflight.rejected("INVALID", "Update request is invalid");
+  }
+  try {
+   LauncherUpdatePolicy.requireHttpsUpdateUri(apkUrl);
+  } catch (IOException invalid) {
+   return HeadlessInstallPreflight.rejected("INVALID", "Update request is invalid");
+  }
+  return HeadlessInstallPreflight.admitted(automatic, manifestSha256, apkUrl, sha256, sizeBytes, versionCode);
+ }
+
+ record HeadlessInstallPreflight(
+   boolean admitted,
+   boolean needsPermissionSettings,
+   JSObject immediateResult,
+   String errorCode,
+   String errorMessage,
+   boolean automatic,
+   String manifestSha256,
+   String apkUrl,
+   String sha256,
+   long sizeBytes,
+   long versionCode
+ ) {
+  static HeadlessInstallPreflight resolved(JSObject result) {
+   return new HeadlessInstallPreflight(false, false, result, null, null, false, null, null, null, 0L, 0L);
+  }
+  static HeadlessInstallPreflight permissionRequired(boolean openSettings) {
+   return new HeadlessInstallPreflight(false, openSettings, new JSObject().put("status", "permission-required"), null, null, false, null, null, null, 0L, 0L);
+  }
+  static HeadlessInstallPreflight rejected(String code, String message) {
+   return new HeadlessInstallPreflight(false, false, null, code, message, false, null, null, null, 0L, 0L);
+  }
+  static HeadlessInstallPreflight admitted(boolean automatic, String manifestSha256, String apkUrl, String sha256, long sizeBytes, long versionCode) {
+   return new HeadlessInstallPreflight(true, false, null, null, null, automatic, manifestSha256, apkUrl, sha256, sizeBytes, versionCode);
+  }
+ }
+
+ private static String optNullableString(JSONObject data, String key) {
+  if (data == null || key == null || !data.has(key) || data.isNull(key)) return null;
+  Object value = data.opt(key);
+  if (!(value instanceof String text)) return null;
+  String trimmed = text.trim();
+  return trimmed.isEmpty() ? null : trimmed;
+ }
+
+ /** Headless OTA installer reusing verified manifest check, resumable staging, archive checks, and PackageInstaller commit. */
+ void installUpdateHeadless(JSONObject options, Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {
+  HeadlessInstallPreflight preflight = preflightHeadlessInstall(
+   options,
+   selfUpdateAdmitted(context),
+   automaticUpdateStatus(context),
+   BuildConfig.VERSION_CODE
+  );
+  if (!preflight.admitted()) {
+   if (preflight.errorCode() != null) {
+    reject.accept(preflight.errorCode(), preflight.errorMessage());
+    return;
+   }
+   if (preflight.needsPermissionSettings()) {
+    try {
+     AlphaDevicePlugin.openUpdatePermissionSettingsHeadless(context);
+    } catch (RuntimeException unavailable) {
+     reject.accept("UNAVAILABLE", "Update unavailable");
+     return;
+    }
+   }
+   resolve.accept(preflight.immediateResult());
+   return;
+  }
+  final boolean automatic = preflight.automatic();
+  final String manifestSha256 = preflight.manifestSha256();
+  final String apkUrl = preflight.apkUrl();
+  final String sha256 = preflight.sha256();
+  final long size = preflight.sizeBytes();
+  final long versionCode = preflight.versionCode();
+  final int seen = updatesCommitted.get();
+  PluginWorkers.submit(installWorker, () -> {
+   if (!updating.compareAndSet(false, true)) {
+    resolve.accept(new JSObject().put("status", "in-progress"));
+    return;
+   }
+   if (updatesCommitted.get() != seen) {
+    updating.set(false);
+    resolve.accept(new JSObject().put("status", "in-progress"));
+    return;
+   }
+   activeForegroundOwner = headlessBridge;
+   activeForegroundThread = Thread.currentThread();
+   UpdateBarrier.Preparation<BridgeClient> preparation = null;
+   boolean pauseOwned = false;
+   boolean replied = false;
+   try {
+    try {
+     reconcileUpdate();
+     if (!automatic) {
+      try { quarantine().clear(); }
+      catch (IOException ignored) {}
+     }
+     PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+     PackageInstaller.SessionInfo pending = findPendingSession(installer);
+     if (pending != null) {
+      throwIfDestroyed(headlessBridge);
+      if (!automatic) reopenUpdateConfirmation(headlessBridge, pending);
+      resolve.accept(new JSObject().put("status", "started"));
+      replied = true;
+     } else {
+      if (UpdatePause.store().read() != null) throw new IOException("Update outcome is pending");
+      String signer = appSigner(context);
+      if (signer == null) throw new IOException("Update does not match this installation");
+      if (automatic && !headlessBridge.automaticUpdateReady()) throw new IOException("Automatic update deferred");
+      requireCurrentUpdateOffer(manifestSha256, apkUrl, sha256, size, versionCode, signer);
+      resolve.accept(new JSObject().put("status", "started"));
+      replied = true;
+      long deadline = System.nanoTime() + LauncherUpdatePolicy.UPDATE_DEADLINE_NANOS;
+      ResumableStaging.StageResult staged = ResumableStaging.stageVerified(
+       stageDir(), apkUrl, size, sha256, deadline,
+       () -> stageDir().toFile().getUsableSpace(),
+       (url, rangeStart) -> LauncherUpdatePolicy.openHttpsUpdateConnection(
+        url, 20_000, 60_000, false, rangeStart, deadline,
+        conn -> activeForegroundConnection = conn, null),
+       () -> checkForegroundNotDestroyed(headlessBridge));
+      validateArchive(staged.apk(), versionCode, signer);
+      throwIfDestroyed(headlessBridge);
+      String binding = sessionBinding(versionCode, sha256, signer, automatic);
+      if (!LauncherUpdatePolicy.UPDATE_BINDING.matcher(binding).matches()) throw new IOException("Update not admitted");
+      PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+      params.setAppPackageName(context.getPackageName());
+      params.setSize(size);
+      params.setReferrerUri(Uri.parse(binding));
+      if (automatic && Build.VERSION.SDK_INT >= 31) {
+       params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+      }
+      int sessionId = installer.createSession(params);
+      boolean commitAttempted = false;
+      try (PackageInstaller.Session session = installer.openSession(sessionId)) {
+       try (OutputStream out = session.openWrite("base.apk", 0, size)) {
+        Files.copy(staged.apk(), out);
+        session.fsync(out);
+       }
+       throwIfDestroyed(headlessBridge);
+       if (automatic && !headlessBridge.automaticUpdateReady()) throw new IOException("Automatic update deferred");
+       var started = BARRIER.begin(headlessBridge, automatic);
+       preparation = started.preparation();
+       for (BridgeClient participant : started.participants()) {
+        participant.notifyListeners("alphaUpdateReady", preparationPayload(preparation, participant.bridgeId()));
+       }
+       if (!Boolean.TRUE.equals(preparation.ready.get(30, TimeUnit.SECONDS))) {
+        throw new IOException("Update preparation refused");
+       }
+       BARRIER.seal(preparation);
+       throwIfDestroyed(headlessBridge);
+       UpdatePause.acquire(preparation.id, sessionId, versionCode, sha256, updateBoot());
+       pauseOwned = true;
+       UpdatePause.stop(versionCode, sha256);
+       throwIfDestroyed(headlessBridge);
+       if (automatic && !headlessBridge.automaticUpdateReady()) throw new IOException("Automatic update deferred");
+       requireCurrentUpdateOffer(manifestSha256, apkUrl, sha256, size, versionCode, signer);
+       throwIfDestroyed(headlessBridge);
+       if (automatic) {
+        if (!headlessBridge.automaticUpdateReady()) throw new IOException("Automatic update deferred");
+        if (!selfUpdateAdmitted(context)) throw new UpdateInstallPermissionRequired();
+       }
+       UpdatePause.committing(preparation.id);
+       IntentSender status = AlphaUpdateStatusReceiver.sender(context, preparation.id, sessionId);
+       synchronized (uiLock) {
+        updateAutomatic = automatic;
+        updateOwner = Thread.currentThread().isInterrupted() || headlessBridge.isDestroyed() ? null : headlessBridge;
+        updateSession = sessionId;
+        updateConfirm = null;
+        updateReceiptRequired = false;
+        updateDue = false;
+        updateOpen = false;
+        updateAsked = System.nanoTime();
+       }
+       session.commit(status);
+       commitAttempted = true;
+       updatesCommitted.incrementAndGet();
+      } catch (Exception failed) {
+       if (!commitAttempted) {
+        try { installer.abandonSession(sessionId); }
+        catch (RuntimeException cleanup) { failed.addSuppressed(cleanup); }
+       }
+       throw failed;
+      }
+     }
+    } finally {
+     finishPreparation(preparation, pauseOwned);
+     activeForegroundOwner = null;
+     activeForegroundThread = null;
+     activeForegroundConnection = null;
+     updating.set(false);
+    }
+   } catch (UpdateOfferUnavailable unavailable) {
+    if (!replied) {
+     JSObject result = new JSObject().put("status", unavailable.status);
+     if (unavailable.manifest != null) result.put("manifest", unavailable.manifest);
+     resolve.accept(result);
+    }
+   } catch (UpdateInstallPermissionRequired revoked) {
+    if (!replied) resolve.accept(new JSObject().put("status", "permission-required"));
+   } catch (Exception unavailable) {
+    if (!replied) reject.accept("UNAVAILABLE", "Update unavailable");
+   }
+  }, () -> reject.accept("UNAVAILABLE", "Update unavailable"));
+ }
+
+ /** Headless confirmation reopener for a committing PackageInstaller session owned by Headless Core. */
+ void continueUpdateHeadless(JSONObject options, Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {
+  String activationId = optNullableString(options, "activationId");
+  String rawBridgeId = optNullableString(options, "bridgeId");
+  String effectiveBridgeId = rawBridgeId == null ? HEADLESS_BRIDGE_ID : rawBridgeId;
+  if (activationId == null || !HEADLESS_BRIDGE_ID.equals(effectiveBridgeId)) {
+   reject.accept("UNAVAILABLE", "Update confirmation unavailable");
+   return;
+  }
+  PluginWorkers.submit(installWorker, () -> {
+   if (!updating.compareAndSet(false, true)) {
+    resolve.accept(new JSObject().put("status", "in-progress"));
+    return;
+   }
+   try {
+    var record = UpdatePause.store().read();
+    if (record == null || !record.committing || !record.id.equals(activationId)
+      || record.boot != updateBoot() || !record.signer.equals(appSigner(context))) {
+     throw new IOException("Update confirmation unavailable");
+    }
+    var pending = context.getPackageManager().getPackageInstaller().getSessionInfo(record.session);
+    if (!UpdatePause.binds(record, pending) || !headlessBridge.canLaunchConfirmation() || !canContinueRecord(record)) {
+     throw new IOException("Update confirmation unavailable");
+    }
+    throwIfDestroyed(headlessBridge);
+    reopenUpdateConfirmation(headlessBridge, pending);
+    resolve.accept(new JSObject().put("status", "opened"));
+   } catch (Exception unavailable) {
+    reject.accept("UNAVAILABLE", "Update confirmation unavailable");
+   } finally {
+    updating.set(false);
+   }
+  }, () -> reject.accept("UNAVAILABLE", "Update confirmation unavailable"));
  }
 
  /** Headless verified HTTPS manifest check shared by Capacitor and brokered thin-app callers. */
@@ -1012,7 +1392,8 @@ final class LauncherUpdateCoordinator {
   for (BridgeClient bridge : live) {
    if (bridge.inFront()) return bridge;
   }
-  return live.isEmpty() ? null : live.get(0);
+  if (!live.isEmpty()) return live.get(0);
+  return BuildConfig.ALPHA_CORE_HEADLESS ? headlessBridge : null;
  }
 
  private static boolean pastConfirmation(PackageInstaller.SessionInfo session, Intent confirm) {
@@ -1043,9 +1424,8 @@ final class LauncherUpdateCoordinator {
   } catch (Exception unavailable) {
    return;
   }
-  Activity activity = bridge.activity();
-  if (activity == null) return;
-  activity.runOnUiThread(() -> {
+  if (!bridge.canLaunchConfirmation()) return;
+  bridge.runConfirmationOnMain(() -> {
    if (bridge.isDestroyed() || !bridge.inFront()) return;
    synchronized (uiLock) {
     if (updateConfirm != null && updateSession == sessionId) return;
@@ -1082,9 +1462,8 @@ final class LauncherUpdateCoordinator {
     && (asked == 0 || System.nanoTime() - asked >= TimeUnit.SECONDS.toNanos(3))
     && (!open || owner == null || owner.inFront())
     && (!due || owner == null || owner == bridge)) {
-   Activity activity = bridge.activity();
-   if (activity == null) return;
-   activity.runOnUiThread(() -> {
+   if (!bridge.canLaunchConfirmation()) return;
+   bridge.runConfirmationOnMain(() -> {
     if (bridge.isDestroyed() || !bridge.inFront()) return;
     try {
      var current = context.getPackageManager().getPackageInstaller().getSessionInfo(id);
@@ -1124,8 +1503,7 @@ final class LauncherUpdateCoordinator {
     return;
    }
   }
-  Activity activity = bridge.activity();
-  if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
+  if (!bridge.canLaunchConfirmation()) return;
   synchronized (uiLock) {
    if (!updateDue || updateOpen || updateConfirm != confirm || updateSession != session) return;
    updateDue = false;
@@ -1133,7 +1511,11 @@ final class LauncherUpdateCoordinator {
    updateAsked = System.nanoTime();
   }
   try {
-   activity.startActivity(confirm);
+   if (!bridge.launchConfirmation(confirm)) {
+    synchronized (uiLock) {
+     if (updateOwner == bridge) updateOpen = false;
+    }
+   }
   } catch (RuntimeException unavailable) {
    synchronized (uiLock) {
     if (updateOwner == bridge) updateOpen = false;
