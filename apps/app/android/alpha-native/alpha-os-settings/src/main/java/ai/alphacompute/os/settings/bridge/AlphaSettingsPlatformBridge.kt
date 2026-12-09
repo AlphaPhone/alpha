@@ -41,7 +41,8 @@ data class SettingsBrokerReply(
     val isUnauthorized: Boolean
         get() = status == 401 ||
             errorCode == "credential-invalid" ||
-            errorCode == "unauthenticated"
+            errorCode == "unauthenticated" ||
+            errorCode == "sign-in-required"
 }
 
 data class CorePluginReply(
