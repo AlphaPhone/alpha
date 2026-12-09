@@ -51,6 +51,7 @@ interface NativePhone {
   readonly outDir: string;
   readonly replyMs: number;
   readonly density: number;
+  readonly height: number;
 }
 
 export const nativeFlags = {
@@ -71,6 +72,7 @@ const APP_BAR_APPS = ["messages", "phone"] as const;
 const OTHER_APPS = ["org.mozilla.firefox", "com.android.documentsui"] as const;
 const STOWED_MAX_HEIGHT_DP = 72;
 const STOWED_MAX_WIDTH_DP = 140;
+const APP_BAR_CLEARANCE_DP = 64;
 
 /** The frame of window `title` while it is on screen, from `dumpsys window windows`. */
 export function windowFrame(dump: string, title: string): Frame | undefined {
@@ -361,7 +363,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
   },
   {
     id: "stowed-over-app-bar-apps",
-    criterion: "Over apps with their own bottom bar (Messages, Phone) Ask Alpha rests as the small white pill, never gone",
+    criterion: "Over apps with their own bottom bar (Messages, Phone) Ask Alpha rests as the small white pill above that bar, never gone and never on it",
     needsAgent: false,
     run: async (phone) => {
       const problems: string[] = [];
@@ -379,6 +381,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
         }, 4000);
         file = await shot(phone, `stowed-over-${app}`);
         if (at === undefined) problems.push(`${app}: ${describe(phone, await dock(phone))}`);
+        else if (at.bottom > phone.height - APP_BAR_CLEARANCE_DP * phone.density) problems.push(`${app}: the pill sits on the app's bottom bar (${describe(phone, at)})`);
       }
       await home(phone);
       return problems.length === 0 ? pass(`stowed over ${APP_BAR_APPS.join(", ")}`, file) : fail(problems.join("; "), file);
@@ -564,7 +567,8 @@ export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: Cl
   const adb = adbFor(serial);
   if (!(await wakeAndUnlock(adb))) return { ok: false, message: "The phone stays locked: unlock it and run again." };
   const density = Number(/(\d+)/.exec(await adb.shell("wm density | tail -1"))?.[1] ?? "160") / 160;
-  const phone: NativePhone = { adb, outDir, replyMs, density };
+  const height = Number(/(\d+)x(\d+)/.exec(await adb.shell("wm size | tail -1"))?.[2] ?? "0");
+  const phone: NativePhone = { adb, outDir, replyMs, density, height };
   const results: NativeResult[] = [];
   for (const one of picked) {
     const started = Date.now();

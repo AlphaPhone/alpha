@@ -10,7 +10,8 @@ import java.util.Set;
  * Deterministic per-app dock placement and user drag-reposition persistence policy.
  * Keeps the iconic centered OG dock bar on Home and scroll-content screens while morphing cleanly
  * to a top-right starburst bubble in Camera (clearing the shutter) and an edge-tucked compact pill
- * above bottom navigation bars in Clock, Photos, Browser, Phone, and Messages.
+ * above bottom navigation bars in Clock, Photos, Browser, Phone, and Messages. Stowed, Ask Alpha is a small white pill
+ * centred above the bottom edge, lifted clear of an app's own bottom bar or bottom controls so they stay usable.
  */
 final class AlphaDockLayoutPolicy {
     static final String PREFS_NAME = "alpha_overlay_dock_position";
@@ -153,11 +154,13 @@ final class AlphaDockLayoutPolicy {
         boolean bottomInteractiveControls
     ) {
         if (stowed && appMode != AlphaFloatingOverlayController.AppMode.CAMERA) {
+            String stowedPkg = packageName == null ? "" : packageName.trim();
+            boolean aboveAppBar = hasBottomNavBar(stowedPkg) || bottomInteractiveControls;
             return new ResolvedPlacement(
                 DockPlacement.STOWED_PILL,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
                 0,
-                DEFAULT_BOTTOM_MARGIN_DP,
+                aboveAppBar ? BOTTOM_NAV_CLEARANCE_DP : DEFAULT_BOTTOM_MARGIN_DP,
                 false,
                 true,
                 false

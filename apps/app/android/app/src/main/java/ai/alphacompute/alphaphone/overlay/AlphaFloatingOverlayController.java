@@ -110,10 +110,10 @@ public final class AlphaFloatingOverlayController implements
     private static final long SHEET_RISE_DURATION_MS = AlphaOverlayMotion.DURATION_SHEET_RISE_MS;
     private static final long WINDOW_HANDOVER_FALLBACK_MS = 48L;
     private static final int TUCKED_PILL_WIDTH_DP = 156;
-    private static final int STOWED_PILL_WIDTH_DP = 72;
-    private static final int STOWED_PILL_HEIGHT_DP = 22;
-    private static final int STOWED_PILL_TOUCH_WIDTH_DP = 104;
-    private static final int STOWED_PILL_TOUCH_HEIGHT_DP = 44;
+    private static final int STOWED_PILL_WIDTH_DP = 64;
+    private static final int STOWED_PILL_HEIGHT_DP = 20;
+    private static final int STOWED_PILL_TOUCH_WIDTH_DP = 88;
+    private static final int STOWED_PILL_TOUCH_HEIGHT_DP = 40;
     private static final int STOWED_PILL_BORDER = 0x26000000;
     private static final int STOWED_CENTER_KIND = 6;
     private static final long SCREEN_BEFORE_SHEET_TTL_MS = 5_000L;

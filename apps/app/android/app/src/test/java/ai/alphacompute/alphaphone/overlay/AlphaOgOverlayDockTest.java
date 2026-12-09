@@ -222,6 +222,8 @@ public final class AlphaOgOverlayDockTest {
             false
         );
         assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, stowedWhileListening.placement());
+        assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, stowedWhileListening.yMarginDp());
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, stowedHome.yMarginDp());
 
         AlphaDockLayoutPolicy.ResolvedPlacement cameraNeverStows = AlphaDockLayoutPolicy.resolvePlacement(
             AlphaFloatingOverlayController.AppMode.CAMERA,
