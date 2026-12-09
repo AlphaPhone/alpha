@@ -992,7 +992,8 @@ function sameStagedTranscript(
     selected.id === transcript.offered.record.id && selected.revision === transcript.offered.record.revision
 }
 
-effect function prepareTurnReviews(
+/** The reviews a typed turn carries for the agent to decide, read without changing the board: those still waiting once the turn has dropped what it keeps no longer. */
+effect function turnReviews(
   board: Board,
   conversation: number,
   conversationId: string,
@@ -1000,13 +1001,16 @@ effect function prepareTurnReviews(
   sensitive: boolean,
   effectiveTold: boolean,
 ): PendingReviewSnapshot!! {
+  if (!effectiveTold) return emptyPendingReviews
+  const seen = board.snapshot()
+  return try capturePendingReviews({ seen: { ...seen, media: keptReviews(seen.media, conversation) }, conversation, conversationId, revision, sensitive })
+}
+
+function dropUnkeptReviews(board: Board, conversation: number): void {
   board.change({
     media: keptReviews(board.snapshot().media, conversation),
     mediaNotes: standing(board.snapshot().mediaNotes),
   })
-  return !effectiveTold || sensitive
-    ? emptyPendingReviews
-    : try capturePendingReviews({ board, conversation, conversationId, revision, sensitive })
 }
 
 effect function endRefused(queue: Queue.Queue<Conversation.Event, Cause.Done>, ticket: number, declineReply: boolean, offer = true): void!!Reply.Machine {
@@ -1066,7 +1070,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
       return try endRefused(queue, ticket, true)
     }
     // spec/app/assistant/context.md, "A reviewed email or voice-note transcript flag travels in structured turn context, never inside the owner's request text"
-    const pendingBeforeTurn = try prepareTurnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
+    const pendingBeforeTurn = try turnReviews(board, chats.chosen, known.record.id, context.revision, context.sensitive, effectiveTold)
     const { metadata: screen, captured, sms, attachment: openFile } = try screenTold(effectiveTold, context, pendingBeforeTurn.summaries.length > 0, transcript?.offered, mailReview.email, attachedPage?.offered)
     const visit = screenVisit(captured, request === undefined ? text : "")
     const inboxDraft = screen?.screen?.view === "inbox" ? inboxDraftOnScreen() : undefined
@@ -1187,6 +1191,7 @@ function postTurn(ticket: number, told: boolean, context: Conversation.Context) 
         if (fullText !== "") preview(fullText, false)
       },
     }
+    dropUnkeptReviews(board, chats.chosen)
     const asked = try views.begin()
     // spec/app/assistant/context.md, "A turn asked while Files shows a readable document attaches it for that turn"
     const openDocument = openFile !== undefined && !files.some((one) => one.id === openFile.id) && Locator.sendsOpenDocument("Typed", {

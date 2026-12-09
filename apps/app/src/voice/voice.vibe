@@ -968,7 +968,7 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const pendingBeforeTurn = !told || chat === undefined || screen === undefined || shownChat === undefined
     ? emptyPendingReviews
     : try capturePendingReviews({
-      board: chat, conversation: shownChat, conversationId: record.id, revision: screen.context.revision, sensitive: screen.context.sensitive,
+      seen: chat.snapshot(), conversation: shownChat, conversationId: record.id, revision: screen.context.revision, sensitive: screen.context.sensitive,
     })
   const observed = told && screen !== undefined && memory.screen !== undefined ? try memory.screen(screen.context, pendingBeforeTurn.summaries.length > 0) : undefined
   const existing = chat?.snapshot().media

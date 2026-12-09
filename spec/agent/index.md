@@ -99,7 +99,8 @@ contents; pressing a control the screen description lists when the owner
 asks to tap, press, open, show, select, switch to or turn it on, a tab
 included, with `PROPOSE_DEVICE_ACTION`'s `screen_press` (on Home, only a
 request to tap, press or click it, open or show there being VIEWS), rather than telling them to tap it, a consequential one reaching
-them as a review card; treating a layer in front that asks the owner a
+them as a review card unless the screen description marks it as answering
+the question in front; treating a layer in front that asks the owner a
 question before something of theirs is done (“Discard this draft?”) as
 not yet done, never saying it happened until a press of it ran (without
 this, with the question withheld, the model answered “The draft is

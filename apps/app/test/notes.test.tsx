@@ -487,7 +487,7 @@ describe("Notes", () => {
     } finally { copy.mockRestore(); }
   });
 
-  it('Reviews the saved editor note before handing its text off, also under Ask Alpha\'s sheet (spec/app/notes/actions.md, "Share reviews the saved note before an explicit destination receives its text"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+  it('Reviews the saved editor note before handing its text off, also under Ask Alpha\'s sheet (spec/app/notes/actions.md, "Share reviews the saved note before an explicit destination receives its text"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
     const world = scene();
     const { alpha, runtime } = await openNotesFromHome(world);
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded");

@@ -366,7 +366,7 @@ function askedOpen(proposal: Proposal, opened: Session, message: string, actions
 function directOpenSteps(answer: readonly Proposal[], opened: Session, message: string, actions: ReadonlyMap<string, ReplyAction>, at: number, atOnce: boolean, visit: ScreenVisit | undefined): readonly Proposal[] {
   const asked = answer.filter((proposal) => askedOpen(proposal, opened, message, actions, at, atOnce, visit))
   if (asked.length === 1) return asked
-  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": several screen steps of one reply run one after another, in the reply's order.
+  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": several screen steps of one reply run one after another, in the reply's order.
   if (asked.length > 1 && asked.every((proposal) => {
     const step = readOperation(proposal.payload.operation)?.operation
     return step !== undefined && isScreenOperation(step)

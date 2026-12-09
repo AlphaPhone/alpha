@@ -496,7 +496,8 @@ pure def lawAPageBrowserWithheldIsNeverSent(peer: Peer): bool = not(sendsPage(tr
 > screen in front shows and to press a button or fill a field I name there,
 > so that "what do you see?", "turn on the flash" and "set the title to
 > test" just work, while nothing private is read and nothing that sends,
-> calls or deletes happens without my approval.
+> calls or deletes happens without my approval: a review card's yes, or my
+> own words clearly choosing the answer to a question the screen asks me.
 
 ### A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card
 
@@ -629,7 +630,10 @@ Alpha for the owner's yes, the cards that turn carries for the agent to
 decide, describes no answer: the question's buttons are then described as
 any consequential control is, so a yes decides the card it names and never
 also the question behind it. A control the native Notes list offers is
-never an answer, since that offer carries no consequence.
+never an answer, since that offer carries no consequence. The model below
+takes whether a control answers the question in front as the phone's
+reading of the view gives it, and states only what a waiting card does to
+it.
 
 ```quint
 type ScreenView = OrdinaryView | HomeView | WithheldView
@@ -638,7 +642,7 @@ pure def describesAnswer(answersInFront: bool, reviewWaits: bool): bool = answer
 
 pure def lawNoAnswerIsDescribedWhileAReviewWaits(answersInFront: bool): bool = not(describesAnswer(answersInFront, true))
 
-pure def lawOnlyAButtonOfTheQuestionInFrontAnswers(reviewWaits: bool): bool = not(describesAnswer(false, reviewWaits))
+pure def lawAControlThatAnswersNoQuestionInFrontIsNeverDescribedAnAnswer(reviewWaits: bool): bool = not(describesAnswer(false, reviewWaits))
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
@@ -657,7 +661,7 @@ pure def statesSensitive(sensitive: bool, shown: ScreenView): bool = sensitive o
 pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensitive(sensitive, WithheldView)
 ```
 
-### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review
+### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front
 
 The phone declares `screen.control.v1`, and the agent proposes a
 `screen_press` or a `screen_fill` that names a control by the label the

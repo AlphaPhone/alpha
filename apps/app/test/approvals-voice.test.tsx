@@ -1,10 +1,13 @@
 // @vitest-environment happy-dom
 // spec/app/settings/preferences.md, "Asked to change the appearance, the agent chooses it as the owner would, and never the legible text"
 // spec/app/settings/preferences.md, "Ask before Alpha acts covers the agent's actions on the web, with the camera, in Photos and Files, its reading of the latest texter's number and its text drafts"
-// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"
 // spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"
 // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"
+import { InboxDiscardDialog } from "@repo/ui";
+import { act } from "react";
+import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect } from "effect";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
@@ -98,6 +101,49 @@ describe("Approvals mode, Legible text consequence, compound reviews, and Voice 
 
     await drawn(() => vi.waitFor(() => expect(review.claims).toContain("ask-notes"), { timeout: 10_000 }));
     expect(approveButtons()).toEqual([]);
+  });
+
+  it('in Voice under "Discard this draft?" tells Discard as its answer and draws no card for it, and while a card waits tells it only as consequential and runs no spoken yes (spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls")', async () => {
+    const world = { ...scene(), phone: true, image: true, signedIn: false };
+    const review = textReview(world.notes.owner, "voice-review-discard", { type: "screen_press", label: "Discard" });
+    world.telephony.textReview = review;
+    const { alpha, area } = await bootApp(world, false, false);
+    await drawn(() => alpha.runtime.runPromise(Effect.flatMap(Shell.Machine, (m) => m.send({ type: "openView", view: "Settings" }))));
+    await until(alpha, alpha.runtime, Shell.Machine, (s) => Shell.showing(s, "Settings") && s.assistant === "Bar");
+    let discarded = 0;
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const question = createRoot(host);
+    act(() => { question.render(<InboxDiscardDialog open onDiscard={() => { discarded += 1; }} onKeep={() => undefined} />); });
+    await startVoice(alpha, area);
+    world.ask.metadata = [];
+    const sent = (turn: number) => world.ask.metadata?.[turn] as { readonly pendingReviews?: readonly unknown[]; readonly screen?: { readonly controls: ReadonlyArray<{ readonly label: string }> } } | undefined;
+    const discardSent = (turn: number) => sent(turn)?.screen?.controls.find(({ label }) => label === "Discard");
+
+    world.ask.nextReplyChunks = ["Review Discard on your phone."];
+    world.ask.nextActions = () => [reviewProposal("voice-review-discard")];
+    await drawn(() => speak(world, "Discard it for review"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 1 && !s.reviewPending && s.phase === "Listening");
+    await later(alpha, 300);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": a spoken turn tells the question's Discard as its answer; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": no spoken card stands for it.
+    expect([discardSent(0), approveButtons(), discarded]).toEqual([{ role: "button", label: "Discard", consequence: "destructive", answers: true }, [], 0]);
+
+    nextProposal(review, "voice-review-keep", { type: "screen_press", label: "Keep" });
+    world.ask.nextReplyChunks = ["Review Keep on your phone."];
+    world.ask.nextActions = () => [reviewProposal("voice-review-keep")];
+    await drawn(() => speak(world, "Maybe keep it"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 2 && s.reviewPending && s.phase === "Listening");
+    await drawn(() => vi.waitFor(() => expect(approveButtons()).toHaveLength(1)));
+
+    nextProposal(review, "voice-press-discard", { type: "screen_press", label: "Discard" });
+    world.ask.nextReplyChunks = ["Discarding the draft."];
+    world.ask.nextActions = () => bindDirect(world, review);
+    await drawn(() => speak(world, "Yes, discard it"));
+    await until(alpha, area, Voice.Machine, (s) => s.sent === 3 && s.phase === "Listening");
+    await later(alpha, 300);
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": while the Keep card waits for a spoken yes, Discard is told only as consequential, and the press does not run at once.
+    expect([sent(2)?.pendingReviews?.length, discardSent(2), discarded, review.receipts]).toEqual([1, { role: "button", label: "Discard", consequence: "destructive" }, 0, []]);
+    act(() => { question.unmount(); });
   });
 
   // spec/app/phone/index.md, "The agent reads the newest calls of the window the owner asked about, and only missed ones when asked"; spec/app/messages/index.md, "The agent reads only the recent texts the owner asked about, and changes nothing"

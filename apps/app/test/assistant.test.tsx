@@ -397,7 +397,7 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   await press("Send");
   // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": both turns saw Notes, only its explicitly named press opened it.
   await vi.waitFor(() => expect(world.ask.metadata?.map((entry) => (entry as { screen?: { controls: ReadonlyArray<{ label: string }> } }).screen?.controls.map(({ label }) => label))).toEqual([expect.arrayContaining(["Notes"]), expect.arrayContaining(["Notes"])]));
-  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
   await until(alpha, alpha.runtime, Shell, (s) => showing(s, "Notes"));
   await later(alpha, 150);
   await vi.waitFor(() => expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-notes" })]), { timeout: 10_000 });
@@ -416,7 +416,7 @@ it('Let my agent see the screen in front and work its controls: a press my messa
   write("Start a fresh one");
   await until(alpha, runtime, Composer, (s) => s.draft.sync === "Kept");
   await press("Send");
-  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": a press the owner's words did not name waits for its card, then runs where the card showed it.
+  // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": a press the owner's words did not name waits for its card, then runs where the card showed it.
   await vi.waitFor(() => expect(button("Approve")).toBeDefined(), { timeout: 10_000 });
   expect(review.receipts).toHaveLength(1);
   await press("Approve");

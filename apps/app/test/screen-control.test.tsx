@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+// spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"; spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front"
 import { NOT_DISPATCHED, chooseScreenControl, screenControlRun } from "@elizaos/agent";
 import type { ReminderListRecord } from "@repo/launcher-records";
 import { BrowserReview, ConfirmDialog, InboxChangeReview, InboxDiscardDialog, InboxDraftReview, Tabs, TabsContent } from "@repo/ui";
@@ -173,7 +173,7 @@ describe("screen-dom and screen-control security hardening", () => {
     act(() => { phone.unmount(); });
   });
 
-  it('classifies destructive and outward controls including BrowserReview confirm actions so unreviewed runs are blocked (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', () => {
+  it('classifies destructive and outward controls including BrowserReview confirm actions so unreviewed runs are blocked (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', () => {
     mountPage([
       "<main>",
       '  <button type="button">Clear data</button>',
@@ -266,7 +266,7 @@ describe("screen-dom and screen-control security hardening", () => {
     act(() => { root.unmount(); });
   });
 
-  it('presses the visible control under Ask Alpha and refuses a withheld view (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review")', async () => {
+  it('presses the visible control under Ask Alpha and refuses a withheld view (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
     let clicks = 0;
     const page = mountPage('<main><button type="button">Next</button></main>');
     page.querySelector("button")?.addEventListener("click", () => { clicks += 1; });
@@ -417,7 +417,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": Settings under the full chat is described as it draws, General not disabled.
     await vi.waitFor(() => expect((world.ask.metadata?.[0] as TurnSent | undefined)?.screen?.controls.find(({ label }) => label === "General")).toMatchObject({ label: "General" }));
     expect((world.ask.metadata?.[0] as TurnSent).screen?.controls.find(({ label }) => label === "General")?.disabled).toBeUndefined();
-    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": the chat lowers to its sheet and the press reaches Settings' own General row.
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": the chat lowers to its sheet and the press reaches Settings' own General row.
     await vi.waitFor(async () => {
       if (review.receipts.length === 0) await later(alpha, 150);
       expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-general" })]);
@@ -459,13 +459,13 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     await turnDone(0);
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the question's Discard is told as its answer.
     expect([sent(0)?.screen?.layer, discardSent(0)]).toEqual(["Discard this draft?", { role: "button", label: "Discard", consequence: "destructive", answers: true }]);
-    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": no card ever stands for an answer.
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": no card ever stands for an answer.
     expect([approveButtons(), discarded, review.receipts]).toEqual([[], 0, []]);
 
     propose("press-discard", "Discard", true);
     world.ask.nextReplyChunks = ["Discarding the draft."];
     await submitTyped(alpha, runtime, "Yes, discard it");
-    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": the answer the owner's words chose runs at once, with no card.
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": the answer the owner's words chose runs at once, with no card.
     await vi.waitFor(async () => {
       if (review.receipts.length === 0) await later(alpha, 150);
       expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-discard" })]);
@@ -478,12 +478,15 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     await submitTyped(alpha, runtime, "Maybe keep it");
     await turnDone(2);
     await vi.waitFor(() => expect(approveButtons()).toHaveLength(1));
+    expect(document.body.textContent).not.toContain("Press “Discard”");
     propose("press-discard-again", "Discard", true);
     world.ask.nextReplyChunks = ["Discarding the draft."];
     await submitTyped(alpha, runtime, "Yes");
     await turnDone(3);
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": while the Keep card waits for a yes, Discard is told only as consequential, and a press of it does not run at once.
     expect([sent(3)?.pendingReviews?.length, discardSent(3), discarded, review.receipts.length]).toEqual([1, { role: "button", label: "Discard", consequence: "destructive" }, 1, 1]);
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": the press goes back to a card of its own.
+    await vi.waitFor(() => expect(document.body.textContent).toContain("Press “Discard”"));
     act(() => { question.unmount(); });
   });
 
