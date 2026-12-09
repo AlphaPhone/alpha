@@ -17,6 +17,8 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.UserManager;
 import android.util.Log;
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
 
 /**
  * Persistent foreground service keeping the native floating Ask Alpha overlay and cross-app
@@ -178,6 +180,11 @@ public final class AlphaFloatingOverlayService extends Service {
 
     @Override public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    /** Prints Ask Alpha's state for {@code dumpsys}; Android calls this on the main thread. */
+    @Override protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
+        AlphaFloatingOverlayController.shared(this).dumpState(out);
     }
 
     private void promoteForeground() {

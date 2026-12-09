@@ -73,6 +73,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import java.io.PrintWriter;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
@@ -802,6 +803,27 @@ public final class AlphaFloatingOverlayController implements
     /** Expands the Ask Alpha sheet from {@code ROLE_ASSISTANT}, voice trigger, or external assist gesture. */
     public void expandFromAssist(String entrySource, String initialQuery, boolean startVoice) {
         expandFromAssist(initialQuery, startVoice ? PillAction.TALK : PillAction.TYPE, null);
+    }
+
+    /**
+     * Prints what Ask Alpha shows, for {@code dumpsys}: its mode, placement, window and the screen bounds of the sheet
+     * and its controls, never what the conversation says.
+     */
+    void dumpState(PrintWriter out) {
+        out.println("mode=" + mode + " placement=" + (activePlacement == null ? "none" : activePlacement.placement())
+            + " stowed=" + isDockStowed() + " windowType=" + activeWindowType + " sheetDetent=" + sheetDetent);
+        out.println("turnInFlight=" + turnInFlight + " voiceListening=" + voiceListening + " voiceSpeaking=" + voiceSpeaking
+            + " voicePaused=" + voicePaused + " controlActive=" + controlActive);
+        out.println("dock=" + screenBounds(pillContainer) + " sheet=" + screenBounds(mode == Mode.SHEET ? sheetCard : null)
+            + " composer=" + screenBounds(mode == Mode.SHEET ? inputField : null)
+            + " expand=" + screenBounds(mode == Mode.SHEET ? sheetExpandButton : null));
+    }
+
+    private static String screenBounds(View view) {
+        if (view == null || !view.isShown()) return "none";
+        int[] at = new int[2];
+        view.getLocationOnScreen(at);
+        return "[" + at[0] + "," + at[1] + "][" + (at[0] + view.getWidth()) + "," + (at[1] + view.getHeight()) + "]";
     }
 
     /** Opens the sheet over an Alpha app that asked on the owner's behalf, sending its prompt, or starting voice when it has none. */
