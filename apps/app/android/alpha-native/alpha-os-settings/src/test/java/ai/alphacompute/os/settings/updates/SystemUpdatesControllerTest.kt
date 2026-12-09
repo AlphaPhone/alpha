@@ -113,8 +113,9 @@ class SystemUpdatesControllerTest {
             }
         """.trimIndent()
 
-        val offer = UpdateManifestParser.parseBestOffer(indexManifest, validManifestSha)
+        val offer = UpdateManifestParser.parseBestOffer(indexManifest, validManifestSha, "launcher")
         assertNotNull(offer)
+        assertNull(UpdateManifestParser.parseBestOffer(indexManifest, validManifestSha, "core"))
         assertEquals(225L, offer?.versionCode)
         assertEquals("1.3.0", offer?.versionName)
         assertEquals("50.0 MB", offer?.formattedSize)
@@ -123,25 +124,26 @@ class SystemUpdatesControllerTest {
         val insecureHttp = """
             {"schema":"alpha-update/v1","versionCode":300,"variant":"launcher","signerSha256":"$validSigner","apkUrl":"http://updates.alphaphone.dev/a.apk","sha256":"$validSha","sizeBytes":1000}
         """.trimIndent()
-        assertNull(UpdateManifestParser.parseBestOffer(insecureHttp, validManifestSha))
+        assertNull(UpdateManifestParser.parseBestOffer(insecureHttp, validManifestSha, "launcher"))
 
         val credentialUrl = """
             {"schema":"alpha-update/v1","versionCode":300,"variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://user:pass@updates.alphaphone.dev/a.apk","sha256":"$validSha","sizeBytes":1000}
         """.trimIndent()
-        assertNull(UpdateManifestParser.parseBestOffer(credentialUrl, validManifestSha))
+        assertNull(UpdateManifestParser.parseBestOffer(credentialUrl, validManifestSha, "launcher"))
 
         val badDigest = """
             {"schema":"alpha-update/v1","versionCode":300,"variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/a.apk","sha256":"not-hex","sizeBytes":1000}
         """.trimIndent()
-        assertNull(UpdateManifestParser.parseBestOffer(badDigest, validManifestSha))
+        assertNull(UpdateManifestParser.parseBestOffer(badDigest, validManifestSha, "launcher"))
     }
 
     @Test
     fun checkInstallPermissionAndRebootFlowTalkToCoreUpdateCoordinator() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val releaseManifest = """{"schema":"alpha-update/v1","versionCode":240,"versionName":"1.4.0","notes":"Faster local inference","variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-240.apk","sha256":"$validSha","sizeBytes":62914560}"""
+        var releaseManifest = """{"schema":"alpha-update/v1","versionCode":240,"versionName":"1.4.0","notes":"Faster local inference","variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-240.apk","sha256":"$validSha","sizeBytes":62914560}"""
         var installResponse = """{"status":"permission-required"}"""
         var updateStateResponse = """{"bridgeId":"headless","pending":false,"idle":true,"outcome":"installed"}"""
+        val queuedUpdateStates = ArrayDeque<String>()
         var continueReply = CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"status":"opened"}"""))
 
         val bridge = FakeUpdatesBridge().apply {
@@ -164,7 +166,7 @@ class SystemUpdatesControllerTest {
                         )
                         "updateState" -> CorePluginReply(
                             ok = true,
-                            result = SettingsJson.parseObject(updateStateResponse),
+                            result = SettingsJson.parseObject(queuedUpdateStates.removeFirstOrNull() ?: updateStateResponse),
                         )
                         "continueUpdate" -> continueReply
                         "checkForUpdate" -> CorePluginReply(
@@ -204,6 +206,12 @@ class SystemUpdatesControllerTest {
 
         controller.checkForUpdates()
         advanceUntilIdle()
+        assertEquals(UpdateCheckStatus.NO_OFFER_FOR_VARIANT, controller.state.value.checkStatus)
+        assertNull(controller.state.value.availableOffer)
+
+        releaseManifest = releaseManifest.replace("\"variant\":\"launcher\"", "\"variant\":\"core\"")
+        controller.checkForUpdates()
+        advanceUntilIdle()
         assertEquals(UpdateCheckStatus.UPDATE_AVAILABLE, controller.state.value.checkStatus)
         assertEquals(240L, controller.state.value.availableOffer?.versionCode)
 
@@ -222,16 +230,34 @@ class SystemUpdatesControllerTest {
         assertNull(controller.state.value.errorMessage)
 
         installResponse = """{"status":"started"}"""
+        queuedUpdateStates.addAll(
+            listOf(
+                """{"bridgeId":"headless","pending":true,"phase":"downloading","canContinue":false}""",
+                """{"bridgeId":"headless","pending":true,"phase":"downloading","canContinue":false}""",
+                """{"bridgeId":"headless","pending":true,"activationId":"act-0","phase":"paused","canContinue":true}""",
+            ),
+        )
         controller.installAvailableUpdate()
         advanceUntilIdle()
         assertTrue(controller.state.value.statusMessage.orEmpty().contains("started"))
         assertNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.coordinatorState.canContinue)
+        assertEquals("act-0", controller.state.value.coordinatorState.activationId)
+        assertTrue(queuedUpdateStates.isEmpty())
 
         updateStateResponse = """{"bridgeId":"headless","pending":false,"idle":true,"installFailure":{"status":"failed"}}"""
         controller.refresh()
         advanceUntilIdle()
         assertEquals("failed", controller.state.value.coordinatorState.installFailure)
         assertTrue(controller.state.value.errorMessage.orEmpty().contains("could not install"))
+
+        updateStateResponse = """{"bridgeId":"headless","pending":false,"idle":true}"""
+        controller.checkForUpdates()
+        advanceUntilIdle()
+        controller.refresh()
+        advanceUntilIdle()
+        assertEquals(UpdateCheckStatus.UPDATE_AVAILABLE, controller.state.value.checkStatus)
+        assertEquals(240L, controller.state.value.availableOffer?.versionCode)
 
         controller.continueUpdate()
         advanceUntilIdle()
@@ -270,7 +296,7 @@ class SystemUpdatesControllerTest {
     @Test
     fun checkReportsUpToDateWhenOfferVersionMatchesInstalledBuild() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val sameBuildManifest = """{"schema":"alpha-update/v1","versionCode":220,"versionName":"1.3.0","variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-220.apk","sha256":"$validSha","sizeBytes":62914560}"""
+        val sameBuildManifest = """{"schema":"alpha-update/v1","versionCode":220,"versionName":"1.3.0","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-220.apk","sha256":"$validSha","sizeBytes":62914560}"""
         val bridge = FakeUpdatesBridge().apply {
             pluginHandler = { _, method, _ ->
                 when (method) {

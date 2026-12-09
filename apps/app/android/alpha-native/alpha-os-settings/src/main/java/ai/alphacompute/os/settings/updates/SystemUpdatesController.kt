@@ -20,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -93,6 +94,7 @@ enum class UpdateCheckStatus {
     CHECKING,
     UP_TO_DATE,
     UPDATE_AVAILABLE,
+    NO_OFFER_FOR_VARIANT,
     WITHDRAWN,
     FAILED,
 }
@@ -236,7 +238,16 @@ object UpdateManifestParser {
     fun parseBestOffer(
         manifestText: String?,
         manifestSha256: String?,
-    ): UpdateChannelOffer? {
+        installedVariant: String,
+    ): UpdateChannelOffer? = parseOffers(manifestText, manifestSha256)?.let { bestFor(it, installedVariant) }
+
+    fun bestFor(offers: List<UpdateChannelOffer>, installedVariant: String): UpdateChannelOffer? =
+        offers.filter { it.variant.equals(installedVariant, ignoreCase = true) }.maxByOrNull { it.versionCode }
+
+    fun parseOffers(
+        manifestText: String?,
+        manifestSha256: String?,
+    ): List<UpdateChannelOffer>? {
         val root = SettingsJson.parseObject(manifestText) ?: return null
         val schema = root.str("schema") ?: return null
         val rows: List<SettingsJsonValue.Obj> = when (schema) {
@@ -247,13 +258,7 @@ object UpdateManifestParser {
         val validDigest = manifestSha256?.trim()?.lowercase(Locale.ROOT)
             ?.takeIf { HEX_64.matches(it) }
             .orEmpty()
-        val parsed = rows.mapNotNull { row -> parseRow(row, validDigest) }
-        if (parsed.isEmpty()) return null
-        val launcherMatches = parsed.filter {
-            it.variant.equals("launcher", ignoreCase = true) || it.variant.equals("core", ignoreCase = true)
-        }
-        val pool = if (launcherMatches.isNotEmpty()) launcherMatches else parsed
-        return pool.maxByOrNull { it.versionCode }
+        return rows.mapNotNull { row -> parseRow(row, validDigest) }.takeIf { it.isNotEmpty() }
     }
 
     private fun parseRow(
@@ -313,6 +318,7 @@ class SystemUpdatesController(
 
     private var refreshJob: Job? = null
     private var actionJob: Job? = null
+    private var pollJob: Job? = null
 
     fun start() {
         bridge.start()
@@ -322,6 +328,7 @@ class SystemUpdatesController(
     fun close() {
         refreshJob?.cancel()
         actionJob?.cancel()
+        pollJob?.cancel()
         scope.cancel()
     }
 
@@ -363,6 +370,22 @@ class SystemUpdatesController(
                     coreDiagnostics = diagnostics,
                     coordinatorState = coordState,
                 ).withInstallFailure(coordState.installFailure)
+            }
+            pollWhileInstalling()
+        }
+    }
+
+    private fun pollWhileInstalling() {
+        if (pollJob?.isActive == true) return
+        pollJob = scope.launch {
+            repeat(MAX_INSTALL_POLLS) {
+                val coord = _state.value.coordinatorState
+                if (!coord.pending || coord.canContinue) return@launch
+                delay(INSTALL_POLL_INTERVAL_MS)
+                val reply = bridge.corePluginCall("AlphaDevice", "updateState", "{}")
+                if (!reply.ok) return@launch
+                val polled = parseHeadlessUpdateState(reply.result)
+                _state.update { it.copy(coordinatorState = polled).withInstallFailure(polled.installFailure) }
             }
         }
     }
@@ -419,8 +442,8 @@ class SystemUpdatesController(
                 return@launch
             }
 
-            val offer = UpdateManifestParser.parseBestOffer(manifestText, manifestSha256)
-            if (offer == null) {
+            val offers = UpdateManifestParser.parseOffers(manifestText, manifestSha256)
+            if (offers == null) {
                 _state.update { current ->
                     current.copy(
                         brokerConnected = true,
@@ -428,6 +451,22 @@ class SystemUpdatesController(
                         checkStatus = UpdateCheckStatus.FAILED,
                         lastCheckedAtMs = now,
                         errorMessage = "Update manifest failed schema or HTTPS/SHA-256 verification.",
+                    )
+                }
+                return@launch
+            }
+
+            val installedVariant = _state.value.coreDiagnostics.variant
+            val offer = UpdateManifestParser.bestFor(offers, installedVariant)
+            if (offer == null) {
+                _state.update { current ->
+                    current.copy(
+                        brokerConnected = true,
+                        coordinatorState = updatedCoord,
+                        checkStatus = UpdateCheckStatus.NO_OFFER_FOR_VARIANT,
+                        availableOffer = null,
+                        lastCheckedAtMs = now,
+                        statusMessage = "The update channel has no release for this Alpha ${installedVariant.ifBlank { "build" }} yet.",
                     )
                 }
                 return@launch
@@ -495,6 +534,7 @@ class SystemUpdatesController(
                     else -> current.withInstallFailure(status)
                 }
             }
+            pollWhileInstalling()
         }
     }
 
@@ -598,6 +638,9 @@ class SystemUpdatesController(
     }
 
     companion object {
+        private const val INSTALL_POLL_INTERVAL_MS = 2_000L
+        private const val MAX_INSTALL_POLLS = 900
+
         fun parseHeadlessUpdateState(obj: SettingsJsonValue.Obj?): HeadlessUpdateState {
             if (obj == null) return HeadlessUpdateState()
             return HeadlessUpdateState(

@@ -809,6 +809,7 @@ final class LauncherUpdateCoordinator {
   HttpsURLConnection connection = LauncherUpdatePolicy.openHttpsUpdateConnection(
    url, 20_000, 60_000, true, 0, 0, null, null);
   byte[] manifest = LauncherUpdatePolicy.readUpdateManifest(connection, 0);
+  lastHeadlessInstallFailure = null;
   return manifest == null ? new JSObject() : new JSObject()
    .put("manifest", new String(manifest, StandardCharsets.UTF_8))
    .put("manifestSha256", AlphaUtil.sha256Hex(manifest));
