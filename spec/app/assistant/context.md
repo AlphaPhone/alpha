@@ -522,6 +522,30 @@ both labeled “Name”) are told apart by their order on the screen: the
 first keeps its name and the next gets an unused number, such as “New
 note (2)”. A control already named “New note (2)” keeps that name. Each
 press or fill can therefore name one control.
+On a dense renderer screen, a direct typed or spoken press or fill keeps the
+one exact on-screen label the owner names within the turn's description limits.
+The remaining slots prefer controls in the viewport. A hidden, disabled or
+ambiguous control receives no preference.
+
+On a split Android install the Ask Alpha tile opens the elected Core
+assistant before any other activity opens. The signed OS overlay may ask
+Core to start a fresh, single-use Assist session. Android identifies the
+activity beneath the shade, and Core closes the shade as it opens. The
+tile supplies no screen, field, or prompt. If Core cannot accept the
+request, the split chat can open without access to the previous activity.
+An Assist request made while the split chat itself is open does not forward
+the chat's incoming share intent, attachment grants, or previous app URI.
+For the optional AOSP Home, Android must identify the selected, preinstalled
+Launcher3 activity, and Launcher3 verifies the attached Alpha assistant.
+The mounted workspace menu can offer Apps list. The app drawer can offer
+Search apps from its mounted local search editor. A successful press confirms
+the drawer appeared. A successful fill confirms the requested value in that
+same drawer. The offer shares no existing query, installed apps, or results.
+While See screen is on, if the selected Launcher3 is the sole visible
+activity and cannot pass those identity checks, Core answers a direct Apps
+list or Search apps command with a local message that its controls are
+unavailable. The rejection shares no screen description with the agent and
+does not admit the activity for actions.
 
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
@@ -529,15 +553,40 @@ another origin (a frame of Alpha's own adds only its visible text) or of a
 native surface that provides no app-owned screen description. On the native
 Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers its search, layout and
-New note controls. The editor offers visible Title, Note, Back and More
-options controls, along with Pin note or Unpin note, Add checklist, the
-List item button and numbered fields for checklist items when drawn. New
-note, pinning, checklist changes and the autosaving fields require review.
+New note controls. Native Notes, Phone Recents and Contacts, and the
+native Messages list offer **Clear search** when the drawn field holds
+text and the clear button is fully visible. The press uses the owner's
+clear handler and confirms after the same field draws empty and the
+button disappears. The offer carries the label and omits the query.
+Ask Alpha can use **Open note in position 2** for a
+saved note with content when its whole card is visible and unobstructed.
+Positions count the entire filtered list, with pinned notes first. Ask
+Alpha confirms the opening when the matching editor draws Back. The
+foreground context for that editor carries a generic title and route.
+While Undo is available for a recent deletion, opening stays with the
+owner. The editor offers visible Title, Note, Back and More options
+controls, along with Pin note or Unpin note, Add checklist, the List item
+button, and numbered fields and Check item or Uncheck item buttons for
+each visible checklist row. A press autosaves that row with
+the same behavior as tapping its checkbox. The receipt confirms the new
+checkmark only while that same row is drawn in the same editor. If the
+row moves out of view and cannot be confirmed, the receipt says so. The
+editor labels each visible tint swatch. Ask Alpha can press an unselected
+swatch, and the receipt waits for that tint in the same drawn editor.
+New note, pinning, checklist and tint changes, and the autosaving fields require review.
 Back also requires review because closing a blank note can remove it.
-More options opens the owner menu. While that menu or the Ask Alpha
-analysis covers the editor, the offer is withdrawn. The offer shares no
-stored note text or field values. Leaving the screen, changing the shown
-view or acting once retires the offer. The native Phone app uses the same
+More options confirms the owner's menu only after Close note options is
+drawn. While the menu covers the editor, it offers Close note options.
+Closing confirms that the menu is gone and the same note editor is drawn.
+Sharing, Ask Alpha analysis, clearing completed items and deleting stay
+with the owner. An analysis response belongs to the note editor visit that
+requested it. A newer request or editor visit cannot receive or append an
+older result. While the analysis sheet covers the editor, only Close note
+analysis is offered. The receipt waits for the sheet to leave and the same
+editor to be drawn. Appending the result stays with the owner. The screen
+offer shares no analysis contents, stored note text or field values.
+Leaving the screen, changing the shown view or acting once retires the
+offer. The native Phone app uses the same
 signed foreground offer for its Recents, Contacts, and Keypad navigation
 buttons, and its labeled search field where drawn.
 Contacts can open New contact. While that draft is in front, it offers
@@ -550,6 +599,9 @@ tap. The number readout, T9 matches, search values, contact records, and
 live-call and review surfaces stay on the phone. Native Messages offers
 its list search and the button that opens the new conversation. The new
 conversation offers the recipient and phone number draft fields and Cancel.
+While its Message (optional) field is drawn, Ask Alpha can fill that field
+after review. The receipt follows the requested text appearing in the same
+draft without changing the recipient or number. Start stays with the owner.
 A conversation offers Back and its Text message or RCS message field.
 Both require review because leaving or replacing the draft can discard
 unsent text. The review shows what the owner asked to fill. The phone fills
@@ -680,10 +732,28 @@ can offer Back to albums. The button returns through the current album's
 own handler and confirms when the Albums list has loaded. The offer follows
 the visible album while it is in front and carries no album name, media
 name, count or image.
-The native Alpha OS Settings hub offers its visible Phone Use & APK
-Control, Notification summaries, Sandboxed Google Play, and Themes &
-navigation links as navigation buttons. Each subpage offers Back once it
-is visible. A Phone Use profile preview replaces the parent offer. Settings
+The native Alpha OS Settings hub reports its Alpha OS heading and offers
+its visible Local AI, Phone Use & APK Control, Notification summaries,
+Sandboxed Google Play, Themes & navigation, and Linux Terminal (AVF)
+links as navigation buttons. The visible **Resident Agent** card opens the
+same Local AI page through its own named control. A hub press confirms
+when the exact destination it opened has drawn and is in front. Each
+subpage offers Back once it is visible.
+The Local AI and Linux Terminal pages report their headings. With the
+Local AI status connection ready, Ask Alpha can press the fully visible
+**Refresh local AI status** button. It confirms when the same page reflects
+the status returned by that request. The visible Linux Terminal
+**Refresh status** button runs the same AVF and Linux bridge status reads
+as the owner's tap. It confirms only when both reads return and the same
+visible page reflects both results. A skipped, failed, or retired read
+does not earn confirmation. Local model status and management controls
+stay in Settings. An owner-opened cellular download confirmation
+reports its fixed heading and offers **Cancel** while both are fully visible.
+Pressing Cancel dismisses only that opening and confirms after the same
+Local AI page has removed the confirmation. The model details and
+**Use cellular** stay with the owner. Terminal launch, bridge
+settings and setup credentials stay with the owner. A Phone Use profile
+preview replaces the parent offer. Settings
 authorization stays at the owner surface. In Themes & navigation, Ask
 Alpha describes the fully visible choice labels and their drawn selection.
 Scrolling out of those labels or a selection change retires the earlier
@@ -698,8 +768,10 @@ owner controls summarization, model routing and per-app notification access.
 Phone Use reports its visible accessibility switch and execution display
 choices with their drawn state. Ask Alpha can open the visible **Preview
 diff for Focus Mode** or **Preview diff for Recording Mode** through the
-same handler as the owner's button. The phone confirms only when the
-matching preview heading is visible on the same Phone Use page. When that
+same handler as the owner's button. The phone brings the full preview into
+view if it fits and brings the heading into view if the owner needs to
+scroll through the diff. The phone confirms only when the matching preview
+heading is visible on the same Phone Use page. When that
 heading and **Cancel** are fully visible, Ask Alpha can name the heading and
 press **Cancel** for that exact opening through the owner's dismiss handler.
 It confirms after the preview clears on the same Phone Use visit and leaves
@@ -710,16 +782,33 @@ installation and removal controls stay with the owner. Ask Alpha can use
 Back from either uncovered page.
 Private setting values, package audit details and installation errors stay
 in native Settings.
+The native translucent Phone Use HUD offers **Expand HUD sheet** from
+its collapsed header. When the sheet is drawn, it offers **Collapse HUD
+sheet** and the other visible Phone Use or Digest tab. These controls
+are available while no owner takeover or protected surface is in front.
+The phone uses the owner's handler and confirms a size change after the
+same HUD finishes drawing it with its selected tab preserved. It confirms
+a tab change when the same sheet draws that tab. The offer carries
+neither digest entries nor session and target-app content. Stop, Resume,
+Take Over and Close HUD stay with the owner. When Android also reports an
+activity behind the HUD, this offer requires the exact signed, focused
+HUD activity and the exact other activity identifier from the same Assist
+request, with both still visible. No content or controls come from that
+other activity. An activity leaving the pair withdraws the offer. All
+other split app offers continue to require a single visible activity.
 In native Messages, Attach opens the options on the current ordinary
 conversation. The options offer Close attachments. Alpha waits for the
 sheet to appear or for the same composer to return, with the unsent
 message intact. The options never offer an attachment send, expose
 conversation contents or bypass withholding for verification messages.
-When the owner opens native Phone contact details, Ask Alpha reports the
-fixed title and the visible Close contact details button. The press
-dismisses that exact sheet and confirms after the same search and tab
-return. Contact details and call and favorite controls stay with the
-owner.
+In native Phone Recents, Ask Alpha can press **Contact** when the expanded
+call shows that button in full. The action uses the owner's button handler
+and confirms when the matched contact's sheet is drawn. Changing the
+expanded call or search, or moving the button offscreen, retires the offer.
+In contact details, Ask Alpha reports the fixed title and the visible
+**Close contact details** button. The press dismisses that exact sheet and
+confirms after the same search and tab return. Private contact details and
+call and favorite controls stay with the owner.
 In packaged Files, Create on an open
 new-folder draft can prepare a review for the elected Alpha assistant. The
 card shows the owner the exact proposed name and parent. Its words and
@@ -821,15 +910,103 @@ visible Hide control of the current floating sheet when it is idle and
 unlocked. It closes that sheet through the same handler as tapping Hide.
 **What controls are on the Ask Alpha sheet?** uses the current sheet's
 drawn header and composer to name their visible controls and the screen
-sharing setting. This local answer reads only those controls. Neither
-request sends a chat turn or reads the app behind the sheet. The launcher and
-Core Assistants carry out proposed named controls through the phone's device
+sharing setting. Typing and submitting **Press See screen** uses that sheet's
+visible sharing toggle and confirms the changed setting when the control can
+be used. Typing and submitting **Press Voice dictation** removes that command
+from the current composer and uses the sheet's visible microphone control,
+with the normal microphone permission and capture status. A recording
+started by the sheet's dictation control belongs to that mounted sheet. If the
+sheet closes, a new recording starts, or the owner edits the composer before
+recognition finishes, the old result cannot put text into the composer or send
+a request. Dictation uses the same sheet's empty composer.
+An explicit native voice handoff is separate from sheet dictation. Its capture
+can continue in the floating pill across ordinary apps, but stops when the
+owner cancels, the device locks, or the foreground is protected. Its result
+does not put text into an occupied composer or replace an owner review.
+When the
+owner types **Fill Message Alpha with** and a value into the eligible Core
+sheet and submits it, the phone replaces that exact command in the same
+composer with the literal value. It confirms only after reading that value
+back from the mounted composer. Turning off See screen, covering or retiring
+the sheet, or starting a review withholds the fill. The value remains a
+draft in the owner's field and the local confirmation does not repeat it.
+An ordinary Core sheet can fill its own field even when the app behind it
+cannot supply an Assist description. A retired Assist visit cannot carry a
+fill into a newly opened sheet.
+These local sheet requests send no chat turn and read no app behind the sheet.
+The split fallback sheet keeps the ambient Ask Alpha pill from covering its
+composer on Android 12 or later. The sheet accepts **Fill Message Alpha
+with** followed by a literal from an owner edit in its current unlocked,
+focused composer.
+Submitting that command replaces it with the literal in the same field and
+leaves it as a draft. A retired edit or an unavailable field leaves the
+draft unchanged. The fill sends no turn and uses no attachments or screen
+capture. Launch intents and voice use their regular prompt paths.
+The split fallback sheet answers an explicit screen read locally when it
+has no current screen description. The owner can still ask about an image
+or file they submit from the sheet. An explicit screen read from a new
+launch does not send attachments staged in an earlier visit. A new launch
+with no foreground context clears an earlier app label. Typing, voice and
+sharing within the sheet keep the context that belongs to that interaction.
+When the signed standalone Assistant is in front and See screen is on, an
+explicit request can name its current public navigation controls locally.
+**Press Threads** opens its actual drawer and **Press Close threads**
+returns to the same conversation. In that drawer, **Press New** starts
+one empty local conversation only while there is no composer draft,
+attachment or attachment import, send, retry, or open voice input. The
+receipt waits for the drawer to close and the new chat and empty composer
+to be drawn. Earlier conversations stay intact. **Press Runtime status**
+opens its actual status sheet and **Press Close runtime status** returns
+to the same conversation. Each receipt waits for the destination to be
+drawn.
+Only the voice input visit that started recognition can receive its
+callbacks or submit a final result.
+If Android refuses recognition before the Assistant process has made a
+capture attempt, Ask Alpha can describe the **Voice prompt** field.
+**Fill Voice prompt in the Assistant app with** and a literal updates that
+manual draft. The receipt waits for the same voice visit and conversation
+to show the exact value, and the composer and attachments stay in place.
+Only the owner sends the draft. While it is empty, Ask Alpha can also
+press **Close voice input**. Its receipt waits for the sheet to leave and
+the same conversation, composer and attachments to be drawn. Asking Android
+to destroy a recognizer supplies no retirement receipt for a previous capture.
+The field stays private during and after an actual recognition attempt.
+**Fill Message Alpha in the Assistant app with** and a literal fills the
+standalone Assistant's visible composer in the same conversation. The phone
+confirms after the mounted composer shows that value. The text remains an
+unsent draft, and the fill leaves the conversation and attachments intact.
+With See screen off or that composer unavailable, Core keeps the request
+local and reports that it cannot fill the field. The resident receives no
+turn from these requests. Conversation titles and contents, draft values,
+attachments, status values and send controls stay private.
+The launcher and Core Assistants carry out proposed named controls through the phone's device
 action client. Core shows any approval in its floating sheet and binds it to
 the live offer when the owner chooses Approve. The same journal keeps the
 settled outcome before the phone sends a receipt. Core reports that
 outcome in its answer. If an explicit named press or fill for a signed
 Alpha app has no live offer, Core says it cannot see the active app screen
-or asks the owner to turn on See screen. If the resident grounds a direct
+or asks the owner to turn on See screen. For an explicit request to describe
+the active screen, Core requires visible text or labeled controls from the
+current visit, or a permitted visual description of that screen. An app name
+alone is insufficient. When a signed app has a current offer, Core answers
+an explicit screen read on the phone using the offer's visible text,
+labels and public control states. It keeps the values attached to field
+controls, Android action handles and the prompt out of the answer. With no
+current evidence, Core answers locally that the screen is unavailable or
+asks the owner to turn on See screen. It does
+not use a previous screen from the conversation to answer the request.
+The launcher handles the same explicit request in its composer and in Talk,
+including “What do you see on screen?” and “What controls are visible?”
+When the turn carries visible text or labeled controls from the current launcher
+view, the phone answers with the view's text, control labels and public states.
+It keeps editable field values out of that answer and renders the words as plain text.
+The mounted view, including a dialog, menu or nested editor visit, still has to
+match and stay permitted when the answer is kept and when prepared audio plays.
+If the turn cannot carry visible text or labeled controls, the current
+conversation shows the phone's unavailable answer and Talk can read it aloud.
+An attachment, quote, or readable document open in Files still travels with an
+ordinary chat request.
+If the resident grounds a direct
 request in the description and the current offer has no action for that
 control, Core says that control is unavailable. When the live screen is
 available and the resident cannot report whether it can take the screen
@@ -846,7 +1023,12 @@ own consent or operation: the body of an email, the bubbles of a
 conversation and the previews of conversations and emails, the call log,
 voicemail and the launcher keypad, and every Call and Send control of a
 call, text, email or chat, so a call or a message goes only through its own reviewed
-operation; a code the owner types for an account is marked secret. A
+operation; a code the owner types for an account is marked secret. On
+Android, Ask Alpha never captures a picture of an Alpha app's screen on its
+own, and a turn from one carries neither its pixels nor its name; the
+owner's own Screen attachment, chosen in the composer on a screen that is
+neither secure nor a protected target, is that owner's consent, and only
+that one picture goes with the turn. A
 question a view asks the owner before something of theirs is done, opened
 by the owner's tap or by a press the owner asked for, is not withheld:
 Inbox's “Discard this draft?”, “Archive 1 email?” and “Move to Trash 1
@@ -895,12 +1077,24 @@ names nothing on it. On the unobstructed Wallet page, the description is
 their selection. Ask Alpha can press the other tab using the page's own
 selection and confirms after that tab is drawn selected. On **Passes & Cards**,
 its enabled **Add pass** opens the ordinary manual **Add to Passes** sheet.
-Ask Alpha can press **Close add pass** or fill **Pass title** while that manual
-draft is pristine. A fill changes only the retained local input and refuses
+Ask Alpha can press **Close add pass** while the default manual draft is
+pristine. In an empty manual draft it can press a visible alternate pass
+type and confirm the selection in the same sheet. **Pass title**, **Issuer**,
+and **Subtitle** are available individually while blank in that same safe
+manual draft. A fill changes only the retained local input and refuses
 payment-card data. Close returns to the same Passes & Cards tab. The manual
-sheet describes only its fixed title and these controls. Wallet balances,
-addresses, pass contents, payment controls, file import, bank links, barcode,
-NFC, saving and the owner's other Wallet sheets stay outside the description.
+sheet describes its fixed title and the available controls described here.
+An ordinary selected pass sheet describes **Pass details** and
+its **Close pass** button, which returns to the same deck. On **Crypto**,
+the visible **Receive** button opens the ordinary receive sheet when an
+account is available. The sheet describes **Receive** and **Close receive**,
+which returns to the same Crypto tab. On a Send sheet whose recipient and
+amount are still blank, Ask Alpha can see **Send** and **Close transfer
+draft**. Its close returns to the same Crypto tab without asking to send
+funds. Wallet balances, addresses, address QR codes and clipboard controls,
+pass contents, transfer inputs and payment controls, file import, bank
+links, barcode, NFC, saving and the owner's other Wallet sheets stay outside
+the description.
 When there is more than fits, the controls on the visible part of the
 screen are kept first, then text is cut, and the description says it was
 cut; a very large page is read only up to a bound, and the description
@@ -926,7 +1120,7 @@ and a photo's "Remove from
 favorites" only unmarks it, as "Favorite" marks it again.
 
 ```quint
-type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WithheldView
+type ScreenView = OrdinaryView | HomeView | WalletSections | WalletPassDraft | WalletPassDetail | WalletReceive | WalletTransferDraft | WithheldView
 
 pure def describesScreen(observed: bool, sensitive: bool, shown: ScreenView, peer: Peer): bool =
   observed and not(sensitive) and shown != WithheldView and peer.takes
@@ -960,7 +1154,9 @@ to the foreground view or layer that held it when the request was sent.
 Closing a layer ends that visit, even when a reopened layer uses the same
 title and control label. A redraw keeps a bound press available when the
 same mounted control still acts on the same state and draws the same
-destination. On Home the owner's
+destination. A Notes checklist fill confirms the result in the same mounted
+editor and field even if keeping that edit refreshes the screen observation.
+On Home the owner's
 typed or spoken request must explicitly ask to press, tap or click the
 control by its entire visible name. Home does not allow a screen fill.
 “Press Notes” uses the visible Notes control. “Open Notes” uses Alpha's
@@ -1024,7 +1220,8 @@ when it runs the step, and the model does not check it.
 
 ```quint
 pure def screenStepAllowed(sensitive: bool, shown: ScreenView, stillAsked: bool, explicitHomePress: bool): bool =
-  not(sensitive) and stillAsked and (shown == OrdinaryView or shown == WalletSections or shown == WalletPassDraft or (shown == HomeView and explicitHomePress))
+  not(sensitive) and stillAsked and (shown == OrdinaryView or shown == WalletSections or shown == WalletPassDraft
+    or shown == WalletPassDetail or shown == WalletReceive or shown == WalletTransferDraft or (shown == HomeView and explicitHomePress))
 
 pure def lawOnlyTheOwnersNamedPressWorksOnHome(peer: Peer, explicitHomePress: bool): bool =
   (describesScreen(true, false, HomeView, peer) iff peer.takes)

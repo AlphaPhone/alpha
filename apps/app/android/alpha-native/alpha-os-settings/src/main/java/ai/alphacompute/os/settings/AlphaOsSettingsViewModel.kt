@@ -2,6 +2,8 @@ package ai.alphacompute.os.settings
 
 import ai.alphacompute.nativeipc.AlphaOsClient
 import ai.alphacompute.nativeipc.AlphaOsUiState
+import ai.alphacompute.nativeipc.AndroidSettingsPreferenceStore
+import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.NavPolicyMode
 import ai.alphacompute.nativeipc.NotificationSummaryMode
@@ -103,6 +105,7 @@ object SensitiveClipboard {
 /** Shared ViewModel coordinating [AlphaOsClient] across all native OS Settings screens. */
 class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(application) {
     private val appContext = application.applicationContext
+    private val settingsPrefs = AndroidSettingsPreferenceStore(appContext)
     private val client = AlphaOsClient(context = appContext)
     private val platformBridge = AndroidSettingsPlatformBridge(context = appContext)
     private val accountController = AccountBillingController(
@@ -134,6 +137,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         onSelectLocalAiMode = { mode -> client.setLocalAiMode(mode) },
         onByokConfiguredChanged = { configured -> oobeController.syncDeviceConfigured(configured) },
     )
+    private val _seeScreenEnabled = MutableStateFlow(
+        AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs),
+    )
     private val _linuxClipboardFeedback = MutableStateFlow<String?>(null)
     private var copySetupJob: Job? = null
 
@@ -143,6 +149,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     val vaultState: StateFlow<PasswordVaultUiState> = vaultController.state
     val providerKeysState: StateFlow<ProviderKeysUiState> = providerKeysController.state
     val oobeState: StateFlow<OobeUiState> = oobeController.state
+    val seeScreenEnabled: StateFlow<Boolean> = _seeScreenEnabled.asStateFlow()
     val linuxClipboardFeedback: StateFlow<String?> = _linuxClipboardFeedback.asStateFlow()
 
     init {
@@ -185,6 +192,14 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun setAccessibilityEnabled(enabled: Boolean) = client.setAccessibilityEnabled(enabled)
 
+    fun setSeeScreenEnabled(enabled: Boolean) {
+        _seeScreenEnabled.value = AlphaThemeProvider.persistSeeScreenEnabled(
+            prefs = settingsPrefs,
+            enabled = enabled,
+            onChanged = { AlphaThemeProvider.notifySettingsChanged(appContext) },
+        )
+    }
+
     fun previewProfile(profileId: String, onlyWhenClosed: Boolean) = client.previewProfile(profileId, onlyWhenClosed)
 
     fun dismissProfilePreview(visit: Long) = client.dismissProfilePreview(visit)
@@ -219,7 +234,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun downloadLocalAiModel(modelId: String, allowMetered: Boolean = false) =
         client.downloadLocalAiModel(modelId, allowMetered)
 
-    fun dismissMeteredDownloadPrompt() = client.dismissMeteredDownloadPrompt()
+    fun dismissMeteredDownloadPrompt(prompt: LocalAiMeteredPrompt) = client.dismissMeteredDownloadPrompt(prompt)
 
     fun cancelLocalAiDownload(modelId: String) = client.cancelLocalAiDownload(modelId)
 
@@ -273,7 +288,10 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshAccountBilling() = accountController.refresh(force = true)
 
-    fun onSettingsResumed() = accountController.onActivityResumed()
+    fun onSettingsResumed() {
+        _seeScreenEnabled.value = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs)
+        accountController.onActivityResumed()
+    }
 
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()
 

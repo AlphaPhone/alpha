@@ -691,4 +691,5 @@ How `pnpm check` runs them, in its `tests` stage:
   and your final reply includes Vibestack Studio's review link
   (`<studioUrl>&view=prototypes` when prototypes exist or changed).
 - What you wrote has had its passes under "Writing code".
-- Your summary follows "When you stop" in the sync skill.
+- Your summary follows "When you stop" in the sync skill. Explain each new,
+  changed or removed story, rule or contract and report its signoff status.

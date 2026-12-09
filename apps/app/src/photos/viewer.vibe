@@ -5,10 +5,10 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Library from "../../gen/app__photos.effect.vibe"
 import type { Actor } from "../../gen/app__photos__actor.effect.vibe"
 import * as Viewer from "../../gen/app__photos__viewer.effect.vibe"
-import { PhotosPort, canReplaceBrowserEdit, isBrowserEdit, photoEmailMaxBytes, type BrowserSource, type PhotoAttachmentUse } from "../platform/index.vibe"
+import { PhotosPort, canReplaceBrowserEdit, isBrowserEdit, photoEmailMaxBytes, type BrowserSource, type GrantedCameraCapture, type PhotoAttachmentUse } from "../platform/index.vibe"
 import { browserPhotoThumbnail, forgetEditedPhoto, photoRefusal, renderEditedPhoto, type BrowserEditFrame, type PhotoLook } from "../platform/index.vibe"
 import { clipRefusal, renderBrowserClip } from "../platform/index.vibe"
-import { Catalog } from "./catalog.vibe"
+import { Catalog, type BorrowedCapture } from "./catalog.vibe"
 import { answer, applying, reacting, run, started, together, type Job, migratedStore, type SentBy } from "../runtime/index.vibe"
 import { createShelf, type Shelf } from "../runtime/index.vibe"
 import { say, type Said } from "../notices/index.vibe"
@@ -127,6 +127,15 @@ const failed = (ticket: number): Viewer.Event => ({ type: "loaded", ticket, ok: 
 effect function loaded(ticket: number, photo: number): Viewer.Event!!(Viewer.Machine | Catalog | OpenedPhoto | PhotosPort) {
   const viewing = try Viewer.Machine
   const cache = try Catalog
+  const borrowed = try cache.borrowedCapture(photo)
+  if (borrowed !== undefined) {
+    const live = try viewing.get()
+    const kind = borrowed.media.kind === "video" ? "Clip" : "Still"
+    const duration = kind === "Clip" ? Math.max(1, Math.round(borrowed.media.duration * 10)) : 0
+    if (!Viewer.borrowed(live) || !Viewer.canLoaded(live, ticket, kind, duration, "Phone")) return failed(ticket)
+    try (try OpenedPhoto).hold({ photo, uri: borrowed.media.source, local: false })
+    return { type: "loaded", ticket, ok: true, kind, duration, revision: try cache.revision(), favourite: false }
+  }
   const { rows } = try cache.displayed()
   const row = rows.get(photo)
   if (row === undefined) return failed(ticket)
@@ -150,6 +159,41 @@ effect function loaded(ticket: number, photo: number): Viewer.Event!!(Viewer.Mac
   if (uri === undefined || uri === "") return failed(ticket)
   try (try OpenedPhoto).hold({ photo, uri, local: false, item })
   return { type: "loaded", ticket, ok: true, kind, duration, revision: try cache.revision(), favourite: item.favorite === true }
+}
+
+/** Opens the single verified capture and confirms its mounted image or video before replying. */
+export effect function drawBorrowedCameraCapture(
+  claimId: string, drawn: (kind: GrantedCameraCapture["kind"], source: string) => boolean,
+): boolean!!(Viewer.Machine | Catalog | OpenedPhoto | PhotosPort) {
+  const media = try (try PhotosPort).readCameraCapture(claimId)
+  if (media === undefined) return false
+  const viewer = try Viewer.Machine
+  const cache = try Catalog
+  const open = try OpenedPhoto
+  const capture: BorrowedCapture = { claimId, media }
+  const photo = try cache.admitCapture(capture)
+  if (photo === undefined) return false
+  const accepted = try exit(viewer.send({ type: "openItem", photo, listed: true, secure: false, only: [], reviewing: false, origin: "BorrowedCameraCapture" }, From.owner))
+  if (Exit.isFailure(accepted)) {
+    try cache.discardCapture(capture)
+    return false
+  }
+  const ticket = accepted.value.state.read.ticket
+  for (let check = 0; check < 80; check += 1) {
+    const state = try viewer.get()
+    if (!Viewer.borrowed(state) || !state.visible || state.open !== photo || state.read.ticket !== ticket || state.read.status === "Failed") break
+    if (state.read.status === "Loaded") {
+      const shown = try open.current()
+      if (shown.photo === photo && shown.uri === media.source && drawn(media.kind, media.source)) return true
+    }
+    try sleep(100)
+  }
+  const state = try viewer.get()
+  if (Viewer.borrowed(state) && state.open === photo && state.read.ticket === ticket) {
+    try ignore(viewer.send({ type: "close" }, From.owner))
+  }
+  try cache.discardCapture(capture)
+  return false
 }
 
 const looks: Record<Viewer.Look, PhotoLook> = { Original: "none", Vivid: "vivid", Warm: "warm", Cool: "cool", Mono: "mono", Fade: "fade", Noir: "noir" }

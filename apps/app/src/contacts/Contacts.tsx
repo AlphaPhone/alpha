@@ -110,6 +110,8 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const safe = clear(phone);
   const editing = state.form !== "Shut";
   const fromPhone = shell?.fromPhone ?? false;
+  const needsAccess = accessNeeded(state);
+  const onList = !state.opened && !editing;
   const cardVisit = !fromPhone && readable(state) && shown(state)
     && !state.brought && !state.confirming && !pending(state) && !uncertain(state)
     && opened !== undefined && opened.id === state.contact
@@ -229,7 +231,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const notices = <>
       {pending(state) && <p role="status" className="sr-only">Contact change pending</p>}
       {uncertain(state) && <Banner variant="warn" action={can({ type: "refresh" }) && <Button size="sm" variant="outline" onClick={() => void send({ type: "refresh" })}>Refresh</Button>}>Change unconfirmed</Banner>}
-      {accessNeeded(state) && (
+      {needsAccess && (
         <EmptyState title="Contacts access" icon={<Users />}>
           {can({ type: "allow" }) ? <Button className={allow} onClick={() => void send({ type: "allow" })}>Allow</Button>
             : can({ type: "openSettings" }) && <Button className={allow} onClick={() => void send({ type: "openSettings" })}>Open Settings</Button>}
@@ -238,8 +240,9 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   </>;
   const editor = editing && <Over><Editor runtime={runtime} standalone={standalone} contactVisit={contactLayer === "contacts-edit" ? contactVisit : undefined} /></Over>;
   const content = (
-    <section aria-label="Contacts" data-alpha-thin-layer={state.opened || editing ? contactLayer : "contacts-list"}
-      data-alpha-thin-ready={state.opened || editing ? contactLayer && cardVisit : listVisit}
+    <section aria-label="Contacts" data-alpha-thin-layer={onList ? needsAccess ? "contacts-access" : "contacts-list" : contactLayer}
+      data-alpha-thin-describe={standalone && !fromPhone && onList ? "" : undefined}
+      data-alpha-thin-ready={onList ? listVisit : contactLayer && cardVisit}
       data-alpha-contacts-list-loaded={standalone ? listLoaded : undefined} className="flex min-h-0 flex-1 flex-col">
       <Layers>
         <Under covered={state.opened || editing}

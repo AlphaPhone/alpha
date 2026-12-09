@@ -30,13 +30,13 @@
         x="3"
         y="0" />
 
-    <!-- Page 0: y=0 left clear for top breathing room; Alpha Day widget + 8 daily drivers. -->
+    <!-- Page 0: Top-down layout; Alpha Day widget at y=0..1 + 8 daily drivers at y=2..3, leaving y=4 open above the lifted hotseat. -->
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
         screen="0"
         x="0"
-        y="1"
+        y="0"
         spanX="4"
         spanY="2" />
 
@@ -45,50 +45,50 @@
         packageName="ai.alphacompute.native.notes"
         screen="0"
         x="0"
-        y="3" />
+        y="2" />
     <favorite
         className="ai.alphacompute.nativeapp.calendar.CalendarActivity"
         packageName="ai.alphacompute.native.calendar"
         screen="0"
         x="1"
-        y="3" />
+        y="2" />
     <favorite
         className="ai.alphacompute.nativeapp.inbox.InboxActivity"
         packageName="ai.alphacompute.native.inbox"
         screen="0"
         x="2"
-        y="3" />
+        y="2" />
     <favorite
         className="ai.alphacompute.nativeapp.maps.MapsActivity"
         packageName="ai.alphacompute.native.maps"
         screen="0"
         x="3"
-        y="3" />
+        y="2" />
 
     <favorite
         className="ai.alphacompute.nativeapp.telegram.TelegramActivity"
         packageName="ai.alphacompute.native.telegram"
         screen="0"
         x="0"
-        y="4" />
+        y="3" />
     <favorite
         className="ai.alphacompute.nativeapp.slack.SlackActivity"
         packageName="ai.alphacompute.native.slack"
         screen="0"
         x="1"
-        y="4" />
+        y="3" />
     <favorite
         className="ai.alphacompute.nativeapp.signal.SignalActivity"
         packageName="ai.alphacompute.native.signal"
         screen="0"
         x="2"
-        y="4" />
+        y="3" />
     <favorite
         className="ai.alphacompute.os.settings.AlphaSettingsHubActivity"
         packageName="ai.alphacompute.os.settings"
         screen="0"
         x="3"
-        y="4" />
+        y="3" />
 
     <!-- Page 1: Native Comms and Mail widgets + everyday utilities (Contacts stays in App Drawer). -->
     <appwidget

@@ -4,6 +4,7 @@ import { entry, recall, store } from "../cache.ts";
 import { cacheDirectory } from "../config.ts";
 import { SENDER } from "../gen/classify.ts";
 import type { Json } from "../gen/types.ts";
+import { policyLintStageFailure } from "../lint-polyglot.ts";
 import { exec, writeWhole } from "../run.ts";
 import type { TestProfile } from "../testing/profile.ts";
 import { digest, fileDigestIfExists } from "../util.ts";
@@ -29,12 +30,34 @@ import type {
 
 export type NativeType =
   | { readonly kind: "bool" }
-  | { readonly kind: "int64" }
+  | { readonly kind: "int64"; readonly numericKind?: string }
   | { readonly kind: "string" }
   | { readonly kind: "list"; readonly elem: NativeType }
   | { readonly kind: "set"; readonly elem: NativeType }
   | { readonly kind: "map"; readonly key: NativeType; readonly value: NativeType }
   | { readonly kind: "named"; readonly name: string; readonly target: "enum" | "tagged" | "record" };
+
+const INT64_MIN = -(1n << 63n);
+const INT64_MAX = (1n << 63n) - 1n;
+
+export const NATIVE_INT_BOUNDS: Readonly<Record<string, readonly [bigint, bigint]>> = {
+  U8: [0n, 255n],
+  I8: [-128n, 127n],
+  U16: [0n, 65_535n],
+  I16: [-32_768n, 32_767n],
+  U32: [0n, 4_294_967_295n],
+  I32: [-2_147_483_648n, 2_147_483_647n],
+  U64: [0n, INT64_MAX],
+  I64: [INT64_MIN, INT64_MAX],
+  U128: [0n, INT64_MAX],
+  I128: [INT64_MIN, INT64_MAX],
+  U256: [0n, INT64_MAX],
+  I256: [INT64_MIN, INT64_MAX],
+};
+
+export function nativeIntBounds(numericKind?: string): readonly [bigint, bigint] | undefined {
+  return numericKind ? NATIVE_INT_BOUNDS[numericKind] : undefined;
+}
 
 export interface NativeField {
   readonly name: string;
@@ -220,6 +243,114 @@ export async function runNativeExecOutcome(opts: {
   };
 }
 
+export function serializeExactJson(value: unknown, where = "trace"): string {
+  if (typeof value === "bigint") {
+    if (value < INT64_MIN || value > INT64_MAX) {
+      throw new Error(`${where}: integer ${value} overflows signed 64-bit range [${INT64_MIN}, ${INT64_MAX}]`);
+    }
+    return value.toString();
+  }
+  if (typeof value === "number") {
+    if (!Number.isFinite(value)) throw new Error(`${where}: non-finite number ${value}`);
+    return String(value);
+  }
+  if (value === null || typeof value === "boolean" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item, idx) => serializeExactJson(item, `${where}[${idx}]`)).join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const parts: string[] = [];
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (v === undefined) continue;
+      parts.push(`${JSON.stringify(k)}:${serializeExactJson(v, `${where}.${k}`)}`);
+    }
+    return `{${parts.join(",")}}`;
+  }
+  return "null";
+}
+
+function parseExactNativeInt(raw: unknown, where: string): bigint {
+  if (typeof raw === "bigint") return raw;
+  const text = typeof raw === "number"
+    ? (Number.isInteger(raw) ? String(raw) : "")
+    : (typeof raw === "string" ? raw.trim() : "");
+  if (/^-?\d+$/.test(text)) return BigInt(text);
+  throw new Error(`${where}: expected integer, got ${JSON.stringify(raw)}`);
+}
+
+function validateNativeValueBounds(
+  t: NativeType,
+  raw: unknown,
+  spec: NativeModuleSpec,
+  where: string,
+): void {
+  if (raw === undefined || raw === null) return;
+  if (t.kind === "int64") {
+    const bi = parseExactNativeInt(raw, where);
+    const bounds = nativeIntBounds(t.numericKind) ?? [INT64_MIN, INT64_MAX];
+    if (bi < bounds[0] || bi > bounds[1]) {
+      throw new Error(`${where}: ${t.numericKind ?? "Int64"} value ${bi} out of bounds [${bounds[0]}, ${bounds[1]}]`);
+    }
+    return;
+  }
+  if ((t.kind === "list" || t.kind === "set") && Array.isArray(raw)) {
+    for (let i = 0; i < raw.length; i += 1) {
+      validateNativeValueBounds(t.elem, raw[i], spec, `${where}[${i}]`);
+    }
+    return;
+  }
+  if (t.kind === "map" && typeof raw === "object" && !Array.isArray(raw)) {
+    for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+      validateNativeValueBounds(t.value, v, spec, `${where}[${k}]`);
+    }
+    return;
+  }
+  if (t.kind === "named" && typeof raw === "object" && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    if (t.target === "record") {
+      const rec = spec.records.find((r) => r.name === t.name);
+      if (rec) {
+        for (const f of rec.fields) {
+          validateNativeValueBounds(f.type, obj[f.name], spec, `${where}.${f.name}`);
+        }
+      }
+    } else if (t.target === "tagged") {
+      const union = spec.taggedUnions.find((u) => u.name === t.name);
+      const tag = typeof obj.tag === "string" ? obj.tag : undefined;
+      const variant = union?.variants.find((v) => v.name === tag);
+      if (variant) {
+        for (const f of variant.fields) {
+          validateNativeValueBounds(f.type, obj[f.name], spec, `${where}.${variant.name}.${f.name}`);
+        }
+      }
+    }
+  }
+}
+
+function validateNativeReplayTraces(spec: NativeModuleSpec, traces: ReplayRequest["traces"]): void {
+  const transitionByName = new Map(spec.transitions.map((t) => [t.name, t]));
+  for (let ti = 0; ti < traces.length; ti += 1) {
+    const trace = traces[ti] ?? [];
+    for (let si = 0; si < trace.length; si += 1) {
+      const step = trace[si]!;
+      if (step.state !== undefined && spec.stateType) {
+        validateNativeValueBounds(spec.stateType, step.state, spec, `trace[${ti}][${si}].state`);
+      }
+      const ev = step.event as Record<string, unknown> | undefined;
+      if (ev && typeof ev.type === "string") {
+        const tr = transitionByName.get(ev.type);
+        if (tr) {
+          for (const p of tr.params) {
+            validateNativeValueBounds(p.type, ev[p.name], spec, `trace[${ti}][${si}].event.${p.name}`);
+          }
+        }
+      }
+    }
+  }
+}
+
 export async function prepareNativeReplayContext(opts: {
   readonly req: ReplayRequest;
   readonly langLabel: string;
@@ -244,11 +375,24 @@ export async function prepareNativeReplayContext(opts: {
   if (!fs.existsSync(bridgeFile)) {
     return { immediate: { ok: false, summary: `missing generated ${langLabel} bridge at ${bridgeFile}`, cacheable: false } };
   }
-  const traceContent = `${req.traces.map((trace) => JSON.stringify({ module: req.spec.name, trace: normalizeJsonNumbers(trace) })).join("\n")}\n`;
+  let traceContent: string;
+  try {
+    validateNativeReplayTraces(spec, req.traces);
+    traceContent = `${req.traces.map((trace, idx) => serializeExactJson({ module: req.spec.name, trace }, `trace[${idx}]`)).join("\n")}\n`;
+  } catch (error) {
+    return {
+      immediate: {
+        ok: false,
+        summary: `${langLabel} replay trace validation failed for ${req.spec.name}`,
+        detail: error instanceof Error ? error.message : String(error),
+        cacheable: false,
+      },
+    };
+  }
   const fp = await fingerprint(req.ownerDir);
   const relOwner = path.relative(req.root, req.ownerDir).replaceAll(path.sep, "/");
   const kept = await entry(req.root, "action", `${cacheTag}:${relOwner}:${req.spec.name}`, {
-    format: `${cacheTag}-v1`,
+    format: `${cacheTag}-v2`,
     fp: JSON.stringify(fp),
     bridgeDigest: fileDigestIfExists(bridgeFile),
     traceHash: digest(traceContent),
@@ -314,12 +458,26 @@ function fieldSignatureKey(fieldNames: readonly string[]): string {
   return [...fieldNames].sort().join("\0");
 }
 
+function resolveNativeNumericKind(ir: ModuleIR, t0: Json): string | undefined {
+  if (!t0 || typeof t0 !== "object") return undefined;
+  if (t0.kind === "const") {
+    const def = ir.typedefs.find((d) => d.name === t0.name || d.base === t0.name);
+    const label = (def?.base ?? String(t0.name)).split("::").pop();
+    if (label && NATIVE_INT_BOUNDS[label]) return label;
+    if (def) return resolveNativeNumericKind(ir, def.type);
+  }
+  const nk = ir.types.numericKind(t0);
+  return nk && NATIVE_INT_BOUNDS[nk] ? nk : undefined;
+}
+
 function resolveNativeType(
   ir: ModuleIR,
   t0: Json,
   targetKinds: ReadonlyMap<string, "enum" | "tagged" | "record">,
 ): NativeType {
   if (!t0 || typeof t0 !== "object") return { kind: "int64" };
+  const boundedKind = resolveNativeNumericKind(ir, t0);
+  if (boundedKind) return { kind: "int64", numericKind: boundedKind };
   if (ir.types.numericKind(t0)) return { kind: "int64" };
   const resolved = ir.types.resolve(t0);
   if (resolved.kind === "bool") return { kind: "bool" };
@@ -920,6 +1078,33 @@ function emitSwiftTestContent(spec: NativeModuleSpec, specTy: string, errorTy: s
   ].join("\n");
 }
 
+function swiftBoundsExpr(t: NativeType, expr: string, spec: NativeModuleSpec): string | undefined {
+  if (t.kind === "int64") {
+    const bounds = nativeIntBounds(t.numericKind);
+    if (!bounds) return undefined;
+    const minLit = bounds[0] === INT64_MIN ? "Int64.min" : `Int64(${bounds[0]})`;
+    const maxLit = bounds[1] === INT64_MAX ? "Int64.max" : `Int64(${bounds[1]})`;
+    return `((${expr}) >= ${minLit} && (${expr}) <= ${maxLit})`;
+  }
+  if (t.kind === "list" || t.kind === "set") {
+    const inner = swiftBoundsExpr(t.elem, "$0", spec);
+    return inner ? `(${expr}).allSatisfy { ${inner} }` : undefined;
+  }
+  if (t.kind === "map") {
+    const inner = swiftBoundsExpr(t.value, "$0.value", spec);
+    return inner ? `(${expr}).allSatisfy { ${inner} }` : undefined;
+  }
+  if (t.kind === "named" && t.target === "record") {
+    const rec = spec.records.find((r) => r.name === t.name);
+    if (!rec) return undefined;
+    const checks = rec.fields
+      .map((f) => swiftBoundsExpr(f.type, `(${expr}).${swiftIdent(f.name)}`, spec))
+      .filter((c): c is string => Boolean(c));
+    return checks.length ? `(${checks.join(" && ")})` : undefined;
+  }
+  return undefined;
+}
+
 export function emitSwiftModule(ir: ModuleIR): {
   readonly bridgePath: string;
   readonly bridgeContent: string;
@@ -1048,11 +1233,13 @@ export function emitSwiftModule(ir: ModuleIR): {
     }
     lines.push("        }");
   }
+  const stateBoundsCheck = spec.stateType ? swiftBoundsExpr(spec.stateType, "decoded", spec) : undefined;
   lines.push(
     "    }",
     "",
     `    public static func parseState(_ data: Data) -> ${stateTy}? {`,
     `        guard let decoded = try? JSONDecoder().decode(${stateTy}.self, from: data) else { return nil }`,
+    ...(stateBoundsCheck ? [`        guard ${stateBoundsCheck} else { return nil }`] : []),
     "        return inv(decoded) ? decoded : nil",
     "    }",
     `    public static func parseState(_ json: String) -> ${stateTy}? { json.data(using: .utf8).flatMap(parseState) }`,
@@ -1228,17 +1415,21 @@ function buildSwiftReplayRunner(spec: NativeModuleSpec): string {
   ].join("\n");
 }
 
-function normalizeJsonNumbers(value: unknown): unknown {
-  if (typeof value === "bigint") return Number(value);
-  if (Array.isArray(value)) return value.map(normalizeJsonNumbers);
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
-      out[k] = normalizeJsonNumbers(v);
-    }
-    return out;
-  }
-  return value;
+export function collectUserNativeFiles(
+  ownerDir: string,
+  allFiles: readonly string[],
+  ext: string,
+  isTest: (relPosix: string) => boolean,
+): string[] {
+  return allFiles.filter((abs) => {
+    if (!abs.endsWith(ext)) return false;
+    const rel = path.relative(ownerDir, abs).replaceAll(path.sep, "/");
+    return !rel.startsWith("gen/") && !isTest(rel);
+  });
+}
+
+function isSwiftTestPath(relPosixPath: string): boolean {
+  return /(?:^|\/)Tests\/.*\.swift$/.test(relPosixPath) || /Tests\.swift$/.test(relPosixPath);
 }
 
 async function typecheckSwiftOwner(req: TypecheckRequest): Promise<StageOutcome | undefined> {
@@ -1246,8 +1437,13 @@ async function typecheckSwiftOwner(req: TypecheckRequest): Promise<StageOutcome 
   const bridgeFiles = fs.existsSync(genDir)
     ? fs.readdirSync(genDir).filter((f) => f.endsWith("Bridge.swift")).sort().map((f) => path.join(genDir, f))
     : [];
+  const allSwiftFiles = collectSwiftFiles(req.ownerDir);
+  const userSwiftFiles = collectUserNativeFiles(req.ownerDir, allSwiftFiles, ".swift", isSwiftTestPath);
   const hasPkg = fs.existsSync(path.join(req.ownerDir, "Package.swift"));
-  if (!hasPkg && !bridgeFiles.length) return undefined;
+  if (!hasPkg && !bridgeFiles.length && !userSwiftFiles.length) return undefined;
+
+  const policyFailure = await policyLintStageFailure(req.ownerDir, "swift");
+  if (policyFailure) return policyFailure;
 
   const swiftcExe = findBinaryIn("swiftc");
   const swiftExe = findBinaryIn("swift");
@@ -1258,38 +1454,52 @@ async function typecheckSwiftOwner(req: TypecheckRequest): Promise<StageOutcome 
   const fp = await fingerprintSwift(req.ownerDir);
   const inputs = swiftInputFingerprint(req.ownerDir, "types", "normal");
   const kept = inputs
-    ? await entry(req.root, "types", req.dirPrefix, { format: "swift-types-v1", fp: JSON.stringify(fp), inputs })
+    ? await entry(req.root, "types", req.dirPrefix, { format: "swift-types-v2", fp: JSON.stringify(fp), inputs })
     : undefined;
   if (kept && recall<boolean>(req.memory, kept)) {
-    return { ok: true, summary: "Swift targets pass typecheck (cached)", detail: "", cacheable: true };
+    return { ok: true, summary: "Swift targets pass policy lint and typecheck (cached)", detail: "", cacheable: true };
   }
 
-  for (const file of bridgeFiles) {
-    const res = await runNativeExecOutcome({
-      exe: swiftcExe,
-      args: ["-typecheck", file],
-      cwd: req.ownerDir,
-      okSummary: "",
-      failSummary: `Swift typecheck failed on ${path.basename(file)}`,
-      signal: req.memory.actionSignal,
-    });
-    if (!res.ok) return res;
-  }
-
+  const tasks: Promise<StageOutcome>[] = [];
   if (hasPkg && swiftExe) {
-    const built = await runNativeExecOutcome({
+    for (const file of bridgeFiles) {
+      tasks.push(runNativeExecOutcome({
+        exe: swiftcExe,
+        args: ["-typecheck", file],
+        cwd: req.ownerDir,
+        okSummary: "",
+        failSummary: `Swift typecheck failed on ${path.basename(file)}`,
+        signal: req.memory.actionSignal,
+      }));
+    }
+    tasks.push(runNativeExecOutcome({
       exe: swiftExe,
       args: ["build"],
       cwd: req.ownerDir,
       okSummary: "",
       failSummary: "Swift package failed `swift build`",
       signal: req.memory.actionSignal,
-    });
-    if (!built.ok) return built;
+    }));
+  } else {
+    const checkFiles = [...bridgeFiles, ...userSwiftFiles];
+    if (checkFiles.length) {
+      tasks.push(runNativeExecOutcome({
+        exe: swiftcExe,
+        args: ["-typecheck", ...checkFiles],
+        cwd: req.ownerDir,
+        okSummary: "",
+        failSummary: `Swift typecheck failed on ${checkFiles.map((f) => path.basename(f)).join(", ")}`,
+        signal: req.memory.actionSignal,
+      }));
+    }
   }
 
+  const outcomes = await Promise.all(tasks);
+  const failed = outcomes.find((o) => !o.ok);
+  if (failed) return failed;
+
   if (kept) store(req.memory, kept, true);
-  return { ok: true, summary: "Swift targets pass typecheck", detail: "", cacheable: true };
+  return { ok: true, summary: "Swift targets pass policy lint and typecheck", detail: "", cacheable: true };
 }
 
 async function replaySwiftOwner(req: ReplayRequest): Promise<StageOutcome> {
@@ -1332,6 +1542,20 @@ async function replaySwiftOwner(req: ReplayRequest): Promise<StageOutcome> {
   });
 }
 
+export async function runNativeSelfTestBatch(
+  testFiles: readonly string[],
+  runOne: (testFile: string) => Promise<StageOutcome | undefined>,
+  passSummary: string,
+  kept: Awaited<ReturnType<typeof entry>> | undefined,
+  memory: TestRequest["memory"],
+): Promise<StageOutcome> {
+  const outcomes = await Promise.all(testFiles.map(runOne));
+  const failed = outcomes.find((o) => o && !o.ok);
+  if (failed) return failed;
+  if (kept) store(memory, kept, true);
+  return { ok: true, summary: passSummary, detail: "", cacheable: true };
+}
+
 async function testSwiftOwner(req: TestRequest): Promise<StageOutcome | undefined> {
   if (req.owner.testCommand) return runOwnerCustomTestCommand(req, "Swift");
   const hasPkg = fs.existsSync(path.join(req.ownerDir, "Package.swift"));
@@ -1372,10 +1596,10 @@ async function testSwiftOwner(req: TestRequest): Promise<StageOutcome | undefine
   if (swiftcExe && genTests.length) {
     const workDir = path.join(cacheDirectory(req.root), `swift-selftests-${digest(req.ownerDir).slice(0, 8)}`);
     fs.mkdirSync(workDir, { recursive: true });
-    for (const testFile of genTests) {
+    return runNativeSelfTestBatch(genTests, async (testFile): Promise<StageOutcome | undefined> => {
       const base = testFile.replace(/Tests\.swift$/, "");
       const bridgeFile = path.join(req.ownerDir, "gen", `${base}Bridge.swift`);
-      if (!fs.existsSync(bridgeFile)) continue;
+      if (!fs.existsSync(bridgeFile)) return undefined;
       const runnerFile = path.join(workDir, `Run_${base}.swift`);
       const binFile = path.join(workDir, `run_${base}`);
       writeWhole(
@@ -1391,7 +1615,7 @@ async function testSwiftOwner(req: TestRequest): Promise<StageOutcome | undefine
         signal: req.memory.actionSignal,
       });
       if (!comp.ok) return comp;
-      const run = await runNativeExecOutcome({
+      return runNativeExecOutcome({
         exe: binFile,
         args: [],
         cwd: workDir,
@@ -1399,10 +1623,7 @@ async function testSwiftOwner(req: TestRequest): Promise<StageOutcome | undefine
         failSummary: `Swift self-tests failed (${testFile})`,
         signal: req.memory.actionSignal,
       });
-      if (!run.ok) return run;
-    }
-    if (kept) store(req.memory, kept, true);
-    return { ok: true, summary: "Swift self-tests pass", detail: "", cacheable: true };
+    }, "Swift self-tests pass", kept, req.memory);
   }
 
   return nativeMissingToolOutcome("Swift", "Install Xcode or the Swift toolchain (https://swift.org).");
@@ -1423,7 +1644,5 @@ export const swiftTarget: TargetBackend = {
   fingerprint: fingerprintSwift,
   fastStamps: swiftFastStamps,
   inputFingerprint: swiftInputFingerprint,
-  isTestFile(relPosixPath: string): boolean {
-    return /(?:^|\/)Tests\/.*\.swift$/.test(relPosixPath) || /Tests\.swift$/.test(relPosixPath);
-  },
+  isTestFile: isSwiftTestPath,
 };

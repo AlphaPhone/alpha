@@ -1918,7 +1918,7 @@ export const photos: AreaFlows = {
       id: "browser-choose",
       title: "Choose an image in a browser",
       device: "browser",
-      stories: ['spec/app/photos/index.md, "Story: Choose an image in the browser"'],
+      stories: ['spec/app/photos/index.md, "Story: Choose an image in the browser"', 'spec/app/photos/index.md, "Story: Scan text from a selected image"'],
       async run(capture) {
         const { page, shot } = capture;
         const chooser = () => menu(page, "Photos tools", "Choose image");

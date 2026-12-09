@@ -184,7 +184,9 @@ public final class AlphaContextPlugin extends Plugin {
             call.resolve(new JSObject().put("delivered", false));
             return;
         }
-        boolean delivered = activity.replyAction(claimId, switched, resultJson, errorCode);
-        call.resolve(new JSObject().put("delivered", delivered));
+        Runnable reply = () -> call.resolve(new JSObject().put("delivered",
+            activity.replyAction(claimId, switched, resultJson, errorCode)));
+        if (activity.isCameraCaptureTask()) activity.runOnUiThread(reply);
+        else reply.run();
     }
 }

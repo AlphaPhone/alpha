@@ -1597,7 +1597,7 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
             readonly toolChoice?: "auto" | "none";
             readonly signed?: boolean;
             readonly sensitive?: boolean;
-            readonly view?: "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps";
+            readonly view?: "notes" | "phone" | "files" | "photos" | "settings" | "inbox" | "maps" | "workflows";
             readonly reading?: { readonly layer: string; readonly text: string; readonly revisionOffset?: number; readonly truncated?: boolean };
             readonly readingSource?: "device" | "telegram";
             readonly withoutReadback?: boolean;
@@ -1855,6 +1855,25 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
         expect(await ask("Press Back to Privacy", nestedNotifications)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",
         }));
+        // spec/app/workflows/clock.md, "Repeat days are offered only on a phone that carries them to Clock"
+        const clockDraft = { view: "workflows", reading: { layer: "workflows-clock-alarms", text: "Clock alarms" }, displayed: [
+          { role: "button", label: "Close Clock" },
+          { role: "field", label: "Alarm time", value: "08:25" },
+          { role: "field", label: "Alarm label", value: "Private Clock label" },
+          { role: "toggle", label: "Repeat on Mon", value: "off" },
+          { role: "toggle", label: "Repeat on Tue", value: "on" },
+          { role: "toggle", label: "Repeat on Wed", value: "selected" },
+          { role: "toggle", label: "Repeat on Someday", value: "on" },
+        ] } as const;
+        const readClock = "What controls can you see on this screen?";
+        expect(await ask(readClock, clockDraft)).toMatchObject({
+          text: "[answer] Clock alarms is open in Workflows. I can see Close Clock, Alarm time, Alarm label, Repeat on Mon (off), Repeat on Tue (on), Repeat on Wed, and Repeat on Someday.",
+          toolCalls: [], finishReason: "stop",
+        });
+        expect(await ask(readClock, { ...clockDraft, reading: { layer: "workflows-add", text: "Clock alarms" } })).toMatchObject({
+          text: "[answer] In Workflows, I can see Close Clock, Alarm time, Alarm label, Repeat on Mon, Repeat on Tue, Repeat on Wed, and Repeat on Someday.",
+          toolCalls: [], finishReason: "stop",
+        });
         const settingsCalendar = { ...nestedNotifications, reading: { layer: "settings-privacy-calendar", text: "Calendar" } };
         expect(await ask("Press Back to Privacy", settingsCalendar)).toMatchObject(proposal({
           type: "screen_press", label: "Back to Privacy",

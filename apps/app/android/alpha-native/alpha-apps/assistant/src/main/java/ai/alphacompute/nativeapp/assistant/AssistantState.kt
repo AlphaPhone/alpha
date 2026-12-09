@@ -12,11 +12,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 
 enum class TurnAuthor {
     USER,
     ASSISTANT,
+}
+
+enum class ComposerRightAction {
+    MIC,
+    SEND,
+    STOP,
 }
 
 data class AssistantTurn(
@@ -26,6 +33,7 @@ data class AssistantTurn(
     val timestampLabel: String,
     val receipts: List<ToolCallReceipt> = emptyList(),
     val attachments: List<AssistantScreenshotAttachment> = emptyList(),
+    val quotedText: String? = null,
 )
 
 data class AssistantThread(
@@ -35,25 +43,66 @@ data class AssistantThread(
     val turns: List<AssistantTurn>,
 )
 
+data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "")
+
 data class AssistantUiState(
     val threads: List<AssistantThread> = emptyList(),
     val activeThreadId: String = "",
     val composerText: String = "",
     val attachedScreenshots: List<AssistantScreenshotAttachment> = emptyList(),
     val isSending: Boolean = false,
-    val isVoiceSheetOpen: Boolean = false,
-    val voiceMode: VoiceCaptureMode = VoiceCaptureMode.IDLE,
-    val voiceTranscript: String = "",
+    val voiceVisit: Long = 0L,
+    val voiceInput: AssistantVoiceInput? = null,
+    val voicePhase: VoiceUiPhase = VoiceUiPhase.IDLE,
+    val voiceRmsLevel: Float = 0f,
+    val isVoiceMicMuted: Boolean = false,
+    val isSpeakerMuted: Boolean = false,
+    val isAttachSheetOpen: Boolean = false,
+    val attachmentNotice: String? = null,
+    val selectedTurnId: String? = null,
+    val replyingToTurn: AssistantTurn? = null,
+    val editingTurn: AssistantTurn? = null,
+    val readingAloudTurnId: String? = null,
     val isRuntimeSheetOpen: Boolean = false,
     val lastError: String? = null,
     val retryablePrompt: String? = null,
     val retryableAttachments: List<AssistantScreenshotAttachment> = emptyList(),
 ) {
+    val isVoiceSheetOpen: Boolean
+        get() = voiceInput != null
+
+    val voiceMode: VoiceCaptureMode
+        get() = voiceInput?.mode ?: VoiceCaptureMode.IDLE
+
+    val voiceTranscript: String
+        get() = voiceInput?.transcript.orEmpty()
+
+    internal val canFillVoicePrompt: Boolean
+        get() = !isSending && voiceInput?.mode == VoiceCaptureMode.MANUAL_INPUT_ONLY
+
+    internal val canCloseEmptyVoiceInput: Boolean
+        get() = canFillVoicePrompt && voiceInput?.transcript == ""
+
+    internal val canStartEmptyThread: Boolean
+        get() = composerText.isEmpty() && attachedScreenshots.isEmpty() && !isSending &&
+            voiceInput == null && !isRuntimeSheetOpen && lastError == null &&
+            retryablePrompt == null && retryableAttachments.isEmpty()
+
     val activeThread: AssistantThread?
         get() = threads.firstOrNull { it.id == activeThreadId } ?: threads.firstOrNull()
 
     val canSendPrompt: Boolean
         get() = !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
+
+    val composerRightAction: ComposerRightAction
+        get() = when {
+            isSending -> ComposerRightAction.STOP
+            composerText.isNotBlank() || attachedScreenshots.isNotEmpty() -> ComposerRightAction.SEND
+            else -> ComposerRightAction.MIC
+        }
+
+    val remainingAttachmentSlots: Int
+        get() = (AssistantScreenshotCodec.MAX_ATTACHMENTS - attachedScreenshots.size).coerceAtLeast(0)
 }
 
 object AssistantShareIntentParser {
@@ -186,6 +235,7 @@ class AssistantStore(
     private val persistence: AssistantPersistence = InMemoryAssistantPersistence(),
     private val voiceBridge: AssistantVoiceBridge = NoOpVoiceBridge(),
     initialThreads: List<AssistantThread> = emptyList(),
+    private val speechOutput: AssistantSpeechOutput = NoOpSpeechOutput(),
 ) {
     private val _uiState: MutableStateFlow<AssistantUiState>
     val uiState: StateFlow<AssistantUiState>
@@ -193,6 +243,7 @@ class AssistantStore(
     private var turnCounter = 100
     private var threadCounter = 10
     private var epochClock = System.currentTimeMillis() / 1_000L
+    private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
 
     init {
         val loaded = persistence.loadThreads().ifEmpty { initialThreads }
@@ -206,13 +257,25 @@ class AssistantStore(
     }
 
     fun updateComposer(text: String) {
-        _uiState.update { it.copy(composerText = text) }
+        _uiState.update { it.copy(composerText = text, selectedTurnId = null) }
     }
 
     fun applySharedDraft(draft: String) {
         val clean = draft.trim()
         if (clean.isEmpty()) return
-        _uiState.update { it.copy(composerText = clean) }
+        _uiState.update { it.copy(composerText = clean, selectedTurnId = null) }
+    }
+
+    fun setAttachSheetOpen(open: Boolean) {
+        _uiState.update { it.copy(isAttachSheetOpen = open, selectedTurnId = null) }
+    }
+
+    fun setAttachmentNotice(notice: String?) {
+        _uiState.update { it.copy(attachmentNotice = notice) }
+    }
+
+    fun clearAttachmentNotice() {
+        _uiState.update { it.copy(attachmentNotice = null) }
     }
 
     fun attachScreenshots(
@@ -223,16 +286,27 @@ class AssistantStore(
         _uiState.update { state ->
             val existingBySource = state.attachedScreenshots.mapNotNull { it.sourceUri }.toMutableSet()
             val combined = state.attachedScreenshots.toMutableList()
+            var skippedCount = 0
             for (shot in incoming) {
                 if (shot.sourceUri != null && shot.sourceUri in existingBySource) continue
-                if (!AssistantScreenshotCodec.batchFits(combined, shot)) continue
+                if (!AssistantScreenshotCodec.batchFits(combined, shot)) {
+                    skippedCount += 1
+                    continue
+                }
                 combined += shot
                 if (shot.sourceUri != null) existingBySource += shot.sourceUri
             }
             val nextText = if (!draftText.isNullOrBlank()) draftText.trim() else state.composerText
+            val notice = if (skippedCount > 0) {
+                "Up to ${AssistantScreenshotCodec.MAX_ATTACHMENTS} files (15 MB total) can be attached."
+            } else {
+                null
+            }
             state.copy(
                 attachedScreenshots = combined,
                 composerText = nextText,
+                attachmentNotice = notice,
+                selectedTurnId = null,
             )
         }
     }
@@ -240,21 +314,155 @@ class AssistantStore(
     fun removeScreenshot(attachmentId: String) {
         _uiState.update { state ->
             val filtered = state.attachedScreenshots.filterNot { it.id == attachmentId }
-            if (filtered.size == state.attachedScreenshots.size) state else state.copy(attachedScreenshots = filtered)
+            if (filtered.size == state.attachedScreenshots.size) {
+                state
+            } else {
+                state.copy(attachedScreenshots = filtered, attachmentNotice = null)
+            }
         }
     }
 
     fun clearScreenshots() {
         _uiState.update { state ->
-            if (state.attachedScreenshots.isEmpty()) state else state.copy(attachedScreenshots = emptyList())
+            if (state.attachedScreenshots.isEmpty()) state else state.copy(attachedScreenshots = emptyList(), attachmentNotice = null)
+        }
+    }
+
+    fun toggleTurnSelection(turnId: String) {
+        _uiState.update { state ->
+            val next = if (state.selectedTurnId == turnId) null else turnId
+            state.copy(selectedTurnId = next)
+        }
+    }
+
+    fun clearTurnSelection() {
+        _uiState.update { state ->
+            if (state.selectedTurnId == null) state else state.copy(selectedTurnId = null)
+        }
+    }
+
+    fun startReplyToTurn(turnId: String) {
+        val turn = _uiState.value.activeThread?.turns?.firstOrNull { it.id == turnId } ?: return
+        _uiState.update {
+            it.copy(
+                replyingToTurn = turn,
+                editingTurn = null,
+                selectedTurnId = null,
+            )
+        }
+    }
+
+    fun clearReplyQuote() {
+        _uiState.update { it.copy(replyingToTurn = null) }
+    }
+
+    fun startEditingTurn(turnId: String) {
+        val turn = _uiState.value.activeThread?.turns?.firstOrNull {
+            it.id == turnId && it.author == TurnAuthor.USER
+        } ?: return
+        _uiState.update {
+            it.copy(
+                editingTurn = turn,
+                replyingToTurn = null,
+                composerText = turn.text,
+                attachedScreenshots = turn.attachments,
+                selectedTurnId = null,
+            )
+        }
+    }
+
+    fun cancelEditing() {
+        _uiState.update {
+            it.copy(
+                editingTurn = null,
+                composerText = "",
+                attachedScreenshots = emptyList(),
+                attachmentNotice = null,
+            )
+        }
+    }
+
+    fun forkConversationFromTurn(turnId: String): String? {
+        val currentState = _uiState.value
+        val active = currentState.activeThread ?: return null
+        val index = active.turns.indexOfFirst { it.id == turnId }
+        if (index < 0) return null
+        stopReadAloud()
+        epochClock += 1L
+        val newThreadId = "thread-${epochClock}-${++threadCounter}"
+        val forkedTurns = active.turns.take(index + 1).map { source ->
+            source.copy(id = "f-${epochClock}-${++turnCounter}")
+        }
+        val titleSource = forkedTurns.firstOrNull { it.author == TurnAuthor.USER }?.text
+            ?: active.title
+        val forkedThread = AssistantThread(
+            id = newThreadId,
+            title = titleSource.trim().ifEmpty { "Forked conversation" }.take(32),
+            updatedLabel = "Now",
+            turns = forkedTurns,
+        )
+        persistence.saveThreadHeader(forkedThread, epochClock)
+        persistence.replaceThreadTurns(newThreadId, forkedTurns)
+        _uiState.update { state ->
+            state.copy(
+                threads = listOf(forkedThread) + state.threads,
+                activeThreadId = newThreadId,
+                selectedTurnId = null,
+                replyingToTurn = null,
+                editingTurn = null,
+                lastError = null,
+                retryablePrompt = null,
+                retryableAttachments = emptyList(),
+            )
+        }
+        return newThreadId
+    }
+
+    fun toggleReadAloud(turnId: String) {
+        val state = _uiState.value
+        if (state.readingAloudTurnId == turnId) {
+            stopReadAloud()
+            return
+        }
+        val turn = state.activeThread?.turns?.firstOrNull {
+            it.id == turnId && it.author == TurnAuthor.ASSISTANT && it.text.isNotBlank()
+        } ?: return
+        val spoken = AssistantRichTextParser.toSpokenText(turn.text).ifBlank { turn.text.trim() }
+        if (spoken.isEmpty()) return
+        speechOutput.stop()
+        _uiState.update { it.copy(readingAloudTurnId = turnId) }
+        speechOutput.speak(
+            utteranceId = turnId,
+            text = spoken,
+            onDone = {
+                _uiState.update { current ->
+                    if (current.readingAloudTurnId == turnId) current.copy(readingAloudTurnId = null) else current
+                }
+            },
+            onError = {
+                _uiState.update { current ->
+                    if (current.readingAloudTurnId == turnId) current.copy(readingAloudTurnId = null) else current
+                }
+            },
+        )
+    }
+
+    fun stopReadAloud() {
+        if (_uiState.value.readingAloudTurnId != null) {
+            speechOutput.stop()
+            _uiState.update { it.copy(readingAloudTurnId = null) }
         }
     }
 
     fun selectThread(threadId: String) {
         if (_uiState.value.threads.any { it.id == threadId }) {
+            stopReadAloud()
             _uiState.update {
                 it.copy(
                     activeThreadId = threadId,
+                    selectedTurnId = null,
+                    replyingToTurn = null,
+                    editingTurn = null,
                     lastError = null,
                     retryablePrompt = null,
                     retryableAttachments = emptyList(),
@@ -264,8 +472,20 @@ class AssistantStore(
     }
 
     fun startNewThread() {
-        epochClock += 1L
-        val newId = "thread-${epochClock}-${++threadCounter}"
+        createThread()
+    }
+
+    internal fun startNewThread(expected: AssistantUiState): AssistantThread? =
+        if (_uiState.value === expected && expected.canStartEmptyThread) createThread() else null
+
+    private fun createThread(): AssistantThread {
+        stopReadAloud()
+        val existing = _uiState.value.threads
+        var newId: String
+        do {
+            epochClock += 1L
+            newId = "thread-${epochClock}-${++threadCounter}"
+        } while (existing.any { it.id == newId })
         val fresh = AssistantThread(
             id = newId,
             title = "New conversation",
@@ -279,52 +499,186 @@ class AssistantStore(
                 activeThreadId = newId,
                 composerText = "",
                 attachedScreenshots = emptyList(),
+                attachmentNotice = null,
+                selectedTurnId = null,
+                replyingToTurn = null,
+                editingTurn = null,
                 lastError = null,
                 retryablePrompt = null,
                 retryableAttachments = emptyList(),
             )
         }
+        return fresh
     }
 
-    fun openVoiceSheet(onAutoSubmitFinal: ((String) -> Unit)? = null) {
-        val mode = voiceBridge.beginCapture(
-            onPartial = { partial ->
-                _uiState.update { it.copy(voiceTranscript = partial) }
-            },
-            onFinal = { finalText ->
-                _uiState.update { it.copy(voiceTranscript = finalText, voiceMode = VoiceCaptureMode.IDLE) }
-                onAutoSubmitFinal?.invoke(finalText)
-            },
-            onEnded = {
-                _uiState.update { it.copy(voiceMode = VoiceCaptureMode.MANUAL_FALLBACK) }
-            },
-        )
-        _uiState.update {
+    @JvmName("openVoiceSheetSimple")
+    fun openVoiceSheet(onAutoSubmitFinal: (String) -> Unit) {
+        openVoiceSheet { _, finalText -> onAutoSubmitFinal(finalText) }
+    }
+
+    fun openVoiceSheet(onAutoSubmitFinal: ((Long, String) -> Unit)? = null) {
+        stopReadAloud()
+        voiceAutoSubmitCallback = onAutoSubmitFinal
+        val visit = _uiState.getAndUpdate {
             it.copy(
-                isVoiceSheetOpen = true,
-                voiceMode = mode,
-                voiceTranscript = "",
+                voiceVisit = it.voiceVisit + 1L,
+                voiceInput = AssistantVoiceInput(VoiceCaptureMode.PREPARING),
+                voiceRmsLevel = 0f,
+                selectedTurnId = null,
+                isAttachSheetOpen = false,
             )
+        }.voiceVisit + 1L
+        val mode = startVoiceListeningInternal(visit, onAutoSubmitFinal)
+        val listening = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        _uiState.update { state ->
+            val input = state.voiceInput
+            if (state.voiceVisit == visit && input?.mode == VoiceCaptureMode.PREPARING) {
+                state.copy(
+                    voiceInput = input.copy(mode = mode),
+                    voicePhase = if (listening) VoiceUiPhase.LISTENING else VoiceUiPhase.MUTED,
+                    isVoiceMicMuted = !listening,
+                )
+            } else {
+                state
+            }
         }
     }
 
-    fun closeVoiceSheet() {
+    private fun changeRecognizingInput(
+        visit: Long,
+        change: (AssistantVoiceInput) -> AssistantVoiceInput,
+        extra: (AssistantUiState) -> AssistantUiState = { it },
+    ): Boolean {
+        fun AssistantUiState.recognizingInput() = voiceInput?.takeIf {
+            voiceVisit == visit && (it.mode == VoiceCaptureMode.PREPARING || it.mode == VoiceCaptureMode.LISTENING_SPEECH_API)
+        }
+        val before = _uiState.getAndUpdate { state ->
+            state.recognizingInput()?.let { extra(state.copy(voiceInput = change(it))) } ?: state
+        }
+        return before.recognizingInput() != null
+    }
+
+    fun toggleVoiceMicMuted() {
+        val state = _uiState.value
+        if (!state.isVoiceSheetOpen) return
+        if (state.isVoiceMicMuted) {
+            val visit = state.voiceVisit
+            _uiState.update { current ->
+                if (current.voiceVisit == visit && current.voiceInput != null) {
+                    current.copy(voiceInput = current.voiceInput.copy(mode = VoiceCaptureMode.PREPARING))
+                } else {
+                    current
+                }
+            }
+            val mode = startVoiceListeningInternal(visit, voiceAutoSubmitCallback)
+            val listening = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+            _uiState.update { current ->
+                val input = current.voiceInput
+                if (current.voiceVisit == visit && input != null) {
+                    current.copy(
+                        voiceInput = if (input.mode == VoiceCaptureMode.PREPARING) input.copy(mode = mode) else input,
+                        voicePhase = if (listening) VoiceUiPhase.LISTENING else VoiceUiPhase.MUTED,
+                        isVoiceMicMuted = !listening,
+                        voiceRmsLevel = 0f,
+                    )
+                } else {
+                    current
+                }
+            }
+        } else {
+            voiceBridge.endCapture()
+            _uiState.update { current ->
+                current.copy(
+                    isVoiceMicMuted = true,
+                    voiceInput = current.voiceInput?.copy(mode = VoiceCaptureMode.IDLE),
+                    voicePhase = VoiceUiPhase.MUTED,
+                    voiceRmsLevel = 0f,
+                )
+            }
+        }
+    }
+
+    fun toggleSpeakerMuted() {
+        val previous = _uiState.value
+        val wasSpeaking = previous.voicePhase == VoiceUiPhase.SPEAKING
+        val nextMuted = !previous.isSpeakerMuted
+        if (nextMuted) {
+            speechOutput.stop()
+        }
+        _uiState.update { state ->
+            val nextPhase = if (nextMuted && state.voicePhase == VoiceUiPhase.SPEAKING) {
+                if (state.isVoiceMicMuted) VoiceUiPhase.MUTED else VoiceUiPhase.LISTENING
+            } else {
+                state.voicePhase
+            }
+            state.copy(
+                isSpeakerMuted = nextMuted,
+                voicePhase = nextPhase,
+                readingAloudTurnId = if (nextMuted) null else state.readingAloudTurnId,
+            )
+        }
+        if (nextMuted && wasSpeaking && _uiState.value.isVoiceSheetOpen) {
+            resumeVoiceListeningIfActive()
+        }
+    }
+
+    fun closeVoiceSheet(visit: Long? = null, expectedEmptyVoice: AssistantUiState? = null): Boolean {
+        fun AssistantUiState.current() = (visit == null || voiceVisit == visit) &&
+            (expectedEmptyVoice == null || this === expectedEmptyVoice && canCloseEmptyVoiceInput)
+        val before = _uiState.getAndUpdate { state ->
+            if (state.current()) {
+                state.copy(
+                    voiceInput = null,
+                    voicePhase = VoiceUiPhase.IDLE,
+                    voiceRmsLevel = 0f,
+                    isVoiceMicMuted = false,
+                )
+            } else {
+                state
+            }
+        }
+        if (!before.current()) return false
+        voiceAutoSubmitCallback = null
         voiceBridge.endCapture()
-        _uiState.update {
-            it.copy(
-                isVoiceSheetOpen = false,
-                voiceMode = VoiceCaptureMode.IDLE,
-                voiceTranscript = "",
-            )
+        if (before.voicePhase == VoiceUiPhase.SPEAKING) {
+            speechOutput.stop()
         }
+        return true
     }
 
-    fun updateVoiceTranscript(transcript: String) {
-        _uiState.update { it.copy(voiceTranscript = transcript) }
+    fun updateVoiceTranscript(visit: Long, transcript: String, expectedManualVoice: AssistantUiState? = null): Boolean {
+        fun AssistantUiState.acceptsTranscript() = voiceVisit == visit && voiceInput != null &&
+            (expectedManualVoice == null || this === expectedManualVoice && canFillVoicePrompt)
+        val before = _uiState.getAndUpdate { state ->
+            if (state.acceptsTranscript()) state.copy(voiceInput = state.voiceInput?.copy(transcript = transcript)) else state
+        }
+        return before.acceptsTranscript()
+    }
+
+    suspend fun submitVoiceTranscript(visit: Long, transcript: String) {
+        val state = _uiState.value
+        if (state.voiceVisit == visit && state.isVoiceSheetOpen) submitPrompt(explicitPrompt = transcript)
     }
 
     fun setRuntimeSheetOpen(open: Boolean) {
-        _uiState.update { it.copy(isRuntimeSheetOpen = open) }
+        _uiState.update { it.copy(isRuntimeSheetOpen = open, selectedTurnId = null) }
+    }
+
+    fun cancelSending() {
+        _uiState.update { state ->
+            if (!state.isSending) {
+                state
+            } else {
+                state.copy(
+                    isSending = false,
+                    voicePhase = if (state.isVoiceSheetOpen) {
+                        if (state.isVoiceMicMuted) VoiceUiPhase.MUTED else VoiceUiPhase.LISTENING
+                    } else {
+                        VoiceUiPhase.IDLE
+                    },
+                )
+            }
+        }
     }
 
     suspend fun retryLastPrompt() {
@@ -336,6 +690,7 @@ class AssistantStore(
     suspend fun submitPrompt(
         explicitPrompt: String? = null,
         explicitAttachments: List<AssistantScreenshotAttachment>? = null,
+        fromVoice: Boolean = false,
     ) {
         val currentState = _uiState.value
         if (currentState.isSending) return
@@ -344,9 +699,29 @@ class AssistantStore(
         val rawPrompt = (explicitPrompt ?: currentState.composerText).trim()
         if (rawPrompt.isEmpty() && pendingScreenshots.isEmpty()) return
         val prompt = rawPrompt.ifEmpty {
-            AssistantScreenshotCodec.defaultPromptForAttachments(pendingScreenshots.size)
+            AssistantScreenshotCodec.defaultPromptForAttachments(pendingScreenshots)
+        }
+        val activeQuote = if (explicitPrompt == null) {
+            currentState.replyingToTurn?.let { turn ->
+                val raw = if (turn.author == TurnAuthor.ASSISTANT) {
+                    AssistantRichTextParser.toPlainText(turn.text)
+                        .ifBlank { AssistantRichTextParser.toSpokenText(turn.text) }
+                } else {
+                    turn.text
+                }
+                raw.trim().takeIf { it.isNotEmpty() }
+            }
+        } else {
+            null
+        }
+        val editingTurn = if (explicitPrompt == null) currentState.editingTurn else null
+        val wirePrompt = if (!activeQuote.isNullOrBlank()) {
+            "Quoting: \"${activeQuote.take(280)}\"\n\n$prompt"
+        } else {
+            prompt
         }
 
+        stopReadAloud()
         voiceBridge.endCapture()
         val existingThread = currentState.activeThread
         val currentThread = if (existingThread != null) {
@@ -371,19 +746,23 @@ class AssistantStore(
         }
 
         val threadId = currentThread.id
-        val isRetryOfLastUserTurn = currentState.retryablePrompt == prompt &&
+        val isRetryOfLastUserTurn = editingTurn == null &&
+            currentState.retryablePrompt == prompt &&
             currentThread.turns.lastOrNull()?.let { it.author == TurnAuthor.USER && it.text == prompt } == true
-        val updatedTitle = if (currentThread.turns.isEmpty()) prompt.take(32) else currentThread.title
+        val keepVoiceOpen = fromVoice && currentState.isVoiceSheetOpen
+        val updatedTitle: String
         val assistantSeq: Int
 
         if (isRetryOfLastUserTurn) {
+            updatedTitle = if (currentThread.turns.isEmpty()) prompt.take(32) else currentThread.title
             assistantSeq = currentThread.turns.size
             _uiState.update { state ->
                 state.copy(
                     isSending = true,
-                    isVoiceSheetOpen = false,
-                    voiceMode = VoiceCaptureMode.IDLE,
-                    voiceTranscript = "",
+                    voiceInput = if (keepVoiceOpen) AssistantVoiceInput(VoiceCaptureMode.IDLE, "") else null,
+                    voicePhase = if (keepVoiceOpen) VoiceUiPhase.THINKING else VoiceUiPhase.IDLE,
+                    voiceRmsLevel = 0f,
+                    selectedTurnId = null,
                     lastError = null,
                     retryablePrompt = null,
                     retryableAttachments = emptyList(),
@@ -391,20 +770,29 @@ class AssistantStore(
             }
         } else {
             epochClock += 1L
-            val userSeq = currentThread.turns.size
+            val editIndex = editingTurn?.let { edit -> currentThread.turns.indexOfFirst { it.id == edit.id } } ?: -1
+            val baseTurns = if (editIndex >= 0) currentThread.turns.take(editIndex) else currentThread.turns
+            val userSeq = baseTurns.size
             assistantSeq = userSeq + 1
+            updatedTitle = if (baseTurns.isEmpty()) prompt.take(32) else currentThread.title
             val userTurn = AssistantTurn(
                 id = "u-${epochClock}-${++turnCounter}",
                 author = TurnAuthor.USER,
                 text = prompt,
                 timestampLabel = "Now",
                 attachments = pendingScreenshots,
+                quotedText = activeQuote,
             )
+            val nextTurns = baseTurns + userTurn
             persistence.saveThreadHeader(
                 currentThread.copy(title = updatedTitle, updatedLabel = "Now"),
                 epochClock,
             )
-            persistence.appendTurn(threadId, userTurn, userSeq)
+            if (editIndex >= 0) {
+                persistence.replaceThreadTurns(threadId, nextTurns)
+            } else {
+                persistence.appendTurn(threadId, userTurn, userSeq)
+            }
 
             _uiState.update { state ->
                 val updatedThreads = state.threads.map { thread ->
@@ -412,7 +800,7 @@ class AssistantStore(
                         thread.copy(
                             title = updatedTitle,
                             updatedLabel = "Now",
-                            turns = thread.turns + userTurn,
+                            turns = nextTurns,
                         )
                     } else {
                         thread
@@ -426,10 +814,14 @@ class AssistantStore(
                     } else {
                         state.attachedScreenshots
                     },
+                    attachmentNotice = null,
+                    replyingToTurn = if (explicitPrompt == null) null else state.replyingToTurn,
+                    editingTurn = if (explicitPrompt == null) null else state.editingTurn,
+                    selectedTurnId = null,
                     isSending = true,
-                    isVoiceSheetOpen = false,
-                    voiceMode = VoiceCaptureMode.IDLE,
-                    voiceTranscript = "",
+                    voiceInput = if (keepVoiceOpen) AssistantVoiceInput(VoiceCaptureMode.IDLE, "") else null,
+                    voicePhase = if (keepVoiceOpen) VoiceUiPhase.THINKING else VoiceUiPhase.IDLE,
+                    voiceRmsLevel = 0f,
                     lastError = null,
                     retryablePrompt = null,
                     retryableAttachments = emptyList(),
@@ -439,23 +831,28 @@ class AssistantStore(
 
         val reply = try {
             if (pendingScreenshots.isEmpty()) {
-                transport.sendAssistantPrompt(prompt = prompt, threadId = threadId)
+                transport.sendAssistantPrompt(prompt = wirePrompt, threadId = threadId)
             } else {
                 transport.sendAssistantPrompt(
-                    prompt = prompt,
+                    prompt = wirePrompt,
                     threadId = threadId,
                     attachments = emptyList(),
                     images = pendingScreenshots.map { it.toWireImage() },
                 )
             }
         } catch (e: CancellationException) {
-            _uiState.update { it.copy(isSending = false) }
+            cancelSending()
             throw e
         } catch (t: Throwable) {
             val message = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not reach Alpha right now."
-            _uiState.update {
-                it.copy(
+            _uiState.update { state ->
+                state.copy(
                     isSending = false,
+                    voicePhase = if (state.isVoiceSheetOpen) {
+                        if (state.isVoiceMicMuted) VoiceUiPhase.MUTED else VoiceUiPhase.LISTENING
+                    } else {
+                        VoiceUiPhase.IDLE
+                    },
                     lastError = message,
                     retryablePrompt = prompt,
                     retryableAttachments = pendingScreenshots,
@@ -478,6 +875,7 @@ class AssistantStore(
         )
         persistence.appendTurn(threadId, assistantTurn, assistantSeq)
 
+        val shouldSpeakVoiceReply = keepVoiceOpen && _uiState.value.isVoiceSheetOpen && !_uiState.value.isSpeakerMuted && reply.text.isNotBlank()
         _uiState.update { state ->
             val updatedThreads = state.threads.map { thread ->
                 if (thread.id == threadId) {
@@ -492,15 +890,117 @@ class AssistantStore(
             state.copy(
                 threads = updatedThreads,
                 isSending = false,
+                voicePhase = when {
+                    !state.isVoiceSheetOpen -> VoiceUiPhase.IDLE
+                    shouldSpeakVoiceReply -> VoiceUiPhase.SPEAKING
+                    state.isVoiceMicMuted -> VoiceUiPhase.MUTED
+                    else -> VoiceUiPhase.LISTENING
+                },
                 lastError = null,
                 retryablePrompt = null,
                 retryableAttachments = emptyList(),
             )
         }
+
+        if (shouldSpeakVoiceReply) {
+            val spokenReply = AssistantRichTextParser.toSpokenText(reply.text).ifBlank { reply.text.trim() }
+            speechOutput.speak(
+                utteranceId = assistantTurn.id,
+                text = spokenReply,
+                onDone = { resumeVoiceListeningIfActive() },
+                onError = { resumeVoiceListeningIfActive() },
+            )
+        } else if (keepVoiceOpen && _uiState.value.isVoiceSheetOpen && !_uiState.value.isVoiceMicMuted) {
+            resumeVoiceListeningIfActive()
+        }
+    }
+
+    private fun startVoiceListeningInternal(visit: Long, onAutoSubmitFinal: ((Long, String) -> Unit)?): VoiceCaptureMode {
+        return voiceBridge.beginCaptureWithLevel(
+            onPartial = { partial ->
+                changeRecognizingInput(
+                    visit,
+                    { it.copy(transcript = partial) },
+                    { state -> if (state.isVoiceMicMuted) state else state.copy(voicePhase = VoiceUiPhase.LISTENING) },
+                )
+            },
+            onFinal = { finalText ->
+                val accepted = changeRecognizingInput(
+                    visit,
+                    { it.copy(mode = VoiceCaptureMode.IDLE, transcript = finalText) },
+                    { state ->
+                        state.copy(
+                            voicePhase = if (state.isVoiceSheetOpen) VoiceUiPhase.TRANSCRIBING else VoiceUiPhase.IDLE,
+                            voiceRmsLevel = 0f,
+                        )
+                    },
+                )
+                if (accepted) {
+                    onAutoSubmitFinal?.invoke(visit, finalText)
+                }
+            },
+            onEnded = {
+                changeRecognizingInput(
+                    visit,
+                    { it.copy(mode = VoiceCaptureMode.MANUAL_FALLBACK) },
+                    { state ->
+                        state.copy(
+                            voicePhase = if (state.isSending) VoiceUiPhase.THINKING else VoiceUiPhase.MUTED,
+                            isVoiceMicMuted = !state.isSending,
+                            voiceRmsLevel = 0f,
+                        )
+                    },
+                )
+            },
+            onRmsLevel = { level ->
+                _uiState.update { state ->
+                    if (state.voiceVisit != visit || !state.isVoiceSheetOpen || state.isVoiceMicMuted || state.isSending) {
+                        state
+                    } else {
+                        state.copy(voiceRmsLevel = level)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun resumeVoiceListeningIfActive() {
+        val state = _uiState.value
+        if (!state.isVoiceSheetOpen || state.isSending) return
+        if (state.isVoiceMicMuted) {
+            _uiState.update { it.copy(voicePhase = VoiceUiPhase.MUTED) }
+            return
+        }
+        val visit = state.voiceVisit
+        _uiState.update { current ->
+            if (current.voiceVisit == visit && current.voiceInput != null) {
+                current.copy(voiceInput = current.voiceInput.copy(mode = VoiceCaptureMode.PREPARING))
+            } else {
+                current
+            }
+        }
+        val mode = startVoiceListeningInternal(visit, voiceAutoSubmitCallback)
+        val listening = mode == VoiceCaptureMode.LISTENING_SPEECH_API
+        _uiState.update { current ->
+            val input = current.voiceInput
+            if (current.voiceVisit == visit && input != null) {
+                current.copy(
+                    voiceInput = if (input.mode == VoiceCaptureMode.PREPARING) input.copy(mode = mode) else input,
+                    voicePhase = if (listening) VoiceUiPhase.LISTENING else VoiceUiPhase.MUTED,
+                    isVoiceMicMuted = !listening,
+                    voiceRmsLevel = 0f,
+                )
+            } else {
+                current
+            }
+        }
     }
 
     fun release() {
+        _uiState.update { it.copy(voiceInput = null) }
+        voiceAutoSubmitCallback = null
         voiceBridge.release()
+        speechOutput.release()
     }
 
     fun currentModelLabel(): String {

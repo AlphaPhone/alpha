@@ -115,6 +115,7 @@ interface QaDiskIndex {
 }
 
 interface QaDiskIndexState {
+  readonly previousText?: string;
   readonly index: QaDiskIndex;
   readonly fileTableIndex: Map<string, number>;
   readonly nowNs: bigint;
@@ -568,7 +569,8 @@ function readDiskIndex(root: string): QaDiskIndexState {
   const file = indexPath(root);
   if (!isFile(file)) return { index: empty, fileTableIndex: new Map(), nowNs, dirty: false };
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as unknown;
+    const previousText = fs.readFileSync(file, "utf8");
+    const parsed: unknown = JSON.parse(previousText);
     if (
       !parsed
       || typeof parsed !== "object"
@@ -600,7 +602,7 @@ function readDiskIndex(root: string): QaDiskIndexState {
     for (let i = 0; i < index.fileTable!.length; i++) {
       fileTableIndex.set(index.fileTable![i], i);
     }
-    return { index, fileTableIndex, nowNs, dirty: false };
+    return { index, fileTableIndex, nowNs, previousText, dirty: false };
   } catch {
     return { index: empty, fileTableIndex: new Map(), nowNs, dirty: false };
   }
@@ -619,7 +621,8 @@ function internDiskFileTable(state: QaDiskIndexState, file: string): number {
 function writeDiskIndex(root: string, state: QaDiskIndexState): void {
   if (!state.dirty) return;
   try {
-    writeWhole(indexPath(root), JSON.stringify(state.index));
+    const nextText = JSON.stringify(state.index);
+    if (nextText !== state.previousText) writeWhole(indexPath(root), nextText);
     state.dirty = false;
   } catch {
     // Cache persistence is best-effort (e.g. read-only checkouts).

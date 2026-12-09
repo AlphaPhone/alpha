@@ -6,6 +6,19 @@ import java.util.List;
 import java.util.Set;
 
 public final class NativeSettingsScreen {
+    public static final String HUB_LAYER = "settings-os-hub";
+    public static final String HUB_TITLE = "Alpha OS";
+    public static final String RESIDENT_AGENT = "Resident Agent";
+    public static final String LOCAL_AI_LAYER = "settings-os-local-ai";
+    public static final String LOCAL_AI_TITLE = "Local AI";
+    public static final String REFRESH_LOCAL_AI_STATUS = "Refresh local AI status";
+    public static final String LOCAL_AI_METERED_LAYER = "settings-os-local-ai-cellular-confirmation";
+    public static final String LOCAL_AI_METERED_TITLE = "Cellular download confirmation";
+    public static final String LOCAL_AI_METERED_CANCEL = "Cancel";
+    public static final String LINUX_TERMINAL_LAYER = "settings-os-linux-terminal";
+    public static final String LINUX_TERMINAL_TITLE = "Linux Terminal";
+    public static final String LINUX_TERMINAL_BUTTON = "Linux Terminal (AVF)";
+    public static final String REFRESH_LINUX_TERMINAL_STATUS = "Refresh status";
     public static final String CHOICES = "ai.alphacompute.settings.visible-theme-choices";
     public static final String SMART_BUNDLES = "Smart bundles";
     public static final String NOTIFICATION_SUMMARIES = "Notification summaries";

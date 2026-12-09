@@ -6,6 +6,8 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import { scanBack } from "../files/scan.vibe"
 import * as Assistant from "../../gen/app__photos__agent.effect.vibe"
 import { From } from "../runtime/index.vibe"
+import { PhotosPort } from "../platform/index.vibe"
+import { Catalog } from "./catalog.vibe"
 
 // spec/app/photos/viewer.md, "Back from a Camera capture returns to Camera"
 function returnsToCamera(view: Viewer.Viewer, shell: Shell.Shell): boolean {
@@ -15,6 +17,19 @@ function returnsToCamera(view: Viewer.Viewer, shell: Shell.Shell): boolean {
 /** Whether Photos is showing and was opened from Camera, so a Camera capture's Back returns there. */
 export function cameraBehind(shell: Shell.Shell): boolean {
   return Shell.showing(shell, "Photos") && shell.trail.at(-2) === "Camera"
+}
+
+/** Closes the same borrowed item by its read ticket, carrying a native return witness only for a named press. */
+export effect function closeBorrowedCameraCapture(photo: number, ticket: number, returnNonce?: string): boolean!!(Viewer.Machine | Catalog | PhotosPort) {
+  const viewer = try Viewer.Machine
+  const state = try viewer.get()
+  if (!Viewer.borrowed(state) || state.open !== photo || state.read.ticket !== ticket || !Viewer.canClose(state, "Owner")) return false
+  const catalog = try Catalog
+  const capture = try catalog.borrowedCapture(photo)
+  if (capture === undefined || !(try (try PhotosPort).releaseCameraCapture(capture.claimId, returnNonce))) return false
+  try ignore(viewer.send({ type: "close" }, From.owner, (live) => Viewer.borrowed(live) && live.open === photo && live.read.ticket === ticket))
+  try catalog.discardCapture(capture)
+  return true
 }
 
 /** Back closes the topmost Photos surface before it leaves the app. */
@@ -31,6 +46,7 @@ export const back = effect {
   const state = try controller.get()
   if (state.cameraAlbum !== 0) return Exit.isSuccess(try exit(controller.send({ type: "closeDialog" }, From.owner)))
   if (view.open !== 0) {
+    if (Viewer.borrowed(view)) return try closeBorrowedCameraCapture(view.open, view.read.ticket)
     if (returnsToCamera(view, try (try Shell.Machine).get())) return false
     return Exit.isSuccess(try exit(shown.send({ type: "close" }, From.owner)))
   }

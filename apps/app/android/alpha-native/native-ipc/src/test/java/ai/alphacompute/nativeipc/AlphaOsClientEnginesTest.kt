@@ -438,6 +438,11 @@ class AlphaOsClientEnginesTest {
             assertTrue(client.state.value.avfTerminal.protectedVmSupported)
             assertTrue(client.state.value.avfTerminal.requiresLocalLlmEviction)
 
+            val status = client.refreshAvfTerminal()
+            advanceUntilIdle()
+            assertEquals(client.state.value.avfTerminal, status.await())
+            assertTrue(order.isEmpty())
+
             client.launchLinuxTerminal()
             advanceUntilIdle()
             assertEquals(listOf("evict_local_llm", "start_terminal"), order)
@@ -548,8 +553,10 @@ class AlphaOsClientEnginesTest {
             assertFalse(client.state.value.linuxBridge.running)
             assertFalse(client.state.value.linuxBridge.hasSessionToken)
 
-            client.refreshLinuxBridgeStatus()
+            val status = requireNotNull(client.refreshLinuxBridgeStatus())
+            assertNull(client.refreshLinuxBridgeStatus())
             advanceUntilIdle()
+            assertEquals(client.state.value.linuxBridge, status.await())
             assertTrue(client.state.value.linuxBridge.brokerConnected)
             assertFalse(client.state.value.linuxBridge.running)
             assertTrue(client.state.value.linuxBridge.cliAvailable)
@@ -617,8 +624,11 @@ class AlphaOsClientEnginesTest {
             ioDispatcher = dispatcher,
         )
         try {
-            unbound.refreshLinuxBridgeStatus()
+            val avf = unbound.refreshAvfTerminal()
+            val disconnected = requireNotNull(unbound.refreshLinuxBridgeStatus())
             advanceUntilIdle()
+            assertNull(avf.await())
+            assertNull(disconnected.await())
             assertFalse(unbound.state.value.linuxBridge.brokerConnected)
             assertFalse(unbound.state.value.linuxBridge.running)
             assertEquals("Resident agent service is disconnected.", unbound.state.value.linuxBridge.errorMessage)
@@ -694,8 +704,9 @@ class AlphaOsClientEnginesTest {
             ioDispatcher = dispatcher,
         )
         try {
-            nonLoopback.refreshLinuxBridgeStatus()
+            val invalid = requireNotNull(nonLoopback.refreshLinuxBridgeStatus())
             advanceUntilIdle()
+            assertNull(invalid.await())
             assertFalse(nonLoopback.state.value.linuxBridge.running)
             assertNull(nonLoopback.state.value.linuxBridge.baseUrl)
             assertEquals("Rejected non-loopback bridge endpoint.", nonLoopback.state.value.linuxBridge.errorMessage)
@@ -974,8 +985,10 @@ class AlphaOsClientEnginesTest {
             ioDispatcher = dispatcher,
         )
         try {
-            client.refreshLocalAiStatus()
+            val refresh = requireNotNull(client.refreshLocalAiStatus())
+            assertNull(client.refreshLocalAiStatus())
             advanceUntilIdle()
+            assertEquals(client.state.value.localAi, refresh.await())
             assertTrue(client.state.value.localAi.loaded)
             assertEquals(LocalAiMode.CLOUD, client.state.value.localAi.mode)
             assertEquals("Gemma 4 E2B", client.state.value.agent.modelLabel)
@@ -988,12 +1001,25 @@ class AlphaOsClientEnginesTest {
 
             client.downloadLocalAiModel("gemma-4-e2b-it-q4", allowMetered = false)
             advanceUntilIdle()
-            assertEquals("gemma-4-e2b-it-q4", client.state.value.localAi.meteredPromptModelId)
+            val pending = requireNotNull(client.state.value.localAi.meteredPrompt)
+            assertEquals("gemma-4-e2b-it-q4", pending.modelId)
             assertEquals(1, client.state.value.localAi.models.size)
+
+            val beforeDismiss = calls.toList()
+            assertTrue(client.dismissMeteredDownloadPrompt(pending))
+            assertNull(client.state.value.localAi.meteredPrompt)
+            assertEquals(beforeDismiss, calls)
+            assertFalse(client.state.value.localAi.models.single().isDownloading)
+
+            client.downloadLocalAiModel(pending.modelId, allowMetered = false)
+            advanceUntilIdle()
+            val reopened = requireNotNull(client.state.value.localAi.meteredPrompt)
+            assertFalse(client.dismissMeteredDownloadPrompt(pending))
+            assertTrue(client.state.value.localAi.meteredPrompt === reopened)
 
             client.downloadLocalAiModel("gemma-4-e2b-it-q4", allowMetered = true)
             advanceUntilIdle()
-            assertNull(client.state.value.localAi.meteredPromptModelId)
+            assertNull(client.state.value.localAi.meteredPrompt)
             assertEquals("downloading", client.state.value.localAi.models.single().installPhase)
 
             client.applyLocalAiDownloadProgressJson(
@@ -1094,8 +1120,9 @@ class AlphaOsClientEnginesTest {
             ioDispatcher = dispatcher,
         )
         try {
-            malformed.refreshLocalAiStatus()
+            val refresh = requireNotNull(malformed.refreshLocalAiStatus())
             advanceUntilIdle()
+            assertNull(refresh.await())
             assertFalse(malformed.state.value.localAi.loaded)
             assertTrue(malformed.state.value.localAi.models.isEmpty())
             assertEquals("Received invalid Local AI status from Alpha Core.", malformed.state.value.localAi.errorMessage)

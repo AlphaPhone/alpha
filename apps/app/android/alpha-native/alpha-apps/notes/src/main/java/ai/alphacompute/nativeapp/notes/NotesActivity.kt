@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -22,17 +23,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import java.io.File
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
-    private data class Placement(val noteId: String?, val coordinates: LayoutCoordinates)
+    private data class Placement(val visit: NotesEditorVisit?, val coordinates: LayoutCoordinates)
 
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
@@ -40,12 +46,23 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private lateinit var voiceRecorder: NotesVoiceRecorder
     private lateinit var voicePlayer: NotesVoicePlayer
     private lateinit var store: NotesStore
+    private val pendingUpsertJobs = mutableMapOf<String, Job>()
     private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
     private var pendingRecordNoteId: String? = null
     private var activeRecordingClipId: String? = null
+    private val drawnScreen = MutableStateFlow<NotesScreenFrame?>(null)
     private val placedControls = mutableMapOf<NotesScreenControl, Placement>()
-    private val screenFrames = NotesScreenFrames()
+    private var listViewport: LayoutCoordinates? = null
+    private var listSnackbar: LayoutCoordinates? = null
+    private val coverPlacements = mutableMapOf<NotesScreenCover, LayoutCoordinates>()
+    private val screenFrames = NotesScreenFrames { expected, control ->
+        drawnScreen.first { drawn ->
+            (drawn != null && drawn.state === expected && control in drawn.visible) || store.uiState.value !== expected
+        }
+        val drawn = currentScreen()
+        drawn != null && drawn.state === expected && control in drawn.visible
+    }
 
     private val recordAudioPermissionLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -73,9 +90,21 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             transport = transport,
             persistence = SqliteNotesPersistence(database),
             voiceTranscriber = BinderNotesVoiceTranscriber(probe = brokerProbe),
+            agentClient = NotesAgentClient(probe = brokerProbe),
+            onSyncEvent = ::handleSyncEvent,
         )
         store.setRecordAudioPermission(hasRecordAudioPermission())
         handleIncomingIntent(intent)
+
+        lifecycleScope.launch {
+            transport.connectionState.collect { conn ->
+                val isLive = conn.mode == TransportMode.BINDER_LIVE
+                store.setAgentLive(isLive)
+                if (isLive) {
+                    store.syncWithAgent()
+                }
+            }
+        }
 
         setContent {
             AlphaAppTheme {
@@ -85,6 +114,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
                         contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                LaunchedEffect(isActivityResumed, uiState.agentLive) {
+                    while (isActive && isActivityResumed && uiState.agentLive) {
+                        delay(10_000L)
+                        if (store.uiState.value.editor == null) {
+                            store.syncWithAgent()
+                        }
                     }
                 }
 
@@ -114,13 +152,27 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 NotesScreen(
                     uiState = uiState,
                     onSearchChange = store::updateSearch,
+                    onSearchPillPlaced = { pill, visible ->
+                        screenFrames.searchPills.placed(pill, visible)
+                        currentScreen()
+                    },
                     onToggleLayoutMode = store::toggleLayoutMode,
                     onOpenNote = store::openNote,
                     onCreateNote = { store.createNote() },
                     onCloseEditor = ::closeEditorSafely,
                     onEditorMenuChange = store::setEditorMenuOpen,
                     onControlPlaced = ::controlPlaced,
+                    onListPlaced = { coordinates ->
+                        listViewport = coordinates
+                        currentScreen()
+                    },
+                    onSnackbarPlaced = { coordinates ->
+                        listSnackbar = coordinates
+                        currentScreen()
+                    },
+                    onSavedCardPlaced = ::savedCardPlaced,
                     onCoverChanged = ::coverChanged,
+                    onCoverControlPlaced = ::coverControlPlaced,
                     onUpdateTitle = store::updateNoteTitle,
                     onUpdateBody = store::updateNoteBody,
                     onTogglePin = store::togglePin,
@@ -134,10 +186,19 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onDeleteNote = ::deleteNoteSafely,
                     onUndoDelete = store::undoDelete,
                     onDismissUndoDelete = store::dismissUndoDelete,
-                    onAskAlpha = { noteId ->
-                        lifecycleScope.launch { store.askAlphaAboutNote(noteId) }
+                    onRestoreTrashedNote = { noteId, deletedAtIso ->
+                        lifecycleScope.launch { store.restoreTrashedNote(noteId, deletedAtIso) }
                     },
-                    onDismissAlphaAnalysis = store::dismissAlphaAnalysis,
+                    onEraseTrashedNote = { noteId, deletedAtIso ->
+                        lifecycleScope.launch { store.eraseTrashedNote(noteId, deletedAtIso) }
+                    },
+                    onEmptyTrash = {
+                        lifecycleScope.launch { store.emptyTrash() }
+                    },
+                    onAskAlpha = { visit ->
+                        lifecycleScope.launch { store.askAlphaAboutNote(visit) }
+                    },
+                    onDismissAlphaAnalysis = { store.dismissAlphaAnalysis(it) },
                     onAppendAlphaAnalysis = store::appendAnalysisToNote,
                     onToggleVoiceRecording = ::toggleVoiceRecording,
                     onCancelVoiceRecording = ::cancelVoiceRecording,
@@ -173,10 +234,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         super.onResume()
         store.setRecordAudioPermission(hasRecordAudioPermission())
         isActivityResumed = true
+        lifecycleScope.launch { store.syncWithAgent() }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        flushPendingUpserts()
         stopActiveRecordingIfAny()
         if (store.uiState.value.voicePlayback.isPlaying) {
             voicePlayer.stop()
@@ -203,13 +266,28 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     override fun currentScreen(): NotesScreenFrame? {
         val state = displayedNotes?.takeIf { it === store.uiState.value }
         placedControls.entries.removeAll { (control, placed) ->
-            control is NotesScreenControl.ChecklistField && !placed.coordinates.isAttached
+            (control is NotesScreenControl.ChecklistField || control is NotesScreenControl.ChecklistToggle ||
+                control is NotesScreenControl.SavedCard) &&
+                !placed.coordinates.isAttached
         }
-        val visible = if (state == null) emptySet() else placedControls.filterValues { placed ->
-            placed.noteId == state.editingNoteId && placed.coordinates.isAttached &&
-                !placed.coordinates.boundsInRoot().isEmpty
+        val viewport = listViewport?.visibleWindowBounds()
+        val listObstructions = listOfNotNull(
+            placedControls[NotesScreenControl.NEW_NOTE]?.coordinates?.visibleWindowBounds(),
+            listSnackbar?.visibleWindowBounds(),
+        )
+        val visible = if (state == null) emptySet() else placedControls.filter { (control, placed) ->
+            placed.visit === state.editor?.visit && placed.coordinates.isAttached && when (control) {
+                is NotesScreenControl.SavedCard -> viewport != null && placed.coordinates.drawnInside(viewport, listObstructions)
+                else -> !placed.coordinates.boundsInRoot().isEmpty
+            }
         }.keys
-        return screenFrames.capture(state, visible).also(::screenRendered)
+        val placedCover = coverPlacements.entries.singleOrNull { (_, coordinates) ->
+            coordinates.isAttached && !coordinates.boundsInRoot().isEmpty
+        }?.key
+        return screenFrames.capture(state, visible, placedCover).also { frame ->
+            screenRendered(frame)
+            drawnScreen.value = frame
+        }
     }
 
     override fun describeScreen(state: NotesScreenFrame) = store.notesScreenSurface(state)
@@ -322,14 +400,75 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         store.deleteNote(noteId)
     }
 
-    private fun controlPlaced(control: NotesScreenControl, noteId: String?, coordinates: LayoutCoordinates) {
-        placedControls[control] = Placement(noteId, coordinates)
+    private fun savedCardPlaced(card: NotesScreenControl.SavedCard, coordinates: LayoutCoordinates?) {
+        if (coordinates == null) placedControls.remove(card) else placedControls[card] = Placement(null, coordinates)
         currentScreen()
     }
 
-    private fun coverChanged(token: Any, mounted: Boolean) {
-        screenFrames.coverChanged(token, mounted)
+    private fun LayoutCoordinates.visibleWindowBounds(): Rect? =
+        if (isAttached) boundsInWindow().takeUnless { it.isEmpty } else null
+
+    private fun LayoutCoordinates.drawnInside(viewport: Rect, obstructions: List<Rect>): Boolean {
+        val bounds = visibleWindowBounds() ?: return false
+        return bounds.width + 1 >= size.width && bounds.height + 1 >= size.height &&
+            bounds.left >= viewport.left && bounds.top >= viewport.top &&
+            bounds.right <= viewport.right && bounds.bottom <= viewport.bottom &&
+            obstructions.none(bounds::overlaps)
+    }
+
+    private fun controlPlaced(control: NotesScreenControl, visit: NotesEditorVisit?, coordinates: LayoutCoordinates) {
+        if (control is NotesScreenControl.ChecklistToggle) {
+            placedControls.remove(control.copy(checked = !control.checked))
+        }
+        placedControls[control] = Placement(visit, coordinates)
         currentScreen()
+    }
+
+    private fun coverControlPlaced(cover: NotesScreenCover, coordinates: LayoutCoordinates) {
+        coverPlacements[cover] = coordinates
+        currentScreen()
+    }
+
+    private fun coverChanged(cover: NotesScreenCover, mounted: Boolean) {
+        if (!mounted) coverPlacements.remove(cover)
+        screenFrames.coverChanged(cover, mounted)
+        currentScreen()
+    }
+
+    private fun handleSyncEvent(event: NotesSyncEvent) {
+        when (event) {
+            is NotesSyncEvent.Upsert -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                pendingUpsertJobs[event.noteId] = lifecycleScope.launch {
+                    if (!event.immediate) {
+                        delay(500L)
+                    }
+                    store.pushUpsert(event.noteId)
+                    pendingUpsertJobs.remove(event.noteId)
+                }
+            }
+            is NotesSyncEvent.Delete -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                lifecycleScope.launch { store.pushDelete(event.noteId) }
+            }
+            is NotesSyncEvent.Restore -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                lifecycleScope.launch { store.pushRestore(event.noteId, event.deletedAtIso) }
+            }
+        }
+    }
+
+    private fun flushPendingUpserts() {
+        val pendingIds = (pendingUpsertJobs.keys + store.pendingDirtyNoteIds()).toSet()
+        pendingUpsertJobs.values.forEach { it.cancel() }
+        pendingUpsertJobs.clear()
+        if (pendingIds.isNotEmpty()) {
+            lifecycleScope.launch {
+                for (noteId in pendingIds) {
+                    store.pushUpsert(noteId)
+                }
+            }
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

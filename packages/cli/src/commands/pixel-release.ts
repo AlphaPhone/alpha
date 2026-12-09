@@ -6,6 +6,7 @@ import { pipeline } from "node:stream/promises";
 import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
+import { pixelPolicyImageLimit } from "./pixel-image-policy.ts";
 import { stableOsHosts, stableOsManifest as releaseManifestUrl } from "./pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources, type PixelReleaseMapping, type PixelSigningSources } from "./pixel-release-mapping.ts";
 import { stagePixelNativeSuite } from "./pixel-native-suite.ts";
@@ -689,15 +690,12 @@ function qualificationManifest(approval: UpdaterEnrollment, release: JsonRecord,
   ota: { readonly sha256: string; readonly bytes: number }) {
   const build = objectFrom(release.build, "qualification signed build");
   const metadata = objectFrom(objectFrom(release.payload, "qualification signed payload").metadata, "qualification signed OTA metadata");
-  const artifact = objectFrom(objectFrom(release.artifacts, "qualification signed artifacts").ota, "qualification signed OTA record");
   const certificates = objectFrom(release.certificates, "qualification release certificates");
   const timestamp = stringFrom(metadata["post-timestamp"], /^[1-9][0-9]{0,14}$/, "qualification OTA timestamp");
   if (release.product !== productName || release.device !== deviceName || certificates.releasekey !== approval.certificateSha256 ||
       metadata["pre-device"] !== deviceName || metadata["ota-type"] !== "AB" || metadata["post-build"] !== fingerprint ||
       metadata["post-build-incremental"] !== number || !fingerprint.endsWith(`/${number}:user/release-keys`) || build.dateUtc !== timestamp ||
-      ["pre-build", "ota-wipe", "ota-downgrade"].some((field) => Object.hasOwn(metadata, field)) ||
-      artifact.type !== "full" || artifact.sha256 !== ota.sha256 || artifact.sizeBytes !== ota.bytes ||
-      ota.bytes <= 0 || ota.bytes > 12 * 1024 ** 3) {
+      ["pre-build", "ota-wipe", "ota-downgrade"].some((field) => Object.hasOwn(metadata, field))) {
     throw new Error("Signed qualification OTA and release record disagree with the reviewed build or trust");
   }
   return {
@@ -756,12 +754,28 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   runPixelArchiveTool(path.join(tools, "bin/img_from_target_files"), [signedFiles, signedImage], work);
   const attemptKey = pixelOtaAttemptKey(run.run, run.attempt, run.jobAttempt);
   const ota = path.join(output, "ota.zip");
-  const otaSha256 = await digest(ota);
+  const otaBytes = (await stat(ota)).size;
+  const otaRecord = objectFrom(objectFrom(release.artifacts, "signed artifacts").ota, "signed OTA record");
+  if (otaBytes <= 0 || otaBytes > pixelPolicyImageLimit || otaRecord.type !== "full" || otaRecord.sizeBytes !== otaBytes) {
+    throw new Error("The signed full OTA size differs from its release record");
+  }
+  const policyFile = path.join(work, "final-image-policy.json");
+  runPixelArchiveTool("prlimit", [`--fsize=${pixelPolicyImageLimit}:${pixelPolicyImageLimit}`, "--", process.execPath,
+    path.join(import.meta.dirname, "pixel-image-policy.ts"), signedFiles, signedImage, ota, signedRecordFile, path.join(tools, "bin"), work, policyFile], work);
+  const finalImagePolicy = await readJson(policyFile, "verified final Pixel policy");
+  const targetFilesSha256 = stringFrom(finalImagePolicy.targetFilesSha256, sha256, "checked target-files SHA-256");
+  const factorySha256 = stringFrom(finalImagePolicy.factorySha256, sha256, "checked factory SHA-256");
+  const otaSha256 = stringFrom(finalImagePolicy.otaSha256, sha256, "checked OTA SHA-256");
+  const recordSha256 = stringFrom(finalImagePolicy.releaseRecordSha256, sha256, "checked release record SHA-256");
+  const targets = objectFrom(objectFrom(release.artifacts, "signed artifacts").signedTargetFiles, "signed target-files record");
+  if (otaSha256 !== otaRecord.sha256 || targetFilesSha256 !== targets.sha256 || (await stat(signedFiles)).size !== targets.sizeBytes) {
+    throw new Error("Final Pixel artifacts differ from the signed release record");
+  }
   let qualificationManifestFile: string | undefined;
   if (guest.purpose === "qualification") {
     qualificationManifestFile = path.join(output, "qualification-manifest.json");
     const manifest = qualificationManifest(guest.enrollment, release, fingerprint, built.buildNumber, {
-      sha256: otaSha256, bytes: (await stat(ota)).size,
+      sha256: otaSha256, bytes: otaBytes,
     });
     await writeFile(qualificationManifestFile, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx", mode: 0o600 });
   }
@@ -771,12 +785,12 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
       builderImageId: signer.builderImageId, signerImageId: signer.signerImageId }), run: run.run, attempt: run.attempt,
     buildAttempt: built.buildAttempt, signAttempt: run.jobAttempt,
     ...qualificationBinding(guest),
-    buildNumber: built.buildNumber, fingerprint, launcherSha256,
+    buildNumber: built.buildNumber, fingerprint, launcherSha256, finalImagePolicy,
     ...(built.enrollment === undefined ? {} : { enrollment: built.enrollment }),
-    targetFiles: await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`),
-    image: await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`),
+    targetFiles: await upload(signedFiles, run.bucket, `${run.prefix}/sign/signed-target-files.zip`, targetFilesSha256),
+    image: await upload(signedImage, run.bucket, `${run.prefix}/sign/fastboot-image.zip`, factorySha256),
     avb: await upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
-    record: await upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`),
+    record: await upload(signedRecordFile, run.bucket, `${run.prefix}/sign/release-record.json`, recordSha256),
     ota: await upload(ota, run.bucket,
       guest.purpose === "qualification" ? `${run.prefix}/sign/ota.zip` : `signed/os-ota/${otaSha256}/${attemptKey}/ota.zip`, otaSha256),
     ...(qualificationManifestFile === undefined ? {} : {

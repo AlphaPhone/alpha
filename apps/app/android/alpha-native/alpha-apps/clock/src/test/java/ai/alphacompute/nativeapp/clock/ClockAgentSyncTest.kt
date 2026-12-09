@@ -1,0 +1,355 @@
+package ai.alphacompute.nativeapp.clock
+
+import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import java.time.ZoneOffset
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ClockAgentSyncTest {
+
+    private class FakeClockBrokerProbe(
+        var connected: Boolean = true,
+        var handler: (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
+    ) : BinderBrokerProbe {
+        val requests = mutableListOf<BrokerRequestFrame>()
+        override val isConnected: Boolean
+            get() = connected
+
+        override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = connected
+        override fun unbind() = Unit
+
+        override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
+            requests += frame
+            return handler(frame)
+        }
+    }
+
+    private class TrackingScheduler : ClockAlertScheduler {
+        val scheduledAlarms = LinkedHashMap<String, AlarmRecord>()
+        val canceledAlarms = mutableListOf<String>()
+        val scheduledTimers = LinkedHashMap<String, TimerRecord>()
+        val canceledTimers = mutableListOf<String>()
+
+        override fun scheduleAlarm(alarm: AlarmRecord) {
+            scheduledAlarms[alarm.id] = alarm
+        }
+
+        override fun cancelAlarm(alarmId: String) {
+            scheduledAlarms.remove(alarmId)
+            canceledAlarms += alarmId
+        }
+
+        override fun scheduleTimer(timer: TimerRecord) {
+            scheduledTimers[timer.id] = timer
+        }
+
+        override fun cancelTimer(timerId: String) {
+            scheduledTimers.remove(timerId)
+            canceledTimers += timerId
+        }
+    }
+
+    @Test
+    fun syncPullsAgentCreatedTimerAlarmAndWorldCityAndCancelsRemovedTimer() = runTest {
+        val nowMs = 1_765_240_000_000L
+        var timerPresent = true
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            if (frame.method == "GET" && frame.path == ClockApiRoutes.BASE) {
+                val timersJson = if (timerPresent) {
+                    """[{"id":"agent-timer-3m","label":"Tea","durationMs":180000,"remainingMs":170000,"status":"running","startedAtMs":${nowMs - 10_000L},"endAtMs":${nowMs + 170_000L},"ringStartedAtMs":null,"revision":1,"updatedAtMs":$nowMs}]"""
+                } else {
+                    "[]"
+                }
+                val deletedTimersJson = if (timerPresent) "[]" else """["agent-timer-3m"]"""
+                val alarmsJson = """[{"id":"agent-alarm-7am","hour":7,"minute":0,"daysMask":62,"label":"Morning","sound":"radar","vibrate":true,"enabled":true,"snoozeMinutes":10,"phase":"idle","fireAtMs":${nowMs + 3_600_000L},"snoozeUntilMs":null,"missed":false,"revision":1,"updatedAtMs":$nowMs}]"""
+                val worldJson = """[{"id":"city-tokyo","city":"Tokyo","region":"Japan","timeZone":"Asia/Tokyo","order":0}]"""
+                BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 200,
+                    bodyJson = """{"version":${if (timerPresent) 2 else 3},"updatedAtMs":$nowMs,"alarms":$alarmsJson,"timers":$timersJson,"world":$worldJson,"deletedAlarmIds":[],"deletedTimerIds":$deletedTimersJson}""",
+                )
+            } else {
+                BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val persistence = InMemoryClockPersistence()
+        val scheduler = TrackingScheduler()
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+
+        assertTrue(store.syncWithAgent())
+        val state = store.uiState.value
+        assertEquals(1, state.timers.size)
+        assertEquals("agent-timer-3m", state.timers.single().id)
+        assertEquals("Tea", state.timers.single().label)
+        assertEquals(TimerStatus.RUNNING, state.timers.single().status)
+        assertEquals(170_000L, state.timers.single().remainingMs)
+        assertTrue("agent-timer-3m" in scheduler.scheduledTimers)
+
+        assertEquals(1, state.alarms.size)
+        assertEquals("agent-alarm-7am", state.alarms.single().id)
+        assertEquals(7, state.alarms.single().hour)
+        assertTrue("agent-alarm-7am" in scheduler.scheduledAlarms)
+
+        assertEquals(1, state.worldCities.size)
+        assertEquals("Tokyo", state.worldCities.single().city)
+        assertEquals("Asia/Tokyo", state.worldCities.single().timeZoneId)
+
+        timerPresent = false
+        assertTrue(store.syncWithAgent())
+        assertTrue(store.uiState.value.timers.isEmpty())
+        assertTrue(persistence.loadTimers().isEmpty())
+        assertTrue("agent-timer-3m" in scheduler.canceledTimers)
+    }
+
+    @Test
+    fun localTimerAlarmAndWorldMutationsPushToAgentRoutes() = runTest {
+        val nowMs = 1_765_240_000_000L
+        val remoteTimers = LinkedHashMap<String, String>()
+        val remoteAlarms = LinkedHashMap<String, String>()
+        val remoteWorld = LinkedHashMap<String, String>()
+        var version = 1
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            version += 1
+            val body = frame.bodyJson.orEmpty()
+            when {
+                frame.method == "POST" && frame.path == ClockApiRoutes.TIMERS -> {
+                    val id = Regex("\"id\":\"([^\"]+)\"").find(body)!!.groupValues[1]
+                    remoteTimers[id] = """{"id":"$id","label":"Eggs","durationMs":180000,"remainingMs":180000,"status":"running","startedAtMs":$nowMs,"endAtMs":${nowMs + 180_000L},"ringStartedAtMs":null,"revision":1,"updatedAtMs":$nowMs}"""
+                }
+                frame.method == "PATCH" && frame.path.startsWith(ClockApiRoutes.TIMERS + "/") -> {
+                    val id = frame.path.removePrefix(ClockApiRoutes.TIMERS + "/")
+                    val status = if (body.contains("\"pause\"")) "paused" else "running"
+                    remoteTimers[id] = """{"id":"$id","label":"Eggs","durationMs":240000,"remainingMs":240000,"status":"$status","startedAtMs":$nowMs,"endAtMs":${nowMs + 240_000L},"ringStartedAtMs":null,"revision":2,"updatedAtMs":$nowMs}"""
+                }
+                frame.method == "DELETE" && frame.path.startsWith(ClockApiRoutes.TIMERS + "/") -> {
+                    val id = frame.path.removePrefix(ClockApiRoutes.TIMERS + "/")
+                    remoteTimers.remove(id)
+                }
+                frame.method == "POST" && frame.path == ClockApiRoutes.ALARMS -> {
+                    val id = Regex("\"id\":\"([^\"]+)\"").find(body)!!.groupValues[1]
+                    remoteAlarms[id] = """{"id":"$id","hour":6,"minute":30,"daysMask":0,"label":"Flight","sound":"radar","vibrate":true,"enabled":true,"snoozeMinutes":10,"phase":"idle","fireAtMs":${nowMs + 3_600_000L},"snoozeUntilMs":null,"missed":false,"revision":1,"updatedAtMs":$nowMs}"""
+                }
+                frame.method == "POST" && frame.path.endsWith("/snooze") -> {
+                    val id = frame.path.removePrefix(ClockApiRoutes.ALARMS + "/").removeSuffix("/snooze")
+                    remoteAlarms[id] = """{"id":"$id","hour":6,"minute":30,"daysMask":0,"label":"Flight","sound":"radar","vibrate":true,"enabled":true,"snoozeMinutes":5,"phase":"snoozed","fireAtMs":${nowMs + 300_000L},"snoozeUntilMs":${nowMs + 300_000L},"missed":false,"revision":2,"updatedAtMs":$nowMs}"""
+                }
+                frame.method == "POST" && frame.path.endsWith("/dismiss") -> {
+                    val id = frame.path.removePrefix(ClockApiRoutes.ALARMS + "/").removeSuffix("/dismiss")
+                    remoteAlarms[id] = """{"id":"$id","hour":6,"minute":30,"daysMask":0,"label":"Flight","sound":"radar","vibrate":true,"enabled":false,"snoozeMinutes":10,"phase":"idle","fireAtMs":null,"snoozeUntilMs":null,"missed":false,"revision":3,"updatedAtMs":$nowMs}"""
+                }
+                frame.method == "DELETE" && frame.path.startsWith(ClockApiRoutes.ALARMS + "/") -> {
+                    val id = frame.path.removePrefix(ClockApiRoutes.ALARMS + "/")
+                    remoteAlarms.remove(id)
+                }
+                frame.method == "POST" && frame.path == ClockApiRoutes.WORLD -> {
+                    val id = Regex("\"id\":\"([^\"]+)\"").find(body)!!.groupValues[1]
+                    remoteWorld[id] = """{"id":"$id","city":"London","region":"United Kingdom","timeZone":"Europe/London","order":0}"""
+                }
+                frame.method == "DELETE" && frame.path.startsWith(ClockApiRoutes.WORLD + "/") -> {
+                    val id = frame.path.removePrefix(ClockApiRoutes.WORLD + "/")
+                    remoteWorld.remove(id)
+                }
+            }
+            val snap = """{"version":$version,"updatedAtMs":$nowMs,"alarms":[${remoteAlarms.values.joinToString(",")}],"timers":[${remoteTimers.values.joinToString(",")}],"world":[${remoteWorld.values.joinToString(",")}],"deletedAlarmIds":[],"deletedTimerIds":[]}"""
+            BrokerResponseFrame(frame.callId, 200, """{"snapshot":$snap}""")
+        }
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+            onSyncEvent = { events += it },
+        )
+
+        val timer = requireNotNull(store.createAndStartTimer(180_000L, "Eggs"))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals("POST", probe.requests.last().method)
+        assertEquals(ClockApiRoutes.TIMERS, probe.requests.last().path)
+
+        assertTrue(store.pauseTimer(timer.id))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals("PATCH", probe.requests.last().method)
+        assertEquals(ClockApiRoutes.timer(timer.id), probe.requests.last().path)
+        assertTrue(probe.requests.last().bodyJson.orEmpty().contains("\"pause\""))
+
+        assertTrue(store.addMinuteToTimer(timer.id))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertTrue(probe.requests.last().bodyJson.orEmpty().contains("\"add_time\""))
+
+        assertTrue(store.deleteTimer(timer.id))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals("DELETE", probe.requests.last().method)
+        assertEquals(ClockApiRoutes.timer(timer.id), probe.requests.last().path)
+
+        val alarm = store.createAlarmDirectly(hour = 6, minute = 30, label = "Flight")
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals("POST", probe.requests.last().method)
+        assertEquals(ClockApiRoutes.ALARMS, probe.requests.last().path)
+
+        assertTrue(store.snoozeAlarm(alarm.id, overrideMinutes = 5))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals(ClockApiRoutes.alarmSnooze(alarm.id), probe.requests.last().path)
+
+        assertTrue(store.dismissAlarm(alarm.id))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals(ClockApiRoutes.alarmDismiss(alarm.id), probe.requests.last().path)
+
+        assertTrue(store.deleteAlarm(alarm.id))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals("DELETE", probe.requests.last().method)
+        assertEquals(ClockApiRoutes.alarm(alarm.id), probe.requests.last().path)
+
+        val city = requireNotNull(store.addWorldCity("London", "United Kingdom", "Europe/London"))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals("POST", probe.requests.last().method)
+        assertEquals(ClockApiRoutes.WORLD, probe.requests.last().path)
+
+        assertTrue(store.removeWorldCity(city.id))
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals("DELETE", probe.requests.last().method)
+        assertEquals(ClockApiRoutes.worldCity(city.id), probe.requests.last().path)
+    }
+
+    @Test
+    fun offlineMutationsPushMergedSnapshotViaPutOnReconnect() = runTest {
+        val nowMs = 1_765_240_000_000L
+        var putPayload: String? = null
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            when {
+                frame.method == "GET" && frame.path == ClockApiRoutes.BASE -> {
+                    val body = """{"version":1,"updatedAtMs":$nowMs,"alarms":[],"timers":[{"id":"remote-t1","label":"Old","durationMs":60000,"remainingMs":40000,"status":"paused","startedAtMs":null,"endAtMs":null,"ringStartedAtMs":null,"revision":1,"updatedAtMs":$nowMs}],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[]}"""
+                    BrokerResponseFrame(frame.callId, 200, body)
+                }
+                frame.method == "PUT" && frame.path == ClockApiRoutes.BASE -> {
+                    putPayload = frame.bodyJson
+                    val parsed = requireNotNull(ClockJsonCodec.parseSnapshot(frame.bodyJson))
+                    val timersJson = parsed.timers.joinToString(",") { t ->
+                        """{"id":"${t.id}","label":"${t.label}","durationMs":${t.durationMs},"remainingMs":${t.remainingMs},"status":"${t.status}","startedAtMs":null,"endAtMs":${t.endAtMs ?: "null"},"ringStartedAtMs":null,"revision":${t.revision},"updatedAtMs":$nowMs}"""
+                    }
+                    val deletedJson = parsed.deletedTimerIds.joinToString(",") { "\"$it\"" }
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"version":2,"updatedAtMs":$nowMs,"alarms":[],"timers":[$timersJson],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[$deletedJson]}""",
+                    )
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+        assertTrue(store.syncWithAgent())
+        assertEquals(listOf("remote-t1"), store.uiState.value.timers.map { it.id })
+
+        probe.connected = false
+        assertFalse(store.syncWithAgent())
+        assertTrue(store.deleteTimer("remote-t1"))
+        val offlineTimer = requireNotNull(store.createAndStartTimer(300_000L, "Offline 5m"))
+
+        val relaunched = ClockStore(
+            persistence = persistence,
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+        probe.connected = true
+        assertTrue(relaunched.syncWithAgent())
+
+        assertNotNull(putPayload)
+        assertTrue(putPayload!!.contains(offlineTimer.id))
+        assertTrue(putPayload!!.contains("remote-t1"))
+        assertEquals(listOf(offlineTimer.id), relaunched.uiState.value.timers.map { it.id })
+    }
+
+    @Test
+    fun elapsedRemoteRunningTimerTransitionsToRingingOnSync() = runTest {
+        val nowMs = 1_765_240_100_000L
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            val body = """{"version":4,"updatedAtMs":$nowMs,"alarms":[],"timers":[{"id":"expired-t","label":"Done","durationMs":60000,"remainingMs":1000,"status":"running","startedAtMs":${nowMs - 70_000L},"endAtMs":${nowMs - 10_000L},"ringStartedAtMs":null,"revision":1,"updatedAtMs":${nowMs - 70_000L}}],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[]}"""
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+
+        assertTrue(store.syncWithAgent())
+        val timer = store.uiState.value.timers.single()
+        assertEquals(TimerStatus.RINGING, timer.status)
+        assertEquals(0L, timer.remainingMs)
+    }
+
+    @Test
+    fun offlineEditedAlarmAndTimerBumpRevisionAboveRemoteOnPutSync() = runTest {
+        val nowMs = 1_765_240_000_000L
+        var putPayload: String? = null
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            when {
+                frame.method == "GET" && frame.path == ClockApiRoutes.BASE -> {
+                    val body = """{"version":5,"updatedAtMs":$nowMs,"alarms":[{"id":"remote-a1","hour":7,"minute":30,"daysMask":0,"label":"Gym","sound":"radar","vibrate":true,"enabled":true,"snoozeMinutes":10,"phase":"idle","fireAtMs":${nowMs + 3_600_000L},"snoozeUntilMs":null,"missed":false,"revision":4,"updatedAtMs":$nowMs}],"timers":[{"id":"remote-t2","label":"Pasta","durationMs":300000,"remainingMs":240000,"status":"running","startedAtMs":${nowMs - 60_000L},"endAtMs":${nowMs + 240_000L},"ringStartedAtMs":null,"revision":3,"updatedAtMs":$nowMs}],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[]}"""
+                    BrokerResponseFrame(frame.callId, 200, body)
+                }
+                frame.method == "PUT" && frame.path == ClockApiRoutes.BASE -> {
+                    putPayload = frame.bodyJson
+                    BrokerResponseFrame(frame.callId, 200, frame.bodyJson.orEmpty())
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+        assertTrue(store.syncWithAgent())
+
+        probe.connected = false
+        assertTrue(store.toggleAlarm("remote-a1"))
+        assertTrue(store.pauseTimer("remote-t2"))
+
+        val relaunched = ClockStore(
+            persistence = persistence,
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+        probe.connected = true
+        assertTrue(relaunched.syncWithAgent())
+
+        val pushed = requireNotNull(ClockJsonCodec.parseSnapshot(putPayload))
+        val pushedAlarm = pushed.alarms.single { it.id == "remote-a1" }
+        val pushedTimer = pushed.timers.single { it.id == "remote-t2" }
+        assertTrue(pushedAlarm.revision > 4)
+        assertFalse(pushedAlarm.enabled)
+        assertTrue(pushedTimer.revision > 3)
+        assertEquals("paused", pushedTimer.status)
+    }
+}

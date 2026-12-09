@@ -1,0 +1,154 @@
+package ai.alphacompute.alphaphone;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import org.junit.Test;
+
+public final class AlphaHeadlessNoticeRoutingTest {
+    @Test
+    public void headlessNoticeMountAdmitsRemindersAndCalendarWhileKeepingSignalGatedAndPreservingLauncherScope() {
+        for (String headlessShown : List.of(
+            "/slack/conversations/T1/C1",
+            "/slack/conversations/T1/C1/1700000002.000100",
+            "/slack/drafts/slack-draft-00000000-0000-4000-8000-000000000001",
+            "/telegram/chats/user:2",
+            "/telegram/proposals/2",
+            "/chat",
+            "/reminders",
+            "/calendar"
+        )) {
+            assertTrue(headlessShown, AlphaAgentNoticeMount.shows(headlessShown, true));
+        }
+
+        for (String rejected : List.of(
+            "",
+            "/chat/1",
+            "/automations",
+            "/tasks",
+            "/clock",
+            "/signal",
+            "/signal/chats/uuid:abc-123",
+            "/signal/chats/../etc",
+            "https://evil.example/slack",
+            "javascript:alert(1)"
+        )) {
+            assertFalse(rejected, AlphaAgentNoticeMount.shows(rejected, true));
+        }
+
+        assertFalse(AlphaAgentNoticeMount.shows("/reminders", false));
+        assertFalse(AlphaAgentNoticeMount.shows("/calendar", false));
+        assertFalse(AlphaAgentNoticeMount.shows("/signal", false));
+        assertTrue(AlphaAgentNoticeMount.shows("/slack/conversations/T1/C1", false));
+        assertTrue(AlphaAgentNoticeMount.shows("/telegram/chats/user:2", false));
+        assertTrue(AlphaAgentNoticeMount.shows("/chat", false));
+    }
+
+    @Test
+    public void tapActivityRoutesToHeadlessTrampolineWhenHeadlessAndMainActivityWhenLauncher() {
+        assertEquals(AlphaHeadlessNoticeActivity.class, InboxNoticeDelivery.tapActivityClass(true));
+        assertEquals(MainActivity.class, InboxNoticeDelivery.tapActivityClass(false));
+        assertEquals(AlphaHeadlessNoticeActivity.class, AlphaAgentNoticesPlugin.tapActivityClass(true));
+        assertEquals(MainActivity.class, AlphaAgentNoticesPlugin.tapActivityClass(false));
+    }
+
+    @Test
+    public void headlessNoticeTargetResolutionMapsEverySupportedAppAndRejectsUnsafeUris() {
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget slackChannel =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://slack/conversations/T123/C456");
+        assertNotNull(slackChannel);
+        assertEquals("slack", slackChannel.view());
+        assertEquals("alpha://slack/channel/C456", slackChannel.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget slackThread =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://slack/conversations/T123/C456/1700000002.000100");
+        assertNotNull(slackThread);
+        assertEquals("slack", slackThread.view());
+        assertEquals("alpha://slack/channel/C456?thread=1700000002.000100", slackThread.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget slackDraft =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://slack/drafts/slack-draft-00000000-0000-4000-8000-000000000001");
+        assertNotNull(slackDraft);
+        assertEquals("slack", slackDraft.view());
+        assertEquals("alpha://slack/", slackDraft.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget telegramChat =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://telegram/chats/user:42");
+        assertNotNull(telegramChat);
+        assertEquals("telegram", telegramChat.view());
+        assertEquals("alpha://telegram/chats/user:42", telegramChat.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget signalChat =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://signal/chats/alice-1");
+        assertNotNull(signalChat);
+        assertEquals("signal", signalChat.view());
+        assertEquals("alpha://signal/chats/alice-1", signalChat.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget chatThread =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget(
+                "alphaphone://chat?notificationId=00000000-0000-4000-8000-000000000001&conversationId=11111111-1111-4111-8111-111111111111"
+            );
+        assertNotNull(chatThread);
+        assertEquals("assistant", chatThread.view());
+        assertEquals("alpha://assistant/thread/11111111-1111-4111-8111-111111111111", chatThread.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget chatRoot =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://chat?notificationId=00000000-0000-4000-8000-000000000001");
+        assertNotNull(chatRoot);
+        assertEquals("assistant", chatRoot.view());
+        assertEquals("alpha://assistant/", chatRoot.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget reminders =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://reminders");
+        assertNotNull(reminders);
+        assertEquals("reminders", reminders.view());
+        assertEquals("alpha://reminders/", reminders.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget calendar =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://calendar");
+        assertNotNull(calendar);
+        assertEquals("calendar", calendar.view());
+        assertEquals("alpha://calendar/", calendar.alphaUri());
+
+        AlphaHeadlessNoticeActivity.NativeNoticeTarget inbox =
+            AlphaHeadlessNoticeActivity.resolveNativeTarget("alphaphone://inbox");
+        assertNotNull(inbox);
+        assertEquals("inbox", inbox.view());
+        assertEquals("alpha://inbox/", inbox.alphaUri());
+
+        for (String unsafe : List.of(
+            "",
+            "https://slack.com/conversations/T1/C1",
+            "http://example.com/inbox",
+            "javascript:alert(1)",
+            "file:///etc/passwd",
+            "intent://slack/conversations/T1/C1",
+            "custom://inbox",
+            "alphaphone://unknown/view"
+        )) {
+            assertNull(unsafe, AlphaHeadlessNoticeActivity.resolveNativeTarget(unsafe));
+        }
+    }
+
+    @Test
+    public void coreManifestRegistersHeadlessNoticeTrampolineAndRemovesSlackOAuthCollision() throws Exception {
+        Path manifestPath = Path.of("manifests/core/AndroidManifest.xml");
+        if (!Files.exists(manifestPath)) {
+            manifestPath = Path.of("apps/app/android/app/manifests/core/AndroidManifest.xml");
+        }
+        String xml = new String(Files.readAllBytes(manifestPath), StandardCharsets.UTF_8);
+        assertTrue(xml.contains("android:name=\".AlphaHeadlessNoticeActivity\""));
+        assertTrue(xml.contains("android:name=\".AlphaSlackReturn\""));
+        assertTrue(xml.contains("android:name=\".AlphaSlackReturnActivity\""));
+        assertTrue(xml.contains("tools:node=\"remove\""));
+        assertFalse(xml.contains("android.intent.category.LAUNCHER"));
+        assertFalse(xml.contains("android.intent.category.HOME"));
+    }
+}

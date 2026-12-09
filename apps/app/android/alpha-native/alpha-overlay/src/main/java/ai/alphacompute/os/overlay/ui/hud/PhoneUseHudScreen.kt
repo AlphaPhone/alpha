@@ -1,6 +1,7 @@
 package ai.alphacompute.os.overlay.ui.hud
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -47,16 +48,25 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.alphacompute.os.overlay.HudPane
+import ai.alphacompute.os.overlay.hudResizeLabel
 import ai.alphacompute.os.overlay.model.ExecutionSurface
 import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
@@ -64,6 +74,7 @@ import ai.alphacompute.os.overlay.model.PhoneUseHudState
 import ai.alphacompute.os.overlay.model.PhoneUseStep
 import ai.alphacompute.os.overlay.model.StepReadbackStatus
 import ai.alphacompute.os.overlay.model.TakeoverTrigger
+import ai.alphacompute.os.overlay.navigationPane
 import ai.alphacompute.os.overlay.ui.assist.tierIcon
 import ai.alphacompute.os.overlay.ui.components.AlphaLucideIcons
 import ai.alphacompute.os.overlay.ui.components.AlphaOverlayMotion
@@ -71,6 +82,9 @@ import ai.alphacompute.os.overlay.ui.components.AlphaShimmerText
 import ai.alphacompute.os.overlay.ui.components.rememberReducedMotion
 import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayDockTokens
 import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayStatusColors
+
+private fun LayoutCoordinates.isPlacedInWindow(): Boolean =
+    isAttached && boundsInWindow().let { it.width > 0f && it.height > 0f }
 
 /**
  * Pure native Android 16 Phone Use Live HUD, Human Takeover Overlay, and Notification Digest Sheet.
@@ -80,11 +94,12 @@ import ai.alphacompute.os.overlay.ui.theme.LocalAlphaOverlayStatusColors
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PhoneUseHudScreen(
+internal fun PhoneUseHudScreen(
     state: PhoneUseHudState,
     onInstantStop: () -> Unit,
     onToggleSheetExpanded: () -> Unit,
     onSelectTab: (HudSheetTab) -> Unit,
+    onHudRendered: (HudPane?) -> Unit,
     onOwnerTakeOver: () -> Unit,
     onReconcileAndResume: () -> Unit,
     onDismiss: () -> Unit,
@@ -94,6 +109,20 @@ fun PhoneUseHudScreen(
     val tokens = LocalAlphaOverlayDockTokens.current
     val reducedMotion = rememberReducedMotion()
     val riseMs = AlphaOverlayMotion.resolveDurationMs(AlphaOverlayMotion.DURATION_RISE_MS, reducedMotion)
+    val sheet = remember { MutableTransitionState(state.sheetExpanded) }
+    var resizePlaced by remember { mutableStateOf(false) }
+    var tabsPlaced by remember { mutableStateOf(false) }
+    val rendered = state.navigationPane()?.takeIf { pane ->
+        resizePlaced && sheet.isIdle && sheet.currentState == pane.expanded &&
+            (!pane.expanded || tabsPlaced)
+    }
+    DisposableEffect(onHudRendered) {
+        onDispose { onHudRendered(null) }
+    }
+    SideEffect {
+        sheet.targetState = state.sheetExpanded
+        onHudRendered(rendered)
+    }
 
     Box(
         modifier = modifier
@@ -109,6 +138,7 @@ fun PhoneUseHudScreen(
             state = state,
             reducedMotion = reducedMotion,
             onToggleExpand = onToggleSheetExpanded,
+            onTogglePlaced = { resizePlaced = it },
             onStop = onInstantStop,
             onDismiss = onDismiss,
             modifier = Modifier
@@ -124,7 +154,7 @@ fun PhoneUseHudScreen(
         )
 
         AnimatedVisibility(
-            visible = state.sheetExpanded,
+            visibleState = sheet,
             enter = fadeIn(tween(riseMs, easing = AlphaOverlayMotion.EaseStandard)) +
                 expandVertically(
                     animationSpec = tween(riseMs, easing = AlphaOverlayMotion.EaseStandard),
@@ -137,6 +167,9 @@ fun PhoneUseHudScreen(
                 .fillMaxWidth()
                 .widthIn(max = 600.dp),
         ) {
+            DisposableEffect(Unit) {
+                onDispose { tabsPlaced = false }
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -175,7 +208,7 @@ fun PhoneUseHudScreen(
                     }
 
                     SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier.fillMaxWidth().onGloballyPositioned { tabsPlaced = it.isPlacedInWindow() },
                     ) {
                         HudSheetTab.entries.forEachIndexed { index, tab ->
                             SegmentedButton(
@@ -236,6 +269,7 @@ private fun FloatingStatusPill(
     state: PhoneUseHudState,
     reducedMotion: Boolean,
     onToggleExpand: () -> Unit,
+    onTogglePlaced: (Boolean) -> Unit,
     onStop: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
@@ -324,7 +358,7 @@ private fun FloatingStatusPill(
 
             IconButton(
                 onClick = onToggleExpand,
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(36.dp).onGloballyPositioned { onTogglePlaced(it.isPlacedInWindow()) },
             ) {
                 Icon(
                     imageVector = if (state.sheetExpanded) {
@@ -332,7 +366,7 @@ private fun FloatingStatusPill(
                     } else {
                         AlphaLucideIcons.ChevronDown
                     },
-                    contentDescription = if (state.sheetExpanded) "Collapse HUD sheet" else "Expand HUD sheet",
+                    contentDescription = hudResizeLabel(state.sheetExpanded),
                     tint = tokens.muted,
                     modifier = Modifier.size(19.dp),
                 )

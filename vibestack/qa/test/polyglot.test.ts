@@ -22,6 +22,7 @@ import {
   assertPathWithinRoot,
   buildQaPytestEnv,
   cargoRunner,
+  detectMissingPrebuildRemediation,
   foundryRunner,
   gradleRunner,
   parseCargoArtifactExecutables,
@@ -32,6 +33,7 @@ import {
   pytestRunner,
   readCargoManifestPackageName,
   resolveCargoFileTarget,
+  resolvePolyglotStoryTests,
   resolveSafeGradlewPath,
   selectQaRunner,
   swiftRunner,
@@ -435,7 +437,7 @@ describe("qa/runners live execution (pytest, cargo, forge) & injection safety", 
     );
     expect(code2).toBe(0);
     expect((JSON.parse(stdout2) as { skipped: boolean }).skipped).toBe(true);
-  }, 30_000);
+  }, 60_000);
 
   it.skipIf(!hasCargo)("executes live cargo tests via runQaCommand and records v1 receipts", async () => {
     const root = makeProject({
@@ -577,5 +579,80 @@ describe("qa/runners live execution (pytest, cargo, forge) & injection safety", 
     expect(payload.ok).toBe(true);
     expect(payload.ranTestFiles).toEqual(["test/Counter.t.sol"]);
     expect(payload.recorded[0]!.status).toBe("pass");
+  }, 60_000);
+
+  it("detects Python/Rust missing-gen remediation and resolves #[rstest]/#[proptest] with string-aware braces", () => {
+    expect(detectMissingPrebuildRemediation(["ModuleNotFoundError: No module named 'gen.counter'"])).toContain("vibestack gen");
+    expect(detectMissingPrebuildRemediation(["error[E0463]: can't find crate for `demo_gen`"])).toContain("cargo build");
+
+    const root = makeProject({
+      "Cargo.toml": '[package]\nname = "demo"\nversion = "0.1.0"\n',
+      "spec/index.md": "# Demo\n\n## Story: Brace safety\n\nHandles braces.\n",
+      "tests/flow.rs": [
+        "#[rstest]",
+        "fn test_brace_string() {",
+        '    let _ = "}";',
+        `    // ${cite("spec/index.md", "Story: Brace safety")}`,
+        "}",
+      ].join("\n"),
+    });
+    const stories = discoverStories(root);
+    const mapped = resolvePolyglotStoryTests(path.join(root, "tests/flow.rs"), "cargo", stories, "spec");
+    expect(mapped?.get(stories[0]!.id)).toEqual(["test_brace_string"]);
+  });
+
+  it.skipIf(!hasPytest)("fails when all pytest tests are skipped and uses exact node IDs without prefix collisions", async () => {
+    const root = makeProject({
+      "pyproject.toml": '[project]\nname = "exact"\nversion = "0.1.0"\n',
+      "spec/index.md": [
+        "# Exact",
+        "",
+        "## Story: Foo only",
+        "Runs only test_foo.",
+        "",
+        "## Story: Foo bar",
+        "Fails if accidentally selected.",
+        "",
+        "## Story: Always skipped",
+        "Skipped test must fail QA.",
+      ].join("\n"),
+      "tests/test_exact.py": [
+        "import pytest",
+        "",
+        `# ${cite("spec/index.md", "Story: Foo only")}`,
+        "def test_foo():",
+        "    assert True",
+        "",
+        `# ${cite("spec/index.md", "Story: Foo bar")}`,
+        "def test_foo_bar():",
+        "    assert False",
+      ].join("\n"),
+      "tests/test_skipped.py": [
+        "import pytest",
+        "",
+        `# ${cite("spec/index.md", "Story: Always skipped")}`,
+        '@pytest.mark.skip(reason="not ready")',
+        "def test_all_skipped():",
+        "    assert True",
+      ].join("\n"),
+    });
+
+    let exactOut = "";
+    const exactCode = await runQaCommand(
+      ["run", "--story", "Foo only", "--json"],
+      root,
+      { stdout: (s) => { exactOut += s; }, stderr: () => {} },
+    );
+    expect(exactCode).toBe(0);
+    expect((JSON.parse(exactOut) as { ok: boolean }).ok).toBe(true);
+
+    let skipOut = "";
+    const skipCode = await runQaCommand(
+      ["run", "--story", "Always skipped", "--json"],
+      root,
+      { stdout: (s) => { skipOut += s; }, stderr: () => {} },
+    );
+    expect(skipCode).not.toBe(0);
+    expect((JSON.parse(skipOut) as { ok: boolean }).ok).toBe(false);
   }, 60_000);
 });

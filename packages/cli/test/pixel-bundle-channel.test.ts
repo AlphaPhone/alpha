@@ -140,6 +140,37 @@ describe("pixel-bundle OS channel tag validation", () => {
       expect(() => pixelBundleInputs(bundleFixture(url)), url).toThrow(/canonical OTA URL/);
     }
   });
+
+  it("authenticates nativeUi builds against suite-receipt.json headlessCoreSha256 and refuses mismatched or stray suite receipts", () => {
+    const base = bundleFixture("https://github.com/AlphaPhone/alpha/releases/download/alpha-v1400/alpha-os-901-1.zip");
+    const headlessCoreSha = shaOf("headless-core-apk");
+    const suite = {
+      schema: "alpha-pixel-suite/v1",
+      run: "48099492775",
+      attempt: "1",
+      sourceSha: base.source,
+      signerSha256: shaOf("alpha-release-signer"),
+      headlessCoreApk: "alpha-core-headless-release.apk",
+      headlessCoreSha256: headlessCoreSha,
+      apkCount: 22,
+    };
+    const nativeInput = {
+      ...base,
+      build: { ...base.build, nativeUi: true as const, launcherSha256: headlessCoreSha },
+      sign: { ...base.sign, launcherSha256: headlessCoreSha },
+      suite,
+    };
+    const parsed = pixelBundleInputs(nativeInput);
+    expect(parsed.apk.sha256).toBe(base.delivery.sha256);
+    expect(parsed.ota.tag).toBe("alpha-v1400");
+
+    expect(() => pixelBundleInputs({ ...nativeInput, suite: undefined })).toThrow(/Different admitted source or launcher/);
+    expect(() => pixelBundleInputs({ ...nativeInput, suite: { ...suite, schema: "wrong/v1" } })).toThrow(/Different admitted source or launcher/);
+    expect(() => pixelBundleInputs({ ...nativeInput, suite: { ...suite, headlessCoreSha256: shaOf("other-core") } })).toThrow(/Different admitted source or launcher/);
+    expect(() => pixelBundleInputs({ ...nativeInput, sign: { ...base.sign, launcherSha256: base.delivery.sha256 } })).toThrow(/Different admitted source or launcher/);
+    expect(() => pixelBundleInputs({ ...base, suite })).toThrow(/Different admitted source or launcher/);
+    expect(() => pixelBundleInputs({ ...base, build: { ...base.build, nativeUi: false } })).toThrow(/Different admitted source or launcher/);
+  });
 });
 
 
@@ -258,6 +289,13 @@ describe('Resume a stable Pixel publication (spec/release/os.md, "Story: Publish
       expect(resolved.sha256).toBe(candidate(8).manifest.sha256);
       expect(preparedUrls).toEqual(["https://github.com/AlphaPhone/alpha/releases/download/alpha-v1408/alpha-os-8-1.zip"]);
       expect(live?.manifest.url).toBe(preparedUrls[0]);
+
+      const nativeSuite = { schema: "alpha-pixel-suite/v1", headlessCoreSha256: shaOf("headless-core-9") };
+      const nativeCandidate: PixelPublication = { ...candidate(9), suite: nativeSuite };
+      await publishStable(nativeCandidate, port);
+      expect(live?.suite).toEqual(nativeSuite);
+      await publishStable(nativeCandidate, port);
+      expect(readbacks).toBe(3);
     } finally { storage.mockRestore(); }
   });
 });

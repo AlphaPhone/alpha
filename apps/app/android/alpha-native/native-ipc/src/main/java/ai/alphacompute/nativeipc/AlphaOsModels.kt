@@ -413,6 +413,8 @@ data class LocalAiModelItem(
 }
 
 /** On-device Local AI management state backed strictly by Alpha Core's AlphaPlatformBrokerService. */
+class LocalAiMeteredPrompt(val modelId: String)
+
 data class LocalAiState(
     val brokerConnected: Boolean = false,
     val loaded: Boolean = false,
@@ -432,7 +434,7 @@ data class LocalAiState(
     val lastEvictionReason: String? = null,
     val lastEvictionAtMs: Long = 0L,
     val models: List<LocalAiModelItem> = emptyList(),
-    val meteredPromptModelId: String? = null,
+    val meteredPrompt: LocalAiMeteredPrompt? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {

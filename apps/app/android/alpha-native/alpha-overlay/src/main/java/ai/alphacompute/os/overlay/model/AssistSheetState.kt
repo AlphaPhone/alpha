@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.model
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.ipc.OverlayChatTransport
 
@@ -11,6 +12,7 @@ data class ActiveAppContext(
     val availableAppFunctions: Int,
     val usesAppFunctions: Boolean,
     val webUri: String? = null,
+    val isSensitive: Boolean = false,
 )
 
 /** Clean structured tool execution receipt rendered inside an Ask Alpha turn. */
@@ -32,6 +34,8 @@ data class AssistTurn(
     val isPending: Boolean = false,
     val isError: Boolean = false,
     val attachments: List<ScreenshotAttachment> = emptyList(),
+    val isLocal: Boolean = false,
+    val quotedText: String? = null,
 )
 
 /** OG Alpha dock presentation mode for the overlay bar and expanded sheet. */
@@ -81,12 +85,24 @@ data class AssistSheetState(
     val voicePartialTranscript: String = "",
     val isSpeakerMuted: Boolean = false,
     val pendingApproval: InlineApprovalRequest? = null,
+    val seeScreenEnabled: Boolean = true,
+    val attachSheetOpen: Boolean = false,
+    val replyQuoteText: String? = null,
+    val editingTurnId: Int? = null,
+    val readingAloudTurnId: Int? = null,
+    val selectedActionMessageKey: String? = null,
 ) {
     val activeContext: ActiveAppContext?
         get() = contexts.getOrNull(activeContextIndex)
 
+    val effectiveActiveContext: ActiveAppContext?
+        get() = activeContext?.takeIf { seeScreenEnabled && !it.isSensitive }
+
     val canSendPrompt: Boolean
         get() = !isSending && (composerText.isNotBlank() || attachedScreenshots.isNotEmpty())
+
+    val canAttachMore: Boolean
+        get() = attachedScreenshots.size < ScreenshotAttachmentCodec.MAX_ATTACHMENTS
 
     val isVoiceSessionActive: Boolean
         get() = isVoiceListening || voicePhase != OverlayVoiceUiPhase.IDLE
@@ -96,11 +112,58 @@ data class AssistSheetState(
     }
 }
 
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+internal class OwnerComposerVisit {
+    sealed interface Submission {
+        data object Send : Submission
+        data class KeepDraft(val state: AssistSheetState) : Submission
+    }
+
+    private var editedText: String? = null
+
+    fun edit(state: AssistSheetState, text: String): AssistSheetState {
+        if (text != state.composerText) editedText = text
+        return AssistSheetReducer.updateComposer(state, text)
+    }
+
+    fun retire() {
+        editedText = null
+    }
+
+    fun submit(state: AssistSheetState, foreground: () -> Boolean): Submission {
+        val request = state.composerText
+        val editedHere = editedText == request
+        retire()
+        if (!request.startsWith(FILL_PREFIX, ignoreCase = true)) return Submission.Send
+
+        val suffix = request.substring(FILL_PREFIX.length)
+        if (suffix.isNotEmpty() && !suffix.first().isWhitespace()) return Submission.Send
+        val literal = suffix.drop(1)
+        if (!editedHere || !suffix.startsWith(' ') || literal.isBlank() || literal.length > MAX_DRAFT_LENGTH ||
+            literal.any { it.isISOControl() || it == '\u2028' || it == '\u2029' } ||
+            state.isSending || state.isVoiceListening || !foreground()
+        ) return Submission.KeepDraft(state)
+
+        return Submission.KeepDraft(AssistSheetReducer.updateComposer(state, literal))
+    }
+
+    private companion object {
+        const val FILL_PREFIX = "Fill Message Alpha with"
+        const val MAX_DRAFT_LENGTH = 4_000
+    }
+}
+
 /**
  * Pure reducer for Ask Alpha System Bottom Sheet interactions backed by live `IAlphaAgentBroker`
  * `/api/chat` replies. Never fabricates tool receipts or fake success answers when offline.
  */
 object AssistSheetReducer {
+    internal enum class SubmissionOrigin { Owner, Launch }
+
+    internal sealed interface Submission {
+        data class Local(val state: AssistSheetState) : Submission
+        data class Broker(val state: AssistSheetState, val turnId: Int) : Submission
+    }
 
     fun updateComposer(state: AssistSheetState, text: String): AssistSheetState =
         state.copy(composerText = text)
@@ -179,6 +242,7 @@ object AssistSheetReducer {
         val nextMuted = !state.isSpeakerMuted
         return state.copy(
             isSpeakerMuted = nextMuted,
+            readingAloudTurnId = if (nextMuted) null else state.readingAloudTurnId,
             voicePhase = if (nextMuted && state.voicePhase == OverlayVoiceUiPhase.SPEAKING) {
                 OverlayVoiceUiPhase.IDLE
             } else {
@@ -197,6 +261,122 @@ object AssistSheetReducer {
 
     fun resolvePendingApproval(state: AssistSheetState): AssistSheetState =
         state.copy(pendingApproval = null)
+
+    fun setSeeScreenEnabled(state: AssistSheetState, enabled: Boolean): AssistSheetState =
+        state.copy(seeScreenEnabled = enabled)
+
+    fun setAttachSheetOpen(state: AssistSheetState, open: Boolean): AssistSheetState =
+        state.copy(
+            attachSheetOpen = open && state.canAttachMore,
+            selectedActionMessageKey = if (open) null else state.selectedActionMessageKey,
+        )
+
+    fun toggleMessageActions(state: AssistSheetState, messageKey: String): AssistSheetState =
+        state.copy(
+            selectedActionMessageKey = if (state.selectedActionMessageKey == messageKey) null else messageKey,
+            attachSheetOpen = false,
+        )
+
+    fun dismissMessageActions(state: AssistSheetState): AssistSheetState =
+        if (state.selectedActionMessageKey == null) state else state.copy(selectedActionMessageKey = null)
+
+    fun quoteMessage(state: AssistSheetState, text: String): AssistSheetState {
+        val clean = text.trim()
+        if (clean.isEmpty()) return dismissMessageActions(state)
+        return state.copy(
+            replyQuoteText = clean,
+            editingTurnId = null,
+            selectedActionMessageKey = null,
+        )
+    }
+
+    fun clearReplyQuote(state: AssistSheetState): AssistSheetState =
+        if (state.replyQuoteText == null) state else state.copy(replyQuoteText = null)
+
+    fun startEditingTurn(state: AssistSheetState, turnId: Int): AssistSheetState {
+        val turn = state.turns.firstOrNull { it.id == turnId } ?: return dismissMessageActions(state)
+        return state.copy(
+            composerText = turn.userPrompt,
+            editingTurnId = turnId,
+            replyQuoteText = null,
+            selectedActionMessageKey = null,
+        )
+    }
+
+    fun cancelEditing(state: AssistSheetState): AssistSheetState =
+        if (state.editingTurnId == null) {
+            state
+        } else {
+            state.copy(
+                editingTurnId = null,
+                composerText = "",
+            )
+        }
+
+    fun setReadingAloudTurn(state: AssistSheetState, turnId: Int?): AssistSheetState =
+        state.copy(
+            readingAloudTurnId = turnId,
+            selectedActionMessageKey = if (turnId != null) null else state.selectedActionMessageKey,
+        )
+
+    fun forkConversationFromTurn(
+        state: AssistSheetState,
+        turnId: Int,
+        includeAssistantReply: Boolean,
+    ): AssistSheetState {
+        val targetIndex = state.turns.indexOfFirst { it.id == turnId }
+        if (targetIndex < 0) return dismissMessageActions(state)
+        val forkedTurns = if (includeAssistantReply) {
+            state.turns.subList(0, targetIndex + 1).toList()
+        } else {
+            val prefix = state.turns.subList(0, targetIndex).toList()
+            val target = state.turns[targetIndex]
+            prefix + target.copy(receipts = emptyList(), answer = "", isPending = false, isError = false)
+        }
+        return state.copy(
+            turns = forkedTurns,
+            composerText = "",
+            replyQuoteText = null,
+            editingTurnId = null,
+            readingAloudTurnId = null,
+            selectedActionMessageKey = null,
+            attachSheetOpen = false,
+            pendingApproval = null,
+            statusMessage = null,
+        )
+    }
+
+    /** Prefixes the first turn of a fresh conversation with the turns still shown above it. */
+    fun formatPromptWithHistory(history: List<AssistTurn>, prompt: String): String {
+        val lines = history
+            .filter { !it.isPending && !it.isError }
+            .flatMap { turn ->
+                listOfNotNull(
+                    turn.userPrompt.trim().takeIf { it.isNotEmpty() }?.let { "User: ${it.take(HISTORY_TURN_CHARS)}" },
+                    turn.answer.trim().takeIf { it.isNotEmpty() }?.let { "Alpha: ${it.take(HISTORY_TURN_CHARS)}" },
+                )
+            }
+        val kept = ArrayDeque<String>()
+        var size = 0
+        for (line in lines.asReversed()) {
+            if (size + line.length > HISTORY_TOTAL_CHARS) break
+            kept.addFirst(line)
+            size += line.length + 1
+        }
+        if (kept.isEmpty()) return prompt
+        return "Earlier in this chat:\n${kept.joinToString("\n")}\n\n$prompt"
+    }
+
+    private const val HISTORY_TURN_CHARS = 2_000
+    private const val HISTORY_TOTAL_CHARS = 16_000
+
+    fun formatPromptWithQuote(prompt: String, quotedText: String?): String {
+        val cleanPrompt = prompt.trim()
+        val cleanQuote = quotedText?.trim().orEmpty()
+        if (cleanQuote.isEmpty()) return cleanPrompt
+        val singleLineQuote = cleanQuote.replace(Regex("\\s+"), " ").take(280)
+        return "> $singleLineQuote\n\n$cleanPrompt"
+    }
 
     fun setBrokerConnected(state: AssistSheetState, connected: Boolean): AssistSheetState =
         state.copy(
@@ -225,6 +405,11 @@ object AssistSheetReducer {
             activeContextIndex = 0,
         )
     }
+
+    internal fun incomingContext(state: AssistSheetState, context: ActiveAppContext?, newLaunch: Boolean): AssistSheetState =
+        if (context != null) withForegroundContext(state, context)
+        else if (newLaunch && state.contexts.isNotEmpty()) state.copy(contexts = emptyList(), activeContextIndex = 0)
+        else state
 
     fun applySharedPayload(
         state: AssistSheetState,
@@ -272,19 +457,55 @@ object AssistSheetReducer {
         return state.copy(activeContextIndex = (state.activeContextIndex + 1) % state.contexts.size)
     }
 
-    /** Appends a pending user turn and clears composer before invoking `POST /api/chat`. */
-    fun beginSubmission(
+    internal fun answersScreenReadLocally(state: AssistSheetState, prompt: String, origin: SubmissionOrigin): Boolean =
+        AlphaIpcContract.isExplicitScreenRead(prompt) && (origin == SubmissionOrigin.Launch ||
+            state.attachedScreenshots.isEmpty() && state.sharedAttachments.none { it.isNotBlank() })
+
+    /** Appends a pending user turn (or rewinds/replaces when editing) before invoking `POST /api/chat`. */
+    internal fun beginSubmission(
         state: AssistSheetState,
         rawPrompt: String = state.composerText,
-    ): Pair<AssistSheetState, Int>? {
+        origin: SubmissionOrigin = SubmissionOrigin.Owner,
+    ): Submission? {
         if (state.isSending) return null
         val trimmed = rawPrompt.trim()
         val screenshots = state.attachedScreenshots
         if (trimmed.isEmpty() && screenshots.isEmpty()) return null
-        val effectivePrompt = trimmed.ifEmpty {
-            ScreenshotAttachmentCodec.defaultPromptForAttachments(screenshots.size)
+        val localNextId = (state.turns.maxOfOrNull { it.id } ?: 0) + 1
+        if (answersScreenReadLocally(state, rawPrompt, origin)) {
+            val local = AssistTurn(
+                id = localNextId,
+                userPrompt = trimmed,
+                receipts = emptyList(),
+                answer = "I couldn’t see the active app screen from this Ask Alpha sheet.",
+                isLocal = true,
+            )
+            val fromOwner = origin == SubmissionOrigin.Owner
+            return Submission.Local(state.copy(
+                turns = state.turns + local,
+                composerText = if (fromOwner) "" else state.composerText,
+                isVoiceListening = state.isVoiceListening && !fromOwner,
+                statusMessage = null,
+            ))
         }
-        val nextId = (state.turns.maxOfOrNull { it.id } ?: 0) + 1
+        val effectivePrompt = trimmed.ifEmpty {
+            ScreenshotAttachmentCodec.defaultPromptForAttachments(screenshots)
+        }
+        val activeQuote = state.replyQuoteText?.trim()?.takeIf { it.isNotEmpty() }
+        val editIndex = state.editingTurnId?.let { targetId ->
+            state.turns.indexOfFirst { it.id == targetId }
+        } ?: -1
+        val baseTurns = if (editIndex >= 0) {
+            state.turns.subList(0, editIndex).toList()
+        } else {
+            state.turns
+        }
+        val nextId = if (editIndex >= 0) {
+            state.turns[editIndex].id
+        } else {
+            localNextId
+        }
+        val resolvedQuote = activeQuote ?: if (editIndex >= 0) state.turns[editIndex].quotedText else null
         val pendingTurn = AssistTurn(
             id = nextId,
             userPrompt = effectivePrompt,
@@ -293,12 +514,18 @@ object AssistSheetReducer {
             isPending = true,
             isError = false,
             attachments = screenshots,
+            quotedText = resolvedQuote,
         )
         val nextState = state.copy(
-            turns = state.turns + pendingTurn,
+            turns = baseTurns + pendingTurn,
             composerText = "",
             sharedAttachments = emptyList(),
             attachedScreenshots = emptyList(),
+            replyQuoteText = null,
+            editingTurnId = null,
+            readingAloudTurnId = null,
+            selectedActionMessageKey = null,
+            attachSheetOpen = false,
             isVoiceListening = false,
             voicePhase = OverlayVoiceUiPhase.THINKING,
             voiceLevel = 0f,
@@ -306,7 +533,7 @@ object AssistSheetReducer {
             isSending = true,
             statusMessage = null,
         )
-        return nextState to nextId
+        return Submission.Broker(nextState, nextId)
     }
 
     /** Settles a pending turn with a live `/api/chat` response from Alpha Core. */
@@ -387,12 +614,19 @@ object AssistSheetReducer {
         transport: OverlayChatTransport,
         rawPrompt: String = state.composerText,
     ): AssistSheetState {
+        val started = when (val submission = beginSubmission(state, rawPrompt)) {
+            null -> return state
+            is Submission.Local -> return submission.state
+            is Submission.Broker -> submission
+        }
         val images = state.attachedScreenshots.map { it.toWireImage() }
         val attachments = state.sharedAttachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        val activeContext = state.activeContext
-        val started = beginSubmission(state, rawPrompt) ?: return state
+        val activeContext = state.effectiveActiveContext
+        val pendingQuote = state.replyQuoteText
         val (pendingState, turnId) = started
-        val prompt = pendingState.turns.lastOrNull { it.id == turnId }?.userPrompt ?: rawPrompt.trim()
+        val pendingTurn = pendingState.turns.lastOrNull { it.id == turnId }
+        val basePrompt = pendingTurn?.userPrompt ?: rawPrompt.trim()
+        val prompt = formatPromptWithQuote(basePrompt, pendingTurn?.quotedText ?: pendingQuote)
         return when (
             val outcome = if (images.isNotEmpty()) {
                 transport.sendChat(

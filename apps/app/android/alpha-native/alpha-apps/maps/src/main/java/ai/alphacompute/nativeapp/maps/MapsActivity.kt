@@ -65,7 +65,15 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
             context = applicationContext,
             onLocationFix = store::onUserLocationUpdated,
         )
-        store.setLocationPermissionGranted(locationTracker.hasLocationPermission())
+        val hasPermission = locationTracker.hasLocationPermission()
+        store.setLocationPermissionGranted(hasPermission)
+        remoteService.connect()
+        if (hasPermission) {
+            locationTracker.readLastKnownLocation()?.let { (point, accuracy) ->
+                store.onUserLocationUpdated(point, accuracy)
+            }
+            locationTracker.start()
+        }
 
         handleIncomingIntent(intent)
 
@@ -206,37 +214,19 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+        remoteService.connect()
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            lifecycleScope.launch { MapsAgentOpenHandler.apply(store, verified) }
+            lifecycleScope.launch {
+                MapsAgentOpenHandler.apply(store, verified) {
+                    locationTracker.awaitInitialLocation()
+                }
+            }
             return
         }
         val parsed = MapsIntentParser.parseUri(intent.dataString) ?: return
-        if (parsed.targetPoint != null && parsed.query.isNullOrBlank()) {
-            store.dropPin(parsed.targetPoint, label = parsed.label)
-            if (parsed.zoom != null) {
-                store.focusCamera(parsed.targetPoint, zoom = parsed.zoom)
-            }
-            if (parsed.startNavigation) {
-                lifecycleScope.launch {
-                    store.requestDirectionsToSelected(parsed.travelMode)
-                    store.startNavigation()
-                }
-            }
-            return
-        }
-        if (!parsed.query.isNullOrBlank()) {
-            if (parsed.targetPoint != null) {
-                store.focusCamera(parsed.targetPoint, zoom = parsed.zoom)
-            }
-            lifecycleScope.launch {
-                val results = store.submitSearch(parsed.query)
-                if (parsed.startNavigation) {
-                    results.firstOrNull()?.let { first ->
-                        store.selectPlace(first)
-                        store.requestDirectionsToSelected(parsed.travelMode)
-                        store.startNavigation()
-                    }
-                }
+        lifecycleScope.launch {
+            store.handleParsedIntent(parsed) {
+                locationTracker.awaitInitialLocation()
             }
         }
     }

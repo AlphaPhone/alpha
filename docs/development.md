@@ -213,24 +213,54 @@ pnpm cli ota device [--serial SERIAL]    # whether a connected phone can take wh
 pnpm cli ota emulator-e2e --avd NAME --v1-apk OLD --v2-apk NEW [--mode silent|background|prompt|negative]
 ```
 
-A phone takes a launcher update only when the channel's release is signed by the key that signed
-the Alpha it runs: Android refuses any other, and Alpha keeps no offer signed for another root.
-The release key lives only in the protected release workflow, so a build signed on a workstation
-(`adb install` of a locally signed APK, or an image staged with one) is off the channel for good:
-`ota device` reports `other-signer`, and **Settings → General → Check for updates** says the
-channel's version is signed with a different key. A phone is either a development phone, updated
-over the cable, or a channel phone, updated over the air. To put a development phone back on the
-channel, flash an image whose preinstalled Alpha is the channel's signed APK (the
-[Pixel release](#cut-a-pixel-release-from-github) image, or one staged from the published APK),
-then stop installing locally signed builds on it. An image built with its system updater switched
-off (`os_update_enabled = false`, every image until the
-[OS enrollment](#os-updater-enrollment-on-gcp) is recorded) reads no OS channel, and `ota device`
-reports `updater-disabled`.
+Android accepts a launcher update signed by the key that signed the installed Alpha.
+`ota device` reports `other-signer` when the keys differ. Current launchers also show
+the mismatch in Alpha Settings → General. Check how Android classifies `ai.alphacompute.alphaphone` before replacing it.
+Set `ANDROID_SERIAL` to the connected Pixel's serial from `adb devices -l`. These commands
+list matching system and user-installed packages for Android user 0. Look for the exact name.
+
+```sh
+adb -s "$ANDROID_SERIAL" shell pm list packages -s --user 0 ai.alphacompute.alphaphone
+adb -s "$ANDROID_SERIAL" shell pm list packages -3 --user 0 ai.alphacompute.alphaphone
+```
+
+- **User-installed Alpha (`-3`).** Back up the Alpha data you need. Uninstalling Alpha
+  clears its app data. Android shares the package signer across users. On a phone with
+  multiple users or work profiles, back up each affected profile and obtain its owner's
+  approval before removing the development package from all of them. Download the production APK
+  from a [numbered GitHub release](https://github.com/AlphaPhone/alpha/releases). Match its
+  SHA-256 to `apk.sha256` in that release's `alpha-release-bundle.json` and the signer
+  reported by `apksigner verify --print-certs "$APK"` to `signerSha256` in
+  [Alpha's release signer record](../apps/app/aosp/signing/release-signer.json). Then remove
+  the development package. On a single-user QA Pixel, an ordinary `adb -s "$ANDROID_SERIAL" install --no-incremental --user 0 "$APK"`
+  provisions the APK. Leave the installer identity to Android.
+- **System Alpha (`-s`).** An update to a preinstalled Alpha can also live under
+  `/data/app`. Removing that update restores the image's copy. If the image supplies
+  the development signer, use the [signed Pixel factory image](#cut-a-pixel-release-from-github)
+  and follow the backup and flashing steps.
+
+For a newly provisioned user-installed Alpha, choose **Alpha Phone** in Android's
+**Default home app** settings and enable **Allow from this source** under
+**Install unknown apps → Alpha Phone**. When a newer production release is available,
+let Alpha install it and confirm Android's **Update** prompt. You can start this update
+from **Alpha Settings → General**. Use Android's package list to check which app installed the update.
+
+```sh
+adb -s "$ANDROID_SERIAL" shell pm list packages -i --user 0 ai.alphacompute.alphaphone
+```
+
+The launcher row should show `installer=ai.alphacompute.alphaphone`. On the QA Pixel,
+this confirmed update took the public v1427 APK to v1444. Use the *next* strictly
+newer release to test unattended installation. A Pixel already on production v1174
+can take its first ordinary update directly from Alpha Settings.
+
+OS enrollment is separate. With `os_update_enabled = false`, the system updater
+reads no OS channel and `ota device` reports `updater-disabled`. See the
+[OS enrollment procedure](#os-updater-enrollment-on-gcp).
 
 To verify an unattended launcher update on a physical Pixel, use the workstation
-that has the phone on ADB. Set `ANDROID_SERIAL` to that Pixel's serial from
-`adb devices -l`. After the one-time Settings update on v1174, capture a baseline
-while the phone still runs the earlier version. Keep the receipts private.
+that has the phone on ADB. Capture a baseline before the next launcher release installs.
+Keep the receipts private.
 
 If this checkout sends the release command to a remote builder or lacks local project dependencies, use the
 [portable USB verifier and download checksum](https://github.com/AlphaPhone/alpha/issues/889#issuecomment-7442001631)
@@ -577,7 +607,11 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    **build** on the enrolled image. A longer build continues in **finish-build**
    while the original VM is still running. **sign** re-derives the APK and APEX
    signing map, verifies the embedded APK, proves custody, and uses the
-   full-image signer. Its `pixel-build-<attempt>` and `pixel-sign-<attempt>`
+   full-image signer. It reads the SELinux policy from the finished factory and
+   compares the partition bytes reconstructed from the whole OTA. Its
+   `finalImagePolicy` receipt binds those checks to the hashes of the factory,
+   OTA, signed target-files and signed release record.
+   Its `pixel-build-<attempt>` and `pixel-sign-<attempt>`
    receipts carry the production fingerprint, OTA, fastboot image, verified
    boot metadata, signed target-files and release record with their private
    locations.
@@ -589,7 +623,9 @@ GitHub requires in that case. [GitHub release API](https://docs.github.com/en/re
    public key, signed release record and `alpha-release-bundle.json`, advances
    the small `alpha-os-update.json` pointer on `os-stable`, and reads both the
    public manifest and whole OTA ZIP back. The production
-   publisher compares each candidate's security patch level and rollback
+   publisher verifies the final policy receipt before reserving the release.
+   Its pointer writer also checks the exact manifest bytes against the pending
+   protected reservation. The publisher compares each candidate's security patch level and rollback
    locations to the preceding protected signed record. On first publication it
    checks the enrolled trust profile and verifies that no predecessor exists. No recovery drill holds
    publication back; the drills and
@@ -756,12 +792,62 @@ generations. A missing or changed public pointer without a matching pending
 publication holds the channel. Inspect the signed record and release index
 before restoring the exact withdrawn pointer or making an owner recovery decision.
 
+**Provisioning hold.** The v1427, v1431, v1435 and v1440 factory images and OTAs
+contain the development platform certificate in SELinux policy. Provision the
+spare only from a corrected release after its policy verification passes.
+[Factory investigation and affected releases](https://github.com/AlphaPhone/alpha/issues/673)
+
 **Existing pilot phones.** Test-key pilot phones continue to read `os-pilot`.
 Their explicit standalone workflow accepts a compatible signed pilot archive.
 A production enrollment embeds the stable manifest plus GitHub and its two release-asset hosts. The compiler and signer check those values in the compiled updater APK.
 Production uses `os-stable` and requires a versioned main release with its green
 CI marker. A pre-versioned launcher publication such as v1294 needs a newer
 main release to start a production Pixel build.
+
+### Launcher3 foreground action qualification
+
+Use the admitted Pixel 10a AOSP tree and a native suite build staged with
+`--with-launcher3`. Verify the exact patch and compile the patched module in
+that tree. The patch check can also run on a standalone checkout of the
+Launcher3 project at the manifest's Git revision.
+
+```sh
+python3 "$ALPHA_ROOT/apps/app/aosp/launcher3/patches/apply.py" "$AOSP_ROOT/packages/apps/Launcher3"
+python3 "$ALPHA_ROOT/apps/app/aosp/launcher3/patches/apply.py" "$AOSP_ROOT/packages/apps/Launcher3" --apply
+cd "$AOSP_ROOT"
+source build/envsetup.sh
+lunch alpha_stallion_phone-cp2a-user
+m Launcher3QuickStep
+```
+
+Use the production app certificate for Core and the OS release certificate
+for the preinstalled Launcher3 module. Verify the final package names, APK
+signatures and Launcher3's `/system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk`
+location from the signed image before device qualification.
+
+On an unlocked English-language test device with a single owner profile,
+confirm that Launcher3 holds Home and Core holds Assistant. Open the workspace
+menu, invoke the Android Assistant gesture, and ask what controls are
+available. Ask it to press **Apps list** and confirm the drawer opened. Invoke
+Assistant again and ask to fill **Search apps** with a synthetic search term.
+Confirm the field contains the text without launching a result. Repeat with
+the legacy and Compose workspace menus where the product supports both.
+
+Read an offer and then switch Home, dismiss and reopen the menu, leave the
+drawer, edit the search field, or lock the owner before dispatch. Each action
+from that offer must refuse. Repeat with an unqualified signer, work profile,
+or multiple visible activities and confirm the source offers no controls.
+Source patch validation verifies the exact Git revision and transformed file
+digests. The Soong build and the signed-device journey are separate checks.
+
+The pinned Launcher3 revision `c612e6ece389f21c40f8cb9cd9a4b44239f00009`
+compiled with the foreground action patch under
+`alpha_stallion_phone-cp2a-userdebug` on Android 17 `CP2A.260605.016`.
+The resulting `com.android.launcher3` APK has SHA-256
+`bd7b3404737d8f278f313570adbe2d6194a683b7395eedd140ff8997e05b6151`.
+Its DEX defines `AlphaForegroundActions`, including the workspace and drawer
+targets. The lab build used a development certificate. Release qualification
+still requires the production-user build and the signed-image gesture journey.
 
 ### Pixel 10a production build and OTA
 
@@ -821,6 +907,25 @@ package versions, package digests and platform certificate digest. Record
 them in the [Cuttlefish descriptor](../apps/app/aosp/cuttlefish.json) when
 they are reviewed. Record development Cuttlefish boots as smoke evidence.
 
+On a fresh Pixel 10a installation, Developer options and USB debugging start
+enabled. The phone still requires its Android authorization prompt for a new
+USB host. Wireless debugging starts off, and OTA updates preserve saved
+debugging settings.
+
+The Pixel build and signing guests use the same reviewed platform patches.
+When releasing the OS with an earlier launcher publication, pass
+`os_ci_run` and `os_ci_attempt` for the green main commit with the new patch.
+
+For device acceptance, boot the signed image on a designated clean Pixel and
+connect a USB host that the phone has never authorized. Confirm the host is
+listed as `unauthorized` by `adb devices`. Unlock the phone and approve it.
+Read `adb shell settings get global development_settings_enabled` and
+`adb shell settings get global adb_enabled` for `1`, and read
+`adb shell settings get global adb_wifi_enabled` for `0`. Check that
+`adb logcat -b all -d` captures logs. Disable USB debugging in Settings,
+reboot, and confirm it stays off in Settings and the USB connection no longer
+offers ADB. Check the same off state after updating an existing release over OTA.
+
 For a manual full-image run on the controlled signing host, check out the exact
 Alpha commit in the [Pixel compute workflow](../.github/workflows/pixel-compute.yml)
 under `jobs.sign.uses`. The host bake installs that signer revision’s SDK before
@@ -841,7 +946,14 @@ digest before using the tools. Run `pnpm --filter @repo/app aosp sign --request 
 run the same command without `--dry-run` after the reviewed inputs pass.
 Keep the signed target-files, OTA archive, AVB public metadata and
 `release-record.json`. Generate the flashable image from the signed
-target-files. The hosted preserving signer retains the APK, APEX and AVB
+target-files. Before upload, the production and qualification signers require the SDK
+release record’s `macPermissions` digests. They read the SELinux policy files from
+the flashable partitions, compare them with the signed target-files, and rebuild
+those partitions from the signed full OTA with the pinned Android tools. The protected
+signing receipt’s `finalImagePolicy` records the policy inventory hash and the exact
+target-files, factory, OTA and SDK release-record hashes. A missing
+policy record, different file inventory, unsupported filesystem or partition hash
+mismatch stops signing before publication. The hosted preserving signer retains the APK, APEX and AVB
 keys of its input image. Use full-image signing to establish the production
 `user/release-keys` base.
 

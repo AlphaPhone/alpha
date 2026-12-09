@@ -2,8 +2,11 @@ package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayHostPlugin;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
+import ai.alphacompute.ipc.AlphaCameraCaptureHandoff;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.alphacompute.ipc.IAlphaActionCallback;
+import ai.alphacompute.ipc.IAlphaCameraCaptureSource;
 import ai.alphacompute.localllm.AlphaLocalLlmCatalog;
 import ai.alphacompute.localllm.AlphaLocalLlmPlugin;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
@@ -209,22 +212,43 @@ public final class AlphaCorePluginDispatch {
         Uri parsedUri = null;
         if (rawUri != null && !rawUri.isBlank()) {
             parsedUri = Uri.parse(rawUri);
-            if (!AlphaIpcContract.SCHEME_ALPHA.equals(parsedUri.getScheme())) return false;
+            if (!AlphaIpcContract.SCHEME_ALPHA.equals(parsedUri.getScheme())
+                || AlphaCameraCaptureHandoff.URI.equals(rawUri)) return false;
         }
         if (extrasJson != null && !extrasJson.isBlank()
             && extrasJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
             return false;
         }
         PackageManager packages = context.getPackageManager();
+        AlphaHeadlessViewOpenHandler.ViewTarget viewRoute =
+            AlphaHeadlessViewOpenHandler.resolveViewRoute(targetPackageOrView);
         for (AlphaSuitePolicy.AppRule rule : candidates) {
             String pkg = rule.applicationId();
             if (!AlphaIpcContract.hasCoreSignature(context, pkg)) continue;
-            Intent intent;
+            Intent intent = null;
             if (parsedUri != null) {
-                intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, parsedUri)
+                Intent agentOpen = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, parsedUri)
                     .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            } else {
+                if (extrasJson != null && !extrasJson.isBlank()) {
+                    agentOpen.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+                }
+                if (packages == null || packages.resolveActivity(agentOpen, 0) != null) {
+                    intent = agentOpen;
+                }
+            }
+            if (intent == null && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(pkg)) {
+                Intent settingsOpen = new Intent(AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
+                    .setPackage(pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (viewRoute != null && viewRoute.settingsRoute() != null && !viewRoute.settingsRoute().isBlank()) {
+                    settingsOpen.putExtra(AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE, viewRoute.settingsRoute());
+                }
+                if (packages != null && packages.resolveActivity(settingsOpen, 0) != null) {
+                    intent = settingsOpen;
+                }
+            }
+            if (intent == null) {
                 intent = packages == null ? null : packages.getLaunchIntentForPackage(pkg);
                 if (intent == null) {
                     intent = new Intent(Intent.ACTION_MAIN)
@@ -232,9 +256,9 @@ public final class AlphaCorePluginDispatch {
                         .setPackage(pkg);
                 }
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            }
-            if (extrasJson != null && !extrasJson.isBlank()) {
-                intent.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+                if (extrasJson != null && !extrasJson.isBlank()) {
+                    intent.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+                }
             }
             if (candidates.size() > 1 && packages != null && packages.resolveActivity(intent, 0) == null) {
                 continue;
@@ -250,6 +274,30 @@ public final class AlphaCorePluginDispatch {
             }
         }
         return false;
+    }
+
+    public static boolean launchCameraCapture(Context context, String claim, String kind, IAlphaCameraCaptureSource source,
+        IAlphaActionCallback callback) {
+        if (!AlphaCameraCaptureHandoff.validClaim(claim) || !AlphaCameraCaptureHandoff.validKind(kind)
+            || source == null || callback == null || Build.VERSION.SDK_INT < 34
+            || !AlphaIpcContract.CORE_PACKAGE.equals(context.getPackageName())
+            || !AlphaIpcContract.hasCoreSignature(context, AlphaCameraCaptureHandoff.PHOTOS_PACKAGE)) return false;
+        Bundle holders = new Bundle();
+        holders.putBinder(AlphaCameraCaptureHandoff.SOURCE, source.asBinder());
+        holders.putBinder(AlphaIpcContract.EXTRA_CALLBACK, callback.asBinder());
+        Intent intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, Uri.parse(AlphaCameraCaptureHandoff.URI))
+            .setComponent(new ComponentName(AlphaCameraCaptureHandoff.PHOTOS_PACKAGE, "ai.alphacompute.runtime.AlphaAgentOpenActivity"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            .putExtra(AlphaIpcContract.EXTRA_CLAIM_ID, claim)
+            .putExtra(AlphaIpcContract.EXTRA_NONCE, claim)
+            .putExtra(AlphaCameraCaptureHandoff.KIND, kind)
+            .putExtras(holders);
+        try {
+            context.startActivity(intent, ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle());
+            return true;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
     }
 
     /** Opens the system-wide Ask Alpha overlay from any AlphaCore or thin-app caller. */
@@ -1645,16 +1693,27 @@ public final class AlphaCorePluginDispatch {
         AlphaSuitePolicy.AppRule byPkg = policy.ruleForPackage(trimmed);
         if (byPkg != null) return List.of(byPkg);
         String normalized = trimmed.toLowerCase(java.util.Locale.ROOT);
+        String aliasedAppKey = AlphaHeadlessViewOpenHandler.resolveAppKeyForView(normalized);
+        String canonicalKey = aliasedAppKey != null ? aliasedAppKey : normalized;
         java.util.ArrayList<AlphaSuitePolicy.AppRule> ordered = new java.util.ArrayList<>(2);
-        AlphaSuitePolicy.AppRule nativeRule = normalized.startsWith("native_")
-            ? policy.ruleForId(normalized)
-            : policy.ruleForId("native_" + normalized);
-        if (nativeRule != null) ordered.add(nativeRule);
+        if ("settings".equals(canonicalKey) || "os_settings".equals(normalized)) {
+            AlphaSuitePolicy.AppRule osSettings = policy.ruleForId("os_settings");
+            if (osSettings != null) ordered.add(osSettings);
+        }
+        AlphaSuitePolicy.AppRule nativeRule = canonicalKey.startsWith("native_")
+            ? policy.ruleForId(canonicalKey)
+            : policy.ruleForId("native_" + canonicalKey);
+        if (nativeRule != null && !containsApplicationId(ordered, nativeRule.applicationId())) {
+            ordered.add(nativeRule);
+        }
         AlphaSuitePolicy.AppRule byView = policy.ruleForView(trimmed);
+        if (byView == null && aliasedAppKey != null) {
+            byView = policy.ruleForView(aliasedAppKey);
+        }
         if (byView != null && !containsApplicationId(ordered, byView.applicationId())) {
             ordered.add(byView);
         }
-        AlphaSuitePolicy.AppRule byId = policy.ruleForId(normalized);
+        AlphaSuitePolicy.AppRule byId = policy.ruleForId(canonicalKey);
         if (byId != null && !containsApplicationId(ordered, byId.applicationId())) {
             ordered.add(byId);
         }

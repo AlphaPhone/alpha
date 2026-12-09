@@ -285,7 +285,7 @@ describe("pixel-native-suite", () => {
     });
   });
 
-  it("curates the 4-column Launcher3 hotseat, pre-placed native widgets, QSB-clear top row, and Ink Dark framework defaults", () => {
+  it("curates the 4-column Launcher3 hotseat, pre-placed native widgets, top-down page 0 layout, and Ink Dark framework defaults", () => {
     const baseXml = readFileSync(path.join(repoRoot, "apps/app/aosp/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     const rewritten = rewritePartnerLayoutForNative(baseXml);
     const parseAttrs = (tag: string): Readonly<Record<string, string>> => {
@@ -314,7 +314,7 @@ describe("pixel-native-suite", () => {
     ]);
 
     expect(widgets.map((entry) => [entry.screen, entry.x, entry.y, entry.spanX, entry.spanY, entry.className])).toEqual([
-      ["0", "0", "1", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
+      ["0", "0", "0", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
       ["1", "0", "0", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
       ["1", "0", "2", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
       ["2", "0", "0", "4", "2", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
@@ -344,21 +344,22 @@ describe("pixel-native-suite", () => {
       occupied.add(cell);
     }
     for (let col = 0; col < 4; col += 1) {
-      expect(occupied.has(`0:${col}:0`)).toBe(false);
+      expect(occupied.has(`0:${col}:0`)).toBe(true);
+      expect(occupied.has(`0:${col}:4`)).toBe(false);
     }
 
     const page0Apps = favorites
       .filter((entry) => entry.container !== "-101" && entry.screen === "0")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page0Apps).toEqual([
-      ["3", "0", "ai.alphacompute.native.notes"],
-      ["3", "1", "ai.alphacompute.native.calendar"],
-      ["3", "2", "ai.alphacompute.native.inbox"],
-      ["3", "3", "ai.alphacompute.native.maps"],
-      ["4", "0", "ai.alphacompute.native.telegram"],
-      ["4", "1", "ai.alphacompute.native.slack"],
-      ["4", "2", "ai.alphacompute.native.signal"],
-      ["4", "3", "ai.alphacompute.os.settings"],
+      ["2", "0", "ai.alphacompute.native.notes"],
+      ["2", "1", "ai.alphacompute.native.calendar"],
+      ["2", "2", "ai.alphacompute.native.inbox"],
+      ["2", "3", "ai.alphacompute.native.maps"],
+      ["3", "0", "ai.alphacompute.native.telegram"],
+      ["3", "1", "ai.alphacompute.native.slack"],
+      ["3", "2", "ai.alphacompute.native.signal"],
+      ["3", "3", "ai.alphacompute.os.settings"],
     ]);
 
     const page1Apps = favorites
@@ -384,6 +385,13 @@ describe("pixel-native-suite", () => {
       "utf8",
     );
     expect(launcherOverlayConfig).toContain('<bool name="config_alpha_qsb_ask_bar">false</bool>');
+
+    const launcherHotseatDimens = readFileSync(
+      path.join(repoRoot, "apps/app/aosp/launcher3/overlay/res/values/alpha_hotseat_dimens.xml"),
+      "utf8",
+    );
+    expect(launcherHotseatDimens).toContain('<item name="hotseat_qsb_space_default" type="dimen" format="float">24</item>');
+    expect(launcherHotseatDimens).not.toMatch(/hotseat_qsb_space_default[^>]*>[^<]*dp</);
 
     const frameworkConfig = readFileSync(
       path.join(repoRoot, "apps/app/aosp/branding/overlay/frameworks/base/core/res/res/values/config.xml"),

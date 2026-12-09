@@ -454,6 +454,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         AlphaCoreScreenTurn turn = coreScreenTurn;
         coreScreenTurn = null;
         if (turn == null) return;
+        ScreenAttachment attachment = screenAttachment;
+        if (attachment != null) attachment.session().cancelCameraScreenAction();
         stoppingCoreScreen = turn;
         emitPluginEvent("AlphaCoreScreen", "stop", jsonObject("id", turn.id()));
         turn.end(AlphaCoreScreenTurn.End.FAILED, "");
@@ -1153,6 +1155,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     attachment.session().nativeScreen().perform(options,
                         () -> turn != null && turn == coreScreenTurn && enrollmentAdmitted(attachment) ? turn.yieldFocus() : null,
                         action -> turn != null && turn == coreScreenTurn && enrollmentAdmitted(attachment) && turn.consumeActionReview(action),
+                        () -> turn != null && turn == coreScreenTurn && sameAssistant(attachment) && !PasswordSurfaces.visible(),
                         applied -> resolveCall(callId, jsonObject("applied", applied)),
                         () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
                 }

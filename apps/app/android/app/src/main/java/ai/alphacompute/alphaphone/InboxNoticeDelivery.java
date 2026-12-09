@@ -6,6 +6,7 @@ import ai.eliza.plugins.notifications.MailHistoryReconciliation;
 import ai.eliza.plugins.notifications.MailNoticePoster;
 import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.DeviceCustody;
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import java.io.IOException;
@@ -14,11 +15,25 @@ import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-final class InboxNoticeDelivery {
+public final class InboxNoticeDelivery {
  static final String SLOT = "gmail-background:v1";
  static final String CHANNEL = "alpha-gmail";
  private static final String ORIGIN = BuildConfig.CLOUD_API_ORIGIN;
  private static InboxNoticeDelivery process;
+
+ static Class<? extends Activity> tapActivityClass() {
+  return tapActivityClass(BuildConfig.ALPHA_CORE_HEADLESS);
+ }
+
+ static Class<? extends Activity> tapActivityClass(boolean headless) {
+  return headless ? AlphaHeadlessNoticeActivity.class : MainActivity.class;
+ }
+
+ /** Subscribes a listener for background Gmail delivery updates. */
+ public static AutoCloseable subscribeChanges(Context context, Runnable signal) {
+  if (context == null || signal == null) return () -> {};
+  return get(context).subscribe(signal);
+ }
 
  static synchronized InboxNoticeDelivery get(Context context) {
   if (process == null) process = new InboxNoticeDelivery(context.getApplicationContext());
@@ -41,7 +56,7 @@ final class InboxNoticeDelivery {
    "ai.alphacompute.alphaphone.OPEN_GMAIL_NOTICE", "alpha-gmail:", "alpha-gmail-ask:", "alpha-gmail-",
    R.drawable.notification_icon, context.getString(R.string.alpha_gmail_title), context.getString(R.string.alpha_gmail_text),
    context.getString(R.string.alpha_gmail_public_title), context.getString(R.string.alpha_gmail_public_text),
-   context.getString(R.string.alpha_gmail_ask), MainActivity.class));
+   context.getString(R.string.alpha_gmail_ask), tapActivityClass()));
   delivery = MailBackgroundDelivery.withLease(new MailBackgroundDelivery.LocalState() {
    public Object lock() { return custody.mailCommitLock(); }
    public String readState() throws Exception { return slots.read(SLOT); }
@@ -91,6 +106,8 @@ final class InboxNoticeDelivery {
  boolean allowed() { return poster.allowed(); }
 
  void resume() { execute(() -> { delivery.resume(); changed(); }); }
+
+ MailNoticePoster.Tap peekTap(Intent intent) { return poster.tap(intent); }
 
  void capture(Intent intent) {
   var tap = poster.tap(intent);

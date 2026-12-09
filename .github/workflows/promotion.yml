@@ -1,6 +1,6 @@
 name: Promotion checks
 
-# Full uncached verification gate for promoting the default branch (or a promote/* branch) to main,
+# Full uncached verification gate for promoting the default branch (or a promote/* or chore/promote-<default branch>-to-main-* branch) to main,
 # and on demand: runs Node 26 + fresh verification sharded across parallel runners without cached
 # verification receipts, verifies third-party notices, checks zero Bun usage, and confirms the pinned
 # Eliza commit is reachable upstream.
@@ -26,7 +26,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (!github.event.pull_request.draft &&
-        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/')))
+        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/') || startsWith(github.head_ref, format('chore/promote-{0}-to-main-', github.event.repository.default_branch))))
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -60,7 +60,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (!github.event.pull_request.draft &&
-        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/')))
+        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/') || startsWith(github.head_ref, format('chore/promote-{0}-to-main-', github.event.repository.default_branch))))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -196,7 +196,7 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (!github.event.pull_request.draft &&
-        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/')))
+        (github.head_ref == github.event.repository.default_branch || startsWith(github.head_ref, 'promote/') || startsWith(github.head_ref, format('chore/promote-{0}-to-main-', github.event.repository.default_branch))))
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

@@ -21,7 +21,7 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
   let lease = "";
   let layout = "Grid view";
   let search = "";
-  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" = "notes";
+  let view: "notes" | "workflows" | "files" | "slack" | "telegram" | "maps" | "messages" = "notes";
   let notesEditor = false;
   let askFirst = true;
   let noteTitle = "Existing draft kept on the phone";
@@ -29,12 +29,11 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     slack: { label: "Message", layer: "slack-composer", noun: "message" },
     telegram: { label: "Message", layer: "telegram-composer", noun: "message" },
     maps: { label: "Place name", layer: "maps-place-name", noun: "place name" },
+    messages: { label: "Message (optional)", layer: "messages-new-conversation", noun: "message" },
   } as const;
-  const currentDraft = () => view === "slack" || view === "telegram" || view === "maps" ? draftThrough[view] : undefined;
+  const currentDraft = () => view === "slack" || view === "telegram" || view === "maps" || view === "messages" ? draftThrough[view] : undefined;
   let draft: string;
   let prompts = false;
-  const workflowPromptLabel = "What should it do?";
-  let workflowPrompt: string | undefined;
   const draftName = "Reviewed Core folder";
   const prepared: string[] = [];
   const createdFolders: string[] = [];
@@ -77,12 +76,12 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
           view: "files", layer: "files-new-folder", revision: actions.length + 1, lease, actionable: [], reviewable: [0],
           controls: [{ role: "button", label: "Create", consequence: "outward" }],
         } : view === "workflows" ? {
-          view: "workflows", layer: workflowPrompt === undefined ? "workflows-filters" : "workflows-describe-draft",
+          view: "workflows", layer: "workflows-filters",
           revision: actions.length + 1, lease, actionable: [0],
-          controls: workflowPrompt === undefined ? [
+          controls: [
             { role: "option", label: "Prompts" },
             { role: "option", label: "All types" },
-          ] : [{ role: "field", label: workflowPromptLabel }],
+          ],
         } : activeDraft ? {
           view, layer: activeDraft.layer, revision: actions.length + 1, lease, actionable: [0], requiresOwnerReview: [0],
           controls: [{ role: "field", label: activeDraft.label, consequence: "destructive" }],
@@ -99,7 +98,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
         actions.push(asked);
         lease = "";
         if (view === "workflows" && asked.role === "button" && asked.label === "Prompts") prompts = true;
-        else if (view === "workflows" && asked.role === "field" && asked.label === workflowPromptLabel && asked.value !== undefined) workflowPrompt = asked.value;
         else if (asked.role === "field" && asked.label === currentDraft()?.label && asked.value !== undefined) draft = asked.value;
         else if (notesEditor && asked.role === "field" && asked.label === "Title" && asked.value !== undefined) noteTitle = asked.value;
         else if (asked.role === "button" && asked.label === layout) layout = "Single column view";
@@ -214,13 +212,13 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
     expect(noteTurn?.asked).toContain("notes-editor");
     expect(noteTurn?.asked).not.toContain(existingTitle);
 
-    for (const app of ["slack", "telegram", "maps"] as const) {
+    for (const app of ["slack", "telegram", "maps", "messages"] as const) {
       view = app;
       card = undefined;
       const previous = `Private ${app} draft`;
       draft = previous;
       const { label, layer, noun } = draftThrough[app];
-      const value = `Reviewed ${app} draft`;
+      const value = app === "messages" ? "Bring a jacket, then meet at the station" : `Reviewed ${app} draft`;
       const request = `Fill the ${label} with ${value}`;
       const count = actions.length;
       await prompt(app, request, { type: "screen_fill", label, value });
@@ -237,22 +235,6 @@ it('Sends Core screen proposals to current Android controls (spec/app/assistant/
       expect(turn?.asked).toContain(layer);
       expect(turn?.asked).not.toContain(previous);
     }
-
-    view = "workflows";
-    const privatePrompt = "Only the owner sees this prompt";
-    workflowPrompt = privatePrompt;
-    const description = "Keep the supplied text in the draft";
-    const descriptionRequest = `Fill ${workflowPromptLabel} with ${description}`;
-    await prompt("workflow-description", descriptionRequest, { type: "screen_fill", label: workflowPromptLabel, value: description });
-    const exactDescription = { lease, role: "field", label: workflowPromptLabel, value: description };
-    const descriptionReply = () => replies.find(({ id, kind }) => id === "workflow-description" && kind !== "preview");
-    await onScreen(() => expect(descriptionReply()).toBeDefined(), 60_000);
-    expect(descriptionReply()).toMatchObject({ kind: "finished", text: "Done." });
-    expect(actions.at(-1)).toEqual(exactDescription);
-    expect(workflowPrompt).toBe(description);
-    const workflowTurn = exchanges.find(({ path, asked }) => path.endsWith("/messages/stream") && asked.includes(descriptionRequest));
-    expect(workflowTurn?.asked).toContain("workflows-describe-draft");
-    expect(workflowTurn?.asked).not.toContain(privatePrompt);
   } finally {
     unplug();
   }

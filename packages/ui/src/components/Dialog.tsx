@@ -14,7 +14,9 @@ export type DialogContentProps = ComponentProps<typeof DialogPrimitive.Content> 
   /** Names a close button in the corner; leave out where the dialog's own actions close it. */
   closeLabel?: string;
   /** Attaches a reference or an action marker to the existing close button. */
-  closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref"> & { "data-alpha-thin-control"?: string; "data-screen-withheld"?: string };
+  closeButtonProps?: Pick<ComponentProps<typeof Button>, "ref" | "onClick"> & {
+    "data-alpha-thin-control"?: string; "data-screen-press-receipt"?: string; "data-screen-withheld"?: string;
+  };
   /** An enclosing screen when the dialog covers that screen instead of the viewport. */
   container?: HTMLElement;
   /** Offers Ask Alpha inside this ordinary dialog when the shell makes it available. */

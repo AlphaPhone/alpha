@@ -5,7 +5,6 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
-import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -225,8 +224,8 @@ class PhoneVoicemailAndBlockingTest {
     fun voicemailAndBlockedAgentOpenRoutesAndScreenSurfaceBehaveCleanly() = runTest {
         val store = createStore()
         val assistant = Any()
-        val detailDrawn = MutableStateFlow<Long?>(null)
-        val actions = ScreenActions<Any, PhoneUiState> { store.phoneScreenSurface(it, detailDrawn) }
+        val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
 
         val replies = mutableListOf<Pair<Boolean, String?>>()
         val openVoicemail = VerifiedAgentOpen(
@@ -241,7 +240,7 @@ class PhoneVoicemailAndBlockingTest {
         assertEquals(PhoneTab.VOICEMAIL, store.uiState.value.selectedTab)
         assertEquals(true to null, replies.last())
 
-        val vmOffer = requireNotNull(actions.offer(assistant, store.uiState.value))
+        val vmOffer = requireNotNull(actions.offer(assistant, mounts.frame(store.uiState.value)))
         assertEquals("phone-voicemail", vmOffer.layer)
         assertTrue(vmOffer.targets.any { it.label == "Voicemail" && it.role == "button" })
 
@@ -255,10 +254,10 @@ class PhoneVoicemailAndBlockingTest {
         )
         assertTrue(PhoneAgentOpenHandler.apply(store, openBlocked))
         assertTrue(store.uiState.value.showBlockedNumbersSheet)
-        assertNull(actions.offer(assistant, store.uiState.value))
+        assertNull(actions.offer(assistant, mounts.frame(store.uiState.value)))
 
         store.closeBlockedNumbersSheet()
         assertFalse(store.uiState.value.showBlockedNumbersSheet)
-        assertNotNull(actions.offer(assistant, store.uiState.value))
+        assertNotNull(actions.offer(assistant, mounts.frame(store.uiState.value)))
     }
 }

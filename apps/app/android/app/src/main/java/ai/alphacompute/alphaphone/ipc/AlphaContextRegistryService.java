@@ -1,5 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
+import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaContextObserver;
@@ -10,6 +12,7 @@ import android.os.Binder;
 import android.os.IBinder;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -70,6 +73,24 @@ public final class AlphaContextRegistryService extends Service {
         }
     }
 
+    private record ForegroundAppBarOwner(
+        String packageName,
+        IBinder token,
+        long topSinceNanos,
+        IBinder.DeathRecipient deathRecipient
+    ) {
+        boolean matches(String ownerPackage, IBinder ownerToken, long mark) {
+            return packageName.equals(ownerPackage) && token.equals(ownerToken) && topSinceNanos == mark;
+        }
+
+        void unlink() {
+            try {
+                token.unlinkToDeath(deathRecipient, 0);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
     private static final Object STATE_LOCK = new Object();
     private static volatile ActiveContext currentContext;
     private static volatile AlphaContextRegistryService liveInstance;
@@ -77,6 +98,9 @@ public final class AlphaContextRegistryService extends Service {
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
     private final RemoteCallbackList<IAlphaContextObserver> observers = new RemoteCallbackList<>();
     private final Map<IBinder, ClientRegistration> clientRegistrations = new ConcurrentHashMap<>();
+    private final Object appBarLock = new Object();
+    private ForegroundAppBarOwner foregroundAppBarOwner;
+    private long newestAppBarTopSinceNanos;
 
     private final IAlphaContextRegistry.Stub binder = new IAlphaContextRegistry.Stub() {
         @Override public void publishContext(String view, String route, String snapshotJson, boolean sensitive, long leaseMs) {
@@ -167,6 +191,17 @@ public final class AlphaContextRegistryService extends Service {
                 handleClientDied(callingPkg, clientToken);
             }
         }
+
+        @Override public void setForegroundAppBar(IBinder clientToken, long topSinceNanos, boolean visible) {
+            String callingPkg = requireAuthorizedPackage();
+            if (!policy.ownsCommunicationsBar(callingPkg) || clientToken == null
+                || topSinceNanos <= 0 || topSinceNanos > SystemClock.elapsedRealtimeNanos()) return;
+            if (visible) {
+                claimForegroundAppBar(callingPkg, clientToken, topSinceNanos);
+            } else {
+                releaseForegroundAppBar(callingPkg, clientToken, topSinceNanos);
+            }
+        }
     };
 
     /** Validates that a suite package may only publish foreground context for its own authorized view. */
@@ -194,6 +229,52 @@ public final class AlphaContextRegistryService extends Service {
                 return null;
             }
             return existing.toWireJson();
+        }
+    }
+
+    /** Whether the current Core registry has a live signed app that keeps its own bottom bar. */
+    public static boolean hasForegroundAppBarOwner() {
+        AlphaContextRegistryService instance = liveInstance;
+        if (instance == null) return false;
+        synchronized (instance.appBarLock) {
+            ForegroundAppBarOwner owner = instance.foregroundAppBarOwner;
+            return liveInstance == instance && owner != null && owner.token().isBinderAlive();
+        }
+    }
+
+    private void claimForegroundAppBar(String packageName, IBinder token, long topSinceNanos) {
+        ForegroundAppBarOwner retired;
+        synchronized (appBarLock) {
+            if (liveInstance != this || topSinceNanos <= newestAppBarTopSinceNanos) return;
+            if (!token.isBinderAlive()) return;
+            IBinder.DeathRecipient death = () -> releaseForegroundAppBar(packageName, token, topSinceNanos);
+            try {
+                token.linkToDeath(death, 0);
+            } catch (RemoteException alreadyDead) {
+                return;
+            }
+            retired = foregroundAppBarOwner;
+            foregroundAppBarOwner = new ForegroundAppBarOwner(packageName, token, topSinceNanos, death);
+            newestAppBarTopSinceNanos = topSinceNanos;
+        }
+        if (retired != null) retired.unlink();
+        notifyForegroundAppBarChanged();
+    }
+
+    private void releaseForegroundAppBar(String packageName, IBinder token, long topSinceNanos) {
+        ForegroundAppBarOwner retired;
+        synchronized (appBarLock) {
+            retired = foregroundAppBarOwner;
+            if (retired == null || !retired.matches(packageName, token, topSinceNanos)) return;
+            foregroundAppBarOwner = null;
+        }
+        retired.unlink();
+        notifyForegroundAppBarChanged();
+    }
+
+    private void notifyForegroundAppBarChanged() {
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            getMainExecutor().execute(() -> AlphaFloatingOverlayController.shared(this).onForegroundAppBarChanged());
         }
     }
 
@@ -227,8 +308,15 @@ public final class AlphaContextRegistryService extends Service {
     }
 
     @Override public void onDestroy() {
-        if (liveInstance == this) {
-            liveInstance = null;
+        ForegroundAppBarOwner retired;
+        synchronized (appBarLock) {
+            if (liveInstance == this) liveInstance = null;
+            retired = foregroundAppBarOwner;
+            foregroundAppBarOwner = null;
+        }
+        if (retired != null) {
+            retired.unlink();
+            notifyForegroundAppBarChanged();
         }
         for (ClientRegistration registration : clientRegistrations.values()) {
             registration.unlink();

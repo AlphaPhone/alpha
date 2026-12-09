@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.LocalAiJsonParser
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.LocalAiModelItem
@@ -12,6 +13,7 @@ import ai.alphacompute.nativeui.components.SettingsRadioRow
 import ai.alphacompute.nativeui.components.SettingsSectionHeader
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
+import ai.alphacompute.os.settings.LocalAiMeteredConfirmationVisit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,6 +27,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CleaningServices
@@ -50,9 +54,15 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -62,27 +72,32 @@ import androidx.compose.ui.unit.dp
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun LocalAiScreen(
+internal fun LocalAiScreen(
     state: LocalAiState,
+    confirmation: LocalAiMeteredConfirmationVisit,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     onSelectMode: (LocalAiMode) -> Unit,
     onDownloadModel: (modelId: String, allowMetered: Boolean) -> Unit,
-    onDismissMeteredPrompt: () -> Unit,
     onCancelDownload: (modelId: String) -> Unit,
     onActivateModel: (modelId: String) -> Unit,
     onDeleteModel: (modelId: String) -> Unit,
     onUnload: () -> Unit,
     onAdoptPreStaged: () -> Unit,
+    refreshModifier: Modifier = Modifier,
 ) {
+    val list = rememberLazyListState()
+    val prompt = state.meteredPrompt
+    SideEffect { confirmation.drawnPrompt = prompt }
     AndroidSettingsScaffold(
-        title = "Local AI",
+        title = NativeSettingsScreen.LOCAL_AI_TITLE,
         onNavigateBack = onBack,
+        listState = list,
         actions = {
-            IconButton(onClick = onRefresh, enabled = !state.busy) {
+            IconButton(onClick = onRefresh, enabled = !state.busy, modifier = refreshModifier) {
                 Icon(
                     imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh local AI status",
+                    contentDescription = NativeSettingsScreen.REFRESH_LOCAL_AI_STATUS,
                 )
             }
         },
@@ -370,13 +385,28 @@ fun LocalAiScreen(
             }
         }
 
-        if (!state.meteredPromptModelId.isNullOrBlank()) {
-            val pendingId = state.meteredPromptModelId.orEmpty()
+        if (prompt != null) {
+            val pendingId = prompt.modelId
             val pendingName = state.models.firstOrNull { it.id == pendingId }?.displayName ?: pendingId
-            item(key = "metered_confirm_header") {
-                SettingsSectionHeader(title = "Cellular download confirmation")
+            item(key = METERED_HEADER) {
+                val heading = remember(confirmation, prompt) { LocalAiMeteredConfirmationVisit.Placement(prompt) }
+                DisposableEffect(heading) {
+                    confirmation.heading = heading
+                    onDispose { if (confirmation.heading === heading) confirmation.heading = null }
+                }
+                SettingsSectionHeader(
+                    title = NativeSettingsScreen.LOCAL_AI_METERED_TITLE,
+                    modifier = Modifier.onGloballyPositioned { coordinates ->
+                        heading.visible = { coordinates.isFullyVisibleIn(list, METERED_HEADER) }
+                    },
+                )
             }
-            item(key = "metered_confirm_card") {
+            item(key = METERED_CARD) {
+                val card = remember(confirmation, prompt) { confirmation.Card(prompt) }
+                DisposableEffect(card) {
+                    confirmation.card = card
+                    onDispose { if (confirmation.card === card) confirmation.card = null }
+                }
                 SettingsCardGroup {
                     item {
                         Column(
@@ -400,11 +430,13 @@ fun LocalAiScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                             ) {
                                 OutlinedButton(
-                                    onClick = onDismissMeteredPrompt,
+                                    onClick = { confirmation.dismiss(prompt) },
                                     enabled = !state.busy,
-                                    modifier = Modifier.weight(1f),
+                                    modifier = Modifier.weight(1f).onGloballyPositioned { coordinates ->
+                                        card.visible = { coordinates.isFullyVisibleIn(list, METERED_CARD) }
+                                    },
                                 ) {
-                                    Text("Cancel")
+                                    Text(NativeSettingsScreen.LOCAL_AI_METERED_CANCEL)
                                 }
                                 Button(
                                     onClick = { onDownloadModel(pendingId, true) },
@@ -489,6 +521,15 @@ fun LocalAiScreen(
             Spacer(modifier = Modifier.height(12.dp))
         }
     }
+}
+
+private const val METERED_HEADER = "metered_confirm_header"
+private const val METERED_CARD = "metered_confirm_card"
+
+private fun LayoutCoordinates.isFullyVisibleIn(list: LazyListState, itemKey: String): Boolean {
+    if (!isAttached || list.layoutInfo.visibleItemsInfo.none { it.key == itemKey }) return false
+    val bounds = boundsInWindow()
+    return !bounds.isEmpty && bounds.width + 1 >= size.width && bounds.height + 1 >= size.height
 }
 
 @OptIn(ExperimentalLayoutApi::class)

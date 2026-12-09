@@ -9,7 +9,7 @@ import { CITED_SPEC_PATH, loadConfig, type ResolvedOwnerConfig } from "../config
 import { InstallationChanged } from "../installed.ts";
 import { heading, isKind, isStd, type Spec } from "../parse.ts";
 import { escapeRegex, exec, relativeTo } from "../run.ts";
-import { cachedFileCitations, fileDigest, fileDigestIfExists, fileStampText, hasCompleteTestReceipt, indent, invalidateCheckInputs, isTestFile, manifest, missingCitations, owner, packageCode, packageManager, packageRunsFormalTools, packageScripts, parseTomlStringArray, readCargoPackageName, readFileWithDigest, scanPythonTestDefs, testInputs, tokenize, tsApi, writeWhole, type Citation, type Remember, type Reported } from "../util.ts";
+import { cachedFileCitations, discoverCargoWorkspaceMembers, fileDigest, fileDigestIfExists, fileStampText, findCodeBraceBlockEnd, hasCompleteTestReceipt, indent, invalidateCheckInputs, isTestFile, manifest, missingCitations, owner, packageCode, packageManager, packageRunsFormalTools, packageScripts, readCargoPackageName, readFileWithDigest, scanPythonTestDefs, scanRustTestFns, testInputs, tokenize, tsApi, writeWhole, type Citation, type Remember, type Reported } from "../util.ts";
 import type { TestProfile } from "./profile.ts";
 
 /** The configuration every package shares (vibestack/testing/vitest.ts): `spec init` writes it, and `check` where test/ has nothing to run it. */
@@ -646,7 +646,7 @@ const SOLIDITY_GEN_BASE_RE = /(?:^|\/)test\/gen\/[^/]*ConformanceBase\.t\.sol$/;
 
 const RUST_STD_AND_TEST_CRATES = new Set([
   "std", "core", "alloc", "proptest", "rstest", "tokio", "serde", "serde_json",
-  "pretty_assertions", "insta", "tempfile", "assert_matches", "mockall", "quickcheck",
+  "pretty_assertions", "tempfile", "assert_matches", "quickcheck",
   "criterion", "futures", "anyhow", "thiserror", "tracing", "rand", "regex", "chrono",
   "uuid", "bytes", "http", "tower", "axum_test",
 ]);
@@ -664,8 +664,50 @@ const SWIFT_STD_AND_TEST_MODS = new Set(["XCTest", "Testing", "Foundation", "Com
 
 const readCargoPkgNameFromDir = (dir: string): string | undefined => readCargoPackageName(path.join(dir, "Cargo.toml"));
 
+function stripPythonStringsAndComments(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  let tripleQuote: string | undefined;
+  for (const raw of lines) {
+    let cur = "";
+    let k = 0;
+    while (k < raw.length) {
+      const ch = raw[k]!;
+      if (tripleQuote) {
+        if (raw.startsWith(tripleQuote, k)) {
+          tripleQuote = undefined;
+          k += 3;
+          continue;
+        }
+        k += 1;
+        continue;
+      }
+      if (ch === "#") break;
+      if ((ch === '"' || ch === "'") && raw[k + 1] === ch && raw[k + 2] === ch) {
+        tripleQuote = ch.repeat(3);
+        cur += " ";
+        k += 3;
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        cur += " ";
+        k += 1;
+        while (k < raw.length) {
+          if (raw[k] === "\\") { k += 2; continue; }
+          if (raw[k] === ch) { k += 1; break; }
+          k += 1;
+        }
+        continue;
+      }
+      cur += ch;
+      k += 1;
+    }
+    out.push(cur);
+  }
+  return out;
+}
+
 function stripLineCommentsByExt(lines: readonly string[], ext: string): string[] {
-  if (ext === ".py") return lines.map((l) => l.replace(/#.*$/, ""));
+  if (ext === ".py") return stripPythonStringsAndComments(lines);
   const out: string[] = [];
   let inBlock = false;
   for (const raw of lines) {
@@ -689,44 +731,10 @@ function stripLineCommentsByExt(lines: readonly string[], ext: string): string[]
   return out;
 }
 
-function findBraceBlockEnd(lines: readonly string[], startIdx: number): number {
-  let depth = 0;
-  let opened = false;
-  for (let i = startIdx; i < lines.length; i += 1) {
-    const line = lines[i]!;
-    for (let k = 0; k < line.length; k += 1) {
-      if (line[k] === "{") { depth += 1; opened = true; }
-      else if (line[k] === "}") {
-        depth -= 1;
-        if (opened && depth <= 0) return i + 1;
-      }
-    }
-  }
-  return lines.length;
-}
-
 function parsePolyglotTestFunctions(lines: readonly string[], ext: string): PolyglotTestFn[] {
   const fns: PolyglotTestFn[] = [];
   if (ext === ".rs") {
-    let sawTestAttr = false;
-    for (let i = 0; i < lines.length; i += 1) {
-      const trimmed = lines[i]!.trim();
-      if (/^#\[(?:\s*[A-Za-z0-9_]+::)*(?:test|rstest|proptest)\b/.test(trimmed)) {
-        sawTestAttr = true;
-        continue;
-      }
-      if (sawTestAttr) {
-        const m = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(/.exec(trimmed);
-        if (m) {
-          fns.push({ name: m[1]!, line: i + 1, endLine: findBraceBlockEnd(lines, i) });
-          sawTestAttr = false;
-          continue;
-        }
-        if (trimmed && !trimmed.startsWith("#[") && !trimmed.startsWith("//") && !trimmed.startsWith("/*")) {
-          sawTestAttr = false;
-        }
-      }
-    }
+    for (const span of scanRustTestFns(lines)) fns.push({ name: span.name, line: span.startLine, endLine: span.endLine });
     return fns;
   }
   if (ext === ".py") {
@@ -735,7 +743,7 @@ function parsePolyglotTestFunctions(lines: readonly string[], ext: string): Poly
   if (ext === ".sol") {
     for (let i = 0; i < lines.length; i += 1) {
       const m = /^\s*function\s+((?:test|invariant)[A-Za-z0-9_]*)\s*\(/.exec(lines[i]!);
-      if (m) fns.push({ name: m[1]!, line: i + 1, endLine: findBraceBlockEnd(lines, i) });
+      if (m) fns.push({ name: m[1]!, line: i + 1, endLine: findCodeBraceBlockEnd(lines, i, ext) });
     }
     return fns;
   }
@@ -752,7 +760,7 @@ function parsePolyglotTestFunctions(lines: readonly string[], ext: string): Poly
       if (/^@Test\b/.test(trimmed)) { sawTestAttr = true; continue; }
       const m = sawTestAttr ? annotatedRe.exec(trimmed) : unannotatedRe?.exec(trimmed);
       if (m) {
-        fns.push({ name: m[1]!, line: i + 1, endLine: findBraceBlockEnd(lines, i) });
+        fns.push({ name: m[1]!, line: i + 1, endLine: findCodeBraceBlockEnd(lines, i, ext) });
         sawTestAttr = false;
       } else if (trimmed && !trimmed.startsWith("@") && !trimmed.startsWith("//")) {
         sawTestAttr = false;
@@ -760,6 +768,31 @@ function parsePolyglotTestFunctions(lines: readonly string[], ext: string): Poly
     }
   }
   return fns;
+}
+
+function parseRustInlineCfgTestFunctions(lines: readonly string[]): { blockStart: number; blockEnd: number; fns: PolyglotTestFn[] }[] {
+  const blocks: { blockStart: number; blockEnd: number; fns: PolyglotTestFn[] }[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const trimmed = lines[i]!.trim();
+    if (!/^#\[cfg\([^)]*\btest\b[^)]*\)\]/.test(trimmed)) continue;
+    let j = i + 1;
+    while (j < lines.length && isSkippableLeadingLine(lines[j]!.trim(), ".rs")) j += 1;
+    if (j >= lines.length) continue;
+    const decl = lines[j]!.trim();
+    if (!/^(?:pub(?:\([^)]*\))?\s+)?(?:mod\s+[A-Za-z_][A-Za-z0-9_]*|(?:async\s+)?fn\s+[A-Za-z_][A-Za-z0-9_]*)/.test(decl)) continue;
+    const endLine = findCodeBraceBlockEnd(lines, j, ".rs");
+    const slice = lines.slice(i, endLine);
+    const localFns = parsePolyglotTestFunctions(slice, ".rs").map((fn) => ({
+      name: fn.name,
+      line: fn.line + i,
+      endLine: fn.endLine + i,
+    }));
+    if (localFns.length > 0) {
+      blocks.push({ blockStart: i + 1, blockEnd: endLine, fns: localFns });
+    }
+    i = Math.max(i, endLine - 1);
+  }
+  return blocks;
 }
 
 function classifyPolyglotImports(
@@ -864,6 +897,34 @@ function readPolyglotSourceLines(ownerRoot: string, file: string): { ext: string
   return { ext, rawLines, codeLines: stripLineCommentsByExt(rawLines, ext) };
 }
 
+function joinPythonLogicalLines(codeLines: readonly string[]): { line: number; text: string }[] {
+  const out: { line: number; text: string }[] = [];
+  let buf = "";
+  let startLine = 1;
+  let parenDepth = 0;
+  for (let i = 0; i < codeLines.length; i += 1) {
+    const raw = codeLines[i]!;
+    if (!buf) startLine = i + 1;
+    const endsBackslash = raw.trimEnd().endsWith("\\");
+    const piece = endsBackslash ? raw.trimEnd().slice(0, -1) : raw;
+    buf = buf ? `${buf} ${piece.trim()}` : piece;
+    for (const ch of piece) {
+      if (ch === "(" || ch === "[" || ch === "{") parenDepth += 1;
+      else if (ch === ")" || ch === "]" || ch === "}") parenDepth = Math.max(0, parenDepth - 1);
+    }
+    if (!endsBackslash && parenDepth === 0) {
+      out.push({ line: startLine, text: buf });
+      buf = "";
+    }
+  }
+  if (buf) out.push({ line: startLine, text: buf });
+  return out;
+}
+
+function isAllowedGenModule(mod: string): boolean {
+  return mod === "_conformance" || mod === "_emulate" || mod === "_machine" || mod.endsWith("_machine");
+}
+
 function checkPolyglotDriverOracle(
   ownerRoot: string,
   driverFiles: readonly string[],
@@ -876,35 +937,65 @@ function checkPolyglotDriverOracle(
     const { ext, codeLines } = readPolyglotSourceLines(ownerRoot, file);
 
     if (ext === ".rs") {
-      for (let i = 0; i < codeLines.length; i += 1) {
-        const line = codeLines[i]!;
-        const useMatch = /\buse\s+([A-Za-z_][A-Za-z0-9_]*)::([^;]+)/.exec(line);
-        if (useMatch && isGenCrate(useMatch[1]!)) {
-          const rest = useMatch[2]!;
-          const firstSeg = rest.split("::")[0]?.trim() ?? "";
-          if (firstSeg !== "_conformance" && firstSeg !== "_emulate" && firstSeg !== "_machine" && !firstSeg.endsWith("_machine")) {
-            if (/\b(?:step|enabled|inv)\b|\*/.test(rest)) {
-              problems.push(`${file}:${i + 1}: imports oracle from ${useMatch[1]}::${rest.trim()}`);
-            }
+      const joined = codeLines.join("\n");
+      const lineOfOffset = (offset: number): number => {
+        let ln = 1;
+        for (let idx = 0; idx < offset && idx < joined.length; idx += 1) {
+          if (joined.charCodeAt(idx) === 10) ln += 1;
+        }
+        return ln;
+      };
+      for (const useMatch of joined.matchAll(/\buse\s+([A-Za-z_][A-Za-z0-9_]*)::([^;]+);/g)) {
+        if (!isGenCrate(useMatch[1]!)) continue;
+        const rest = useMatch[2]!;
+        const trimmedRest = rest.trim();
+        const lineNum = lineOfOffset(useMatch.index ?? 0);
+        if (trimmedRest.startsWith("{")) {
+          const inner = trimmedRest.slice(1, trimmedRest.lastIndexOf("}"));
+          const hasOracle = /\b(?:step|enabled|inv|initial)\b|\*/.test(inner);
+          const onlyAllowed = inner.split(",").map((s) => s.trim()).filter(Boolean)
+            .every((part) => isAllowedGenModule(part.split("::")[0]!.trim()));
+          if (hasOracle && !onlyAllowed) {
+            problems.push(`${file}:${lineNum}: imports oracle from ${useMatch[1]}::${trimmedRest.replace(/\s+/g, " ")}`);
+          }
+        } else {
+          const firstSeg = trimmedRest.split("::")[0]?.trim() ?? "";
+          if (!isAllowedGenModule(firstSeg) && /\b(?:step|enabled|inv|initial)\b|\*/.test(trimmedRest)) {
+            problems.push(`${file}:${lineNum}: imports oracle from ${useMatch[1]}::${trimmedRest.replace(/\s+/g, " ")}`);
           }
         }
-        for (const callMatch of line.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)::(step|enabled|inv)\b/g)) {
-          if (isGenCrate(callMatch[1]!) && callMatch[2] !== "_conformance" && !callMatch[2]!.endsWith("_machine")) {
+      }
+      for (let i = 0; i < codeLines.length; i += 1) {
+        const line = codeLines[i]!;
+        for (const callMatch of line.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)::([A-Za-z_][A-Za-z0-9_]*)::(step|enabled|inv|initial)\b/g)) {
+          if (isGenCrate(callMatch[1]!) && !isAllowedGenModule(callMatch[2]!)) {
             problems.push(`${file}:${i + 1}: calls oracle ${callMatch[0]}`);
           }
         }
       }
     } else if (ext === ".py") {
       const importedOracleMods = new Set<string>();
-      for (let i = 0; i < codeLines.length; i += 1) {
-        const line = codeLines[i]!;
-        const fromMatch = /^\s*from\s+gen\.([A-Za-z_][A-Za-z0-9_]*)\s+import\s+(.+)$/.exec(line);
-        if (fromMatch) {
-          const mod = fromMatch[1]!;
-          const items = fromMatch[2]!;
-          if (mod !== "_conformance" && mod !== "_emulate" && mod !== "_machine" && !mod.endsWith("_machine")) {
-            if (/\b(?:step|enabled|inv)\b|\*/.test(items)) {
-              problems.push(`${file}:${i + 1}: imports oracle from gen.${mod}`);
+      for (const { line: lineNum, text: line } of joinPythonLogicalLines(codeLines)) {
+        const fromSubMatch = /^\s*from\s+gen\.([A-Za-z_][A-Za-z0-9_]*)\s+import\s+(.+)$/.exec(line);
+        if (fromSubMatch) {
+          const mod = fromSubMatch[1]!;
+          const items = fromSubMatch[2]!;
+          if (!isAllowedGenModule(mod) && /\b(?:step|enabled|inv|initial)\b|\*/.test(items)) {
+            problems.push(`${file}:${lineNum}: imports oracle from gen.${mod}`);
+          }
+          continue;
+        }
+        const fromRootMatch = /^\s*from\s+gen\s+import\s+(.+)$/.exec(line);
+        if (fromRootMatch) {
+          const items = fromRootMatch[1]!.replace(/[()]/g, "");
+          for (const rawPart of items.split(",")) {
+            const trimmed = rawPart.trim();
+            if (!trimmed) continue;
+            const [rawMod, alias] = trimmed.split(/\s+as\s+/i).map((s) => s.trim());
+            if (!rawMod) continue;
+            if (!isAllowedGenModule(rawMod)) {
+              importedOracleMods.add(alias || rawMod);
+              problems.push(`${file}:${lineNum}: imports oracle module gen.${rawMod}`);
             }
           }
           continue;
@@ -912,15 +1003,15 @@ function checkPolyglotDriverOracle(
         const impMatch = /^\s*import\s+gen\.([A-Za-z_][A-Za-z0-9_]*)(?:\s+as\s+([A-Za-z_][A-Za-z0-9_]*))?/.exec(line);
         if (impMatch) {
           const mod = impMatch[1]!;
-          if (mod !== "_conformance" && mod !== "_emulate" && mod !== "_machine" && !mod.endsWith("_machine")) {
+          if (!isAllowedGenModule(mod)) {
             importedOracleMods.add(impMatch[2] ?? `gen.${mod}`);
-            problems.push(`${file}:${i + 1}: imports oracle module gen.${mod}`);
+            problems.push(`${file}:${lineNum}: imports oracle module gen.${mod}`);
           }
           continue;
         }
         for (const mod of importedOracleMods) {
-          if (new RegExp(`\\b${escapeRegex(mod)}\\.(?:step|enabled|inv)\\b`).test(line)) {
-            problems.push(`${file}:${i + 1}: calls oracle ${mod}`);
+          if (new RegExp(`\\b${escapeRegex(mod)}\\.(?:step|enabled|inv|initial)\\b`).test(line)) {
+            problems.push(`${file}:${lineNum}: calls oracle ${mod}`);
           }
         }
       }
@@ -935,7 +1026,7 @@ function checkPolyglotDriverOracle(
     } else if (ext === ".swift" || ext === ".kt") {
       for (let i = 0; i < codeLines.length; i += 1) {
         const line = codeLines[i]!;
-        if (/\bgen\b.*\b(?:step|enabled|inv)\b/.test(line)) {
+        if (/\bgen\b.*\b(?:step|enabled|inv|initial)\b/.test(line)) {
           problems.push(`${file}:${i + 1}: references gen oracle directly`);
         }
       }
@@ -945,18 +1036,7 @@ function checkPolyglotDriverOracle(
 }
 
 function collectCargoWorkspaceMembers(root: string, ownerRoot: string, dirPrefix: string): string[] {
-  const cargoPath = path.join(ownerRoot, "Cargo.toml");
-  if (!fs.existsSync(cargoPath)) return [];
-  let cargoText: string;
-  try {
-    cargoText = fs.readFileSync(cargoPath, "utf8");
-  } catch {
-    return [];
-  }
-  const members = parseTomlStringArray(cargoText, /^\[workspace\]$/i, "members");
-  if (members.length === 0) return [];
   const normRel = (rel: string) => rel.replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
-  const excluded = new Set(parseTomlStringArray(cargoText, /^\[workspace\]$/i, "exclude").map(normRel));
   const declaredOwners = new Set<string>();
   try {
     for (const ownerDir of Object.values(loadConfig(root).spec.owners)) {
@@ -964,40 +1044,61 @@ function collectCargoWorkspaceMembers(root: string, ownerRoot: string, dirPrefix
       if (norm) declaredOwners.add(norm);
     }
   } catch { /* ignore invalid config */ }
+  return discoverCargoWorkspaceMembers(ownerRoot, { excludeDirs: declaredOwners, dirPrefix, skipWithSpec: true });
+}
 
-  const out: string[] = [];
-  const addCandidate = (raw: string): void => {
-    const norm = normRel(raw);
-    if (!norm || norm === "gen" || norm.startsWith("..") || excluded.has(norm)) return;
-    const repoRel = dirPrefix ? `${dirPrefix}${norm}` : norm;
-    if (declaredOwners.has(repoRel) || declaredOwners.has(norm)) return;
-    const abs = path.join(ownerRoot, norm);
-    if (!fs.statSync(abs, { throwIfNoEntry: false })?.isDirectory()) return;
-    if (fs.existsSync(path.join(abs, "spec"))) return;
-    out.push(norm);
-  };
+const polyglotTestCheckCache = new Map<string, { sig: string; result: PolyglotTestCheckResult }>();
 
-  for (const rawPattern of members) {
-    const pattern = normRel(rawPattern);
-    if (!pattern) continue;
-    if (!pattern.includes("*")) {
-      addCandidate(pattern);
-      continue;
+function polyglotCacheSig(
+  ownerRoot: string,
+  specDir: string,
+  codeFiles: readonly string[],
+  specs: readonly Spec[],
+  ownerCfg: ResolvedOwnerConfig,
+  workspaceMembers: readonly string[],
+): string {
+  const hash = createHash("sha256");
+  hash.update(JSON.stringify(["polyglot-static-v1", specDir, ownerCfg.lang, Object.keys(ownerCfg.drivers).sort(), workspaceMembers]));
+  for (const file of codeFiles) {
+    const abs = path.join(ownerRoot, file);
+    hash.update(`${file}\0${fileStampText(abs) ?? fileDigest(abs)}\0`);
+  }
+  hash.update(`gen-cargo:${fileStampText(path.join(ownerRoot, "gen", "Cargo.toml")) ?? ""}\0`);
+  hash.update(`root-cargo:${fileStampText(path.join(ownerRoot, "Cargo.toml")) ?? ""}\0`);
+  for (const memberRel of workspaceMembers) {
+    hash.update(`member-cargo:${memberRel}:${fileStampText(path.join(ownerRoot, memberRel, "Cargo.toml")) ?? ""}\0`);
+  }
+  for (const s of specs) {
+    hash.update(JSON.stringify([
+      s.file,
+      s.name,
+      s.stories.map((t) => t.title),
+      s.rules.map((r) => heading(r)),
+      fs.existsSync(path.join(ownerRoot, "test/drivers", `${s.name}.ts`)),
+      fs.existsSync(path.join(ownerRoot, "test/traces", `${s.name}.jsonl`)),
+    ]));
+  }
+  return hash.digest("hex");
+}
+
+function collectUncitedTestFns(
+  fns: readonly PolyglotTestFn[],
+  rawLines: readonly string[],
+  ext: string,
+  minLine: number,
+  citeLines: readonly number[],
+  fileLabel: string,
+  uncited: string[],
+): void {
+  for (const fn of fns) {
+    let leadStart = fn.line;
+    while (leadStart > minLine && isSkippableLeadingLine(rawLines[leadStart - 2]!.trim(), ext)) {
+      leadStart -= 1;
     }
-    if (pattern.endsWith("/*")) {
-      const parent = pattern.slice(0, -2);
-      const parentAbs = path.join(ownerRoot, parent);
-      if (!fs.statSync(parentAbs, { throwIfNoEntry: false })?.isDirectory()) continue;
-      for (const entry of fs.readdirSync(parentAbs, { withFileTypes: true })) {
-        if (!entry.isDirectory() || entry.name.startsWith(".") || entry.name === "target") continue;
-        const memberRel = parent ? `${parent}/${entry.name}` : entry.name;
-        if (fs.existsSync(path.join(ownerRoot, memberRel, "Cargo.toml"))) {
-          addCandidate(memberRel);
-        }
-      }
+    if (!citeLines.some((ln) => ln >= leadStart && ln <= fn.endLine)) {
+      uncited.push(`${fileLabel}:${fn.line}`);
     }
   }
-  return [...new Set(out)].sort();
 }
 
 function isPolyglotTestFile(file: string): boolean {
@@ -1030,7 +1131,13 @@ export function checkPolyglotTestFiles(
       codeFileSet.add(`${memberRel}/${file}`);
     }
   }
-  const codeFiles = [...codeFileSet].sort().filter((file) => !/(?:^|\/)(?:venv|lib)\//.test(file));
+  const codeFiles = [...codeFileSet]
+    .sort()
+    .filter((file) => !/(?:^|\/)venv\//.test(file) && !(ownerCfg.lang === "solidity" && /(?:^|\/)lib\//.test(file)));
+  const cacheKey = `${path.resolve(ownerRoot)}\0${dirPrefix}\0${specDir}`;
+  const sig = polyglotCacheSig(ownerRoot, specDir, codeFiles, specs, ownerCfg, workspaceMembers);
+  const cached = polyglotTestCheckCache.get(cacheKey);
+  if (cached && cached.sig === sig) return cached.result;
   const dirCitations = codeFiles.flatMap((file) => cachedFileCitations(dirPrefix + file, path.join(ownerRoot, file), specDir));
 
   const dangling = missingCitations([...specs], dirCitations);
@@ -1078,6 +1185,7 @@ export function checkPolyglotTestFiles(
   const generatedOnly: string[] = [];
   const uncited: string[] = [];
   const testFiles = codeFiles.filter(isPolyglotTestFile);
+  const testFileRelSet = new Set(testFiles);
 
   for (const file of testFiles) {
     const { ext, rawLines, codeLines } = readPolyglotSourceLines(ownerRoot, file);
@@ -1099,15 +1207,32 @@ export function checkPolyglotTestFiles(
       firstLeading -= 1;
     }
     const headerCited = citeLines.some((ln) => ln < firstLeading);
+    if (!headerCited) {
+      collectUncitedTestFns(fns, rawLines, ext, 1, citeLines, `${dirPrefix}${file}`, uncited);
+    }
+  }
 
-    for (const fn of fns) {
-      if (headerCited) continue;
-      let leadStart = fn.line;
-      while (leadStart > 1 && isSkippableLeadingLine(rawLines[leadStart - 2]!.trim(), ext)) {
-        leadStart -= 1;
+  for (const file of codeFiles) {
+    if (!file.endsWith(".rs") || testFileRelSet.has(file) || POLYGLOT_DRIVER_FILE_RE.test(file)) continue;
+    const { rawLines } = readPolyglotSourceLines(ownerRoot, file);
+    if (!rawLines.some((l) => l.includes("cfg(") && l.includes("test"))) continue;
+    const inlineBlocks = parseRustInlineCfgTestFunctions(rawLines);
+    if (inlineBlocks.length === 0) continue;
+    const citeLines = citationLinesByFile.get(dirPrefix + file) ?? [];
+    for (const block of inlineBlocks) {
+      let blockLead = block.blockStart;
+      while (blockLead > 1 && isSkippableLeadingLine(rawLines[blockLead - 2]!.trim(), ".rs")) {
+        blockLead -= 1;
       }
-      const covered = citeLines.some((ln) => ln >= leadStart && ln <= fn.endLine);
-      if (!covered) uncited.push(`${dirPrefix}${file}:${fn.line}`);
+      const firstInlineFn = block.fns[0]!.line;
+      let firstLead = firstInlineFn;
+      while (firstLead > block.blockStart && isSkippableLeadingLine(rawLines[firstLead - 2]!.trim(), ".rs")) {
+        firstLead -= 1;
+      }
+      const blockHeaderCited = citeLines.some((ln) => ln >= blockLead && ln < firstLead);
+      if (!blockHeaderCited) {
+        collectUncitedTestFns(block.fns, rawLines, ".rs", block.blockStart, citeLines, `${dirPrefix}${file}`, uncited);
+      }
     }
   }
 
@@ -1159,5 +1284,8 @@ export function checkPolyglotTestFiles(
     }
   }
 
-  return { problems, notes, citations: dirCitations };
+  const result: PolyglotTestCheckResult = { problems, notes, citations: dirCitations };
+  if (polyglotTestCheckCache.size >= 512) polyglotTestCheckCache.delete(polyglotTestCheckCache.keys().next().value!);
+  polyglotTestCheckCache.set(cacheKey, { sig, result });
+  return result;
 }

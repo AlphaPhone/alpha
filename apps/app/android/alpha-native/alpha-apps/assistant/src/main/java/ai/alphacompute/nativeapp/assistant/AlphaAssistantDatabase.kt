@@ -10,7 +10,7 @@ import android.database.sqlite.SQLiteOpenHelper
 
 object AssistantDbSchema {
     const val DB_NAME = "alpha_assistant.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
 
     const val TABLE_THREADS = "threads"
     const val TABLE_TURNS = "turns"
@@ -33,7 +33,8 @@ object AssistantDbSchema {
             body_text TEXT NOT NULL,
             timestamp_label TEXT NOT NULL,
             receipts_json TEXT NOT NULL,
-            seq INTEGER NOT NULL
+            seq INTEGER NOT NULL,
+            quoted_text TEXT
         )
     """
 
@@ -96,6 +97,9 @@ interface AssistantPersistence {
     fun loadThreads(): List<AssistantThread>
     fun saveThreadHeader(thread: AssistantThread, updatedEpochSec: Long)
     fun appendTurn(threadId: String, turn: AssistantTurn, seq: Int)
+    fun replaceThreadTurns(threadId: String, turns: List<AssistantTurn>) {
+        turns.forEachIndexed { index, turn -> appendTurn(threadId, turn, index) }
+    }
 }
 
 class InMemoryAssistantPersistence : AssistantPersistence {
@@ -123,6 +127,10 @@ class InMemoryAssistantPersistence : AssistantPersistence {
         list.removeAll { it.second.id == turn.id }
         list += seq to turn
     }
+
+    override fun replaceThreadTurns(threadId: String, turns: List<AssistantTurn>) {
+        turnsByThread[threadId] = turns.mapIndexed { index, turn -> index to turn }.toMutableList()
+    }
 }
 
 class AlphaAssistantDatabase(context: Context) : SQLiteOpenHelper(
@@ -139,6 +147,11 @@ class AlphaAssistantDatabase(context: Context) : SQLiteOpenHelper(
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
+        if (oldVersion < 2) {
+            runCatching {
+                db.execSQL("ALTER TABLE ${AssistantDbSchema.TABLE_TURNS} ADD COLUMN quoted_text TEXT")
+            }
+        }
     }
 }
 
@@ -171,7 +184,7 @@ class SqliteAssistantPersistence(
         val turnsByThread = HashMap<String, MutableList<AssistantTurn>>()
         db.query(
             AssistantDbSchema.TABLE_TURNS,
-            arrayOf("id", "thread_id", "author", "body_text", "timestamp_label", "receipts_json"),
+            arrayOf("id", "thread_id", "author", "body_text", "timestamp_label", "receipts_json", "quoted_text"),
             null,
             null,
             null,
@@ -185,12 +198,14 @@ class SqliteAssistantPersistence(
                 } else {
                     TurnAuthor.ASSISTANT
                 }
+                val quotedText = if (cursor.isNull(6)) null else cursor.getString(6)
                 val turn = AssistantTurn(
                     id = cursor.getString(0),
                     author = author,
                     text = cursor.getString(3),
                     timestampLabel = cursor.getString(4),
                     receipts = AssistantDbSchema.deserializeReceipts(cursor.getString(5)),
+                    quotedText = quotedText,
                 )
                 turnsByThread.getOrPut(threadId) { mutableListOf() }.add(turn)
             }
@@ -219,6 +234,24 @@ class SqliteAssistantPersistence(
 
     override fun appendTurn(threadId: String, turn: AssistantTurn, seq: Int) {
         val db = helper.writableDatabase
+        insertTurn(db, threadId, turn, seq)
+    }
+
+    override fun replaceThreadTurns(threadId: String, turns: List<AssistantTurn>) {
+        val db = helper.writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete(AssistantDbSchema.TABLE_TURNS, "thread_id = ?", arrayOf(threadId))
+            turns.forEachIndexed { index, turn ->
+                insertTurn(db, threadId, turn, index)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun insertTurn(db: SQLiteDatabase, threadId: String, turn: AssistantTurn, seq: Int) {
         val values = ContentValues().apply {
             put("id", turn.id)
             put("thread_id", threadId)
@@ -227,6 +260,7 @@ class SqliteAssistantPersistence(
             put("timestamp_label", turn.timestampLabel)
             put("receipts_json", AssistantDbSchema.serializeReceipts(turn.receipts))
             put("seq", seq)
+            put("quoted_text", turn.quotedText)
         }
         db.insertWithOnConflict(
             AssistantDbSchema.TABLE_TURNS,

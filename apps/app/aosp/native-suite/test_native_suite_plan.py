@@ -909,8 +909,12 @@ class NativeSuitePlanTest(unittest.TestCase):
                 3: "ai.alphacompute.native.camera",
             },
         )
+        self.assertEqual(
+            widgets["ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
+            (0, 0, 0, 4, 2),
+        )
         for col in range(cols):
-            self.assertNotIn((0, col, 0), occupied_desktop, f"page 0 row 0 col {col} must stay clear")
+            self.assertNotIn((0, col, 4), occupied_desktop, f"page 0 row 4 col {col} must stay clear above hotseat")
         self.assertEqual(
             set(widgets.keys()),
             {

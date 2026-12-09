@@ -16,6 +16,7 @@ import { type DigestNoticeIdentity, sameDigestNoticeResult } from "../platform/i
 import { setBrowserDigestChecks } from "./browser-digests.vibe";
 import { askAboutNativeDigest, digestQuestionExcerpt, enableDigestNotifications, NativeDigestPanel, setNativeDigestChecks } from "./native-digests.vibe";
 import { DigestWords, newDigest, pickDigestSource } from "./digests.vibe";
+import { workflowTimeEdit } from "./when.ts";
 
 interface DigestsProps extends Pick<Shown<Resident | Machine | DigestWords>, "runtime"> {
   readonly owner: number;
@@ -37,11 +38,6 @@ export const digestDraftLayer = "workflows-digest-draft";
 
 export function readyDigest(state: Schedules): boolean {
   return free(state) && state.row === 0 && canFile(state.runNow);
-}
-
-function timeEdit(value: string): Extract<Event, { type: "setTime" }> | undefined {
-  const time = /^(\d{2}):(\d{2})$/u.exec(value);
-  return time ? { type: "setTime", hour: Number(time[1]), minute: Number(time[2]) } : undefined;
 }
 
 const dateTime = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -172,7 +168,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
   const bindTime = (input: HTMLInputElement | null) => {
     if (!input) return;
     return bindScreenFill(input, (value) => {
-      const event = timeEdit(value);
+      const event = workflowTimeEdit(value);
       const before = read();
       const editor = editorRef.current;
       if (!event || !editor?.contains(input) || !samePanel(before) || !canSetDigestTime(before, event.hour, event.minute)) return undefined;
@@ -257,7 +253,7 @@ export function Digests({ runtime, owner, result, panelRef, thin, notice, onResu
         <Input type="time" value={time} disabled={!timeEnabled} aria-label={thinEditor ? "Time" : undefined}
           data-alpha-thin-control={thinEditor ? "" : undefined} data-screen-value-withheld={thinEditor ? "" : undefined} ref={thinEditor ? bindTime : undefined}
           onChange={(event) => {
-            const edit = timeEdit(event.currentTarget.value);
+            const edit = workflowTimeEdit(event.currentTarget.value);
             if (edit) editDraft(edit);
         }} />
       </label>

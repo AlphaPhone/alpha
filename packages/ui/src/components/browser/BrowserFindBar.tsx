@@ -15,8 +15,14 @@ export type BrowserFindBarProps = {
   onNext?: () => void;
   /** Ends finding and clears the search. */
   onClose: () => void;
-  /** The field and close control of the current standalone Browser search. */
-  thin?: { readonly revision: number; readonly fieldRef: RefCallback<HTMLInputElement>; readonly closeRef: RefCallback<HTMLButtonElement> };
+  /** The available Ask Alpha controls of the current standalone Browser search. */
+  thin?: {
+    readonly revision: number;
+    readonly fieldRef: RefCallback<HTMLInputElement>;
+    readonly closeRef: RefCallback<HTMLButtonElement>;
+    readonly previousRef?: RefCallback<HTMLButtonElement>;
+    readonly nextRef?: RefCallback<HTMLButtonElement>;
+  };
 };
 
 /**
@@ -45,8 +51,14 @@ export function BrowserFindBar({ value, onValueChange, status, onPrevious, onNex
         className="min-h-11 min-w-0 flex-1 border-0 bg-transparent text-body text-foreground outline-none placeholder:text-muted-foreground"
       />
       <span role="status" aria-live="polite" className="text-meta leading-plain whitespace-nowrap text-muted-foreground">{status}</span>
-      <Button variant="ghost" size="icon" aria-label="Previous match" disabled={onPrevious === undefined} onClick={onPrevious}><ChevronUp aria-hidden className="size-4.5" /></Button>
-      <Button variant="ghost" size="icon" aria-label="Next match" disabled={onNext === undefined} onClick={onNext}><ChevronDown aria-hidden className="size-4.5" /></Button>
+      <Button ref={thin?.previousRef} data-alpha-thin-control={thin?.previousRef === undefined ? undefined : ""}
+        variant="ghost" size="icon" aria-label="Previous match" disabled={onPrevious === undefined} onClick={onPrevious}>
+        <ChevronUp aria-hidden className="size-4.5" />
+      </Button>
+      <Button ref={thin?.nextRef} data-alpha-thin-control={thin?.nextRef === undefined ? undefined : ""}
+        variant="ghost" size="icon" aria-label="Next match" disabled={onNext === undefined} onClick={onNext}>
+        <ChevronDown aria-hidden className="size-4.5" />
+      </Button>
       <Button ref={thin?.closeRef} variant="ghost" size="icon" aria-label="Close find in page" onClick={onClose}
         data-alpha-thin-control={thin === undefined ? undefined : "browser-page"}><X aria-hidden className="size-4.5" /></Button>
     </div>

@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.screens
 
+import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeipc.AlphaOsUiState
 import ai.alphacompute.nativeipc.LocalAiMode
 import ai.alphacompute.nativeipc.PhoneUseExecutionMode
@@ -9,7 +10,8 @@ import ai.alphacompute.nativeui.components.SettingsCardGroup
 import ai.alphacompute.nativeui.components.SettingsSectionHeader
 import ai.alphacompute.nativeui.components.StatusPill
 import ai.alphacompute.nativeui.components.StatusTone
-import ai.alphacompute.os.settings.SettingsHubSection
+import ai.alphacompute.os.settings.MountedSettingsHubLink
+import ai.alphacompute.os.settings.SettingsHubLink
 import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.updates.SystemUpdatesUiState
@@ -32,10 +34,23 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.dp
+
+@Composable
+private fun Modifier.trackLink(
+    link: SettingsHubLink,
+    placed: (MountedSettingsHubLink, LayoutCoordinates) -> Unit,
+    removed: (MountedSettingsHubLink) -> Unit,
+): Modifier {
+    val mounted = remember(link) { MountedSettingsHubLink(link) }
+    DisposableEffect(mounted) { onDispose { removed(mounted) } }
+    return onGloballyPositioned { placed(mounted, it) }
+}
 
 /**
  * Screen 1: Alpha OS Hub - Seeker / GrapheneOS-grade native Android 16 Settings homepage showing
@@ -48,9 +63,9 @@ internal fun HubScreen(
     updatesState: SystemUpdatesUiState = SystemUpdatesUiState(),
     vaultState: PasswordVaultUiState = PasswordVaultUiState(),
     providerKeysState: ProviderKeysUiState = ProviderKeysUiState(),
-    onNavigate: (SettingsHubSection) -> Unit,
-    onSectionPlaced: (SettingsHubSection, LayoutCoordinates) -> Unit,
-    onOpenLinuxTerminal: () -> Unit = {},
+    onNavigate: (SettingsHubLink) -> Unit,
+    onLinkPlaced: (MountedSettingsHubLink, LayoutCoordinates) -> Unit,
+    onLinkRemoved: (MountedSettingsHubLink) -> Unit,
     onOpenWelcomeSetup: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
@@ -95,19 +110,20 @@ internal fun HubScreen(
         else -> "Standby"
     }
 
-    AndroidSettingsScaffold(title = "Alpha OS") {
+    AndroidSettingsScaffold(title = NativeSettingsScreen.HUB_TITLE) {
         item(key = "agent_card") {
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Resident Agent",
+                        title = SettingsHubLink.RESIDENT_AGENT.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.RESIDENT_AGENT, onLinkPlaced, onLinkRemoved),
                         summary = state.agent.summaryLine,
                         leadingIcon = Icons.Rounded.Memory,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.LOCAL_AI) },
+                        onClick = { onNavigate(SettingsHubLink.RESIDENT_AGENT) },
                         trailingContent = {
                             StatusPill(
                                 label = state.agent.runtimeStatusLabel,
@@ -143,15 +159,15 @@ internal fun HubScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.ACCOUNT.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.ACCOUNT, it) },
+                        title = SettingsHubLink.ACCOUNT.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.ACCOUNT, onLinkPlaced, onLinkRemoved),
                         summary = accountState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.AccountCircle,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.ACCOUNT) },
+                        onClick = { onNavigate(SettingsHubLink.ACCOUNT) },
                         trailingContent = {
                             StatusPill(
                                 label = accountState.hubStatusPill,
@@ -162,15 +178,15 @@ internal fun HubScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.PASSWORDS.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.PASSWORDS, it) },
+                        title = SettingsHubLink.PASSWORDS.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.PASSWORDS, onLinkPlaced, onLinkRemoved),
                         summary = vaultState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.Key,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                         iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.PASSWORDS) },
+                        onClick = { onNavigate(SettingsHubLink.PASSWORDS) },
                         trailingContent = {
                             StatusPill(
                                 label = vaultState.hubStatusPill,
@@ -181,15 +197,15 @@ internal fun HubScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.UPDATES.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.UPDATES, it) },
+                        title = SettingsHubLink.UPDATES.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.UPDATES, onLinkPlaced, onLinkRemoved),
                         summary = updatesState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.SystemUpdate,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.UPDATES) },
+                        onClick = { onNavigate(SettingsHubLink.UPDATES) },
                         trailingContent = {
                             StatusPill(
                                 label = updatesState.hubStatusPill,
@@ -214,15 +230,15 @@ internal fun HubScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.PROVIDER_KEYS.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.PROVIDER_KEYS, it) },
+                        title = SettingsHubLink.PROVIDER_KEYS.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.PROVIDER_KEYS, onLinkPlaced, onLinkRemoved),
                         summary = providerKeysState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.Tune,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.PROVIDER_KEYS) },
+                        onClick = { onNavigate(SettingsHubLink.PROVIDER_KEYS) },
                         trailingContent = {
                             StatusPill(
                                 label = providerKeysState.hubStatusPill,
@@ -233,15 +249,15 @@ internal fun HubScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.LOCAL_AI.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.LOCAL_AI, it) },
+                        title = SettingsHubLink.LOCAL_AI.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.LOCAL_AI, onLinkPlaced, onLinkRemoved),
                         summary = state.localAi.summaryLine,
                         leadingIcon = Icons.Rounded.Memory,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                         iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.LOCAL_AI) },
+                        onClick = { onNavigate(SettingsHubLink.LOCAL_AI) },
                         trailingContent = {
                             StatusPill(
                                 label = localAiPill,
@@ -252,54 +268,54 @@ internal fun HubScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.PHONE_USE.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.PHONE_USE, it) },
+                        title = SettingsHubLink.PHONE_USE.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.PHONE_USE, onLinkPlaced, onLinkRemoved),
                         summary = phoneUseSummary,
                         leadingIcon = Icons.Rounded.TouchApp,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.PHONE_USE) },
+                        onClick = { onNavigate(SettingsHubLink.PHONE_USE) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.NOTIFICATIONS.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.NOTIFICATIONS, it) },
+                        title = SettingsHubLink.NOTIFICATIONS.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.NOTIFICATIONS, onLinkPlaced, onLinkRemoved),
                         summary = notificationsSummary,
                         leadingIcon = Icons.Rounded.NotificationsActive,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                         iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.NOTIFICATIONS) },
+                        onClick = { onNavigate(SettingsHubLink.NOTIFICATIONS) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.SANDBOXED_PLAY.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.SANDBOXED_PLAY, it) },
+                        title = SettingsHubLink.SANDBOXED_PLAY.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.SANDBOXED_PLAY, onLinkPlaced, onLinkRemoved),
                         summary = playSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
                         iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.SANDBOXED_PLAY) },
+                        onClick = { onNavigate(SettingsHubLink.SANDBOXED_PLAY) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = SettingsHubSection.THEMES.label,
-                        modifier = Modifier.onGloballyPositioned { onSectionPlaced(SettingsHubSection.THEMES, it) },
+                        title = SettingsHubLink.THEMES.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.THEMES, onLinkPlaced, onLinkRemoved),
                         summary = themesSummary,
                         leadingIcon = Icons.Rounded.Palette,
                         useTonalIconBadge = true,
                         iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
                         iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
-                        onClick = { onNavigate(SettingsHubSection.THEMES) },
+                        onClick = { onNavigate(SettingsHubLink.THEMES) },
                     )
                 }
             }
@@ -353,11 +369,12 @@ internal fun HubScreen(
                         state.avfTerminal.lastLaunchMessage ?: state.avfTerminal.summaryLine
                     }
                     SettingsActionRow(
-                        title = "Linux Terminal (AVF)",
+                        title = SettingsHubLink.LINUX_TERMINAL.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.LINUX_TERMINAL, onLinkPlaced, onLinkRemoved),
                         summary = avfSummary,
                         leadingIcon = Icons.Rounded.Terminal,
                         showChevron = true,
-                        onClick = onOpenLinuxTerminal,
+                        onClick = { onNavigate(SettingsHubLink.LINUX_TERMINAL) },
                         trailingContent = {
                             StatusPill(
                                 label = avfPill,

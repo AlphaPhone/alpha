@@ -1178,13 +1178,23 @@ function buildTargetProbes(
       if (requirePyright) {
         add({ name: "pyright", bin: "pyright", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: "fail", missingDetail: "pyright not found (install via `uv tool install pyright`)" });
       }
+      if (ctx.pythonTypesModes.has("basedpyright")) {
+        add({ name: "basedpyright", bin: "basedpyright", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: "fail", missingDetail: 'basedpyright not found (required when stages.types="basedpyright"; install via `uv tool install basedpyright`)' });
+      }
+      if (ctx.pythonTypesModes.has("mypy")) {
+        add({ name: "mypy", bin: "mypy", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: "fail", missingDetail: 'mypy not found (required when stages.types="mypy"; install via `uv tool install mypy`)' });
+      }
       add({ name: "pytest", bin: "pytest", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: ctx.pythonNeedsTests ? "fail" : "warn", missingDetail: "pytest not found (install via `uv add --dev pytest` or `uv sync`)" });
       if (ctx.verifyModesByTarget.get("python")?.has("crosshair")) {
         add({ name: "crosshair", bin: "crosshair", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: "fail", missingDetail: 'crosshair not found (required when verify is "crosshair"; install via `uv add --dev crosshair-tool`)' });
       }
+      if (ctx.verifyModesByTarget.get("python")?.has("audit")) {
+        add({ name: "pip-audit", bin: "pip-audit", versionArgs: ["--version"], extraDirs: pythonDirs, missingStatus: "warn", missingDetail: 'pip-audit not found (recommended when verify is "audit"; install via `uv tool install pip-audit`)' });
+      }
     } else if (target === "solidity") {
       const verifyModes = ctx.verifyModesByTarget.get("solidity");
       add({ name: "forge", bin: "forge", versionArgs: ["--version"], extraDirs: foundryDirs, missingStatus: "fail", missingDetail: "forge not found (install Foundry from https://book.getfoundry.sh)" });
+      add({ name: "anvil", bin: "anvil", versionArgs: ["--version"], extraDirs: foundryDirs, missingStatus: "warn", missingDetail: "anvil not found (installed with Foundry for local EVM conformance & devnet)" });
       if (verifyModes?.has("halmos")) {
         add({ name: "halmos", bin: "halmos", versionArgs: ["--version"], extraDirs: foundryDirs, missingStatus: ci ? "fail" : "warn", missingDetail: 'halmos not found (required when verify is "halmos"; install via `uv tool install halmos`)' });
       }
@@ -1201,9 +1211,12 @@ function buildTargetProbes(
       addRustVerifiers(ctx.verifyModesByTarget.get("solana"));
     } else if (target === "swift") {
       add({ name: "swift", bin: "swift", versionArgs: ["--version"], extraDirs: [], missingStatus: "fail", missingDetail: "swift not found on PATH (install Xcode or Swift toolchain)" });
+      add({ name: "swiftc", bin: "swiftc", versionArgs: ["--version"], extraDirs: [], missingStatus: "fail", missingDetail: "swiftc not found on PATH (install Xcode or Swift toolchain)" });
     } else if (target === "kotlin") {
       const wrapper = findGradleWrapper(ctx.dirsByTarget.get("kotlin") ?? [], root);
       add({ name: "gradle", bin: "gradle", versionArgs: ["--version"], extraDirs: [], missingStatus: "fail", missingDetail: "gradle / ./gradlew not found (install Gradle or add a Gradle wrapper)", overridePath: wrapper });
+      add({ name: "java", bin: "java", versionArgs: ["-version"], extraDirs: [], missingStatus: "fail", missingDetail: "java runtime not found on PATH (install JDK 17+)" });
+      add({ name: "kotlinc", bin: "kotlinc", versionArgs: ["-version"], extraDirs: [], missingStatus: wrapper ? "warn" : "fail", missingDetail: "kotlinc not found on PATH (install Kotlin compiler for standalone .kt checks)" });
     }
   }
   return probes;
@@ -1261,6 +1274,15 @@ function detectPythonWebFrameworks(pyprojectText: string): string[] {
   return [...found].sort();
 }
 
+function venvBinDir(baseDir: string): string {
+  return path.join(baseDir, ".venv", process.platform === "win32" ? "Scripts" : "bin");
+}
+
+function venvBinFile(baseDir: string, name: string): string {
+  const exe = process.platform === "win32" && !name.endsWith(".exe") ? `${name}.exe` : name;
+  return path.join(venvBinDir(baseDir), exe);
+}
+
 function polyglotBinDirs(root: string, ctx: ActiveTargetContext): {
   readonly cargoDirs: readonly string[];
   readonly foundryDirs: readonly string[];
@@ -1271,8 +1293,8 @@ function polyglotBinDirs(root: string, ctx: ActiveTargetContext): {
     cargoDirs: [path.join(home, ".cargo", "bin"), path.join(home, ".local", "share", "solana", "install", "active_release", "bin")],
     foundryDirs: [path.join(home, ".foundry", "bin"), path.join(home, ".local", "bin"), path.join(home, ".cargo", "bin"), "/opt/miniconda3/bin"],
     pythonDirs: [
-      ...(ctx.dirsByTarget.get("python") ?? []).map((dir) => path.join(dir, ".venv", "bin")),
-      path.join(root, ".venv", "bin"),
+      ...(ctx.dirsByTarget.get("python") ?? []).map(venvBinDir),
+      venvBinDir(root),
       path.join(home, ".local", "bin"),
       path.join(home, ".cargo", "bin"),
     ],
@@ -1295,13 +1317,13 @@ async function defaultRunInstall(cmd: string, args: readonly string[], cwd: stri
 export async function installPolyglotToolchains(root: string, options: TargetToolchainCheckOptions = {}): Promise<string[]> {
   const { resolvedRoot, ctx, findBinary, readVersion } = resolveToolchainEnv(root, options);
   const runInstall = options.runInstall ?? defaultRunInstall;
-  const { cargoDirs, pythonDirs } = polyglotBinDirs(resolvedRoot, ctx);
+  const { cargoDirs, foundryDirs, pythonDirs } = polyglotBinDirs(resolvedRoot, ctx);
   const actions: string[] = [];
 
   if (ctx.targets.includes("rust") || ctx.targets.includes("solana")) {
     const rustupBin = findBinary("rustup", cargoDirs);
+    const cargoBin = findBinary("cargo", cargoDirs);
     if (rustupBin) {
-      const cargoBin = findBinary("cargo", cargoDirs);
       const hasClippy = Boolean(
         findBinary("cargo-clippy", cargoDirs)
         || (cargoBin && await readVersion(cargoBin, ["clippy", "--version"], resolvedRoot)),
@@ -1319,32 +1341,86 @@ export async function installPolyglotToolchains(root: string, options: TargetToo
         if (res.ok) actions.push(`rustup component add ${missingComponents.join(" ")}`);
       }
     }
+    if (cargoBin) {
+      const rustDirs = [...(ctx.dirsByTarget.get("rust") ?? []), ...(ctx.dirsByTarget.get("solana") ?? [])];
+      if (projectHasFileInDirs(resolvedRoot, rustDirs, ".config/nextest.toml") && !findBinary("cargo-nextest", cargoDirs)) {
+        const res = await runInstall(cargoBin, ["install", "--locked", "cargo-nextest"], resolvedRoot);
+        if (res.ok) actions.push("cargo install --locked cargo-nextest");
+      }
+      const needsAudit = Boolean(
+        ctx.verifyModesByTarget.get("rust")?.has("audit")
+        || ctx.verifyModesByTarget.get("solana")?.has("audit"),
+      );
+      if (needsAudit && !findBinary("cargo-audit", cargoDirs)) {
+        const res = await runInstall(cargoBin, ["install", "--locked", "cargo-audit"], resolvedRoot);
+        if (res.ok) actions.push("cargo install --locked cargo-audit");
+      }
+      if (ctx.targets.includes("solana")) {
+        const solanaDirs = ctx.dirsByTarget.get("solana") ?? [];
+        const needsTrident = projectHasFileInDirs(resolvedRoot, solanaDirs, "Trident.toml")
+          || projectHasFileInDirs(resolvedRoot, solanaDirs, "trident-tests");
+        if (needsTrident && !findBinary("trident", cargoDirs)) {
+          const res = await runInstall(cargoBin, ["install", "--locked", "trident-cli"], resolvedRoot);
+          if (res.ok) actions.push("cargo install --locked trident-cli");
+        }
+      }
+    }
   }
 
   if (ctx.targets.includes("python")) {
     const uvBin = findBinary("uv", pythonDirs);
     if (uvBin) {
+      const activeTypecheckers = ctx.pythonTypesModes.size > 0
+        ? [...ctx.pythonTypesModes].filter((m) => m !== "skip")
+        : ["pyright"];
       const pyOwners = [...new Set([...(ctx.dirsByTarget.get("python") ?? []), resolvedRoot])].sort();
       for (const dir of pyOwners) {
         if (!fs.existsSync(path.join(dir, "pyproject.toml"))) continue;
-        const venvBin = path.join(dir, ".venv", "bin");
-        const needsSync = !fs.existsSync(path.join(venvBin, "pytest"))
-          || !fs.existsSync(path.join(venvBin, "ruff"))
-          || !fs.existsSync(path.join(venvBin, "pyright"));
+        const needsSync = !fs.existsSync(venvBinFile(dir, "pytest"))
+          || !fs.existsSync(venvBinFile(dir, "ruff"))
+          || activeTypecheckers.some((checker) => !fs.existsSync(venvBinFile(dir, checker)));
         if (needsSync) {
           const res = await runInstall(uvBin, ["sync", "--dev"], dir);
           if (res.ok) actions.push(`uv sync --dev (${path.relative(resolvedRoot, dir) || "."})`);
         }
       }
-      if (!findBinary("ruff", pythonDirs)) {
-        const res = await runInstall(uvBin, ["tool", "install", "ruff"], resolvedRoot);
-        if (res.ok) actions.push("uv tool install ruff");
+      const installUvTool = async (binName: string, pkgName = binName) => {
+        if (findBinary(binName, pythonDirs)) return;
+        const res = await runInstall(uvBin, ["tool", "install", pkgName], resolvedRoot);
+        if (res.ok) actions.push(`uv tool install ${pkgName}`);
+      };
+      await installUvTool("ruff");
+      for (const checker of activeTypecheckers) {
+        if (checker === "pyright" || checker === "basedpyright" || checker === "ty" || checker === "mypy") {
+          await installUvTool(checker);
+        }
       }
-      const requirePyright = ctx.pythonTypesModes.has("pyright") || ctx.pythonTypesModes.size === 0;
-      if (requirePyright && !findBinary("pyright", pythonDirs)) {
-        const res = await runInstall(uvBin, ["tool", "install", "pyright"], resolvedRoot);
-        if (res.ok) actions.push("uv tool install pyright");
+      if (ctx.verifyModesByTarget.get("python")?.has("crosshair")) {
+        await installUvTool("crosshair", "crosshair-tool");
       }
+      if (ctx.verifyModesByTarget.get("python")?.has("audit")) {
+        await installUvTool("pip-audit");
+      }
+    }
+  }
+
+  if (ctx.targets.includes("solidity")) {
+    if (!findBinary("forge", foundryDirs)) {
+      const foundryupBin = findBinary("foundryup", foundryDirs);
+      if (foundryupBin) {
+        const res = await runInstall(foundryupBin, [], resolvedRoot);
+        if (res.ok) actions.push("foundryup");
+      }
+    }
+    const uvBin = findBinary("uv", [...pythonDirs, ...foundryDirs]);
+    const solVerify = ctx.verifyModesByTarget.get("solidity");
+    if (uvBin && solVerify?.has("halmos") && !findBinary("halmos", foundryDirs)) {
+      const res = await runInstall(uvBin, ["tool", "install", "halmos"], resolvedRoot);
+      if (res.ok) actions.push("uv tool install halmos");
+    }
+    if (uvBin && (solVerify?.has("slither") || solVerify?.has("audit")) && !findBinary("slither", foundryDirs)) {
+      const res = await runInstall(uvBin, ["tool", "install", "slither-analyzer"], resolvedRoot);
+      if (res.ok) actions.push("uv tool install slither-analyzer");
     }
   }
 
@@ -1394,7 +1470,7 @@ export async function checkPolyglotToolchainExtras(root: string, options: Target
         : undefined;
     checks.push(rustfmtVersion
       ? { name: "rustfmt", status: "ok", detail: `${rustfmtVersion} (${rustfmtBin ?? cargoBin})` }
-      : { name: "rustfmt", status: "warn", detail: "rustfmt not found (optional formatter check; install via `rustup component add rustfmt`)" });
+      : { name: "rustfmt", status: isRust ? "fail" : "warn", detail: "rustfmt not found (required for Rust format check; install via `rustup component add rustfmt`)" });
 
     const rustDirs = [...(ctx.dirsByTarget.get("rust") ?? []), ...(ctx.dirsByTarget.get("solana") ?? [])];
     const hasAuditVerify = Boolean(
@@ -1416,19 +1492,39 @@ export async function checkPolyglotToolchainExtras(root: string, options: Target
 
   if (ctx.targets.includes("solidity")) {
     const solVerify = ctx.verifyModesByTarget.get("solidity");
-    if (solVerify?.has("slither") || rawVerifyModes.has("slither")) {
-      await probeOptional("slither", "slither", foundryDirs, 'slither not found (required when verify is "slither"; install via `uv tool install slither-analyzer`)');
+    const wantsAudit = solVerify?.has("audit") || rawVerifyModes.has("audit");
+    if (solVerify?.has("slither") || rawVerifyModes.has("slither") || wantsAudit) {
+      await probeOptional("slither", "slither", foundryDirs, 'slither not found (required when verify is "slither" or "audit"; install via `uv tool install slither-analyzer`)');
     }
-    if (solVerify?.has("aderyn") || rawVerifyModes.has("aderyn")) {
-      await probeOptional("aderyn", "aderyn", foundryDirs, 'aderyn not found (required when verify is "aderyn"; install via `cargo install aderyn`)');
+    if (solVerify?.has("aderyn") || rawVerifyModes.has("aderyn") || wantsAudit) {
+      await probeOptional("aderyn", "aderyn", foundryDirs, 'aderyn not found (required when verify is "aderyn" or "audit"; install via `cargo install aderyn`)');
     }
   }
 
   if (ctx.targets.includes("solana")) {
     const solanaDirs = ctx.dirsByTarget.get("solana") ?? [];
-    if (rawVerifyModes.has("trident") || projectHasFileInDirs(resolvedRoot, solanaDirs, "trident-tests")) {
+    if (rawVerifyModes.has("trident") || projectHasFileInDirs(resolvedRoot, solanaDirs, "trident-tests") || projectHasFileInDirs(resolvedRoot, solanaDirs, "Trident.toml")) {
       await probeOptional("trident", "trident", cargoDirs, 'trident not found (install via `cargo install trident-cli`)');
     }
+    if (projectHasFileInDirs(resolvedRoot, solanaDirs, "codama.json")) {
+      await probeOptional("codama", "codama", cargoDirs, "codama CLI not found (install via `pnpm add -D codama` for Solana IDL SDK generation)");
+    }
+  }
+
+  if (ctx.targets.includes("swift")) {
+    const swiftDirs = ctx.dirsByTarget.get("swift") ?? [];
+    if (projectHasFileInDirs(resolvedRoot, swiftDirs, ".swiftlint.yml")) {
+      await probeOptional("swiftlint", "swiftlint", [], "swiftlint not found (recommended when .swiftlint.yml is present)");
+    }
+    await probeOptional("swift-format", "swift-format", [], "swift-format not found (optional Swift formatter)");
+  }
+
+  if (ctx.targets.includes("kotlin")) {
+    const kotlinDirs = ctx.dirsByTarget.get("kotlin") ?? [];
+    if (projectHasFileInDirs(resolvedRoot, kotlinDirs, "detekt.yml")) {
+      await probeOptional("detekt", "detekt", [], "detekt not found (recommended when detekt.yml is present)");
+    }
+    await probeOptional("ktlint", "ktlint", [], "ktlint not found (optional Kotlin linter/formatter)");
   }
 
   if (ctx.targets.includes("python")) {
@@ -1443,6 +1539,9 @@ export async function checkPolyglotToolchainExtras(root: string, options: Target
     }
 
     const pyDirs = new Set<string>([...(ctx.dirsByTarget.get("python") ?? []), resolvedRoot]);
+    if (projectHasFileInDirs(resolvedRoot, [...pyDirs], "gen/_vibestack.semgrep.yml")) {
+      await probeOptional("semgrep", "semgrep", pythonDirs, "semgrep not found (optional Python security policy runner; install via `uv tool install semgrep`)");
+    }
     for (const dir of [...pyDirs].sort()) {
       const pyproject = path.join(dir, "pyproject.toml");
       if (!fs.existsSync(pyproject)) continue;
@@ -1460,7 +1559,83 @@ export async function checkPolyglotToolchainExtras(root: string, options: Target
     }
   }
 
+  if (ctx.hasWebOwner && !ctx.hasNodeProject) {
+    const bombadilBin = findBinary("bombadil", [path.join(os.homedir(), ".local", "bin")]);
+    if (!bombadilBin) {
+      checks.push({
+        name: "bombadil",
+        status: "warn",
+        detail: "bombadil binary not found on PATH (needed for explore stage; install @antithesishq/bombadil)",
+      });
+    }
+  }
+
   return checks;
+}
+
+export function checkPolyglotLintConfigs(root: string): DoctorCheck | undefined {
+  const resolvedRoot = path.resolve(root);
+  const ctx = resolveActiveTargetContext(resolvedRoot);
+  const problems: string[] = [];
+
+  if (ctx.targets.includes("python")) {
+    const pyDirs = new Set<string>([...(ctx.dirsByTarget.get("python") ?? []), resolvedRoot]);
+    for (const dir of [...pyDirs].sort()) {
+      const pyrightPath = path.join(dir, "pyrightconfig.json");
+      if (fs.existsSync(pyrightPath)) {
+        const rel = path.relative(resolvedRoot, pyrightPath).split(path.sep).join("/");
+        try {
+          const parsed = JSON.parse(fs.readFileSync(pyrightPath, "utf8")) as {
+            typeCheckingMode?: unknown;
+            ignore?: unknown;
+            exclude?: unknown;
+          };
+          if (parsed.typeCheckingMode === "off" || parsed.typeCheckingMode === "basic") {
+            problems.push(`${rel} sets typeCheckingMode=${JSON.stringify(parsed.typeCheckingMode)} (must be "strict")`);
+          }
+          for (const key of ["ignore", "exclude"] as const) {
+            const list = parsed[key];
+            if (Array.isArray(list) && list.some((entry) => typeof entry === "string" && /^(?:\.\/)?gen(?:\/\*?\*?)?$/.test(entry.trim()))) {
+              problems.push(`${rel} ${key}s gen/ from typechecking`);
+            }
+          }
+        } catch {
+          problems.push(`${rel} is not valid JSON`);
+        }
+      }
+      const pyprojectPath = path.join(dir, "pyproject.toml");
+      if (fs.existsSync(pyprojectPath)) {
+        const rel = path.relative(resolvedRoot, pyprojectPath).split(path.sep).join("/");
+        try {
+          const text = fs.readFileSync(pyprojectPath, "utf8");
+          if (/\[tool\.pyright\][\s\S]*?typeCheckingMode\s*=\s*["'](?:off|basic)["']/.test(text)) {
+            problems.push(`${rel} lowers [tool.pyright] typeCheckingMode below "strict"`);
+          }
+        } catch { /* ignore */ }
+      }
+    }
+  }
+
+  if (ctx.targets.includes("rust") || ctx.targets.includes("solana")) {
+    const rustDirs = new Set<string>([...(ctx.dirsByTarget.get("rust") ?? []), ...(ctx.dirsByTarget.get("solana") ?? []), resolvedRoot]);
+    for (const dir of [...rustDirs].sort()) {
+      const cargoPath = path.join(dir, "Cargo.toml");
+      if (!fs.existsSync(cargoPath)) continue;
+      const rel = path.relative(resolvedRoot, cargoPath).split(path.sep).join("/");
+      try {
+        const text = fs.readFileSync(cargoPath, "utf8");
+        if (/\[(?:workspace\.)?lints\.rust\][\s\S]*?\bunsafe_code\s*=\s*(?:"allow"|'allow'|\{[^}]*level\s*=\s*["']allow["'])/.test(text)) {
+          problems.push(`${rel} weakens [lints.rust] unsafe_code to "allow"`);
+        }
+        if (/\[(?:workspace\.)?lints\.clippy\][\s\S]*?\b(?:unwrap_used|expect_used|panic|todo|unimplemented|dbg_macro)\s*=\s*(?:"allow"|'allow'|\{[^}]*level\s*=\s*["']allow["'])/.test(text)) {
+          problems.push(`${rel} weakens strict [lints.clippy] safety lint to "allow"`);
+        }
+      } catch { /* ignore */ }
+    }
+  }
+
+  if (problems.length === 0) return undefined;
+  return { name: "polyglot-lint", status: "fail", detail: problems.join("; ") };
 }
 
 export async function checkVibestackVersion(
@@ -1521,6 +1696,7 @@ export async function doctor(root: string, options: DoctorOptions = {}): Promise
   const alchemyCheck = checkAlchemy(root);
   const hookCheck = checkWorktreeHook(root);
   const guardCheck = checkToolGuard(root);
+  const polyglotLintCheck = checkPolyglotLintConfigs(root);
   const checks: DoctorCheck[] = [
     nodeCheck,
     ...(versionCheck ? [versionCheck] : []),
@@ -1533,6 +1709,7 @@ export async function doctor(root: string, options: DoctorOptions = {}): Promise
     ...polyglotExtras,
     ...(hasNode ? [checkStack(root)] : []),
     ...(lintCheck ? [lintCheck] : []),
+    ...(polyglotLintCheck ? [polyglotLintCheck] : []),
     checkSkillLinks(root, hasNode),
     checkManifest(root, hasNode),
     ...(alchemyCheck ? [alchemyCheck] : []),

@@ -1,5 +1,5 @@
 // spec/app/camera/index.md, "Story: Open the camera"; spec/app/camera/index.md, "Story: Take photos and videos"
-import type { CameraErrorEvent, CameraGrant, CameraPlugin, CameraPreviewOptions, CameraPreviewResult, CameraSettings, PhotoCaptureOptions, VideoRecordingState } from "@elizaos/os-bridges";
+import type { CameraDevice, CameraErrorEvent, CameraGrant, CameraPlugin, CameraPreviewOptions, CameraPreviewResult, CameraSettings, PhotoCaptureOptions, VideoRecordingState } from "@elizaos/os-bridges";
 import { boardingPass } from "./img/boarding-pass.ts";
 import { plugin, rejection, type Emit, type Faked } from "./phone.ts";
 import { savedVideo, type PhotosScene } from "./photos.ts";
@@ -11,6 +11,8 @@ type CameraEvents = { error: CameraErrorEvent; recordingState: VideoRecordingSta
 export interface CameraScene {
   permission: CameraGrant;
   microphone: CameraGrant;
+  directions?: readonly CameraDevice["direction"][];
+  inventoryUnavailable?: boolean;
   preview: CameraPreviewOptions | undefined;
   startGate: Promise<unknown>;
   recordingGate?: Promise<void>;
@@ -104,8 +106,8 @@ export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
       const microphone = world.microphonePrompt === undefined ? world.microphone : await world.microphonePrompt();
       return { ...await permissions(), microphone };
     },
-    getDevices: () => Promise.resolve({
-      devices: (["back", "front"] as const).map((direction) => ({
+    getDevices: () => world.inventoryUnavailable ? Promise.reject(rejection("Camera list unavailable", "DEVICE_ENUM_ERROR")) : Promise.resolve({
+      devices: (world.directions ?? (["back", "front"] as const)).map((direction) => ({
         deviceId: direction, direction, label: direction, hasZoom: direction === "back", hasFlash: direction === "back",
         maxZoom: direction === "back" ? 5 : 1, supportedResolutions: [{ width: 1280, height: 720 }],
         supportedFrameRates: [30], supportedCaptureAspectRatios: ["4:3", "16:9"],
@@ -113,6 +115,9 @@ export function elizaCamera(world: CameraScene, library?: PhotosScene): Faked {
     }),
     async startPreview(options) {
       if (world.permission !== "granted") throw rejection("Camera off", "CAMERA_PERMISSION_DENIED");
+      if (options.direction !== undefined && world.directions?.includes(options.direction) === false) {
+        throw rejection("No camera in that direction", "CAMERA_START_FAILED");
+      }
       await world.startGate;
       settings.zoom = world.startZoom ?? settings.zoom;
       if (options.direction === "front" && settings.zoom !== 1) throw rejection("Zoom unsupported on the front lens", "CAMERA_START_FAILED");

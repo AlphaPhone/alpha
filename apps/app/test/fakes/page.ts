@@ -1,4 +1,4 @@
-import { declared } from "./page-first.ts";
+import "./page-first.ts";
 import type { PhotoLook } from "../../src/platform/photoCanvas.vibe";
 import { developedRecording } from "./notes.ts";
 import { plugIn, pressButton } from "./phone.ts";
@@ -47,4 +47,3 @@ const capture = globalThis as { alphaCapturePrepare?: (phone: typeof world) => v
 capture.alphaCapturePrepare?.(world);
 capture.alphaCapture = { world, pressButton };
 plugIn(plugins(world, { agent: servedUnder("/agent"), cloud: servedUnder("/cloud") }));
-declared((globalThis as unknown as { Capacitor: { PluginHeaders: Parameters<typeof declared>[0] } }).Capacitor.PluginHeaders);

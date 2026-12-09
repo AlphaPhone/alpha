@@ -24,7 +24,7 @@ const VIEW_BY_LOWER = new Map<string, View>(
 );
 
 const COMMS_VIEWS: ReadonlySet<View> = new Set<View>(["Phone", "Messages", "Contacts"]);
-const OCR_VIEWS: ReadonlySet<View> = new Set<View>(["Camera", "Files"]);
+const OCR_VIEWS: ReadonlySet<View> = new Set<View>(["Camera", "Files", "Photos"]);
 
 /** Parse an untrusted view name into a validated `View`, matching canonical or lowercase spelling. @throws {never} */
 export function parseView(raw: string | null | undefined): View | undefined {
@@ -101,7 +101,7 @@ export function lockNameFor(surface: AlphaSurface): string {
   }
 }
 
-/** Whether `surface` requires offline OCR assets (`monolith`, `Camera`, and `Files` only). @throws {never} */
+/** Whether `surface` requires offline OCR assets. @throws {never} */
 export function needsLocalOcr(surface: AlphaSurface): boolean {
   switch (surface.mode) {
     case "monolith":

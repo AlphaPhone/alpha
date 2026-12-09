@@ -8,12 +8,14 @@ repositories {
 }
 
 android {
+ ndkVersion '28.2.13676358'
  compileOptions {
   coreLibraryDesugaringEnabled true
  }
  packaging {
   jniLibs {
    excludes += ['**/libsignal_jni_testing.so']
+   keepDebugSymbols += ['**/libeliza_node.so', '**/libelizainference.so']
   }
   resources {
    excludes += [

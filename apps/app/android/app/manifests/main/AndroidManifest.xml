@@ -42,6 +42,7 @@
  <uses-feature android:name="android.hardware.wifi" android:required="false" />
  <queries>
   <package android:name="com.android.systemui" />
+  <package android:name="com.android.launcher3" />
   <package android:name="ai.alphacompute.alphaphone.sense" />
   <package android:name="proton.android.pass" />
   <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" /></intent>
@@ -75,11 +76,21 @@
   <package android:name="ai.alphacompute.native.assistant" />
   <package android:name="ai.alphacompute.native.phone" />
   <package android:name="ai.alphacompute.native.messages" />
+  <package android:name="ai.alphacompute.native.contacts" />
+  <package android:name="ai.alphacompute.native.browser" />
   <package android:name="ai.alphacompute.native.notes" />
   <package android:name="ai.alphacompute.native.calendar" />
   <package android:name="ai.alphacompute.native.clock" />
   <package android:name="ai.alphacompute.native.inbox" />
+  <package android:name="ai.alphacompute.native.telegram" />
+  <package android:name="ai.alphacompute.native.slack" />
+  <package android:name="ai.alphacompute.native.signal" />
+  <package android:name="ai.alphacompute.native.camera" />
+  <package android:name="ai.alphacompute.native.photos" />
+  <package android:name="ai.alphacompute.native.maps" />
+  <package android:name="ai.alphacompute.native.files" />
   <package android:name="ai.alphacompute.native.workflows" />
+  <package android:name="ai.alphacompute.native.wallet" />
   <package android:name="ai.alphacompute.native.reminders" />
   <package android:name="ai.alphacompute.os.overlay" />
   <package android:name="ai.alphacompute.os.settings" />
@@ -212,6 +223,7 @@
   <activity android:name=".overlay.AlphaOverlayIntakeActivity" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar">
    <intent-filter><action android:name="ai.alphacompute.action.STAGE_ATTACHMENT" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
   </activity>
+  <activity android:name=".overlay.AlphaOverlayMediaPickerActivity" android:exported="false" android:excludeFromRecents="true" android:taskAffinity="${applicationId}.overlaypicker" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <receiver android:name=".widget.AlphaDayWidgetProvider" android:label="@string/alpha_day_widget_label" android:exported="true">
    <intent-filter>
     <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

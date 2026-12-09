@@ -57,7 +57,9 @@ kotlin {
 }
 
 dependencies {
+    implementation(project(":alpha-apps:common"))
     implementation(project(":native-ui"))
+    implementation(project(":alpha-ipc"))
     implementation(project(":alpha-notifications"))
 
     val composeBom = platform("androidx.compose:compose-bom:2025.05.00")

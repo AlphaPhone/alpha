@@ -5,22 +5,31 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.ToolCallReceipt
 import ai.alphacompute.nativeapp.common.ipc.ToolReceiptCategory
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,34 +52,41 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Message
+import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.outlined.CalendarToday
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.MicOff
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Screenshot
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Call
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,6 +98,8 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SheetState
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -90,8 +108,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberDrawerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -99,41 +120,170 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.PI
+import kotlin.math.sin
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+private val AlphaCobalt = Color(0xFF0000FF)
+private val AlphaVoicePausedDark = Color(0xFF4F4FC1)
+private val AlphaVoicePausedLight = Color(0xFF3B3BAE)
+private val AlphaVoiceProcessingDark = Color(0xFF4747FF)
+private val AlphaVoiceProcessingLight = Color(0xFF0000B8)
+private val AlphaVoiceSpeaking = Color(0xFF0719FF)
+private val VoiceWaveformMotif = floatArrayOf(8f, 13f, 18f, 13f, 8f)
+private const val VOICE_WAVEFORM_BAR_COUNT = 35
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AssistantScreen(
+internal fun AssistantScreen(
     uiState: AssistantUiState,
     connectionState: AgentConnectionState,
+    navigation: AssistantScreenNavigation,
     onSelectThread: (String) -> Unit,
     onNewThread: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendPrompt: () -> Unit,
+    onStopSending: () -> Unit = {},
     onOpenVoice: () -> Unit,
-    onCloseVoice: () -> Unit,
-    onVoiceTranscriptChange: (String) -> Unit,
-    onSubmitVoiceTranscript: (String) -> Unit,
+    onCloseVoice: (Long, AssistantUiState?) -> Boolean,
+    onToggleVoiceMicMuted: () -> Unit = {},
+    onToggleSpeakerMuted: () -> Unit = {},
+    onVoiceTranscriptChange: (Long, String) -> Unit,
+    onSubmitVoiceTranscript: (Long, String) -> Unit,
+    onAttachSheetOpenChange: (Boolean) -> Unit = {},
+    onPickPhotoLibrary: () -> Unit = {},
+    onTakePhoto: () -> Unit = {},
+    onPickFiles: () -> Unit = {},
+    onCaptureScreenshot: () -> Unit = {},
+    onDismissAttachmentNotice: () -> Unit = {},
+    onToggleTurnSelection: (String) -> Unit = {},
+    onClearTurnSelection: () -> Unit = {},
+    onReplyToTurn: (String) -> Unit = {},
+    onClearReplyQuote: () -> Unit = {},
+    onEditTurn: (String) -> Unit = {},
+    onCancelEditing: () -> Unit = {},
+    onForkFromTurn: (String) -> Unit = {},
+    onToggleReadAloud: (String) -> Unit = {},
+    onSelectChoice: (String) -> Unit = {},
     onRuntimeSheetOpenChange: (Boolean) -> Unit,
     onRemoveScreenshot: (String) -> Unit = {},
-    onRetryLastPrompt: (() -> Unit)? = null,
+    onRetryLastPrompt: () -> Unit,
 ) {
     val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val runtimeSheetState = if (uiState.isRuntimeSheetOpen) rememberModalBottomSheetState(skipPartiallyExpanded = true) else null
+    val voice = uiState.voiceInput
+    val voiceSheetState = if (voice == null) null else key(uiState.voiceVisit) {
+        rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    }
     val scope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val activeTurns = uiState.activeThread?.turns.orEmpty()
     val effectiveModelLabel = connectionState.modelLabel.ifBlank { AlphaBinderContract.DEFAULT_LOCAL_MODEL }
+    val navigate: suspend (AssistantNavigationControl) -> Boolean = navigate@{ control ->
+        when (control) {
+            AssistantNavigationControl.OPEN_THREADS -> drawerState.open()
+            AssistantNavigationControl.CLOSE_THREADS -> drawerState.close()
+            AssistantNavigationControl.OPEN_RUNTIME -> onRuntimeSheetOpenChange(true)
+            AssistantNavigationControl.CLOSE_RUNTIME -> onRuntimeSheetOpenChange(false)
+            AssistantNavigationControl.CLOSE_VOICE_INPUT ->
+                return@navigate onCloseVoice(uiState.voiceVisit, uiState)
+        }
+        true
+    }
+    val drawerSettled = !drawerState.isAnimationRunning && drawerState.targetValue == drawerState.currentValue
+    val drawerPosition = drawerState.currentOffset
+    val runtimeExpanded = runtimeSheetState != null && runtimeSheetState.currentValue == SheetValue.Expanded &&
+        runtimeSheetState.targetValue == SheetValue.Expanded
+    val voiceExpanded = voiceSheetState != null && voiceSheetState.currentValue == SheetValue.Expanded &&
+        voiceSheetState.targetValue == SheetValue.Expanded
+    SideEffect {
+        navigation.committed(uiState, {
+            val chatDrawn = drawerState.isClosed && navigation.drawerWidth > 0 &&
+                drawerPosition == -navigation.drawerWidth.toFloat()
+            when {
+                !drawerSettled -> null
+                voiceSheetState != null && uiState.canFillVoicePrompt -> AssistantPanel.VOICE_FALLBACK.takeIf {
+                    voiceExpanded && chatDrawn && runtimeSheetState == null
+                }
+                runtimeSheetState != null -> AssistantPanel.RUNTIME.takeIf { runtimeExpanded }
+                drawerState.isOpen && drawerPosition == 0f -> AssistantPanel.THREADS
+                chatDrawn -> AssistantPanel.CHAT
+                else -> null
+            }
+        }) { control ->
+            withContext(scope.coroutineContext.minusKey(Job)) { navigate(control) }
+        }
+    }
+    val showVoiceInterim = uiState.isVoiceSheetOpen &&
+        uiState.voiceTranscript.isNotBlank() &&
+        !uiState.isVoiceMicMuted
+    val hasTranscriptItems = activeTurns.isNotEmpty() ||
+        showVoiceInterim ||
+        uiState.isSending ||
+        (uiState.lastError != null && !uiState.isSending)
 
-    LaunchedEffect(activeTurns.size, uiState.isSending, uiState.lastError, uiState.activeThreadId) {
-        val extraCount = (if (uiState.isSending) 1 else 0) + (if (uiState.lastError != null && !uiState.isSending) 1 else 0)
+    var searchOpen by remember(uiState.activeThreadId) { mutableStateOf(false) }
+    var searchQuery by remember(uiState.activeThreadId) { mutableStateOf("") }
+    var searchMatchIndex by remember(uiState.activeThreadId) { mutableStateOf(0) }
+    val searchMatchTurnIndices = remember(activeTurns, searchQuery) {
+        val needle = searchQuery.trim()
+        if (needle.isEmpty()) {
+            emptyList()
+        } else {
+            activeTurns.mapIndexedNotNull { idx, turn ->
+                if (turn.text.contains(needle, ignoreCase = true)) idx else null
+            }
+        }
+    }
+    LaunchedEffect(searchMatchTurnIndices) {
+        if (searchMatchTurnIndices.isEmpty()) {
+            searchMatchIndex = 0
+        } else if (searchMatchIndex >= searchMatchTurnIndices.size) {
+            searchMatchIndex = 0
+        }
+    }
+    val activeSearchTurnIndex = searchMatchTurnIndices.getOrNull(searchMatchIndex)
+    LaunchedEffect(searchOpen, activeSearchTurnIndex) {
+        if (searchOpen && activeSearchTurnIndex != null) {
+            listState.animateScrollToItem(activeSearchTurnIndex)
+        }
+    }
+
+    LaunchedEffect(
+        activeTurns.size,
+        uiState.isSending,
+        uiState.lastError,
+        uiState.activeThreadId,
+        showVoiceInterim,
+        uiState.voiceTranscript,
+    ) {
+        val extraCount = (if (showVoiceInterim) 1 else 0) +
+            (if (uiState.isSending) 1 else 0) +
+            (if (uiState.lastError != null && !uiState.isSending) 1 else 0)
         val totalItems = activeTurns.size + extraCount
         if (totalItems > 0) {
             listState.animateScrollToItem(totalItems - 1)
@@ -141,7 +291,17 @@ fun AssistantScreen(
     }
 
     BackHandler(enabled = drawerState.isOpen) {
-        scope.launch { drawerState.close() }
+        scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
+    }
+
+    BackHandler(enabled = !drawerState.isOpen && searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+        searchMatchIndex = 0
+    }
+
+    BackHandler(enabled = !drawerState.isOpen && !searchOpen && uiState.selectedTurnId != null) {
+        onClearTurnSelection()
     }
 
     ModalNavigationDrawer(
@@ -149,6 +309,7 @@ fun AssistantScreen(
         drawerContent = {
             ModalDrawerSheet(
                 drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                modifier = Modifier.onSizeChanged { navigation.drawerMeasured(it.width) },
             ) {
                 Spacer(modifier = Modifier.height(16.dp))
                 Row(
@@ -158,25 +319,31 @@ fun AssistantScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "Alpha",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            onNewThread()
-                            scope.launch { drawerState.close() }
-                        },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("New", style = MaterialTheme.typography.labelLarge)
+                    AlphaStarburstMark(size = 30.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        FilledTonalButton(
+                            onClick = {
+                                onNewThread()
+                                scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
+                            },
+                            modifier = Modifier.assistantControl(navigation, AssistantNewThreadControl),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Edit,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(AssistantNewThreadControl.label, style = MaterialTheme.typography.labelLarge)
+                        }
+                        val close = AssistantNavigationControl.CLOSE_THREADS
+                        IconButton(
+                            onClick = { scope.launch { navigate(close) } },
+                            modifier = Modifier.assistantControl(navigation, close),
+                        ) {
+                            Icon(Icons.Rounded.Close, contentDescription = close.label)
+                        }
                     }
                 }
                 HorizontalDivider(
@@ -189,39 +356,70 @@ fun AssistantScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                 )
-                if (uiState.threads.isEmpty()) {
+                Column(modifier = Modifier.weight(1f)) {
+                    if (uiState.threads.isEmpty()) {
+                        Text(
+                            text = "No conversations yet",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                        )
+                    } else {
+                        uiState.threads.forEach { thread ->
+                            NavigationDrawerItem(
+                                label = {
+                                    Column {
+                                        Text(
+                                            text = thread.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                        )
+                                        Text(
+                                            text = thread.updatedLabel,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        )
+                                    }
+                                },
+                                selected = thread.id == uiState.activeThreadId,
+                                onClick = {
+                                    onSelectThread(thread.id)
+                                    scope.launch { drawerState.close() }
+                                },
+                                modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant,
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable {
+                            scope.launch { drawerState.close() }
+                            onRuntimeSheetOpenChange(true)
+                        }
+                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Memory,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
+                    )
                     Text(
-                        text = "No conversations yet",
+                        text = effectiveModelLabel,
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 24.dp, vertical = 12.dp),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                } else {
-                    uiState.threads.forEach { thread ->
-                        NavigationDrawerItem(
-                            label = {
-                                Column {
-                                    Text(
-                                        text = thread.title,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        style = MaterialTheme.typography.bodyLarge,
-                                    )
-                                    Text(
-                                        text = thread.updatedLabel,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    )
-                                }
-                            },
-                            selected = thread.id == uiState.activeThreadId,
-                            onClick = {
-                                onSelectThread(thread.id)
-                                scope.launch { drawerState.close() }
-                            },
-                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding),
-                        )
-                    }
                 }
             }
         },
@@ -236,38 +434,29 @@ fun AssistantScreen(
                         scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                     ),
                     navigationIcon = {
-                        IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                        val threads = AssistantNavigationControl.OPEN_THREADS
+                        IconButton(
+                            onClick = { scope.launch { navigate(threads) } },
+                            modifier = Modifier.assistantControl(navigation, threads),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.Menu,
-                                contentDescription = "Threads",
+                                contentDescription = threads.label,
                             )
                         }
                     },
                     title = {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        val runtime = AssistantNavigationControl.OPEN_RUNTIME
+                        Box(
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(CircleShape)
+                                .semantics { contentDescription = runtime.label }
+                                .clickable(role = Role.Button) { scope.launch { navigate(runtime) } }
+                                .assistantControl(navigation, runtime),
+                            contentAlignment = Alignment.CenterStart,
                         ) {
-                            Text(
-                                text = "Alpha",
-                                style = MaterialTheme.typography.titleLarge,
-                                maxLines = 1,
-                            )
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .clickable { onRuntimeSheetOpenChange(true) },
-                            ) {
-                                Text(
-                                    text = effectiveModelLabel,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                                )
-                            }
+                            AlphaStarburstMark(size = 34.dp)
                         }
                     },
                     actions = {
@@ -281,75 +470,137 @@ fun AssistantScreen(
                 )
             },
             bottomBar = {
-                // Single-line Material 3 composer docked cleanly at bottom: ZERO suggestion chips, ZERO helper text.
-                AssistantBottomComposer(
-                    value = uiState.composerText,
-                    attachedScreenshots = uiState.attachedScreenshots,
-                    onValueChange = onComposerChange,
+                AssistantBottomDock(
+                    navigation = navigation,
+                    uiState = uiState,
+                    onComposerChange = onComposerChange,
                     onRemoveScreenshot = onRemoveScreenshot,
+                    onDismissAttachmentNotice = onDismissAttachmentNotice,
+                    onClearReplyQuote = onClearReplyQuote,
+                    onCancelEditing = onCancelEditing,
+                    onOpenAttachSheet = { onAttachSheetOpenChange(true) },
                     onSend = onSendPrompt,
-                    sendEnabled = uiState.canSendPrompt,
+                    onStopSending = onStopSending,
+                    onStartVoice = onOpenVoice,
+                    onToggleSpeakerMuted = onToggleSpeakerMuted,
+                    onToggleVoiceMicMuted = onToggleVoiceMicMuted,
+                    onStopVoice = { onCloseVoice(uiState.voiceVisit, null) },
                 )
             },
-            floatingActionButton = {
-                FloatingActionButton(
-                    onClick = onOpenVoice,
-                    shape = RoundedCornerShape(16.dp),
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 2.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.GraphicEq,
-                        contentDescription = "Voice",
+        ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (searchOpen) {
+                    AssistantInlineSearchBar(
+                        query = searchQuery,
+                        matchCount = searchMatchTurnIndices.size,
+                        activeIndex = searchMatchIndex,
+                        onQueryChange = {
+                            searchQuery = it
+                            searchMatchIndex = 0
+                        },
+                        onPrevious = {
+                            if (searchMatchTurnIndices.isNotEmpty()) {
+                                searchMatchIndex = (searchMatchIndex - 1 + searchMatchTurnIndices.size) % searchMatchTurnIndices.size
+                            }
+                        },
+                        onNext = {
+                            if (searchMatchTurnIndices.isNotEmpty()) {
+                                searchMatchIndex = (searchMatchIndex + 1) % searchMatchTurnIndices.size
+                            }
+                        },
+                        onClose = {
+                            searchOpen = false
+                            searchQuery = ""
+                            searchMatchIndex = 0
+                        },
                     )
                 }
-            },
-        ) { innerPadding ->
-            if (activeTurns.isEmpty()) {
+            if (!hasTranscriptItems) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onClearTurnSelection,
+                        )
                         .padding(horizontal = 24.dp),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = "Alpha",
-                            style = MaterialTheme.typography.headlineMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
-                        )
-                        Text(
-                            text = "Ask anything or share from any app.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
-                        )
-                    }
+                    AlphaStarburstMark(size = 48.dp)
                 }
             } else {
                 LazyColumn(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding),
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onClearTurnSelection,
+                        ),
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
                         top = 12.dp,
-                        bottom = 88.dp,
+                        bottom = 24.dp,
                     ),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    items(activeTurns, key = { it.id }) { turn ->
+                    items(activeTurns.indices.toList(), key = { idx -> activeTurns[idx].id }) { idx ->
+                        val turn = activeTurns[idx]
+                        val isSelected = uiState.selectedTurnId == turn.id
+                        val isSearchMatch = searchOpen && searchMatchTurnIndices.contains(idx)
+                        val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
+                        val highlightModifier = when {
+                            isActiveSearchMatch -> Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AlphaCobalt.copy(alpha = 0.14f))
+                                .padding(6.dp)
+                            isSearchMatch -> Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                                .padding(6.dp)
+                            else -> Modifier.fillMaxWidth()
+                        }
+                        Box(modifier = highlightModifier) {
                         when (turn.author) {
-                            TurnAuthor.USER -> UserTurnBubble(turn = turn)
-                            TurnAuthor.ASSISTANT -> AssistantTurnBlock(turn = turn)
+                            TurnAuthor.USER -> UserTurnBubble(
+                                turn = turn,
+                                isSelected = isSelected,
+                                onToggleSelection = { onToggleTurnSelection(turn.id) },
+                                onReply = { onReplyToTurn(turn.id) },
+                                onEdit = { onEditTurn(turn.id) },
+                                onFork = { onForkFromTurn(turn.id) },
+                                onActionComplete = onClearTurnSelection,
+                            )
+                            TurnAuthor.ASSISTANT -> AssistantTurnBlock(
+                                turn = turn,
+                                isSelected = isSelected,
+                                isReadingAloud = uiState.readingAloudTurnId == turn.id,
+                                onToggleSelection = { onToggleTurnSelection(turn.id) },
+                                onReply = { onReplyToTurn(turn.id) },
+                                onToggleReadAloud = { onToggleReadAloud(turn.id) },
+                                onFork = { onForkFromTurn(turn.id) },
+                                onSelectChoice = onSelectChoice,
+                                onActionComplete = onClearTurnSelection,
+                            )
+                        }
                         }
                     }
+
+                    if (showVoiceInterim) {
+                        item(key = "voice-interim") {
+                            VoiceInterimBubble(text = uiState.voiceTranscript)
+                        }
+                    }
+
                     if (uiState.isSending) {
                         item(key = "assistant-thinking") {
                             Row(
@@ -357,18 +608,16 @@ fun AssistantScreen(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
                             ) {
+                                AlphaStarburstMark(size = 20.dp)
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(16.dp),
                                     strokeWidth = 2.dp,
-                                )
-                                Text(
-                                    text = "Alpha is thinking...",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = AlphaCobalt,
                                 )
                             }
                         }
                     }
+
                     val sendError = uiState.lastError
                     if (sendError != null && !uiState.isSending) {
                         item(key = "assistant-error") {
@@ -397,15 +646,7 @@ fun AssistantScreen(
                                     )
                                     val retryPrompt = uiState.retryablePrompt
                                     if (!retryPrompt.isNullOrBlank()) {
-                                        TextButton(
-                                            onClick = {
-                                                if (onRetryLastPrompt != null) {
-                                                    onRetryLastPrompt()
-                                                } else {
-                                                    onSubmitVoiceTranscript(retryPrompt)
-                                                }
-                                            },
-                                        ) {
+                                        TextButton(onClick = onRetryLastPrompt) {
                                             Icon(
                                                 imageVector = Icons.Outlined.Refresh,
                                                 contentDescription = null,
@@ -421,49 +662,122 @@ fun AssistantScreen(
                     }
                 }
             }
+            }
         }
     }
 
-    if (uiState.isVoiceSheetOpen) {
-        VoiceCaptureBottomSheet(
-            transcript = uiState.voiceTranscript,
-            voiceMode = uiState.voiceMode,
-            modelLabel = effectiveModelLabel,
-            onTranscriptChange = onVoiceTranscriptChange,
-            onSend = { text ->
-                if (text.isNotBlank()) {
-                    onSubmitVoiceTranscript(text)
-                }
+    if (voice != null && voiceSheetState != null && voice.mode == VoiceCaptureMode.MANUAL_INPUT_ONLY) {
+        key(uiState.voiceVisit) {
+            VoiceCaptureBottomSheet(
+                transcript = voice.transcript,
+                voiceMode = voice.mode,
+                sheetState = voiceSheetState,
+                navigation = navigation,
+                canFillPrompt = uiState.canFillVoicePrompt,
+                canCloseEmptyInput = uiState.canCloseEmptyVoiceInput,
+                onTranscriptChange = { onVoiceTranscriptChange(uiState.voiceVisit, it) },
+                onSend = { text ->
+                    if (text.isNotBlank()) onSubmitVoiceTranscript(uiState.voiceVisit, text)
+                },
+                onDismiss = { onCloseVoice(uiState.voiceVisit, null) },
+            )
+        }
+    }
+
+    if (uiState.isAttachSheetOpen) {
+        AttachMediaBottomSheet(
+            onPhotoLibrary = onPickPhotoLibrary,
+            onTakePhoto = onTakePhoto,
+            onFiles = onPickFiles,
+            onCaptureScreenshot = onCaptureScreenshot,
+            onSearchChat = {
+                onAttachSheetOpenChange(false)
+                searchOpen = true
             },
-            onDismiss = onCloseVoice,
+            onDismiss = { onAttachSheetOpenChange(false) },
         )
     }
 
-    if (uiState.isRuntimeSheetOpen) {
+    if (runtimeSheetState != null) {
         RuntimeInfoBottomSheet(
             connectionState = connectionState,
             modelLabel = effectiveModelLabel,
-            onDismiss = { onRuntimeSheetOpenChange(false) },
+            sheetState = runtimeSheetState,
+            navigation = navigation,
+            onDismiss = { scope.launch { navigate(AssistantNavigationControl.CLOSE_RUNTIME) } },
         )
     }
 }
 
 @Composable
-private fun UserTurnBubble(turn: AssistantTurn) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.End,
+private fun AlphaStarburstMark(
+    size: Dp,
+    modifier: Modifier = Modifier,
+) {
+    Box(
+        modifier = modifier
+            .size(size)
+            .clip(CircleShape)
+            .background(AlphaCobalt),
+        contentAlignment = Alignment.Center,
     ) {
+        Image(
+            painter = painterResource(id = R.drawable.ic_alpha_starburst_mark),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(Color.White),
+            modifier = Modifier
+                .fillMaxSize()
+                .scale(1.16f),
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun UserTurnBubble(
+    turn: AssistantTurn,
+    isSelected: Boolean,
+    onToggleSelection: () -> Unit,
+    onReply: () -> Unit,
+    onEdit: () -> Unit,
+    onFork: () -> Unit,
+    onActionComplete: () -> Unit,
+) {
+    val context = LocalContext.current
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        if (!turn.quotedText.isNullOrBlank()) {
+            QuotedTurnPreview(
+                text = turn.quotedText,
+                modifier = Modifier.widthIn(max = 288.dp),
+            )
+        }
         Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
-            contentColor = MaterialTheme.colorScheme.onSurface,
+            color = AlphaCobalt,
+            contentColor = Color.White,
             shape = RoundedCornerShape(
                 topStart = 20.dp,
                 topEnd = 20.dp,
                 bottomStart = 20.dp,
                 bottomEnd = 6.dp,
             ),
-            modifier = Modifier.widthIn(max = 304.dp),
+            modifier = Modifier
+                .widthIn(max = 304.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = 20.dp,
+                        bottomEnd = 6.dp,
+                    ),
+                )
+                .combinedClickable(
+                    onClick = onToggleSelection,
+                    onLongClick = onToggleSelection,
+                ),
         ) {
             Column(
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
@@ -479,26 +793,59 @@ private fun UserTurnBubble(turn: AssistantTurn) {
                 Text(
                     text = turn.text,
                     style = MaterialTheme.typography.bodyLarge,
+                    color = Color.White,
                 )
             }
+        }
+
+        if (isSelected) {
+            MessageActionsPillRow(
+                turnId = turn.id,
+                isOwner = true,
+                isReadingAloud = false,
+                onReply = onReply,
+                onCopy = {
+                    copyAssistantText(context, turn.text)
+                    onActionComplete()
+                },
+                onEdit = onEdit,
+                onToggleReadAloud = null,
+            )
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun AssistantTurnBlock(turn: AssistantTurn) {
+private fun AssistantTurnBlock(
+    turn: AssistantTurn,
+    isSelected: Boolean,
+    isReadingAloud: Boolean,
+    onToggleSelection: () -> Unit,
+    onReply: () -> Unit,
+    onToggleReadAloud: () -> Unit,
+    onFork: () -> Unit,
+    onSelectChoice: (String) -> Unit,
+    onActionComplete: () -> Unit,
+) {
     val context = LocalContext.current
-    var copied by remember(turn.id) { mutableStateOf(false) }
-
-    LaunchedEffect(copied) {
-        if (copied) {
-            delay(1800L)
-            copied = false
-        }
+    val parsed = remember(turn.text) { AssistantRichTextParser.parse(turn.text, streaming = false) }
+    val codeBg = MaterialTheme.colorScheme.surfaceContainerHigh
+    val codeFg = MaterialTheme.colorScheme.onSurface
+    val mutedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val linkColor = MaterialTheme.colorScheme.primary
+    val formattedText = remember(parsed.displayMarkdown, codeBg, codeFg, mutedColor, linkColor) {
+        AssistantRichTextParser.buildMarkdownAnnotatedString(
+            markdown = parsed.displayMarkdown,
+            codeBgColor = codeBg,
+            codeTextColor = codeFg,
+            mutedTextColor = mutedColor,
+            linkColor = linkColor,
+        )
     }
-
     Column(
         modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.Start,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (turn.receipts.isNotEmpty()) {
@@ -509,61 +856,261 @@ private fun AssistantTurnBlock(turn: AssistantTurn) {
             }
         }
 
-        SelectionContainer {
-            Text(
-                text = turn.text,
-                style = MaterialTheme.typography.bodyLarge,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(horizontal = 4.dp),
-            )
+        if (formattedText.text.isNotEmpty() || parsed.cards.isEmpty()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .combinedClickable(
+                        onClick = onToggleSelection,
+                        onLongClick = onToggleSelection,
+                    )
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AlphaStarburstMark(
+                    size = 20.dp,
+                    modifier = Modifier.padding(top = 2.dp),
+                )
+                Text(
+                    text = formattedText,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+            }
         }
 
-        if (turn.text.isNotBlank()) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(
-                    onClick = {
-                        copyAssistantText(context, turn.text)
-                        copied = true
-                    },
-                    modifier = Modifier.size(34.dp),
+        if (parsed.cards.isNotEmpty()) {
+            if (formattedText.text.isEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .combinedClickable(
+                            onClick = onToggleSelection,
+                            onLongClick = onToggleSelection,
+                        ),
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Icon(
-                        imageVector = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
-                        contentDescription = if (copied) "Copied" else "Copy reply",
-                        tint = if (copied) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
+                    AlphaStarburstMark(
+                        size = 20.dp,
+                        modifier = Modifier.padding(top = 2.dp),
                     )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        parsed.cards.forEach { card ->
+                            AssistantStructuredCardView(
+                                card = card,
+                                onAction = { AssistantRichTextParser.launchCardAction(context, card) },
+                            )
+                        }
+                    }
                 }
-                IconButton(
-                    onClick = { shareAssistantText(context, turn.text) },
-                    modifier = Modifier.size(34.dp),
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 30.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Share,
-                        contentDescription = "Share reply",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
+                    parsed.cards.forEach { card ->
+                        AssistantStructuredCardView(
+                            card = card,
+                            onAction = { AssistantRichTextParser.launchCardAction(context, card) },
+                        )
+                    }
+                }
+            }
+        }
+
+        if (parsed.choices.isNotEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 30.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                parsed.choices.forEach { choice ->
+                    AssistantShareChoiceRow(
+                        choice = choice,
+                        onSelect = onSelectChoice,
                     )
                 }
             }
+        }
+
+        if (isSelected && turn.text.isNotBlank()) {
+            MessageActionsPillRow(
+                turnId = turn.id,
+                isOwner = false,
+                isReadingAloud = isReadingAloud,
+                onReply = onReply,
+                onCopy = {
+                    val cleanCopy = parsed.plainText.ifBlank { parsed.spokenText.ifBlank { turn.text } }
+                    copyAssistantText(context, cleanCopy)
+                    onActionComplete()
+                },
+                onEdit = null,
+                onToggleReadAloud = onToggleReadAloud,
+            )
+        }
+    }
+}
+
+@Composable
+private fun VoiceInterimBubble(text: String) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .semantics { contentDescription = "Heard so far, not sent" },
+        horizontalArrangement = Arrangement.End,
+    ) {
+        Surface(
+            color = AlphaCobalt,
+            contentColor = Color.White,
+            shape = RoundedCornerShape(
+                topStart = 20.dp,
+                topEnd = 20.dp,
+                bottomStart = 20.dp,
+                bottomEnd = 6.dp,
+            ),
+            modifier = Modifier.widthIn(max = 304.dp),
+        ) {
+            Text(
+                text = text,
+                style = MaterialTheme.typography.bodyLarge,
+                color = Color.White,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 11.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun QuotedTurnPreview(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Row(
+        modifier = modifier.padding(horizontal = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .height(28.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.outlineVariant),
+        )
+        Text(
+            text = text,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MessageActionsPillRow(
+    turnId: String,
+    isOwner: Boolean,
+    isReadingAloud: Boolean,
+    onReply: () -> Unit,
+    onCopy: () -> Unit,
+    onEdit: (() -> Unit)?,
+    onToggleReadAloud: (() -> Unit)?,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        modifier = Modifier.clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null,
+            onClick = {},
+        ),
+    ) {
+        FlowRow(
+            modifier = Modifier.padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp, if (isOwner) Alignment.End else Alignment.Start),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            ActionPillItem(
+                icon = Icons.AutoMirrored.Rounded.Reply,
+                label = "Reply",
+                onClick = onReply,
+            )
+            ActionPillItem(
+                icon = Icons.Outlined.ContentCopy,
+                label = "Copy",
+                onClick = onCopy,
+            )
+            if (onEdit != null) {
+                ActionPillItem(
+                    icon = Icons.Outlined.Edit,
+                    label = "Edit",
+                    onClick = onEdit,
+                )
+            }
+            if (onToggleReadAloud != null) {
+                ActionPillItem(
+                    icon = if (isReadingAloud) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
+                    label = "Read aloud",
+                    contentDescription = if (isReadingAloud) "Stop reading" else "Read aloud",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = onToggleReadAloud,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ActionPillItem(
+    icon: ImageVector,
+    label: String?,
+    contentDescription: String? = label,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .heightIn(min = 38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = if (label == null) contentDescription else null,
+            tint = tint,
+            modifier = Modifier.size(16.dp),
+        )
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.SemiBold,
+                color = tint,
+                maxLines = 1,
+            )
         }
     }
 }
 
 private fun copyAssistantText(context: Context, text: String) {
     val manager = context.getSystemService(ClipboardManager::class.java) ?: return
-    runCatching { manager.setPrimaryClip(ClipData.newPlainText("Alpha reply", text)) }
-}
-
-private fun shareAssistantText(context: Context, text: String) {
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_TEXT, text)
-    }
-    runCatching { context.startActivity(Intent.createChooser(intent, "Share reply")) }
+    runCatching { manager.setPrimaryClip(ClipData.newPlainText("Alpha message", text)) }
 }
 
 @Composable
@@ -654,14 +1201,25 @@ private fun receiptIcon(category: ToolReceiptCategory): ImageVector = when (cate
 }
 
 @Composable
-private fun AssistantBottomComposer(
-    value: String,
-    attachedScreenshots: List<AssistantScreenshotAttachment>,
-    onValueChange: (String) -> Unit,
+private fun AssistantBottomDock(
+    navigation: AssistantScreenNavigation,
+    uiState: AssistantUiState,
+    onComposerChange: (String) -> Unit,
     onRemoveScreenshot: (String) -> Unit,
+    onDismissAttachmentNotice: () -> Unit,
+    onClearReplyQuote: () -> Unit,
+    onCancelEditing: () -> Unit,
+    onOpenAttachSheet: () -> Unit,
     onSend: () -> Unit,
-    sendEnabled: Boolean,
+    onStopSending: () -> Unit,
+    onStartVoice: () -> Unit,
+    onToggleSpeakerMuted: () -> Unit,
+    onToggleVoiceMicMuted: () -> Unit,
+    onStopVoice: () -> Unit,
 ) {
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(AssistantComposerControl) }
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
@@ -672,80 +1230,467 @@ private fun AssistantBottomComposer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (attachedScreenshots.isNotEmpty()) {
-                AssistantScreenshotStrip(
-                    attachments = attachedScreenshots,
-                    onRemove = onRemoveScreenshot,
+            if (!uiState.isVoiceSheetOpen) {
+                val notice = uiState.attachmentNotice
+                if (!notice.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = onDismissAttachmentNotice,
+                                modifier = Modifier.size(32.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Dismiss notice",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (uiState.attachedScreenshots.isNotEmpty()) {
+                    AssistantScreenshotStrip(
+                        attachments = uiState.attachedScreenshots,
+                        onRemove = onRemoveScreenshot,
+                    )
+                }
+
+                val quote = uiState.replyingToTurn?.let { turn ->
+                    if (turn.author == TurnAuthor.ASSISTANT) {
+                        AssistantRichTextParser.toPlainText(turn.text)
+                            .ifBlank { AssistantRichTextParser.toSpokenText(turn.text) }
+                    } else {
+                        turn.text
+                    }
+                }
+                if (!quote.isNullOrBlank()) {
+                    AssistantComposerContextBar(
+                        label = quote,
+                        removeContentDescription = "Remove quote",
+                        showAccentStripe = true,
+                        onRemove = onClearReplyQuote,
+                    )
+                } else if (uiState.editingTurn != null) {
+                    AssistantComposerContextBar(
+                        label = "Editing to send again",
+                        removeContentDescription = "Stop editing",
+                        showAccentStripe = false,
+                        onRemove = onCancelEditing,
+                    )
+                }
+
+                AssistantBottomComposer(
+                    navigation = navigation,
+                    value = uiState.composerText,
+                    hasAttachments = uiState.attachedScreenshots.isNotEmpty(),
+                    attachEnabled = !uiState.isSending && uiState.remainingAttachmentSlots > 0,
+                    rightAction = uiState.composerRightAction,
+                    onValueChange = onComposerChange,
+                    onOpenAttachSheet = onOpenAttachSheet,
+                    onSend = onSend,
+                    onStopSending = onStopSending,
+                    onStartVoice = onStartVoice,
+                )
+            } else {
+                InlineVoiceStrip(
+                    voicePhase = uiState.voicePhase,
+                    rmsLevel = uiState.voiceRmsLevel,
+                    isSpeakerMuted = uiState.isSpeakerMuted,
+                    isMicMuted = uiState.isVoiceMicMuted,
+                    onToggleSpeakerMuted = onToggleSpeakerMuted,
+                    onToggleMicMuted = onToggleVoiceMicMuted,
+                    onStopVoice = onStopVoice,
                 )
             }
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp, max = 120.dp),
+        }
+    }
+}
+
+@Composable
+private fun AssistantComposerContextBar(
+    label: String,
+    removeContentDescription: String,
+    showAccentStripe: Boolean,
+    onRemove: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (showAccentStripe) {
+                Box(
+                    modifier = Modifier
+                        .width(2.dp)
+                        .height(24.dp)
+                        .clip(CircleShape)
+                        .background(AlphaCobalt),
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.size(36.dp),
             ) {
-                Row(
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = removeContentDescription,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AssistantBottomComposer(
+    navigation: AssistantScreenNavigation,
+    value: String,
+    hasAttachments: Boolean,
+    attachEnabled: Boolean,
+    rightAction: ComposerRightAction,
+    onValueChange: (String) -> Unit,
+    onOpenAttachSheet: () -> Unit,
+    onSend: () -> Unit,
+    onStopSending: () -> Unit,
+    onStartVoice: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp, max = 132.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = onOpenAttachSheet,
+                enabled = attachEnabled,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Add,
+                    contentDescription = "Attach",
+                    tint = if (attachEnabled) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                    },
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = if (hasAttachments) "Add a note" else "Message Alpha",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    maxLines = 4,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(AlphaCobalt),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (rightAction == ComposerRightAction.SEND) {
+                                onSend()
+                            }
+                        },
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (value.isEmpty()) {
-                            Text(
-                                text = if (attachedScreenshots.isNotEmpty()) {
-                                    "Add a note or send screenshot"
-                                } else {
-                                    "Message Alpha"
-                                },
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                        BasicTextField(
-                            value = value,
-                            onValueChange = onValueChange,
-                            maxLines = 4,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(
-                                onSend = { if (sendEnabled) onSend() },
-                            ),
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                        .assistantControl(navigation, AssistantComposerControl)
+                        .semantics { contentDescription = AssistantComposerControl.label },
+                )
+            }
 
+            when (rightAction) {
+                ComposerRightAction.STOP -> {
                     FilledIconButton(
-                        onClick = onSend,
-                        enabled = sendEnabled,
+                        onClick = onStopSending,
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                            containerColor = MaterialTheme.colorScheme.onSurface,
+                            contentColor = MaterialTheme.colorScheme.surface,
                         ),
-                        modifier = Modifier.size(40.dp),
+                        modifier = Modifier.size(44.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Rounded.Send,
+                            imageVector = Icons.Rounded.Stop,
+                            contentDescription = "Stop reply",
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                ComposerRightAction.SEND -> {
+                    FilledIconButton(
+                        onClick = onSend,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = AlphaCobalt,
+                            contentColor = Color.White,
+                        ),
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ArrowUpward,
                             contentDescription = "Send",
-                            modifier = Modifier.size(18.dp),
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+                ComposerRightAction.MIC -> {
+                    FilledIconButton(
+                        onClick = onStartVoice,
+                        colors = IconButtonDefaults.filledIconButtonColors(
+                            containerColor = MaterialTheme.colorScheme.onSurface,
+                            contentColor = MaterialTheme.colorScheme.surface,
+                        ),
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Talk",
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun InlineVoiceStrip(
+    voicePhase: VoiceUiPhase,
+    rmsLevel: Float,
+    isSpeakerMuted: Boolean,
+    isMicMuted: Boolean,
+    onToggleSpeakerMuted: () -> Unit,
+    onToggleMicMuted: () -> Unit,
+    onStopVoice: () -> Unit,
+) {
+    val effectivePhase = if (isMicMuted && voicePhase != VoiceUiPhase.THINKING && voicePhase != VoiceUiPhase.SPEAKING) {
+        VoiceUiPhase.MUTED
+    } else {
+        voicePhase
+    }
+    val accessibilityStatus = when (effectivePhase) {
+        VoiceUiPhase.STARTING -> "Connecting to voice"
+        VoiceUiPhase.LISTENING -> "Listening"
+        VoiceUiPhase.TRANSCRIBING -> "Transcribing"
+        VoiceUiPhase.THINKING -> "Thinking"
+        VoiceUiPhase.SPEAKING -> "Speaking"
+        VoiceUiPhase.MUTED -> "Microphone muted"
+        VoiceUiPhase.IDLE -> "Voice active"
+    }
+
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 64.dp)
+            .semantics { contentDescription = "Voice conversation: $accessibilityStatus" },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 18.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            OgVoiceWaveform(
+                phase = effectivePhase,
+                rmsLevel = rmsLevel,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(28.dp)
+                    .padding(end = 6.dp),
+            )
+
+            IconButton(
+                onClick = onToggleSpeakerMuted,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = if (isSpeakerMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                    contentDescription = if (isSpeakerMuted) "Unmute speaker" else "Mute speaker",
+                    tint = if (isSpeakerMuted) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            IconButton(
+                onClick = onToggleMicMuted,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = if (isMicMuted) Icons.Rounded.MicOff else Icons.Rounded.Mic,
+                    contentDescription = if (isMicMuted) "Unmute microphone" else "Mute microphone",
+                    tint = if (isMicMuted) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.onSurface
+                    },
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            FilledIconButton(
+                onClick = onStopVoice,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = AlphaCobalt,
+                    contentColor = Color.White,
+                ),
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Stop,
+                    contentDescription = "Stop voice conversation",
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgVoiceWaveform(
+    phase: VoiceUiPhase,
+    rmsLevel: Float,
+    modifier: Modifier = Modifier,
+) {
+    val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    val barColor = when (phase) {
+        VoiceUiPhase.MUTED -> if (isDark) AlphaVoicePausedDark else AlphaVoicePausedLight
+        VoiceUiPhase.TRANSCRIBING, VoiceUiPhase.THINKING -> if (isDark) AlphaVoiceProcessingDark else AlphaVoiceProcessingLight
+        VoiceUiPhase.SPEAKING -> AlphaVoiceSpeaking
+        VoiceUiPhase.LISTENING, VoiceUiPhase.STARTING, VoiceUiPhase.IDLE -> AlphaCobalt
+    }
+    val cycleMs = when (phase) {
+        VoiceUiPhase.SPEAKING -> 640
+        VoiceUiPhase.TRANSCRIBING -> 720
+        VoiceUiPhase.LISTENING -> 920
+        VoiceUiPhase.STARTING -> 1050
+        VoiceUiPhase.THINKING -> 1600
+        VoiceUiPhase.MUTED, VoiceUiPhase.IDLE -> 1200
+    }
+    val infiniteTransition = rememberInfiniteTransition(label = "ogVoiceWave")
+    val phaseProgress by infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = cycleMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "ogVoicePhase",
+    )
+
+    Canvas(modifier = modifier) {
+        val barCount = VOICE_WAVEFORM_BAR_COUNT
+        val barWidthPx = 2.dp.toPx()
+        val totalBarWidth = barWidthPx * barCount
+        val gapPx = if (barCount > 1) ((size.width - totalBarWidth) / (barCount - 1)).coerceAtLeast(1f) else 0f
+        val maxHeightPx = size.height
+        val centerY = maxHeightPx / 2f
+        val clampedRms = rmsLevel.coerceIn(0f, 1f)
+
+        for (index in 0 until barCount) {
+            val baseDp = VoiceWaveformMotif[index % VoiceWaveformMotif.size]
+            val baseHeightPx = (baseDp / 18f) * maxHeightPx
+            val (scale, alpha) = when (phase) {
+                VoiceUiPhase.MUTED, VoiceUiPhase.IDLE -> 0.24f to 0.36f
+                VoiceUiPhase.THINKING, VoiceUiPhase.TRANSCRIBING -> {
+                    val wave = 0.5f + 0.5f * sin(((phaseProgress * 2.0 * PI) - (index * 0.24))).toFloat()
+                    (0.24f + wave * 0.42f) to (0.38f + wave * 0.54f)
+                }
+                VoiceUiPhase.SPEAKING -> {
+                    val stagger = (index % VoiceWaveformMotif.size) * 0.42
+                    val wave = 0.5f + 0.5f * sin((phaseProgress * 2.0 * PI) + stagger).toFloat()
+                    (0.42f + wave * 0.58f) to (0.68f + wave * 0.28f)
+                }
+                VoiceUiPhase.STARTING -> {
+                    val stagger = (index % VoiceWaveformMotif.size) * 0.35
+                    val wave = 0.5f + 0.5f * sin((phaseProgress * 2.0 * PI) + stagger).toFloat()
+                    (0.26f + wave * 0.22f) to (0.35f + wave * 0.53f)
+                }
+                VoiceUiPhase.LISTENING -> {
+                    val stagger = (index % VoiceWaveformMotif.size) * 0.48 + (index * 0.11)
+                    val wave = 0.5f + 0.5f * sin((phaseProgress * 2.0 * PI) + stagger).toFloat()
+                    val energy = (0.35f + clampedRms * 0.65f).coerceIn(0.35f, 1f)
+                    val s = (0.32f + wave * 0.68f * energy).coerceIn(0.26f, 1f)
+                    val a = (0.58f + wave * 0.42f).coerceIn(0.55f, 1f)
+                    s to a
+                }
+            }
+            val barHeight = (baseHeightPx * scale).coerceAtLeast(3.dp.toPx()).coerceAtMost(maxHeightPx)
+            val x = index * (barWidthPx + gapPx)
+            val top = centerY - (barHeight / 2f)
+            drawRoundRect(
+                color = barColor.copy(alpha = alpha),
+                topLeft = Offset(x, top),
+                size = Size(barWidthPx, barHeight),
+                cornerRadius = CornerRadius(barWidthPx / 2f, barWidthPx / 2f),
+            )
         }
     }
 }
@@ -755,33 +1700,23 @@ private fun AssistantBottomComposer(
 private fun VoiceCaptureBottomSheet(
     transcript: String,
     voiceMode: VoiceCaptureMode,
-    modelLabel: String,
+    sheetState: SheetState,
+    navigation: AssistantScreenNavigation,
+    canFillPrompt: Boolean,
+    canCloseEmptyInput: Boolean,
     onTranscriptChange: (String) -> Unit,
     onSend: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val close = AssistantNavigationControl.CLOSE_VOICE_INPUT
+    val prompt = AssistantVoicePromptControl
+    DisposableEffect(navigation) {
+        onDispose {
+            navigation.removed(close)
+            navigation.removed(prompt)
+        }
+    }
     val isListening = voiceMode == VoiceCaptureMode.LISTENING_SPEECH_API
-    val transition = rememberInfiniteTransition(label = "voiceBars")
-    val barA by transition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 1.0f,
-        animationSpec = infiniteRepeatable(tween(420), RepeatMode.Reverse),
-        label = "barA",
-    )
-    val barB by transition.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 0.30f,
-        animationSpec = infiniteRepeatable(tween(510), RepeatMode.Reverse),
-        label = "barB",
-    )
-    val barC by transition.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(tween(370), RepeatMode.Reverse),
-        label = "barC",
-    )
-
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
@@ -791,79 +1726,37 @@ private fun VoiceCaptureBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 24.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = if (isListening) "Listening - $modelLabel" else "Voice input unavailable - $modelLabel",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-
-            if (isListening) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.height(44.dp),
-                ) {
-                    listOf(barA, barB, barC, barB, barA).forEach { fraction ->
-                        Box(
-                            modifier = Modifier
-                                .width(5.dp)
-                                .height((12 + (fraction * 28)).dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                        )
-                    }
-                }
-            } else {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.MicOff,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
+            Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
+                if (transcript.isEmpty()) {
                     Text(
-                        text = "Speech recognition is unavailable. Type your prompt below.",
-                        style = MaterialTheme.typography.bodySmall,
+                        text = when {
+                            isListening -> "Speak naturally..."
+                            voiceMode == VoiceCaptureMode.MANUAL_INPUT_ONLY -> prompt.label
+                            else -> "Type your message..."
+                        },
+                        style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                BasicTextField(
+                    value = transcript,
+                    onValueChange = onTranscriptChange,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.fillMaxWidth().then(
+                        if (canFillPrompt) Modifier.assistantControl(navigation, prompt)
+                            .semantics { contentDescription = prompt.label } else Modifier,
+                    ),
+                )
             }
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)) {
-                    if (transcript.isEmpty()) {
-                        Text(
-                            text = if (isListening) "Speak naturally..." else "Type your message...",
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                    BasicTextField(
-                        value = transcript,
-                        onValueChange = onTranscriptChange,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-
             Row(
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 FilledIconButton(
                     onClick = onDismiss,
@@ -871,21 +1764,22 @@ private fun VoiceCaptureBottomSheet(
                         containerColor = MaterialTheme.colorScheme.errorContainer,
                         contentColor = MaterialTheme.colorScheme.onErrorContainer,
                     ),
-                    modifier = Modifier.size(52.dp),
+                    modifier = Modifier.size(52.dp).then(
+                        if (canCloseEmptyInput) Modifier.assistantControl(navigation, close) else Modifier,
+                    ),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Stop,
-                        contentDescription = if (isListening) "Stop listening" else "Close voice input",
+                        contentDescription = if (isListening) "Stop listening" else close.label,
                     )
                 }
-
                 FilledTonalButton(
                     onClick = { onSend(transcript) },
                     enabled = transcript.isNotBlank(),
                     modifier = Modifier.height(52.dp),
                 ) {
                     Icon(
-                        imageVector = if (isListening) Icons.Rounded.Mic else Icons.AutoMirrored.Rounded.Send,
+                        imageVector = if (isListening) Icons.Rounded.Mic else Icons.Rounded.ArrowUpward,
                         contentDescription = null,
                         modifier = Modifier.size(18.dp),
                     )
@@ -893,8 +1787,220 @@ private fun VoiceCaptureBottomSheet(
                     Text(if (isListening) "Send voice turn" else "Send message")
                 }
             }
+        }
+    }
+}
 
-            Spacer(modifier = Modifier.height(8.dp))
+@Composable
+private fun AssistantInlineSearchBar(
+    query: String,
+    matchCount: Int,
+    activeIndex: Int,
+    onQueryChange: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search messages...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(AlphaCobalt),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotBlank()) {
+                Text(
+                    text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(
+                onClick = onPrevious,
+                enabled = matchCount > 0,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "Previous match",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(
+                onClick = onNext,
+                enabled = matchCount > 0,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Next match",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close search",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun AttachMediaBottomSheet(
+    onPhotoLibrary: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onFiles: () -> Unit,
+    onCaptureScreenshot: () -> Unit,
+    onSearchChat: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text(
+                text = "Actions",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AttachSheetTile(
+                    icon = Icons.Outlined.PhotoLibrary,
+                    label = "Photo library",
+                    onClick = onPhotoLibrary,
+                    modifier = Modifier.weight(1f),
+                )
+                AttachSheetTile(
+                    icon = Icons.Outlined.PhotoCamera,
+                    label = "Take photo",
+                    onClick = onTakePhoto,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                AttachSheetTile(
+                    icon = Icons.Outlined.Description,
+                    label = "Files",
+                    onClick = onFiles,
+                    modifier = Modifier.weight(1f),
+                )
+                AttachSheetTile(
+                    icon = Icons.Outlined.Screenshot,
+                    label = "Capture screenshot",
+                    onClick = onCaptureScreenshot,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            AttachSheetTile(
+                icon = Icons.Outlined.Search,
+                label = "Search chat",
+                onClick = onSearchChat,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AttachSheetTile(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = modifier
+            .heightIn(min = 84.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(role = Role.Button, onClick = onClick),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(22.dp),
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }
@@ -904,10 +2010,17 @@ private fun VoiceCaptureBottomSheet(
 private fun RuntimeInfoBottomSheet(
     connectionState: AgentConnectionState,
     modelLabel: String,
+    sheetState: SheetState,
+    navigation: AssistantScreenNavigation,
     onDismiss: () -> Unit,
 ) {
+    val close = AssistantNavigationControl.CLOSE_RUNTIME
+    DisposableEffect(navigation) {
+        onDispose { navigation.removed(close) }
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
+        sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
     ) {
         Column(
@@ -926,7 +2039,7 @@ private fun RuntimeInfoBottomSheet(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
                 )
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = modelLabel,
                         style = MaterialTheme.typography.titleMedium,
@@ -941,6 +2054,12 @@ private fun RuntimeInfoBottomSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.assistantControl(navigation, close),
+                ) {
+                    Icon(Icons.Rounded.Close, contentDescription = close.label)
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -958,3 +2077,12 @@ private fun RuntimeInfoBottomSheet(
         }
     }
 }
+
+private fun Modifier.assistantControl(navigation: AssistantScreenNavigation, control: AssistantScreenControl): Modifier =
+    onGloballyPositioned { coordinates ->
+        navigation.placed(control) {
+            coordinates.isAttached && coordinates.boundsInRoot().let {
+                it.width >= coordinates.size.width && it.height >= coordinates.size.height
+            }
+        }
+    }

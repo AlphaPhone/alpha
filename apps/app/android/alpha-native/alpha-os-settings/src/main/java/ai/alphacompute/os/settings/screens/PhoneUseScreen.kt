@@ -6,6 +6,7 @@ import ai.alphacompute.nativeipc.PhoneUseExecutionMode
 import ai.alphacompute.nativeipc.PhoneUseState
 import ai.alphacompute.nativeipc.ReversibleProfileManager
 import ai.alphacompute.nativeipc.ProfilePreviewState
+import ai.alphacompute.os.settings.AlphaThemeProvider
 import ai.alphacompute.os.settings.SettingsProfilePreviewVisit
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
 import ai.alphacompute.nativeui.components.SettingsActionRow
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.GppGood
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
@@ -39,8 +41,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,6 +53,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 
 private const val CONTROL_TIER = "tier_group"
@@ -68,7 +73,9 @@ private enum class ProfilePreview(val id: String, val title: String, val label: 
 @Composable
 internal fun PhoneUseScreen(
     state: PhoneUseState,
+    seeScreenEnabled: Boolean = AlphaThemeProvider.DEFAULT_SEE_SCREEN_ENABLED,
     onBack: () -> Unit,
+    onSeeScreenToggle: (Boolean) -> Unit = {},
     onExecutionModeChange: (PhoneUseExecutionMode) -> Unit,
     onAccessibilityToggle: (Boolean) -> Unit,
     onPreviewProfile: (String, Boolean) -> ProfilePreviewState?,
@@ -82,7 +89,6 @@ internal fun PhoneUseScreen(
     current: () -> Boolean,
 ) {
     val currentState by rememberUpdatedState(state)
-    val previewAnchor = remember { BringIntoViewRequester() }
     val openPreview: suspend (ProfilePreview) -> Boolean? = { preset ->
         val expected = onPreviewProfile(preset.id, true)
         if (expected == null) false else {
@@ -141,6 +147,15 @@ internal fun PhoneUseScreen(
                                 tone = StatusTone.Active,
                             )
                         },
+                    )
+                }
+                item {
+                    SettingsSwitchRow(
+                        title = "See screen",
+                        summary = "Let Alpha read the current screen when you ask for help",
+                        leadingIcon = Icons.Rounded.Visibility,
+                        checked = seeScreenEnabled,
+                        onCheckedChange = onSeeScreenToggle,
                     )
                 }
                 item {
@@ -214,13 +229,27 @@ internal fun PhoneUseScreen(
                 val preview = state.previewingProfile
                 if (preview != null) {
                     item {
+                        val previewAnchor = remember(preview.visit) { BringIntoViewRequester() }
+                        val headingAnchor = remember(preview.visit) { BringIntoViewRequester() }
+                        var previewHeight by remember(preview.visit) { mutableIntStateOf(0) }
                         DisposableEffect(preview.visit) {
                             onDispose { if (previewVisit.heading == preview.visit) previewVisit.heading = null }
                         }
-                        LaunchedEffect(preview.visit) { previewAnchor.bringIntoView() }
+                        LaunchedEffect(preview.visit) {
+                            snapshotFlow {
+                                val viewportHeight = choices.listState.layoutInfo.viewportSize.height
+                                when {
+                                    previewHeight == 0 || viewportHeight == 0 -> null
+                                    previewHeight <= viewportHeight -> previewAnchor
+                                    else -> headingAnchor
+                                }
+                            }.filterNotNull().first().bringIntoView()
+                        }
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .bringIntoViewRequester(previewAnchor)
+                                .onGloballyPositioned { previewHeight = it.size.height }
                                 .padding(horizontal = 20.dp, vertical = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -232,7 +261,7 @@ internal fun PhoneUseScreen(
                                 Text(
                                     text = "Preview: ${preview.displayName}",
                                     style = MaterialTheme.typography.titleMedium,
-                                    modifier = Modifier.bringIntoViewRequester(previewAnchor).onGloballyPositioned { heading ->
+                                    modifier = Modifier.bringIntoViewRequester(headingAnchor).onGloballyPositioned { heading ->
                                         val bounds = heading.boundsInWindow()
                                         if (currentState.previewingProfile?.visit == preview.visit) {
                                             previewVisit.heading = preview.visit.takeIf {
