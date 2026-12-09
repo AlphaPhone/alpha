@@ -6,18 +6,15 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
+import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentSocketClient;
 import ai.eliza.os.agent.ChannelPolicy;
-import android.content.ContentProvider;
-import android.content.ContentValues;
 import android.content.Context;
-import android.database.Cursor;
-import android.database.MatrixCursor;
 import android.graphics.Rect;
-import android.net.Uri;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -45,7 +42,6 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
-import org.robolectric.shadows.ShadowContentResolver;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -528,81 +524,26 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     @Test
-    public void parseAskBeforeActingEnabledHonorsBooleansAndFailsSafeToTrue() {
-        assertTrue(AlphaOverlayChatClient.parseAskBeforeActingEnabled("1", false));
-        assertTrue(AlphaOverlayChatClient.parseAskBeforeActingEnabled("true", false));
-        assertTrue(AlphaOverlayChatClient.parseAskBeforeActingEnabled("ON", false));
-        assertTrue(AlphaOverlayChatClient.parseAskBeforeActingEnabled("yes", false));
-        assertFalse(AlphaOverlayChatClient.parseAskBeforeActingEnabled("0", true));
-        assertFalse(AlphaOverlayChatClient.parseAskBeforeActingEnabled("false", true));
-        assertFalse(AlphaOverlayChatClient.parseAskBeforeActingEnabled("OFF", true));
-        assertFalse(AlphaOverlayChatClient.parseAskBeforeActingEnabled("no", true));
-        assertTrue(AlphaOverlayChatClient.parseAskBeforeActingEnabled(null, true));
-        assertTrue(AlphaOverlayChatClient.parseAskBeforeActingEnabled("", true));
-        assertTrue(AlphaOverlayChatClient.parseAskBeforeActingEnabled("garbage", true));
-    }
+    public void queryAskBeforeActingEnabledReadsCoresAskFirstChoice() {
+        String key = AlphaIpcContract.KEY_PREFERENCES;
+        AlphaPreferencesProvider.removeForCore(app, key);
+        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
 
-    @Test
-    public void queryAskBeforeActingEnabledReadsProviderColumnAndFailsSafeWhenUnsignedOrMissing() {
-        AtomicReference<Cursor> cursorRef = new AtomicReference<>();
-        AtomicReference<RuntimeException> errorRef = new AtomicReference<>();
-        ContentProvider stubProvider = new ContentProvider() {
-            @Override public boolean onCreate() { return true; }
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "{\"askFirst\":false,\"images\":true,\"shares\":[]}"));
+        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
 
-            @Override public Cursor query(
-                Uri uri,
-                String[] projection,
-                String selection,
-                String[] selectionArgs,
-                String sortOrder
-            ) {
-                RuntimeException err = errorRef.get();
-                if (err != null) throw err;
-                return cursorRef.get();
-            }
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "{\"askFirst\":true,\"images\":false,\"shares\":[]}"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
 
-            @Override public String getType(Uri uri) { return null; }
-            @Override public Uri insert(Uri uri, ContentValues values) { return null; }
-            @Override public int delete(Uri uri, String selection, String[] selectionArgs) { return 0; }
-            @Override public int update(Uri uri, ContentValues values, String selection, String[] selectionArgs) { return 0; }
-        };
-        ShadowContentResolver.registerProviderInternal("ai.alphacompute.os.settings.theme", stubProvider);
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "{\"images\":true}"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
 
-        MatrixCursor intOff = new MatrixCursor(new String[] { AlphaOverlayChatClient.COLUMN_ASK_BEFORE_ACTING_ENABLED });
-        intOff.addRow(new Object[] { 0 });
-        cursorRef.set(intOff);
-        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app, () -> true));
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "[false]"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
 
-        MatrixCursor intOffUnsigned = new MatrixCursor(new String[] { AlphaOverlayChatClient.COLUMN_ASK_BEFORE_ACTING_ENABLED });
-        intOffUnsigned.addRow(new Object[] { 0 });
-        cursorRef.set(intOffUnsigned);
-        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app, () -> false));
-
-        MatrixCursor intOn = new MatrixCursor(new String[] { AlphaOverlayChatClient.COLUMN_ASK_BEFORE_ACTING_ENABLED });
-        intOn.addRow(new Object[] { 1 });
-        cursorRef.set(intOn);
-        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app, () -> true));
-
-        MatrixCursor strOff = new MatrixCursor(new String[] { AlphaOverlayChatClient.COLUMN_ASK_BEFORE_ACTING_ENABLED });
-        strOff.addRow(new Object[] { "false" });
-        cursorRef.set(strOff);
-        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app, () -> true));
-
-        MatrixCursor missingCol = new MatrixCursor(new String[] { "see_screen_enabled" });
-        missingCol.addRow(new Object[] { 0 });
-        cursorRef.set(missingCol);
-        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app, () -> true));
-
-        MatrixCursor nullVal = new MatrixCursor(new String[] { AlphaOverlayChatClient.COLUMN_ASK_BEFORE_ACTING_ENABLED });
-        nullVal.addRow(new Object[] { null });
-        cursorRef.set(nullVal);
-        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app, () -> true));
-
-        cursorRef.set(null);
-        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app, () -> true));
-
-        errorRef.set(new SecurityException("provider unavailable"));
-        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app, () -> true));
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, key, "{askFirst"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+        assertTrue(AlphaPreferencesProvider.removeForCore(app, key));
     }
 
     @Test
