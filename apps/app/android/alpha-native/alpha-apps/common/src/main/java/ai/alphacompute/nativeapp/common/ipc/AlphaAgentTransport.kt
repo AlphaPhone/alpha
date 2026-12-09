@@ -26,6 +26,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object AlphaBinderContract {
     const val CORE_PACKAGE = "ai.alphacompute.alphaphone"
+    const val CORE_OVERLAY_SERVICE = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+    const val ACTION_CORE_ASK_ALPHA = "ai.alphacompute.alphaphone.action.ASK_ALPHA"
     const val ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER"
     const val AGENT_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaAgentBroker"
     const val REQUEST_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaRequestCallback"
@@ -1139,11 +1141,24 @@ object AlphaCrossAppIntents {
         )
     }
 
+    /** The intent that asks Core's floating overlay to open Ask Alpha over this app, the same sheet its pill opens. */
+    fun buildCoreAskAlphaIntent(initialPrompt: String? = null, startVoice: Boolean = false): Intent {
+        val cleaned = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        return Intent(AlphaBinderContract.ACTION_CORE_ASK_ALPHA)
+            .setClassName(AlphaBinderContract.CORE_PACKAGE, AlphaBinderContract.CORE_OVERLAY_SERVICE)
+            .apply {
+                if (cleaned != null) putExtra(AlphaBinderContract.EXTRA_PROMPT, cleaned)
+                if (cleaned == null && startVoice) putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+            }
+    }
+
     fun launchAskAlpha(
         context: Context,
         initialPrompt: String? = null,
         startVoice: Boolean = false,
     ): Boolean {
+        val core = runCatching { context.startService(buildCoreAskAlphaIntent(initialPrompt, startVoice)) != null }.getOrDefault(false)
+        if (core) return true
         for (spec in buildAskAlphaLaunchSpecs(initialPrompt, startVoice)) {
             val intent = Intent(spec.action).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

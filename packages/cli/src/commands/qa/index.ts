@@ -2,6 +2,7 @@ import os from "node:os";
 import path from "node:path";
 import { defineCommand } from "../../runner.ts";
 import { coverage, coverageLines, deviceReports, localReports, readQaList } from "./coverage.ts";
+import { nativeFlags, runQaNative } from "./native.ts";
 import { deviceFlags, runQaDevice } from "./device.ts";
 import { lintMatrix } from "./lint.ts";
 import { matrixDirectory } from "./matrix.ts";
@@ -39,10 +40,11 @@ function conflictingMatrixDeviceFlags(flags: {
 export const qaCommand = defineCommand({
   name: "qa",
   summary: "Run story-driven cached QA from specs, or run the agent QA matrix over a fake or real phone",
-  usage: "pnpm cli qa <plan|stories|status|record|clean|run|rebuild|services|device|tasks|voice|lint|coverage|surface> [options] [--json]",
+  usage: "pnpm cli qa <plan|stories|status|record|clean|run|rebuild|services|device|native|tasks|voice|lint|coverage|surface> [options] [--json]",
   flags: {
     ...storyQaFlags,
     ...deviceFlags,
+    "skip-agent": nativeFlags["skip-agent"],
     ...voiceFlags,
     "changed-areas": { kind: "boolean", description: "run: scope agent-matrix cases to matrix areas matching git-changed files" },
     jobs: { kind: "string", description: "run: how many pages run cases at once, 1 to 4 (default 1)" },
@@ -67,6 +69,7 @@ export const qaCommand = defineCommand({
       return runStoryQa(sub, flags, ctx);
     }
     if (sub === "device") return runQaDevice(flags, ctx);
+    if (sub === "native") return runQaNative(flags, ctx);
     if (sub === "tasks") return runQaTasks(flags, ctx);
     if (sub === "voice") return runQaVoice(flags, ctx);
     if (sub === "lint") {

@@ -15,6 +15,7 @@ import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentCallbacks;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
@@ -30,6 +31,7 @@ import android.graphics.PixelFormat;
 import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Build;
@@ -106,6 +108,13 @@ public final class AlphaFloatingOverlayController implements
     private static final long SHEET_RISE_DURATION_MS = AlphaOverlayMotion.DURATION_SHEET_RISE_MS;
     private static final long WINDOW_HANDOVER_FALLBACK_MS = 48L;
     private static final int TUCKED_PILL_WIDTH_DP = 156;
+    private static final int STOWED_PILL_WIDTH_DP = 72;
+    private static final int STOWED_PILL_HEIGHT_DP = 22;
+    private static final int STOWED_PILL_TOUCH_WIDTH_DP = 104;
+    private static final int STOWED_PILL_TOUCH_HEIGHT_DP = 44;
+    private static final int STOWED_PILL_BORDER = 0x26000000;
+    private static final int STOWED_CENTER_KIND = 6;
+    private static final long SCREEN_BEFORE_SHEET_TTL_MS = 5_000L;
     private static final int CAMERA_BUBBLE_WIDTH_DP = 48;
     static final String NATIVE_OVERLAY_PACKAGE = AlphaIpcContract.OS_OVERLAY_PACKAGE;
     static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
@@ -467,7 +476,7 @@ public final class AlphaFloatingOverlayController implements
         CONTROL_ACTIVE
     }
 
-    enum PillAction { OPEN, TYPE, TALK }
+    enum PillAction { OPEN, TYPE, TALK, SEND }
 
     enum AssistSource { PILL, QUICK_SETTINGS }
 
@@ -649,6 +658,8 @@ public final class AlphaFloatingOverlayController implements
     private final SheetDragController sheetDragController = new SheetDragController();
     private boolean pickerHidden;
     private AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
+    private AlphaOverlayChatClient.ScreenSnapshot screenBeforeSheet;
+    private long screenBeforeSheetAt;
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
     private AssistEntry assistEntry;
     private LinearLayout screenReviewRow;
@@ -681,7 +692,8 @@ public final class AlphaFloatingOverlayController implements
     private boolean systemOverlayHidden;
     private boolean externalImeVisible;
     private boolean bottomInteractiveControls;
-    private boolean pillTucked;
+    private boolean dockStowed;
+    private boolean appBarStowDeclined;
     private boolean pendingFocusKeyboard;
     private ViewTreeObserver.OnWindowFocusChangeListener sheetWindowFocusListener;
     private Runnable pendingKeyboardFallbackTask;
@@ -734,6 +746,21 @@ public final class AlphaFloatingOverlayController implements
         AlphaUiControlExecutor.setOverlayBridge(this);
         registerScreenReceiver();
         registerThemeObserver();
+        this.appContext.registerComponentCallbacks(new ComponentCallbacks() {
+            @Override public void onConfigurationChanged(Configuration changed) {
+                mainHandler.post(AlphaFloatingOverlayController.this::onDisplayConfigurationChanged);
+            }
+
+            @Override public void onLowMemory() {
+            }
+        });
+    }
+
+    private void onDisplayConfigurationChanged() {
+        refreshThemePalette();
+        if (rootView == null || mode == Mode.SHEET) return;
+        updatePillAppearance(false);
+        updateWindowParamsForCurrentMode(false);
     }
 
     /** Returns the process-wide floating Ask Alpha overlay controller singleton. */
@@ -781,6 +808,33 @@ public final class AlphaFloatingOverlayController implements
         expandFromAssist(initialQuery, startVoice ? PillAction.TALK : PillAction.TYPE, null);
     }
 
+    /** Opens the sheet over an Alpha app that asked on the owner's behalf, sending its prompt, or starting voice when it has none. */
+    public void askFromApp(String prompt, boolean startVoice) {
+        String cleaned = prompt == null ? "" : prompt.trim();
+        if (!cleaned.isEmpty()) {
+            expandFromAssist(cleaned, PillAction.SEND, null);
+        } else {
+            expandFromAssist(null, startVoice ? PillAction.TALK : PillAction.OPEN, null);
+        }
+    }
+
+    /**
+     * Reads the app under Ask Alpha before the sheet's window covers it: Android leaves a window the full-screen sheet
+     * covers out of accessibility, so a snapshot taken once the sheet is up sees no app at all.
+     */
+    private void noteScreenBeforeSheet() {
+        if (mode == Mode.SHEET || sheetWindowAttached) return;
+        screenBeforeSheet = chatClient.captureUnderlyingScreen();
+        screenBeforeSheetAt = SystemClock.uptimeMillis();
+    }
+
+    private AlphaOverlayChatClient.ScreenSnapshot takeScreenBeforeSheet() {
+        AlphaOverlayChatClient.ScreenSnapshot noted = screenBeforeSheet;
+        boolean fresh = noted != null && SystemClock.uptimeMillis() - screenBeforeSheetAt <= SCREEN_BEFORE_SHEET_TTL_MS;
+        screenBeforeSheet = null;
+        return fresh ? noted : chatClient.captureUnderlyingScreen();
+    }
+
     private boolean pillVisible() {
         return (mode == Mode.PILL || mode == Mode.VOICE_ACTIVE) && rootView != null && rootView.isShown() && !isDeviceLocked();
     }
@@ -810,8 +864,9 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void openPill(PillAction action) {
+        noteScreenBeforeSheet();
         cancelPendingPlacementSettle();
-        pillTucked = false;
+        dockStowed = false;
         if (Build.VERSION.SDK_INT < 33 || !pillVisible()) {
             expandFromAssist(null, action, null);
             return;
@@ -822,7 +877,7 @@ public final class AlphaFloatingOverlayController implements
     private void startInPlaceDockVoice() {
         if (isDeviceLocked() || sensitiveHidden) return;
         cancelPendingPlacementSettle();
-        pillTucked = false;
+        dockStowed = false;
         if (rootView == null) {
             ensureWindowAttached(true);
         }
@@ -834,14 +889,31 @@ public final class AlphaFloatingOverlayController implements
         updatePillAppearance();
     }
 
-    private void tuckBarToCompactPill() {
-        if (mode != Mode.PILL || controlActive || isVoiceSessionActive() || foregroundAppMode == AppMode.CAMERA) {
-            return;
-        }
-        if (pillTucked) return;
+    private boolean canStowDock() {
+        return (mode == Mode.PILL || mode == Mode.VOICE_ACTIVE) && !controlActive && foregroundAppMode != AppMode.CAMERA;
+    }
+
+    /** Whether Ask Alpha rests as the small white pill: stowed by the owner, or over an app that draws its own bottom bar. */
+    private boolean isDockStowed() {
+        return canStowDock()
+            && (dockStowed || (AlphaContextRegistryService.hasForegroundAppBarOwner() && !appBarStowDeclined));
+    }
+
+    private void stowDock() {
+        if (!canStowDock() || isDockStowed()) return;
         cancelPendingPlacementSettle();
         cancelDockAnchorTransition();
-        pillTucked = true;
+        dockStowed = true;
+        updatePillAppearance();
+        updateWindowParamsForCurrentMode(false);
+    }
+
+    private void unstowDock() {
+        if (!isDockStowed()) return;
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
+        dockStowed = false;
+        appBarStowDeclined = true;
         updatePillAppearance();
         updateWindowParamsForCurrentMode(false);
     }
@@ -864,6 +936,7 @@ public final class AlphaFloatingOverlayController implements
     void expandFromAssist(String initialQuery, PillAction action, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
         mainHandler.post(() -> {
             if (visit != null && !visit.open()) return;
+            noteScreenBeforeSheet();
             clearPendingExpand();
             endAssist();
             coreAssistVisit = visit;
@@ -1044,8 +1117,8 @@ public final class AlphaFloatingOverlayController implements
         return bottomInteractiveControls;
     }
 
-    boolean isPillTucked() {
-        return pillTucked;
+    boolean isPillStowed() {
+        return isDockStowed();
     }
 
     boolean isSheetSearchOpen() {
@@ -1060,8 +1133,12 @@ public final class AlphaFloatingOverlayController implements
         return sheetSearchMatchIndex;
     }
 
-    void tuckBarToCompactPillForTest() {
-        tuckBarToCompactPill();
+    void stowDockForTest() {
+        stowDock();
+    }
+
+    void unstowDockForTest() {
+        unstowDock();
     }
 
     void startInPlaceDockVoiceForTest() {
@@ -1177,7 +1254,7 @@ public final class AlphaFloatingOverlayController implements
 
     void saveCustomPosition(AlphaDockLayoutPolicy.PersistedPosition position) {
         customPosition = position == null ? AlphaDockLayoutPolicy.PersistedPosition.DEFAULT : position;
-        pillTucked = false;
+        dockStowed = false;
         cancelPendingPlacementSettle();
         cancelDockAnchorTransition();
         AlphaDockLayoutPolicy.save(appContext, customPosition);
@@ -1186,7 +1263,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     void resetCustomPosition() {
-        pillTucked = false;
+        dockStowed = false;
         saveCustomPosition(AlphaDockLayoutPolicy.PersistedPosition.DEFAULT);
     }
 
@@ -1260,7 +1337,7 @@ public final class AlphaFloatingOverlayController implements
             sheetCardBg.setAlpha(255);
         }
         applyScrimBackdropAlpha(1f);
-        pillTucked = false;
+        dockStowed = false;
         clearPendingKeyboardFocus();
         closeSheetSearchBar(false);
         closeAttachMediaSheet();
@@ -1370,8 +1447,10 @@ public final class AlphaFloatingOverlayController implements
             AppMode nextAppMode = resolveAppMode(cleanPkg, effectiveAct);
             boolean enteringHome = AlphaDockLayoutPolicy.isHomeLauncherPackage(cleanPkg)
                 && !cleanPkg.equals(previousPkg);
+            if (!cleanPkg.equals(previousPkg)) {
+                appBarStowDeclined = false;
+            }
             if (enteringHome) {
-                pillTucked = false;
                 bottomInteractiveControls = false;
             } else if (AlphaDockLayoutPolicy.isBrowserPackage(cleanPkg)) {
                 bottomInteractiveControls = false;
@@ -1794,8 +1873,13 @@ public final class AlphaFloatingOverlayController implements
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
         mainHandler.post(() -> {
+            appBarStowDeclined = false;
             if (rootView == null) ensureWindowAttached(pendingExpand != null);
-            else applyVisibilityState();
+            else {
+                updatePillAppearance();
+                updateWindowParamsForCurrentMode(false);
+                applyVisibilityState();
+            }
             flushPendingExpandIfAttached();
         });
     }
@@ -2250,8 +2334,6 @@ public final class AlphaFloatingOverlayController implements
                 } else {
                     updatePillAppearance();
                 }
-            } else if (speaking && rootView == null && AlphaContextRegistryService.hasForegroundAppBarOwner()) {
-                ensureWindowAttached();
             }
         });
     }
@@ -2378,10 +2460,6 @@ public final class AlphaFloatingOverlayController implements
             ));
         }
         WindowManager.LayoutParams params = createPillLayoutParams(windowType);
-        if (restsBehindAppBar(initialMode)) {
-            built.setVisibility(View.INVISIBLE);
-            params.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
-        }
         pendingTransientSurface = forceAttach;
         try {
             wm.addView(built, params);
@@ -2681,7 +2759,9 @@ public final class AlphaFloatingOverlayController implements
         pill.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(31)));
         pill.setClickable(true);
         pill.setOnClickListener(view -> {
-            if (voiceSpeaking) {
+            if (isDockStowed()) {
+                unstowDock();
+            } else if (voiceSpeaking) {
                 chatClient.interruptSpeechAndListen();
             } else if (activePlacement.cameraBubble()) {
                 openPill(PillAction.OPEN);
@@ -2971,36 +3051,33 @@ public final class AlphaFloatingOverlayController implements
             float dy = event.getRawY() - downRawY;
             if (!dragging && !swipeHandled && pillRingFrame != null && Math.abs(dy) > Math.abs(dx) * 1.1f) {
                 if (dy < -dp(6)) {
-                    pillRingFrame.setTranslationY(Math.max(-dp(20), dy * 0.35f));
-                } else if (dy > dp(6)
-                    && mode == Mode.PILL
-                    && activePlacement.wideBar()
-                    && !controlActive
-                    && !isVoiceSessionActive()
-                    && foregroundAppMode != AppMode.CAMERA) {
-                    pillRingFrame.setTranslationY(Math.min(dp(16), dy * 0.35f));
+                    pillRingFrame.setTranslationY(Math.max(-dp(8), dy * 0.35f));
+                } else if (dy > dp(6) && canStowDock() && !isDockStowed()) {
+                    pillRingFrame.setTranslationY(Math.min(dp(8), dy * 0.35f));
                 }
             }
             if (!dragging && !swipeHandled
                 && AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(dx, dy, dp(AlphaDockLayoutPolicy.SWIPE_UP_THRESHOLD_DP))) {
                 swipeHandled = true;
                 resetDockGestureTranslation(false);
-                openPill(PillAction.OPEN);
+                if (isDockStowed()) {
+                    unstowDock();
+                } else {
+                    openPill(PillAction.OPEN);
+                }
                 return true;
             }
             if (!dragging && !swipeHandled
-                && mode == Mode.PILL
-                && activePlacement.wideBar()
-                && !controlActive
-                && !isVoiceSessionActive()
-                && foregroundAppMode != AppMode.CAMERA
-                && AlphaDockLayoutPolicy.isSwipeDownToTuckPill(dx, dy, dp(AlphaDockLayoutPolicy.SWIPE_DOWN_TUCK_THRESHOLD_DP))) {
+                && canStowDock()
+                && !isDockStowed()
+                && AlphaDockLayoutPolicy.isSwipeDownToStow(dx, dy, dp(AlphaDockLayoutPolicy.SWIPE_DOWN_STOW_THRESHOLD_DP))) {
                 swipeHandled = true;
                 resetDockGestureTranslation(true);
-                tuckBarToCompactPill();
+                stowDock();
                 return true;
             }
             if (!dragging && !swipeHandled
+                && !isDockStowed()
                 && !activePlacement.wideBar()
                 && !controlActive
                 && !isVoiceSessionActive()
@@ -3179,6 +3256,7 @@ public final class AlphaFloatingOverlayController implements
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(16), dp(8), dp(16), 0);
         card.setElevation(dp(18));
+        card.setClipToOutline(true);
         card.setClickable(true);
         card.setOnClickListener(view -> {
             closeExpandedMessageActions();
@@ -4172,6 +4250,7 @@ public final class AlphaFloatingOverlayController implements
                 radiusPx, radiusPx, radiusPx, radiusPx, 0f, 0f, 0f, 0f
             });
             sheetCardBg.setStroke(strokePx, borderColor);
+            sheetCard.invalidateOutline();
         }
         lastSheetBgFillColor = fillColor;
         lastSheetBgBorderColor = borderColor;
@@ -4506,6 +4585,10 @@ public final class AlphaFloatingOverlayController implements
             closeExpandedMessageActions();
             return;
         }
+        if (sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL) {
+            toggleSheetDetent();
+            return;
+        }
         animateSheetCollapseAndClose(0f);
     }
 
@@ -4718,7 +4801,7 @@ public final class AlphaFloatingOverlayController implements
         if (sheetCard != null) sheetCard.animate().cancel();
         refreshThemePalette();
         refreshSeeScreenPreference();
-        capturedScreen = chatClient.captureUnderlyingScreen();
+        capturedScreen = takeScreenBeforeSheet();
         sheetDetent = AlphaOverlaySheetPhysics.SheetDetent.HALF;
         AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
         int targetHeight = AlphaOverlaySheetPhysics.restingHeightPx(rememberedSheetShare, bounds);
@@ -4740,7 +4823,7 @@ public final class AlphaFloatingOverlayController implements
             applyScrimBackdropAlpha(1f);
             syncMessagesListFooterClearance(targetOffsetY, bounds);
         }
-        pillTucked = false;
+        dockStowed = false;
         updateSheetDetentUi();
         boolean wantsKeyboard = action == PillAction.TYPE && !isSheetTalkVoiceActive();
         pendingFocusKeyboard = wantsKeyboard;
@@ -4760,6 +4843,9 @@ public final class AlphaFloatingOverlayController implements
         if (action == PillAction.TALK) {
             clearPendingKeyboardFocus();
             startSheetVoiceMode();
+        } else if (action == PillAction.SEND && inputField != null && inputField.length() > 0) {
+            clearPendingKeyboardFocus();
+            submitCurrentInput(false);
         } else if (wantsKeyboard && inputField != null) {
             requestSheetKeyboardFocus();
         } else {
@@ -6191,7 +6277,7 @@ public final class AlphaFloatingOverlayController implements
             foregroundPackage,
             activeStrip,
             customPosition,
-            pillTucked,
+            isDockStowed(),
             bottomInteractiveControls
         );
     }
@@ -6209,6 +6295,13 @@ public final class AlphaFloatingOverlayController implements
         boolean anchorChanged = placementAnchorChanged(previousPlacement, activePlacement);
         boolean animateInPlace = allowMotion && !anchorChanged;
 
+        if (activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL) {
+            applyStowedPillAppearance(animateInPlace);
+            return;
+        }
+        pillContainer.setElevation(dp(10));
+        pillContainer.setContentDescription(null);
+        pillContainer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         boolean cameraBubble = activePlacement.cameraBubble();
         boolean compactCenter = activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL;
         boolean edgeTucked = activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL
@@ -6436,6 +6529,39 @@ public final class AlphaFloatingOverlayController implements
         }
         updateMicTint();
         animateDockWidthAndCenterCrossfade(targetWidthPx, centerKind, activePlacement.wideBar(), voiceBarMode, animateInPlace);
+    }
+
+    /** Draws Ask Alpha stowed: one small white capsule, its touch area padded around it, the voice ring blue while voice runs. */
+    private void applyStowedPillAppearance(boolean animateInPlace) {
+        stopBreathingRingAnimator();
+        boolean voiceOn = voiceListening || voiceSpeaking;
+        int insetH = (dp(STOWED_PILL_TOUCH_WIDTH_DP) - dp(STOWED_PILL_WIDTH_DP)) / 2;
+        int insetV = (dp(STOWED_PILL_TOUCH_HEIGHT_DP) - dp(STOWED_PILL_HEIGHT_DP)) / 2;
+        GradientDrawable capsule = roundedRect(Color.WHITE, voiceOn ? activePalette.alphaBlue() : STOWED_PILL_BORDER,
+            dp(voiceOn ? 2 : 1), dp(STOWED_PILL_HEIGHT_DP));
+        pillContainer.setBackground(new InsetDrawable(capsule, insetH, insetV, insetH, insetV));
+        pillContainer.setElevation(dp(3));
+        pillContainer.setMinimumWidth(0);
+        pillContainer.setMinimumHeight(dp(STOWED_PILL_TOUCH_HEIGHT_DP));
+        pillContainer.setPadding(0, 0, 0, 0);
+        pillContainer.setAlpha(1f);
+        pillContainer.setScaleX(1f);
+        pillContainer.setContentDescription(voiceOn ? "Show Ask Alpha, voice is on" : "Show Ask Alpha");
+        pillContainer.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        if (pillRingFrame != null && pillRingFrame.getLayoutParams() instanceof FrameLayout.LayoutParams ringLp
+            && ringLp.gravity != activePlacement.gravity()) {
+            ringLp.gravity = activePlacement.gravity();
+            pillRingFrame.setLayoutParams(ringLp);
+        }
+        if (pillMarkBadge != null) pillMarkBadge.setVisibility(View.GONE);
+        if (pillCenterSlot != null) pillCenterSlot.setVisibility(View.GONE);
+        if (pillLabel != null) pillLabel.setShimmerActive(false, false);
+        if (pillWaveform != null) pillWaveform.setPhase(AlphaDockWaveformView.Phase.IDLE);
+        if (pillMuteButton != null) pillMuteButton.setVisibility(View.GONE);
+        if (pillPauseButton != null) pillPauseButton.setVisibility(View.GONE);
+        pillMicButton.setVisibility(View.GONE);
+        pillCancelButton.setVisibility(View.GONE);
+        animateDockWidthAndCenterCrossfade(dp(STOWED_PILL_TOUCH_WIDTH_DP), STOWED_CENTER_KIND, false, false, animateInPlace);
     }
 
     private int computeTargetPillWidthPx(boolean cameraBubble, boolean wideBar) {
@@ -6687,13 +6813,8 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    private boolean restsBehindAppBar(Mode candidate) {
-        return candidate == Mode.PILL && !controlActive && !isVoiceSessionActive()
-            && AlphaContextRegistryService.hasForegroundAppBarOwner();
-    }
-
     private boolean hidesAmbientPill(Mode candidate) {
-        return restsBehindAppBar(candidate) || shouldHideAmbientPillForSurface(
+        return shouldHideAmbientPillForSurface(
             isOverlayWindowReady() && !keyguardHidden,
             sensitiveHidden,
             assistantForegroundHidden,
@@ -6709,8 +6830,7 @@ public final class AlphaFloatingOverlayController implements
             || systemOverlayHidden
             || (externalImeVisible && mode != Mode.SHEET)
             || dodging
-            || pickerHidden
-            || restsBehindAppBar(mode);
+            || pickerHidden;
     }
 
     void applyVisibilityState() {

@@ -1097,7 +1097,7 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"
     @Test
-    public void floatingOverlayLetsSignedCommsOwnTheRestingBarWithoutAccessibility() throws Exception {
+    public void floatingOverlayStowsOverSignedCommsAppBarsWithoutAccessibility() throws Exception {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(
             true, true, true, false, false, AlphaFloatingOverlayController.Mode.PILL
         ));
@@ -1169,9 +1169,9 @@ public final class AlphaOverlayChatClientVoiceTest {
                 bars.add(bar);
                 bar.report(registry, true);
                 drainOverlayFrame();
-                assertFalse("Expected the app bar to own " + comms.get(index), controller.isRootVisible());
+                assertTrue("Expected Ask Alpha stowed over " + comms.get(index), controller.isRootVisible() && controller.isPillStowed());
                 assertFalse(controller.isSensitiveHidden());
-                assertEquals(0, controller.currentWindowFlags());
+                assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
                 if (index < comms.size() - 1) {
                     bar.report(registry, false);
                     drainOverlayFrame();
@@ -1182,10 +1182,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             OverlayFixtureBar contactsBar = bars.getLast();
             phoneBar.report(registry, false);
             drainOverlayFrame();
-            assertFalse(controller.isRootVisible());
+            assertTrue(controller.isRootVisible() && controller.isPillStowed());
             phoneBar.report(registry, true);
             drainOverlayFrame();
-            assertFalse(controller.isRootVisible());
+            assertTrue(controller.isRootVisible() && controller.isPillStowed());
 
             controller.expandFromAssist("widget", "Check status", false);
             drainOverlayFrame();
@@ -1194,7 +1194,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
             controller.collapseToPill();
             drainOverlayFrame();
-            assertFalse(controller.isRootVisible());
+            assertTrue(controller.isRootVisible() && controller.isPillStowed());
 
             controller.onVoicePlaybackState(true);
             drainOverlayFrame();
@@ -1202,26 +1202,28 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertTrue(controller.isRootVisible());
             controller.onVoicePlaybackState(false);
             drainOverlayFrame();
-            assertFalse(controller.isRootVisible());
+            assertTrue(controller.isRootVisible() && controller.isPillStowed());
 
             controller.onControlState(true, comms.getFirst(), "Phone", 1, 2);
             drainOverlayFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.CONTROL_ACTIVE, controller.currentMode());
             assertTrue(controller.isRootVisible());
+            assertFalse(controller.isPillStowed());
             controller.onControlState(false, "", "", 0, 0);
             drainOverlayFrame();
-            assertFalse(controller.isRootVisible());
+            assertTrue(controller.isRootVisible() && controller.isPillStowed());
 
             contactsBar.report(registry, false);
             drainOverlayFrame();
             assertTrue(controller.isRootVisible());
+            assertFalse(controller.isPillStowed());
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
             assertEquals(0, controller.currentWindowFlags() & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
 
             var returningPhoneBar = new OverlayFixtureBar(phoneBar.uid());
             returningPhoneBar.report(registry, true);
             drainOverlayFrame();
-            assertFalse(controller.isRootVisible());
+            assertTrue(controller.isRootVisible() && controller.isPillStowed());
             Shadows.shadowOf(returningPhoneBar.token()).getDeathRecipients().forEach(IBinder.DeathRecipient::binderDied);
             drainOverlayFrame();
             assertTrue(controller.isRootVisible());

@@ -23,7 +23,7 @@ final class AlphaDockLayoutPolicy {
     static final int CAMERA_TOP_MARGIN_DP = 76;
     static final int DEFAULT_BOTTOM_MARGIN_DP = 8;
     static final int SWIPE_UP_THRESHOLD_DP = 36;
-    static final int SWIPE_DOWN_TUCK_THRESHOLD_DP = 28;
+    static final int SWIPE_DOWN_STOW_THRESHOLD_DP = 28;
     static final int DRAG_SLOP_DP = 10;
     static final int BUTTON_DRAG_SLOP_DP = 16;
 
@@ -75,6 +75,7 @@ final class AlphaDockLayoutPolicy {
         TOP_RIGHT_CAMERA_BUBBLE,
         BOTTOM_NAV_EDGE_PILL,
         COMPACT_CENTER_PILL,
+        STOWED_PILL,
         USER_DRAGGED_EDGE
     }
 
@@ -138,9 +139,9 @@ final class AlphaDockLayoutPolicy {
         String packageName,
         boolean voiceOrControlActive,
         PersistedPosition customPosition,
-        boolean pillTucked
+        boolean stowed
     ) {
-        return resolvePlacement(appMode, packageName, voiceOrControlActive, customPosition, pillTucked, false);
+        return resolvePlacement(appMode, packageName, voiceOrControlActive, customPosition, stowed, false);
     }
 
     static ResolvedPlacement resolvePlacement(
@@ -148,9 +149,20 @@ final class AlphaDockLayoutPolicy {
         String packageName,
         boolean voiceOrControlActive,
         PersistedPosition customPosition,
-        boolean pillTucked,
+        boolean stowed,
         boolean bottomInteractiveControls
     ) {
+        if (stowed && appMode != AlphaFloatingOverlayController.AppMode.CAMERA) {
+            return new ResolvedPlacement(
+                DockPlacement.STOWED_PILL,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
+                0,
+                DEFAULT_BOTTOM_MARGIN_DP,
+                false,
+                true,
+                false
+            );
+        }
         if (voiceOrControlActive) {
             return new ResolvedPlacement(
                 DockPlacement.BOTTOM_WIDE_BAR,
@@ -181,17 +193,6 @@ final class AlphaDockLayoutPolicy {
                 Gravity.BOTTOM | horizontalGravity,
                 EDGE_MARGIN_DP,
                 clampedY,
-                false,
-                true,
-                false
-            );
-        }
-        if (pillTucked) {
-            return new ResolvedPlacement(
-                DockPlacement.COMPACT_CENTER_PILL,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
-                0,
-                DEFAULT_BOTTOM_MARGIN_DP,
                 false,
                 true,
                 false
@@ -255,7 +256,7 @@ final class AlphaDockLayoutPolicy {
         return deltaY <= -thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.35f;
     }
 
-    static boolean isSwipeDownToTuckPill(float deltaX, float deltaY, float thresholdPx) {
+    static boolean isSwipeDownToStow(float deltaX, float deltaY, float thresholdPx) {
         return deltaY >= thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.2f;
     }
 

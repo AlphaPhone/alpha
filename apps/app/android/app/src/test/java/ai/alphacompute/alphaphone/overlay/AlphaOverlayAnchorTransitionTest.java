@@ -178,10 +178,10 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
 
-        controller.tuckBarToCompactPillForTest();
+        controller.stowDockForTest();
         advanceMs(16);
 
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
         assertNotNull(getField(controller, "pillWidthAnimator"));

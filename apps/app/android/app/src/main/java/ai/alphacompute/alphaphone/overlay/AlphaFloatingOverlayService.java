@@ -25,6 +25,10 @@ import android.util.Log;
 public final class AlphaFloatingOverlayService extends Service {
     public static final String ACTION_HANDOFF_VOICE = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE";
     public static final String EXTRA_HANDOFF_SOURCE = "handoff_source";
+    /** Opens the floating Ask Alpha sheet over the calling Alpha app, sending {@link #EXTRA_PROMPT} or starting voice. */
+    public static final String ACTION_ASK_ALPHA = "ai.alphacompute.alphaphone.action.ASK_ALPHA";
+    public static final String EXTRA_PROMPT = "prompt";
+    public static final String EXTRA_START_VOICE = "start_voice";
 
     private static final String TAG = "AlphaFloatingOverlaySvc";
     private static final String CHANNEL_ID = "alpha-floating-overlay";
@@ -156,6 +160,8 @@ public final class AlphaFloatingOverlayService extends Service {
         if (intent != null && ACTION_HANDOFF_VOICE.equals(intent.getAction())) {
             String source = intent.getStringExtra(EXTRA_HANDOFF_SOURCE);
             controller.continueVoiceFromHandoff(source == null || source.isBlank() ? "native-handoff" : source);
+        } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())) {
+            controller.askFromApp(intent.getStringExtra(EXTRA_PROMPT), intent.getBooleanExtra(EXTRA_START_VOICE, false));
         }
         return START_STICKY;
     }

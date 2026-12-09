@@ -201,7 +201,7 @@ public final class AlphaOgOverlayDockTest {
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, homeBar.gravity());
         assertTrue(homeBar.wideBar());
 
-        AlphaDockLayoutPolicy.ResolvedPlacement tuckedHome = AlphaDockLayoutPolicy.resolvePlacement(
+        AlphaDockLayoutPolicy.ResolvedPlacement stowedHome = AlphaDockLayoutPolicy.resolvePlacement(
             AlphaFloatingOverlayController.AppMode.STANDARD,
             "com.android.launcher3",
             false,
@@ -209,9 +209,29 @@ public final class AlphaOgOverlayDockTest {
             true,
             false
         );
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, tuckedHome.placement());
-        assertTrue(tuckedHome.compactPill());
-        assertFalse(tuckedHome.wideBar());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, stowedHome.placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, stowedHome.gravity());
+        assertFalse(stowedHome.wideBar());
+
+        AlphaDockLayoutPolicy.ResolvedPlacement stowedWhileListening = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.NATIVE_APP,
+            "ai.alphacompute.native.messages",
+            true,
+            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT,
+            true,
+            false
+        );
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, stowedWhileListening.placement());
+
+        AlphaDockLayoutPolicy.ResolvedPlacement cameraNeverStows = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.CAMERA,
+            "ai.alphacompute.native.camera",
+            false,
+            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT,
+            true,
+            false
+        );
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.TOP_RIGHT_CAMERA_BUBBLE, cameraNeverStows.placement());
 
         AlphaDockLayoutPolicy.ResolvedPlacement activeVoiceInCamera = AlphaDockLayoutPolicy.resolvePlacement(
             AlphaFloatingOverlayController.AppMode.CAMERA,
@@ -247,9 +267,9 @@ public final class AlphaOgOverlayDockTest {
         assertTrue(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(6f, -90f, 72f));
         assertFalse(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(120f, -80f, 72f));
         assertFalse(AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(0f, 80f, 72f));
-        assertTrue(AlphaDockLayoutPolicy.isSwipeDownToTuckPill(6f, 84f, 72f));
-        assertFalse(AlphaDockLayoutPolicy.isSwipeDownToTuckPill(120f, 80f, 72f));
-        assertFalse(AlphaDockLayoutPolicy.isSwipeDownToTuckPill(0f, -80f, 72f));
+        assertTrue(AlphaDockLayoutPolicy.isSwipeDownToStow(6f, 84f, 72f));
+        assertFalse(AlphaDockLayoutPolicy.isSwipeDownToStow(120f, 80f, 72f));
+        assertFalse(AlphaDockLayoutPolicy.isSwipeDownToStow(0f, -80f, 72f));
     }
 
     @Test
@@ -836,11 +856,18 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(View.GONE, kbBtn.getVisibility());
             assertEquals(View.VISIBLE, micBtn.getVisibility());
 
-            controller.tuckBarToCompactPillForTest();
+            controller.stowDockForTest();
             drainFrame();
-            assertTrue(controller.isPillTucked());
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
-            assertEquals(View.VISIBLE, kbBtn.getVisibility());
+            assertTrue(controller.isPillStowed());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
+            assertEquals(View.GONE, micBtn.getVisibility());
+            assertEquals("Show Ask Alpha", String.valueOf(pill.getContentDescription()));
+
+            pill.performClick();
+            drainFrame();
+            assertFalse(controller.isPillStowed());
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
             assertEquals(View.VISIBLE, micBtn.getVisibility());
 
             controller.onVoiceState(true, "Listening...");
@@ -900,7 +927,7 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
             drainFrame();
-            assertFalse(controller.isPillTucked());
+            assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
 
             controller.onOverlayEnvironmentChanged(true, false, false);
@@ -935,7 +962,7 @@ public final class AlphaOgOverlayDockTest {
             controller.collapseToPill();
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
-            assertFalse(controller.isPillTucked());
+            assertFalse(controller.isPillStowed());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         } finally {
             controller.onOverlayEnvironmentChanged(false, false, false);
@@ -1052,7 +1079,7 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(wideW > 200);
             pill.layout(0, 0, wideW, 120);
 
-            controller.tuckBarToCompactPillForTest();
+            controller.stowDockForTest();
             assertTrue(controller.isPillWidthAnimating());
             assertEquals(1f, pill.getAlpha(), 0.001f);
             assertEquals(1f, pill.getScaleX(), 0.001f);
@@ -1080,6 +1107,10 @@ public final class AlphaOgOverlayDockTest {
             controller.onVoiceState(true, "");
             drainFrame();
             assertEquals(1f, pill.getAlpha(), 0.001f);
+            assertTrue(controller.isPillStowed());
+            assertEquals(tuckedW, pill.getLayoutParams().width);
+
+            controller.unstowDockForTest();
             for (int frame = 0; frame < 20; frame++) {
                 ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
             }
@@ -1134,7 +1165,9 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
             assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
 
-            controller.tuckBarToCompactPillForTest();
+            controller.onForegroundWindowChanged("ai.alphacompute.native.notes", "NotesActivity", false, false);
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
             drainFrame();
             assertFalse(controller.currentPlacement().wideBar());
 
