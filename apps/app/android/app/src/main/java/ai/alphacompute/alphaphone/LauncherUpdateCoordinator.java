@@ -320,6 +320,14 @@ final class LauncherUpdateCoordinator {
 
   static void committing(String id) throws Exception { store().committing(id); }
 
+  /** Starts the zero-cloud local agent {@link #stop} drained once no update pause or activation refuses starts. */
+  static void resumeLocalAgent() {
+   Context current = context;
+   if (current == null || !AlphaAgentService.shouldUseLocalRunner(current)) return;
+   try { AlphaAgentService.startAgent(current); }
+   catch (RuntimeException paused) {}
+  }
+
   static boolean binds(RuntimeUpdatePause.Record record, PackageInstaller.SessionInfo session) {
    if (session == null) return false;
    try {
@@ -1182,6 +1190,7 @@ final class LauncherUpdateCoordinator {
    settleUpdate(preparation.id, "failed");
   }
   BARRIER.clearActivationIf(preparation);
+  if (pauseOwned) UpdatePause.resumeLocalAgent();
  }
 
  private LauncherApkVariant installedVariant() throws Exception {
@@ -1257,6 +1266,7 @@ final class LauncherUpdateCoordinator {
      catch (IOException ignored) {}
     }
     settleUpdate(settled.id, installed ? "installed" : "canceled");
+    if (!installed) UpdatePause.resumeLocalAgent();
     return true;
    }
   } catch (Exception unavailable) {}
