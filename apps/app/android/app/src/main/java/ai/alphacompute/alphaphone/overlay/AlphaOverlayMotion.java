@@ -11,10 +11,12 @@ import android.view.animation.PathInterpolator;
  */
 final class AlphaOverlayMotion {
     static final long DURATION_FAST_MS = 120L;
+    static final long DURATION_INNER_CROSSFADE_MS = 100L;
+    static final long DURATION_DYNAMIC_MORPH_MS = 220L;
     static final long DURATION_BASE_MS = 250L;
-    static final long DURATION_SHEET_RISE_MS = 280L;
-    static final long DURATION_SHEET_DISMISS_MS = 240L;
-    static final long DURATION_SHEET_SETTLE_MS = 420L;
+    static final long DURATION_SHEET_RISE_MS = 220L;
+    static final long DURATION_SHEET_DISMISS_MS = 220L;
+    static final long DURATION_SHEET_SETTLE_MS = 260L;
     static final long DURATION_RISE_MS = 460L;
     static final long SWEEP_DURATION_MS = 1_000L;
     static final long BLINK_DURATION_MS = 1_200L;
@@ -31,6 +33,10 @@ final class AlphaOverlayMotion {
 
     static Interpolator standardInterpolator() {
         return new PathInterpolator(0.19f, 1f, 0.22f, 1f);
+    }
+
+    static Interpolator dynamicIslandInterpolator() {
+        return new PathInterpolator(0.2f, 0f, 0f, 1f);
     }
 
     static Interpolator sheetSettleInterpolator() {
