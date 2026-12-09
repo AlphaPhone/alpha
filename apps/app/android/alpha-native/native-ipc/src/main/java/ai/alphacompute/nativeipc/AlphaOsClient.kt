@@ -57,6 +57,7 @@ class AlphaOsClient(
     themeController: AlphaThemeOverlayController? = null,
     profileManager: ReversibleProfileManager? = null,
     private val playBridge: AlphaPlayBridge? = context?.let { AlphaPlayBridge(it.applicationContext) },
+    private val playDownloader: SandboxedPlayDownloader? = context?.let { SandboxedPlayDownloader.forAndroid(it.applicationContext) },
     private val avfBridge: AvfTerminalBridge? = context?.let { AvfTerminalBridge.forAndroid(it.applicationContext) },
     private val onEvictLocalLlm: (() -> Boolean)? = null,
     private val onLifecycleCommand: ((String) -> String?)? = null,
@@ -477,31 +478,62 @@ class AlphaOsClient(
         if (currentPlay.isBusy || currentPlay.isFullyInstalled) return
         playJob?.cancel()
 
-        // On real Alpha ROM with GmsCompat + AlphaPlayInstallerService: run real Binder IPC installSuite.
+        // On real Alpha ROM with GmsCompat + AlphaPlayInstallerService: fetch, verify, stage, and install.
         if (playBridge != null && currentPlay.gmsCompatPresent && currentPlay.installerServiceReady && !currentPlay.usingStockRomPreview) {
-            playJob = scope.launch(Dispatchers.IO) {
-                val result = runCatching {
-                    playBridge.installSuite(null) { phase, _, failureCode ->
-                        val next = playStateMachine.onBridgePhase(
-                            phase = phase,
-                            failureMessage = failureCode.takeIf { it.isNotBlank() },
-                        )
-                        _state.update { current -> current.copy(sandboxedPlay = next) }
+            playJob = scope.launch(ioDispatcher) {
+                var stagedRelease: SandboxedPlayDownloader.StagedPlayRelease? = null
+                try {
+                    val manifestJson = if (playDownloader != null) {
+                        stagedRelease = playDownloader.fetchAndStage { progress ->
+                            val next = playStateMachine.onDownloadProgress(progress)
+                            _state.update { current -> current.copy(sandboxedPlay = next) }
+                        }
+                        stagedRelease.manifestJson
+                    } else {
+                        null
                     }
-                }.getOrNull()
-                val refreshedAudit = runCatching { playBridge.audit() }.getOrNull()
-                if (refreshedAudit != null) {
-                    val synced = playStateMachine.syncFromAlphaPlayAudit(refreshedAudit)
-                    val failure = result?.optString("failureMessage", "")?.takeIf { it.isNotBlank() }
-                    _state.update { current ->
-                        current.copy(
-                            sandboxedPlay = if (failure != null && !result.optBoolean("ok", false)) {
-                                synced.copy(phase = PlayInstallPhase.FAILED, failureMessage = failure)
-                            } else {
-                                synced
-                            },
-                        )
+                    val result = runCatching {
+                        playBridge.installSuite(manifestJson) { phase, _, failureCode ->
+                            val next = playStateMachine.onBridgePhase(
+                                phase = phase,
+                                failureMessage = failureCode.takeIf { it.isNotBlank() },
+                            )
+                            _state.update { current -> current.copy(sandboxedPlay = next) }
+                        }
+                    }.getOrNull()
+                    val refreshedAudit = runCatching { playBridge.audit() }.getOrNull()
+                    if (refreshedAudit != null) {
+                        val synced = playStateMachine.syncFromAlphaPlayAudit(refreshedAudit)
+                        val failure = result?.optString("failureMessage", "")?.takeIf { it.isNotBlank() }
+                        _state.update { current ->
+                            current.copy(
+                                sandboxedPlay = if (failure != null && !result.optBoolean("ok", false)) {
+                                    synced.copy(
+                                        phase = PlayInstallPhase.FAILED,
+                                        progressDetail = null,
+                                        downloadProgressFraction = null,
+                                        failureMessage = failure,
+                                    )
+                                } else {
+                                    synced
+                                },
+                            )
+                        }
                     }
+                } catch (downloadError: SandboxedPlayDownloader.DownloadFailureException) {
+                    val failed = playStateMachine.onBridgePhase(
+                        phase = "failed",
+                        failureMessage = downloadError.message ?: downloadError.failureCode,
+                    )
+                    _state.update { current -> current.copy(sandboxedPlay = failed) }
+                } catch (unexpected: Exception) {
+                    val failed = playStateMachine.onBridgePhase(
+                        phase = "failed",
+                        failureMessage = unexpected.message ?: "Sandboxed Play download failed",
+                    )
+                    _state.update { current -> current.copy(sandboxedPlay = failed) }
+                } finally {
+                    stagedRelease?.cleanup()
                 }
             }
             return

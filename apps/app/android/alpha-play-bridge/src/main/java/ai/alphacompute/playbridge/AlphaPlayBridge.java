@@ -49,6 +49,10 @@ public final class AlphaPlayBridge {
     /** Binder transaction code matching {@code AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE}. */
     public static final int TRANSACTION_INSTALL_PACKAGE = IBinder.FIRST_CALL_TRANSACTION;
 
+    /** Binder transaction code matching {@code AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE_SPLITS}. */
+    public static final int TRANSACTION_INSTALL_PACKAGE_SPLITS = IBinder.FIRST_CALL_TRANSACTION + 1;
+
+    private static final String DEFAULT_STAGED_DIR = "sandboxed-play";
     private static final long BIND_TIMEOUT_MS = 10_000L;
     private static final long MAX_MANIFEST_BYTES = 256L * 1024L;
     private static final int HASH_BUFFER_BYTES = 8 * 1024;
@@ -98,6 +102,12 @@ public final class AlphaPlayBridge {
             new AndroidPackageInspector(Objects.requireNonNull(context, "context").getApplicationContext()),
             new AndroidInstallerGateway(context.getApplicationContext())
         );
+    }
+
+    /** Returns the private app-local staging directory used by {@code AlphaPlayBridge}. */
+    public static Path stagingDirectory(Context context) {
+        Context appContext = Objects.requireNonNull(context, "context").getApplicationContext();
+        return appContext.getNoBackupFilesDir().toPath().resolve(DEFAULT_STAGED_DIR);
     }
 
     /** Constructs a bridge with explicit ports for deterministic JVM unit verification. */
@@ -267,8 +277,11 @@ public final class AlphaPlayBridge {
                 notifyProgress(listener, "failed", "", verified.failureCode());
                 return serializeOutcome(verified, before);
             }
-            Set<String> completed = new HashSet<>();
+            Set<String> completed = installedPackageSet(before);
             for (SandboxedPlayPolicy.ManifestPackageSpec entry : manifest.entries()) {
+                if (completed.contains(entry.packageName())) {
+                    continue;
+                }
                 SandboxedPlayPolicy.ValidationOutcome orderCheck =
                     SandboxedPlayPolicy.validateStepOrder(entry.packageName(), completed);
                 if (!orderCheck.ok()) {
@@ -404,7 +417,7 @@ public final class AlphaPlayBridge {
         return SandboxedPlayPolicy.ValidationOutcome.pass();
     }
 
-    /** Verifies one staged APK file for path containment, exact byte size, and streaming SHA-256 match. */
+    /** Verifies every staged APK split declared in {@code entry} for path containment, exact size, and streaming SHA-256. */
     public static SandboxedPlayPolicy.ValidationOutcome verifyStagedApkFile(
         Path stagingDir,
         SandboxedPlayPolicy.ManifestPackageSpec entry
@@ -412,33 +425,56 @@ public final class AlphaPlayBridge {
         if (entry == null) {
             return SandboxedPlayPolicy.ValidationOutcome.fail("NULL_ENTRY", "Manifest entry is required");
         }
-        Path stagedApk = resolveStagedApkPath(stagingDir, entry.apkFileName());
+        List<SandboxedPlayPolicy.SplitApkSpec> splits = entry.effectiveSplits();
+        if (splits.isEmpty() || splits.size() > SandboxedPlayPolicy.MAX_SPLITS_PER_PACKAGE) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                "INVALID_SPLIT_COUNT",
+                "Split count outside bounds for " + entry.packageName()
+            );
+        }
+        for (SandboxedPlayPolicy.SplitApkSpec split : splits) {
+            SandboxedPlayPolicy.ValidationOutcome splitOutcome = verifyStagedSplitFile(stagingDir, split);
+            if (!splitOutcome.ok()) {
+                return splitOutcome;
+            }
+        }
+        return SandboxedPlayPolicy.ValidationOutcome.pass();
+    }
+
+    private static SandboxedPlayPolicy.ValidationOutcome verifyStagedSplitFile(
+        Path stagingDir,
+        SandboxedPlayPolicy.SplitApkSpec split
+    ) {
+        if (split == null) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail("NULL_SPLIT", "Split entry is required");
+        }
+        Path stagedApk = resolveStagedApkPath(stagingDir, split.apkFileName());
         if (stagedApk == null) {
             return SandboxedPlayPolicy.ValidationOutcome.fail(
                 "STAGED_APK_MISSING",
-                "Verified staged APK missing or unsafe: " + entry.apkFileName()
+                "Verified staged APK missing or unsafe: " + split.apkFileName()
             );
         }
         try {
             long actualSize = Files.size(stagedApk);
-            if (actualSize != entry.sizeBytes()) {
+            if (actualSize != split.sizeBytes()) {
                 return SandboxedPlayPolicy.ValidationOutcome.fail(
                     "STAGED_APK_SIZE_MISMATCH",
-                    "Staged APK size mismatch for " + entry.apkFileName()
+                    "Staged APK size mismatch for " + split.apkFileName()
                 );
             }
             String actualSha256 = sha256FileHex(stagedApk);
-            if (!SandboxedPlayPolicy.constantTimeHexEquals(entry.apkSha256(), actualSha256)) {
+            if (!SandboxedPlayPolicy.constantTimeHexEquals(split.apkSha256(), actualSha256)) {
                 return SandboxedPlayPolicy.ValidationOutcome.fail(
                     "STAGED_APK_SHA256_MISMATCH",
-                    "Staged APK SHA-256 mismatch for " + entry.apkFileName()
+                    "Staged APK SHA-256 mismatch for " + split.apkFileName()
                 );
             }
             return SandboxedPlayPolicy.ValidationOutcome.pass();
         } catch (IOException unreadable) {
             return SandboxedPlayPolicy.ValidationOutcome.fail(
                 "STAGED_APK_UNREADABLE",
-                "Unable to verify staged APK " + entry.apkFileName()
+                "Unable to verify staged APK " + split.apkFileName()
             );
         }
     }
@@ -511,6 +547,79 @@ public final class AlphaPlayBridge {
         }
     }
 
+    /** Executes one cross-process Binder transaction carrying multi-split metadata and read-only APK descriptors. */
+    static SandboxedPlayPolicy.ValidationOutcome transactInstallSplits(
+        IBinder binder,
+        SandboxedPlayPolicy.ManifestPackageSpec entry,
+        List<ParcelFileDescriptor> splitFds
+    ) {
+        if (binder == null || entry == null || splitFds == null) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                "INSTALLER_INVALID_ARGS",
+                "Binder, manifest entry, and split APK descriptors are required"
+            );
+        }
+        List<SandboxedPlayPolicy.SplitApkSpec> splits = entry.effectiveSplits();
+        if (splits.isEmpty()
+            || splits.size() > SandboxedPlayPolicy.MAX_SPLITS_PER_PACKAGE
+            || splits.size() != splitFds.size()) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                "INSTALLER_INVALID_ARGS",
+                "Split APK descriptor count mismatch for " + entry.packageName()
+            );
+        }
+        for (ParcelFileDescriptor fd : splitFds) {
+            if (fd == null) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "INSTALLER_INVALID_ARGS",
+                    "Null split APK descriptor for " + entry.packageName()
+                );
+            }
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(INSTALLER_BINDER_DESCRIPTOR);
+            data.writeString(entry.packageName());
+            data.writeLong(entry.versionCode());
+            data.writeString(entry.signerSha256());
+            data.writeInt(splits.size());
+            for (int index = 0; index < splits.size(); index++) {
+                SandboxedPlayPolicy.SplitApkSpec split = splits.get(index);
+                data.writeString(split.apkFileName());
+                data.writeString(split.apkSha256());
+                data.writeLong(split.sizeBytes());
+                data.writeInt(1);
+                splitFds.get(index).writeToParcel(data, 0);
+            }
+            if (!binder.transact(TRANSACTION_INSTALL_PACKAGE_SPLITS, data, reply, 0)) {
+                return SandboxedPlayPolicy.ValidationOutcome.fail(
+                    "INSTALLER_TRANSACT_FAILED",
+                    "AlphaPlayInstaller rejected multi-split install transaction for " + entry.packageName()
+                );
+            }
+            reply.readException();
+            boolean ok = reply.readInt() != 0;
+            String failureCode = reply.readString();
+            String message = reply.readString();
+            if (ok) {
+                return SandboxedPlayPolicy.ValidationOutcome.pass();
+            }
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                failureCode == null || failureCode.isBlank() ? "INSTALLER_FAILED" : failureCode,
+                message == null || message.isBlank() ? "AlphaPlayInstaller refused package" : message
+            );
+        } catch (RemoteException | RuntimeException error) {
+            return SandboxedPlayPolicy.ValidationOutcome.fail(
+                "INSTALLER_IPC_ERROR",
+                error.getMessage() == null ? "Binder IPC failed" : error.getMessage()
+            );
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
     private SandboxedPlayPolicy.InstallManifestSpec resolveManifest(JSONObject raw) {
         if (raw != null && raw.length() > 0) {
             return parseManifest(raw);
@@ -535,13 +644,30 @@ public final class AlphaPlayBridge {
                     entries.add(null);
                     continue;
                 }
+                List<SandboxedPlayPolicy.SplitApkSpec> splits = new ArrayList<>();
+                JSONArray splitsJson = item.optJSONArray("splits");
+                if (splitsJson != null) {
+                    for (int s = 0; s < splitsJson.length(); s++) {
+                        JSONObject splitObj = splitsJson.optJSONObject(s);
+                        if (splitObj == null) {
+                            splits.add(null);
+                            continue;
+                        }
+                        splits.add(new SandboxedPlayPolicy.SplitApkSpec(
+                            splitObj.optString("apkFileName", null),
+                            splitObj.optString("apkSha256", null),
+                            splitObj.optLong("sizeBytes", 0L)
+                        ));
+                    }
+                }
                 entries.add(new SandboxedPlayPolicy.ManifestPackageSpec(
                     item.optString("packageName", null),
                     item.optLong("versionCode", 0L),
                     item.optString("apkFileName", null),
                     item.optString("apkSha256", null),
                     item.optString("signerSha256", null),
-                    item.optLong("sizeBytes", 0L)
+                    item.optLong("sizeBytes", 0L),
+                    splits
                 ));
             }
         }
@@ -721,7 +847,6 @@ public final class AlphaPlayBridge {
     }
 
     private static final class AndroidInstallerGateway implements InstallerGateway {
-        private static final String STAGED_DIR = "sandboxed-play";
         private static final String STAGED_MANIFEST_FILE = "release-manifest.json";
         private final Context context;
 
@@ -730,7 +855,7 @@ public final class AlphaPlayBridge {
         }
 
         private Path stagingDir() {
-            return context.getNoBackupFilesDir().toPath().resolve(STAGED_DIR);
+            return AlphaPlayBridge.stagingDirectory(context);
         }
 
         @Override public SandboxedPlayPolicy.InstallManifestSpec loadStagedManifest() {
@@ -788,12 +913,17 @@ public final class AlphaPlayBridge {
             if (!artifactCheck.ok()) {
                 return artifactCheck;
             }
-            Path stagedApk = resolveStagedApkPath(dir, entry.apkFileName());
-            if (stagedApk == null) {
-                return SandboxedPlayPolicy.ValidationOutcome.fail(
-                    "STAGED_APK_MISSING",
-                    "Verified staged APK missing or unsafe: " + entry.apkFileName()
-                );
+            List<SandboxedPlayPolicy.SplitApkSpec> splits = entry.effectiveSplits();
+            List<Path> stagedPaths = new ArrayList<>(splits.size());
+            for (SandboxedPlayPolicy.SplitApkSpec split : splits) {
+                Path stagedApk = resolveStagedApkPath(dir, split.apkFileName());
+                if (stagedApk == null) {
+                    return SandboxedPlayPolicy.ValidationOutcome.fail(
+                        "STAGED_APK_MISSING",
+                        "Verified staged APK missing or unsafe: " + split.apkFileName()
+                    );
+                }
+                stagedPaths.add(stagedApk);
             }
             Intent bindIntent = new Intent(SandboxedPlayPolicy.INSTALLER_ACTION)
                 .setPackage(SandboxedPlayPolicy.INSTALLER_PACKAGE);
@@ -841,11 +971,30 @@ public final class AlphaPlayBridge {
                         "AlphaPlayInstaller disconnected before transaction"
                     );
                 }
-                try (ParcelFileDescriptor apkFd = ParcelFileDescriptor.open(
-                    stagedApk.toFile(),
-                    ParcelFileDescriptor.MODE_READ_ONLY
-                )) {
-                    return transactInstall(binder, entry, apkFd);
+                if (stagedPaths.size() == 1) {
+                    try (ParcelFileDescriptor apkFd = ParcelFileDescriptor.open(
+                        stagedPaths.get(0).toFile(),
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                    )) {
+                        return transactInstall(binder, entry, apkFd);
+                    }
+                }
+                List<ParcelFileDescriptor> splitFds = new ArrayList<>(stagedPaths.size());
+                try {
+                    for (Path splitPath : stagedPaths) {
+                        splitFds.add(ParcelFileDescriptor.open(
+                            splitPath.toFile(),
+                            ParcelFileDescriptor.MODE_READ_ONLY
+                        ));
+                    }
+                    return transactInstallSplits(binder, entry, splitFds);
+                } finally {
+                    for (ParcelFileDescriptor fd : splitFds) {
+                        try {
+                            fd.close();
+                        } catch (IOException ignored) {
+                        }
+                    }
                 }
             } catch (InterruptedException interrupted) {
                 Thread.currentThread().interrupt();

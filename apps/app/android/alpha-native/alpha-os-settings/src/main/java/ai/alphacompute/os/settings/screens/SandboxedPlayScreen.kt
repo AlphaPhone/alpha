@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.screens
 
 import ai.alphacompute.ipc.NativeSettingsScreen
+import ai.alphacompute.nativeipc.PlayInstallPhase
 import ai.alphacompute.nativeipc.PlayStepStatus
 import ai.alphacompute.nativeipc.SandboxedPlayState
 import ai.alphacompute.nativeui.components.AndroidSettingsScaffold
@@ -34,6 +35,7 @@ import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -110,6 +112,29 @@ internal fun SandboxedPlayScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
 
+                        val progressDetail = state.progressDetail
+                        if (state.isBusy && !progressDetail.isNullOrBlank()) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = progressDetail,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                val fraction = state.downloadProgressFraction
+                                if (fraction != null) {
+                                    LinearProgressIndicator(
+                                        progress = { fraction },
+                                        modifier = Modifier.fillMaxWidth(),
+                                    )
+                                } else {
+                                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                                }
+                            }
+                        }
+
                         val failureMessage = state.failureMessage
                         if (!failureMessage.isNullOrBlank()) {
                             Text(
@@ -176,7 +201,11 @@ internal fun SandboxedPlayScreen(
                     item {
                         val (pillLabel, pillTone) = when (step.status) {
                             PlayStepStatus.PENDING -> "Pending" to StatusTone.Neutral
-                            PlayStepStatus.IN_PROGRESS -> "Installing" to StatusTone.Active
+                            PlayStepStatus.IN_PROGRESS -> when (state.phase) {
+                                PlayInstallPhase.DOWNLOADING -> "Downloading" to StatusTone.Active
+                                PlayInstallPhase.VERIFYING -> "Verifying" to StatusTone.Active
+                                else -> "Installing" to StatusTone.Active
+                            }
                             PlayStepStatus.INSTALLED -> "Verified" to StatusTone.Ok
                             PlayStepStatus.FAILED -> "Failed" to StatusTone.Error
                         }
