@@ -1631,9 +1631,9 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(shownFill.body.pending).toMatchObject({ opId: nativeFill.opId, op: { type: "ui_set_text", nodeId: "n_field" } });
     expect(shownFill.body.pending).not.toHaveProperty("op.text");
     const filledScreen = await observe({ ...firefoxScreen, nodes: [] });
-    const fillReceipt = { opId: nativeFill.opId, outcome: "done", postSnapshotId: filledScreen.body.snapshotId };
-    expect(await settle(fillReceipt)).toEqual({ status: 409, body: { error: "READBACK_REQUIRED" } });
-    expect(await settle({ ...fillReceipt, textVerified: true, result: { text: exactText } })).toMatchObject({ status: 200 });
+    const namedFillReceipt = { opId: nativeFill.opId, outcome: "done", postSnapshotId: filledScreen.body.snapshotId };
+    expect(await settle(namedFillReceipt)).toEqual({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    expect(await settle({ ...namedFillReceipt, textVerified: true, result: { text: exactText } })).toMatchObject({ status: 200 });
     expect(await fillResult).toEqual({ status: 200, body: { status: "done", textVerified: true, postSnapshotId: filledScreen.body.snapshotId } });
 
     const pressScreen = await observe(firefoxScreen);
