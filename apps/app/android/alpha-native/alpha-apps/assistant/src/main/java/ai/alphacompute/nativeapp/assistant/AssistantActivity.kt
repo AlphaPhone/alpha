@@ -327,7 +327,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun handleVoiceMicTap() {
-        if (!voiceBridge.hasMicPermission() && voiceBridge.isRecognizerAvailable()) {
+        if (!voiceBridge.hasMicPermission()) {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         } else {
             openInlineVoiceMode()
