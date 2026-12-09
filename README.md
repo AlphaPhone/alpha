@@ -1538,7 +1538,13 @@ or conversation text.
   rename and Share. Saved rows from Google, or from a provider that cannot be
   verified, stay readable and removable, without rename, sharing or
   directions, and out of route-origin choices, also after a provider outage
-  or change.
+  or change. The badge is Google's unmodified `GoogleMaps_Logo_DarkGray.svg`
+  from its [attribution assets](https://developers.google.com/static/maps/documentation/images/Google_Maps_Attribution_Assets.zip),
+  kept as `apps/app/src/maps/google-maps-attribution.svg`.
+  These checks cover the Maps screen alone: Google-derived answers the
+  assistant speaks or keeps from a Maps read need provider-aware speech and
+  retention qualified under the operator's Google agreement before the
+  pilot accepts them.
 - **Evidence:** the APK digest, the Cloud API and admission versions, the
   device's Android build, the connectivity, each journey checked and its
   result; a rollout is complete only once the operator's live checks and the
