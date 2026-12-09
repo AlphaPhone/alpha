@@ -1,0 +1,1257 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
+import ai.alphacompute.ipc.AlphaIpcContract;
+import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.eliza.os.agent.AgentChannel;
+import ai.eliza.os.agent.ChannelPolicy.CallerKind;
+import ai.eliza.os.agent.ChannelPolicy.FailCode;
+import ai.eliza.os.agent.ChannelPolicy.Outcome;
+import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
+import android.Manifest;
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.provider.ContactsContract;
+import android.util.Log;
+import androidx.core.content.ContextCompat;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
+import java.util.regex.Pattern;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+
+/**
+ * Headless Core review coordinator handling {@code INBOX_COMPOSE_EMAIL} drafts, unified
+ * {@code /api/approvals} and Slack/Telegram/Signal proposal cards, and pre-turn
+ * {@code metadata.pendingReviews} / {@code DECIDE_PENDING_REVIEW} resolution.
+ *
+ * <p>Hard security invariants:
+ * <ul>
+ *   <li>Email compose NEVER sends silently: approval strictly opens the signed native Inbox
+ *       composer prefilled via {@code alpha://inbox/compose}.</li>
+ *   <li>Wallet transfer requests ({@code /api/wallet/requests} or any wallet-related approval)
+ *       are NEVER polled, surfaced in overlay, or admitted into {@code pendingReviews}.</li>
+ *   <li>{@code DECIDE_PENDING_REVIEW} decisions are admitted strictly against a snapshot captured
+ *       BEFORE sending the turn, preventing same-turn self-approval.</li>
+ *   <li>Dismissing the overlay sheet ({@code choose.accept(null)}) removes the local card without
+ *       approving or rejecting the backend record.</li>
+ * </ul>
+ */
+public final class AlphaHeadlessReviewCoordinator {
+    private static final String TAG = "AlphaHeadlessReview";
+
+    static final String ACTION_INBOX_COMPOSE_EMAIL = "INBOX_COMPOSE_EMAIL";
+    static final String ACTION_DECIDE_PENDING_REVIEW = "DECIDE_PENDING_REVIEW";
+
+    static final String ROUTE_APPROVALS_PENDING = "/api/approvals?state=pending&limit=50";
+    static final String ROUTE_APPROVALS_PREFIX = "/api/approvals/";
+    static final String ROUTE_SLACK_DRAFTS = "/api/slack/drafts";
+    static final String ROUTE_TELEGRAM_PROPOSALS = "/api/telegram/account/proposals";
+    static final String ROUTE_TELEGRAM_APPROVE = "/api/telegram/account/proposals/approve";
+    static final String ROUTE_TELEGRAM_DECLINE = "/api/telegram/account/proposals/decline";
+    static final String ROUTE_SIGNAL_PROPOSALS = "/api/signal/account/proposals";
+    static final String ROUTE_SIGNAL_APPROVE = "/api/signal/account/proposals/approve";
+    static final String ROUTE_SIGNAL_DECLINE = "/api/signal/account/proposals/decline";
+
+    static final int MAX_PENDING_REVIEWS = 8;
+    private static final int MAX_TITLE_CHARS = 160;
+    private static final int MAX_DETAIL_CHARS = 800;
+    private static final int MAX_RECIPIENTS = 20;
+    private static final int MAX_EMAIL_SUBJECT_CHARS = 300;
+    private static final int MAX_EMAIL_BODY_CHARS = 8_000;
+    private static final int MAX_SEEN_EMAIL_DRAFTS = 128;
+    private static final long RPC_TIMEOUT_MS = 10_000L;
+
+    private static final Pattern REVIEW_ID_PATTERN =
+        Pattern.compile("^[a-z][a-z0-9_-]{0,31}:[A-Za-z0-9._:@=+-]{1,256}$");
+    private static final Pattern REVIEW_TOKEN_DISALLOWED = Pattern.compile("[^A-Za-z0-9._:@=+-]");
+    private static final Pattern CONTROL_SINGLE_LINE = Pattern.compile("[\\p{Cc}\\u2028\\u2029]+");
+    private static final Pattern CONTROL_MULTI_LINE = Pattern.compile("[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]");
+    private static final Pattern WALLET_BLOCKED_PATTERN = Pattern.compile(
+        "wallet|solana|ethereum|blockchain|token_?transfer|send_?token|transfer_?funds|spend_?limit|(?:^|[^a-z])crypto(?:$|[^a-z])",
+        Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Set<String> ALLOWED_PENDING_REVIEW_KINDS = Set.of(
+        "sms",
+        "email",
+        "contact",
+        "call",
+        "calendar",
+        "telegram",
+        "slack",
+        "files",
+        "browser",
+        "screen",
+        "notes",
+        "photos",
+        "recording_summary",
+        "device_action"
+    );
+
+    /** Minimal async RPC seam for Resident Agent approval and messaging proposal routes. */
+    @FunctionalInterface
+    public interface Rpc {
+        CompletableFuture<AgentChannel.Response> request(String method, String path, byte[] body);
+    }
+
+    /** Read-only contact email resolver for named recipients in {@code INBOX_COMPOSE_EMAIL}. */
+    @FunctionalInterface
+    public interface EmailContactResolver {
+        ResolvedEmailContact resolve(String query);
+    }
+
+    /** Launches the signed native Inbox compose screen with a prefilled draft (never sends). */
+    @FunctionalInterface
+    public interface InboxComposeLauncher {
+        boolean openComposeDraft(List<String> to, String cc, String subject, String body);
+    }
+
+    /** Overlay UI callback presenting tracked review cards and dismissing them on voice resolution. */
+    public interface ReviewPresenter {
+        void showReview(
+            String reviewId,
+            String kind,
+            String title,
+            String detail,
+            String approveLabel,
+            String cancelLabel,
+            Consumer<Boolean> choose
+        );
+
+        default void dismissReview(String reviewId) {}
+    }
+
+    /** Contact email lookup result for {@code INBOX_COMPOSE_EMAIL} contact names. */
+    public record ResolvedEmailContact(String displayName, String emailAddress, boolean ambiguous) {}
+
+    /** Parsed {@code INBOX_COMPOSE_EMAIL} local draft handoff from {@code actionResults}. */
+    public record EmailDraft(
+        String requestMessageId,
+        List<String> to,
+        List<String> contacts,
+        String subject,
+        String body
+    ) {}
+
+    /** Parsed {@code DECIDE_PENDING_REVIEW} structured decision from {@code actionResults}. */
+    public record PendingReviewDecision(
+        String reviewId,
+        String decision,
+        Integer choiceIndex
+    ) {}
+
+    /** Validated summary entry carried in {@code metadata.pendingReviews}. */
+    public record PendingReviewSummary(
+        String id,
+        String kind,
+        String title,
+        String detail,
+        String status
+    ) {
+        public JSONObject toJson() {
+            JSONObject obj = new JSONObject();
+            try {
+                obj.put("id", id)
+                    .put("kind", kind)
+                    .put("title", title)
+                    .put("detail", detail)
+                    .put("status", status);
+            } catch (JSONException ignored) {
+            }
+            return obj;
+        }
+    }
+
+    /** Immutable pre-turn snapshot of active review cards preventing same-turn self-approval. */
+    public record PendingReviewsSnapshot(
+        List<PendingReviewSummary> summaries,
+        Set<String> allowedIds
+    ) {
+        public static final PendingReviewsSnapshot EMPTY = new PendingReviewsSnapshot(List.of(), Set.of());
+
+        public boolean isEmpty() {
+            return summaries == null || summaries.isEmpty();
+        }
+
+        public boolean containsId(String reviewId) {
+            return reviewId != null && allowedIds != null && allowedIds.contains(reviewId);
+        }
+
+        public JSONArray toJsonArray() {
+            JSONArray array = new JSONArray();
+            if (summaries != null) {
+                for (PendingReviewSummary summary : summaries) {
+                    array.put(summary.toJson());
+                }
+            }
+            return array;
+        }
+    }
+
+    /** Parsed {@code /api/approvals} pending request (non-Wallet). */
+    public record ApprovalItem(
+        String id,
+        String revision,
+        String reviewId,
+        String kind,
+        String title,
+        String detail
+    ) {}
+
+    /** Parsed open Slack send draft from {@code /api/slack/drafts}. */
+    public record SlackDraftItem(
+        String id,
+        int revision,
+        String reviewId,
+        String title,
+        String detail
+    ) {}
+
+    /** Parsed pending Telegram send proposal from {@code /api/telegram/account/proposals}. */
+    public record TelegramProposalItem(
+        long id,
+        int revision,
+        String reviewId,
+        String title,
+        String detail
+    ) {}
+
+    /** Parsed pending Signal send proposal from {@code /api/signal/account/proposals}. */
+    public record SignalProposalItem(
+        long id,
+        int revision,
+        String reviewId,
+        String title,
+        String detail
+    ) {}
+
+    private static final class ActiveReviewEntry {
+        final String reviewId;
+        final String kind;
+        final String revisionKey;
+        final String title;
+        final String detail;
+        final AtomicBoolean settled = new AtomicBoolean(false);
+        final Consumer<Boolean> executor;
+
+        ActiveReviewEntry(
+            String reviewId,
+            String kind,
+            String revisionKey,
+            String title,
+            String detail,
+            Consumer<Boolean> executor
+        ) {
+            this.reviewId = reviewId;
+            this.kind = kind;
+            this.revisionKey = revisionKey;
+            this.title = title;
+            this.detail = detail;
+            this.executor = executor;
+        }
+
+        boolean settle(boolean approved) {
+            if (!settled.compareAndSet(false, true)) {
+                return false;
+            }
+            executor.accept(approved);
+            return true;
+        }
+
+        boolean dismissWithoutDecision() {
+            return settled.compareAndSet(false, true);
+        }
+    }
+
+    private final boolean enabled;
+    private final EmailContactResolver contactResolver;
+    private final InboxComposeLauncher inboxComposeLauncher;
+    private final ExecutorService executor;
+    private final String channelOwner = "headless-review-" + UUID.randomUUID();
+    private final Map<String, ActiveReviewEntry> activeReviews = new LinkedHashMap<>();
+    private final Set<String> seenEmailDraftKeys = Collections.synchronizedSet(
+        Collections.newSetFromMap(new LinkedHashMap<String, Boolean>(64, 0.75f, false) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                return size() > MAX_SEEN_EMAIL_DRAFTS;
+            }
+        })
+    );
+    private final Set<String> recentlyDecidedKeys = Collections.newSetFromMap(new ConcurrentHashMap<>());
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+
+    public AlphaHeadlessReviewCoordinator(Context context) {
+        Context appContext = context.getApplicationContext();
+        this.enabled = BuildConfig.ALPHA_CORE_HEADLESS;
+        this.contactResolver = query -> resolveAndroidEmailContact(appContext, query);
+        this.inboxComposeLauncher = createAndroidInboxComposeLauncher(appContext);
+        this.executor = Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "AlphaHeadlessReview");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    AlphaHeadlessReviewCoordinator(
+        boolean enabled,
+        EmailContactResolver contactResolver,
+        InboxComposeLauncher inboxComposeLauncher,
+        ExecutorService executor
+    ) {
+        this.enabled = enabled;
+        this.contactResolver = contactResolver != null ? contactResolver : query -> null;
+        this.inboxComposeLauncher = inboxComposeLauncher != null ? inboxComposeLauncher : (to, cc, subject, body) -> false;
+        this.executor = executor != null ? executor : Executors.newSingleThreadExecutor(task -> {
+            Thread thread = new Thread(task, "AlphaHeadlessReviewTest");
+            thread.setDaemon(true);
+            return thread;
+        });
+    }
+
+    /** Captures an immutable pre-turn snapshot of active non-Wallet review cards for {@code metadata.pendingReviews}. */
+    public PendingReviewsSnapshot captureSnapshot(boolean sensitive) {
+        if (!enabled || closed.get() || sensitive) {
+            return PendingReviewsSnapshot.EMPTY;
+        }
+        List<PendingReviewSummary> summaries = new ArrayList<>();
+        Set<String> allowedIds = new LinkedHashSet<>();
+        synchronized (activeReviews) {
+            for (ActiveReviewEntry entry : activeReviews.values()) {
+                if (summaries.size() >= MAX_PENDING_REVIEWS) break;
+                if (entry.settled.get()) continue;
+                if (!isValidReviewId(entry.reviewId) || !ALLOWED_PENDING_REVIEW_KINDS.contains(entry.kind)) continue;
+                String title = cleanSingleLine(entry.title, MAX_TITLE_CHARS);
+                if (title.isEmpty()) continue;
+                String detail = cleanMultiLine(entry.detail, MAX_DETAIL_CHARS);
+                summaries.add(new PendingReviewSummary(
+                    entry.reviewId,
+                    entry.kind,
+                    title,
+                    detail,
+                    "awaiting_decision"
+                ));
+                allowedIds.add(entry.reviewId);
+            }
+        }
+        if (summaries.isEmpty()) {
+            return PendingReviewsSnapshot.EMPTY;
+        }
+        return new PendingReviewsSnapshot(
+            Collections.unmodifiableList(summaries),
+            Collections.unmodifiableSet(allowedIds)
+        );
+    }
+
+    /** Attaches {@code metadata.pendingReviews} to an outgoing turn payload when active cards exist. */
+    public static void attachPendingReviewsMetadata(JSONObject payload, PendingReviewsSnapshot snapshot) {
+        if (payload == null || snapshot == null || snapshot.isEmpty()) return;
+        try {
+            JSONObject metadata = payload.optJSONObject("metadata");
+            if (metadata == null) {
+                metadata = new JSONObject();
+                payload.put("metadata", metadata);
+            }
+            metadata.put("pendingReviews", snapshot.toJsonArray());
+        } catch (JSONException ignored) {
+        }
+    }
+
+    /** Extracts the last valid {@code INBOX_COMPOSE_EMAIL} local-compose draft from {@code actionResults}. */
+    public static EmailDraft extractEmailDraft(JSONArray actionResults, String fallbackTurnKey) {
+        if (actionResults == null || actionResults.length() == 0) return null;
+        EmailDraft matched = null;
+        for (int index = 0; index < actionResults.length(); index++) {
+            JSONObject entry = actionResults.optJSONObject(index);
+            if (entry == null || !ACTION_INBOX_COMPOSE_EMAIL.equals(entry.optString("action", ""))) continue;
+            JSONObject data = entry.optJSONObject("data");
+            if (data == null) continue;
+            JSONObject values = data.optJSONObject("values");
+            if (values == null) continue;
+            if (!"local-compose".equals(values.optString("mode", ""))) continue;
+            if (!"inbox".equals(values.optString("targetId", ""))) continue;
+            JSONObject draft = values.optJSONObject("emailDraft");
+            if (draft == null) continue;
+            String requestMessageId = draft.optString("requestMessageId", "").trim();
+            if (requestMessageId.isEmpty()) {
+                requestMessageId = fallbackTurnKey == null ? "" : fallbackTurnKey.trim();
+            }
+            if (requestMessageId.isEmpty()) {
+                requestMessageId = UUID.randomUUID().toString();
+            }
+            List<String> to = parseStringList(draft.optJSONArray("to"), true);
+            List<String> contacts = parseStringList(draft.optJSONArray("contacts"), false);
+            String subject = cleanSingleLine(draft.optString("subject", ""), MAX_EMAIL_SUBJECT_CHARS);
+            String body = cleanMultiLine(draft.optString("body", ""), MAX_EMAIL_BODY_CHARS);
+            if (to.isEmpty() && contacts.isEmpty() && subject.isEmpty() && body.isEmpty()) continue;
+            matched = new EmailDraft(
+                requestMessageId,
+                Collections.unmodifiableList(to),
+                Collections.unmodifiableList(contacts),
+                subject,
+                body
+            );
+        }
+        return matched;
+    }
+
+    /** Extracts valid structured {@code DECIDE_PENDING_REVIEW} decisions from {@code actionResults}. */
+    public static List<PendingReviewDecision> extractPendingReviewDecisions(JSONArray actionResults) {
+        if (actionResults == null || actionResults.length() == 0) return List.of();
+        List<PendingReviewDecision> decisions = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (int index = 0; index < actionResults.length(); index++) {
+            JSONObject entry = actionResults.optJSONObject(index);
+            if (entry == null || !ACTION_DECIDE_PENDING_REVIEW.equals(entry.optString("action", ""))) continue;
+            JSONObject data = entry.optJSONObject("data");
+            if (data == null) continue;
+            String errorCode = data.optString("code", "").trim();
+            if (!errorCode.isEmpty()) continue;
+            String reviewId = data.optString("reviewId", "").trim();
+            String decision = data.optString("decision", "").trim();
+            if (reviewId.isEmpty() || !isValidReviewId(reviewId) || !seen.add(reviewId)) continue;
+            if (!"approve".equals(decision) && !"decline".equals(decision) && !"choose".equals(decision)) continue;
+            Integer choiceIndex = null;
+            if (data.has("choiceIndex") && !data.isNull("choiceIndex")) {
+                int parsed = data.optInt("choiceIndex", -1);
+                if (parsed >= 0) choiceIndex = parsed;
+            }
+            if ("choose".equals(decision) && choiceIndex == null) continue;
+            decisions.add(new PendingReviewDecision(reviewId, decision, choiceIndex));
+        }
+        return Collections.unmodifiableList(decisions);
+    }
+
+    /** Builds the {@code alpha://inbox/compose} deep-link URI matching native {@code InboxAgentOpenHandler}. */
+    public static String buildInboxComposeUri(List<String> to, String cc, String subject, String body) {
+        StringBuilder uri = new StringBuilder(AlphaIpcContract.SCHEME_ALPHA).append("://inbox/compose");
+        boolean hasQuery = false;
+        String joinedTo = to == null ? "" : String.join(", ", to);
+        if (!joinedTo.isBlank()) {
+            uri.append("?to=").append(urlEncode(joinedTo));
+            hasQuery = true;
+        }
+        if (cc != null && !cc.isBlank()) {
+            uri.append(hasQuery ? "&cc=" : "?cc=").append(urlEncode(cc.trim()));
+            hasQuery = true;
+        }
+        if (subject != null && !subject.isBlank()) {
+            uri.append(hasQuery ? "&subject=" : "?subject=").append(urlEncode(subject));
+            hasQuery = true;
+        }
+        if (body != null && !body.isBlank()) {
+            uri.append(hasQuery ? "&body=" : "?body=").append(urlEncode(body));
+        }
+        return uri.toString();
+    }
+
+    /** Applies returned {@code DECIDE_PENDING_REVIEW} decisions strictly against the pre-turn snapshot. */
+    public Set<String> applyDecisions(
+        PendingReviewsSnapshot preTurnSnapshot,
+        List<PendingReviewDecision> decisions,
+        ReviewPresenter presenter
+    ) {
+        if (!enabled || closed.get() || preTurnSnapshot == null || preTurnSnapshot.isEmpty()
+            || decisions == null || decisions.isEmpty()) {
+            return Set.of();
+        }
+        Set<String> appliedIds = new LinkedHashSet<>();
+        for (PendingReviewDecision decision : decisions) {
+            if (decision == null || !preTurnSnapshot.containsId(decision.reviewId())) {
+                continue;
+            }
+            if (!"approve".equals(decision.decision()) && !"decline".equals(decision.decision())) {
+                continue;
+            }
+            boolean approved = "approve".equals(decision.decision());
+            ActiveReviewEntry entry;
+            synchronized (activeReviews) {
+                entry = activeReviews.remove(decision.reviewId());
+            }
+            if (entry == null) {
+                continue;
+            }
+            if (presenter != null) {
+                presenter.dismissReview(decision.reviewId());
+            }
+            if (entry.settle(approved)) {
+                appliedIds.add(decision.reviewId());
+            }
+        }
+        return Collections.unmodifiableSet(appliedIds);
+    }
+
+    /** Presents an {@code INBOX_COMPOSE_EMAIL} owner-review card asynchronously. */
+    public void presentEmailDraftAsync(EmailDraft draft, ReviewPresenter presenter) {
+        if (!enabled || closed.get() || draft == null || presenter == null) return;
+        executor.execute(() -> presentEmailDraft(draft, presenter));
+    }
+
+    /** Presents an {@code INBOX_COMPOSE_EMAIL} owner-review card and opens signed native Inbox on tap. */
+    public boolean presentEmailDraft(EmailDraft draft, ReviewPresenter presenter) {
+        if (!enabled || closed.get() || draft == null || presenter == null) return false;
+        String reviewId = makeReviewId("email", draft.requestMessageId());
+        if (reviewId == null) return false;
+        String dedupKey = draft.requestMessageId() + "|" + String.join(",", draft.to())
+            + "|" + String.join(",", draft.contacts()) + "|" + draft.subject();
+        if (!seenEmailDraftKeys.add(dedupKey)) {
+            return false;
+        }
+        List<String> resolvedAddresses = new ArrayList<>(draft.to());
+        List<String> unaddressed = new ArrayList<>();
+        for (String contactName : draft.contacts()) {
+            ResolvedEmailContact resolved = contactResolver.resolve(contactName);
+            if (resolved != null && !resolved.ambiguous()
+                && resolved.emailAddress() != null && !resolved.emailAddress().isBlank()) {
+                if (!resolvedAddresses.contains(resolved.emailAddress())) {
+                    resolvedAddresses.add(resolved.emailAddress());
+                }
+            } else {
+                unaddressed.add(contactName);
+            }
+        }
+        List<String> displayRecipients = new ArrayList<>(resolvedAddresses);
+        displayRecipients.addAll(unaddressed);
+        String cardTitle = displayRecipients.isEmpty()
+            ? "Review email"
+            : "Email to " + String.join(", ", displayRecipients);
+        String detail = buildEmailReviewDetail(resolvedAddresses, unaddressed, draft.subject(), draft.body());
+        List<String> finalAddresses = Collections.unmodifiableList(resolvedAddresses);
+
+        ActiveReviewEntry entry = new ActiveReviewEntry(
+            reviewId,
+            "email",
+            draft.requestMessageId(),
+            cardTitle,
+            detail,
+            approved -> {
+                if (approved) {
+                    inboxComposeLauncher.openComposeDraft(finalAddresses, "", draft.subject(), draft.body());
+                }
+            }
+        );
+        return registerAndPresent(entry, "Open email draft", "Cancel", presenter);
+    }
+
+    /** Polls {@code /api/approvals}, Slack drafts, Telegram proposals, and Signal proposals asynchronously. */
+    public void pollAndReviewPendingAsync(
+        AgentChannel channel,
+        ReviewPresenter presenter,
+        Set<String> skipReviewIds
+    ) {
+        if (!enabled || closed.get() || channel == null || presenter == null) return;
+        Set<String> safeSkip = skipReviewIds == null ? Set.of() : Set.copyOf(skipReviewIds);
+        Rpc rpc = rpcForChannel(channel);
+        executor.execute(() -> pollAndReviewPending(rpc, presenter, safeSkip, Instant.now()));
+    }
+
+    /** Polls all pending non-Wallet approvals and messaging drafts/proposals and presents owner-review cards. */
+    public int pollAndReviewPending(
+        Rpc rpc,
+        ReviewPresenter presenter,
+        Set<String> skipReviewIds,
+        Instant now
+    ) {
+        if (!enabled || closed.get() || rpc == null || presenter == null) return 0;
+        Instant effectiveNow = now != null ? now : Instant.now();
+        Set<String> skip = skipReviewIds == null ? Set.of() : skipReviewIds;
+        int presented = 0;
+
+        JSONObject approvalsRoot = fetchJson(rpc, ROUTE_APPROVALS_PENDING);
+        if (approvalsRoot != null) {
+            for (ApprovalItem item : parsePendingApprovals(approvalsRoot.optJSONArray("approvals"), effectiveNow)) {
+                if (skip.contains(item.reviewId())) continue;
+                String revKey = item.reviewId() + "@" + item.revision();
+                if (recentlyDecidedKeys.contains(revKey)) continue;
+                ActiveReviewEntry entry = new ActiveReviewEntry(
+                    item.reviewId(),
+                    item.kind(),
+                    item.revision(),
+                    item.title(),
+                    item.detail(),
+                    approved -> resolveApprovalAsync(rpc, item, approved, revKey)
+                );
+                if (registerAndPresent(entry, "Approve", "Decline", presenter)) {
+                    presented++;
+                }
+            }
+        }
+
+        JSONObject slackRoot = fetchJson(rpc, ROUTE_SLACK_DRAFTS);
+        if (slackRoot != null) {
+            for (SlackDraftItem draft : parseSlackDrafts(slackRoot.optJSONArray("drafts"))) {
+                if (skip.contains(draft.reviewId())) continue;
+                String revKey = draft.reviewId() + "@" + draft.revision();
+                if (recentlyDecidedKeys.contains(revKey)) continue;
+                ActiveReviewEntry entry = new ActiveReviewEntry(
+                    draft.reviewId(),
+                    "slack",
+                    String.valueOf(draft.revision()),
+                    draft.title(),
+                    draft.detail(),
+                    approved -> resolveSlackDraftAsync(rpc, draft, approved, revKey)
+                );
+                if (registerAndPresent(entry, "Send", "Decline", presenter)) {
+                    presented++;
+                }
+            }
+        }
+
+        JSONObject telegramRoot = fetchJson(rpc, ROUTE_TELEGRAM_PROPOSALS);
+        if (telegramRoot != null) {
+            TelegramProposalItem proposal = parseTelegramProposal(telegramRoot.optJSONObject("pending"));
+            if (proposal != null && !skip.contains(proposal.reviewId())) {
+                String revKey = proposal.reviewId() + "@" + proposal.revision();
+                if (!recentlyDecidedKeys.contains(revKey)) {
+                    ActiveReviewEntry entry = new ActiveReviewEntry(
+                        proposal.reviewId(),
+                        "telegram",
+                        String.valueOf(proposal.revision()),
+                        proposal.title(),
+                        proposal.detail(),
+                        approved -> resolveTelegramProposalAsync(rpc, proposal, approved, revKey)
+                    );
+                    if (registerAndPresent(entry, "Send", "Decline", presenter)) {
+                        presented++;
+                    }
+                }
+            }
+        }
+
+        JSONObject signalRoot = fetchJson(rpc, ROUTE_SIGNAL_PROPOSALS);
+        if (signalRoot != null) {
+            SignalProposalItem proposal = parseSignalProposal(signalRoot.optJSONObject("pending"));
+            if (proposal != null && !skip.contains(proposal.reviewId())) {
+                String revKey = proposal.reviewId() + "@" + proposal.revision();
+                if (!recentlyDecidedKeys.contains(revKey)) {
+                    ActiveReviewEntry entry = new ActiveReviewEntry(
+                        proposal.reviewId(),
+                        "device_action",
+                        String.valueOf(proposal.revision()),
+                        proposal.title(),
+                        proposal.detail(),
+                        approved -> resolveSignalProposalAsync(rpc, proposal, approved, revKey)
+                    );
+                    if (registerAndPresent(entry, "Send", "Decline", presenter)) {
+                        presented++;
+                    }
+                }
+            }
+        }
+
+        return presented;
+    }
+
+    /** Parses pending non-Wallet approvals from {@code GET /api/approvals}. */
+    public static List<ApprovalItem> parsePendingApprovals(JSONArray approvals, Instant now) {
+        if (approvals == null || approvals.length() == 0) return List.of();
+        List<ApprovalItem> result = new ArrayList<>();
+        Set<String> seenIds = new LinkedHashSet<>();
+        for (int index = 0; index < approvals.length(); index++) {
+            JSONObject row = approvals.optJSONObject(index);
+            if (row == null) continue;
+            if (!"pending".equals(row.optString("state", "").trim())) continue;
+            String id = row.optString("id", "").trim();
+            String revision = row.optString("revision", "").trim();
+            if (id.isEmpty() || revision.isEmpty() || !seenIds.add(id)) continue;
+            String expiresAt = row.optString("expiresAt", "").trim();
+            if (!expiresAt.isEmpty() && isExpired(expiresAt, now)) continue;
+            if (isWalletOrBlockedApproval(row)) continue;
+
+            JSONObject payload = row.optJSONObject("payload");
+            JSONObject change = payload == null ? null : payload.optJSONObject("change");
+            String action = row.optString("action", "").trim();
+            String reason = row.optString("reason", "").trim();
+            String kind;
+            String reviewId;
+            String title;
+            String detail;
+
+            if (change != null && isCalendarChangeAction(change.optString("action", ""))) {
+                kind = "calendar";
+                reviewId = makeReviewId("calendar", id);
+                title = formatCalendarApprovalTitle(change);
+                detail = formatCalendarApprovalDetail(change, reason);
+            } else {
+                kind = "device_action";
+                reviewId = makeReviewId("approval", id);
+                title = formatGenericApprovalTitle(action, reason);
+                detail = formatGenericApprovalDetail(reason, payload);
+            }
+            if (reviewId == null || title.isEmpty()) continue;
+            result.add(new ApprovalItem(id, revision, reviewId, kind, title, detail));
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    /** Parses open Slack send drafts from {@code GET /api/slack/drafts}. */
+    public static List<SlackDraftItem> parseSlackDrafts(JSONArray drafts) {
+        if (drafts == null || drafts.length() == 0) return List.of();
+        List<SlackDraftItem> result = new ArrayList<>();
+        Set<String> seen = new LinkedHashSet<>();
+        for (int index = 0; index < drafts.length(); index++) {
+            JSONObject row = drafts.optJSONObject(index);
+            if (row == null) continue;
+            String phase = row.optString("phase", "open").trim();
+            if (!"open".equals(phase)) continue;
+            String id = row.optString("id", "").trim();
+            String channel = row.optString("channel", "").trim();
+            if (id.isEmpty() || channel.isEmpty() || !seen.add(id)) continue;
+            int revision = row.optInt("revision", 1);
+            if (revision < 0) continue;
+            String destination = firstNonBlank(row.optString("destination", ""), channel);
+            String teamName = firstNonBlank(row.optString("teamName", ""), row.optString("accountId", ""));
+            String text = cleanMultiLine(row.optString("text", ""), MAX_DETAIL_CHARS);
+            String reviewId = makeReviewId("slack", id);
+            if (reviewId == null) continue;
+            String title = teamName.isEmpty()
+                ? "Slack message to " + destination
+                : "Slack message to " + destination + " (" + teamName + ")";
+            result.add(new SlackDraftItem(id, revision, reviewId, cleanSingleLine(title, MAX_TITLE_CHARS), text));
+        }
+        return Collections.unmodifiableList(result);
+    }
+
+    /** Parses a pending Telegram send proposal from {@code GET /api/telegram/account/proposals}. */
+    public static TelegramProposalItem parseTelegramProposal(JSONObject pending) {
+        if (pending == null || !pending.has("id") || !pending.has("revision")) return null;
+        long id = pending.optLong("id", -1L);
+        int revision = pending.optInt("revision", -1);
+        String chat = pending.optString("chat", "").trim();
+        String text = cleanMultiLine(pending.optString("text", ""), MAX_DETAIL_CHARS);
+        if (id < 0L || revision < 0 || chat.isEmpty() || text.isEmpty()) return null;
+        String destination = firstNonBlank(pending.optString("title", ""), chat);
+        String reviewId = makeReviewId("telegram", String.valueOf(id));
+        if (reviewId == null) return null;
+        String title = cleanSingleLine("Telegram message to " + destination, MAX_TITLE_CHARS);
+        return new TelegramProposalItem(id, revision, reviewId, title, text);
+    }
+
+    /** Parses a pending Signal send proposal from {@code GET /api/signal/account/proposals}. */
+    public static SignalProposalItem parseSignalProposal(JSONObject pending) {
+        if (pending == null || !pending.has("id") || !pending.has("revision")) return null;
+        long id = pending.optLong("id", -1L);
+        int revision = pending.optInt("revision", -1);
+        String chatId = pending.optString("chatId", "").trim();
+        String text = cleanMultiLine(pending.optString("text", ""), MAX_DETAIL_CHARS);
+        if (id < 0L || revision < 0 || chatId.isEmpty() || text.isEmpty()) return null;
+        String destination = firstNonBlank(pending.optString("chatTitle", ""), chatId);
+        String reviewId = makeReviewId("signal", String.valueOf(id));
+        if (reviewId == null) return null;
+        String title = cleanSingleLine("Signal message to " + destination, MAX_TITLE_CHARS);
+        return new SignalProposalItem(id, revision, reviewId, title, text);
+    }
+
+    /** True when an approval record touches Wallet or transfer operations and must stay tap-only in Wallet. */
+    static boolean isWalletOrBlockedApproval(JSONObject row) {
+        if (row == null) return true;
+        if (containsWalletToken(row.optString("action", ""))
+            || containsWalletToken(row.optString("reason", ""))
+            || containsWalletToken(row.optString("kind", ""))
+            || containsWalletToken(row.optString("domain", ""))) {
+            return true;
+        }
+        JSONObject payload = row.optJSONObject("payload");
+        if (payload != null) {
+            if (containsWalletToken(payload.optString("kind", ""))
+                || containsWalletToken(payload.optString("action", ""))
+                || containsWalletToken(payload.optString("domain", ""))
+                || payload.has("walletId")
+                || payload.has("asset") && payload.has("amount") && payload.has("recipient")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Clears locally tracked active cards without approving or declining backend proposals. */
+    public void clearLocalTracking() {
+        synchronized (activeReviews) {
+            for (ActiveReviewEntry entry : activeReviews.values()) {
+                entry.dismissWithoutDecision();
+            }
+            activeReviews.clear();
+        }
+        seenEmailDraftKeys.clear();
+        recentlyDecidedKeys.clear();
+    }
+
+    /** Shuts down the coordinator worker executor cleanly. */
+    public void close() {
+        if (closed.compareAndSet(false, true)) {
+            clearLocalTracking();
+            executor.shutdownNow();
+        }
+    }
+
+    private boolean registerAndPresent(
+        ActiveReviewEntry entry,
+        String approveLabel,
+        String cancelLabel,
+        ReviewPresenter presenter
+    ) {
+        synchronized (activeReviews) {
+            ActiveReviewEntry existing = activeReviews.get(entry.reviewId);
+            if (existing != null && !existing.settled.get()
+                && existing.revisionKey.equals(entry.revisionKey)) {
+                return false;
+            }
+            if (existing != null) {
+                existing.dismissWithoutDecision();
+                presenter.dismissReview(existing.reviewId);
+            }
+            activeReviews.put(entry.reviewId, entry);
+        }
+        presenter.showReview(
+            entry.reviewId,
+            entry.kind,
+            entry.title,
+            entry.detail,
+            approveLabel,
+            cancelLabel,
+            choice -> {
+                synchronized (activeReviews) {
+                    if (activeReviews.get(entry.reviewId) == entry) {
+                        activeReviews.remove(entry.reviewId);
+                    }
+                }
+                if (choice == null) {
+                    entry.dismissWithoutDecision();
+                } else {
+                    entry.settle(choice);
+                }
+            }
+        );
+        return true;
+    }
+
+    private void resolveApprovalAsync(Rpc rpc, ApprovalItem item, boolean approved, String revKey) {
+        recentlyDecidedKeys.add(revKey);
+        Runnable work = () -> {
+            try {
+                JSONObject body = new JSONObject()
+                    .put("decision", approved ? "approve" : "reject")
+                    .put("revision", item.revision());
+                String path = ROUTE_APPROVALS_PREFIX + urlEncode(item.id()) + "/resolve";
+                AgentChannel.Response resp = rpc.request(
+                    "POST",
+                    path,
+                    body.toString().getBytes(StandardCharsets.UTF_8)
+                ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (resp == null || resp.status() < 200 || resp.status() >= 300) {
+                    recentlyDecidedKeys.remove(revKey);
+                }
+            } catch (Exception failed) {
+                recentlyDecidedKeys.remove(revKey);
+                warnQuietly("Resolving approval " + item.id() + " failed: " + failed.getMessage());
+            }
+        };
+        submitResolution(work);
+    }
+
+    private void resolveSlackDraftAsync(Rpc rpc, SlackDraftItem draft, boolean approved, String revKey) {
+        recentlyDecidedKeys.add(revKey);
+        Runnable work = () -> {
+            try {
+                String encodedId = urlEncode(draft.id());
+                String path = ROUTE_SLACK_DRAFTS + "/" + encodedId + (approved ? "/approve" : "/decline");
+                JSONObject body = new JSONObject();
+                if (approved) {
+                    body.put("revision", draft.revision());
+                }
+                AgentChannel.Response resp = rpc.request(
+                    "POST",
+                    path,
+                    body.toString().getBytes(StandardCharsets.UTF_8)
+                ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (resp == null || resp.status() < 200 || resp.status() >= 300) {
+                    recentlyDecidedKeys.remove(revKey);
+                }
+            } catch (Exception failed) {
+                recentlyDecidedKeys.remove(revKey);
+                warnQuietly("Resolving Slack draft " + draft.id() + " failed: " + failed.getMessage());
+            }
+        };
+        submitResolution(work);
+    }
+
+    private void resolveTelegramProposalAsync(Rpc rpc, TelegramProposalItem proposal, boolean approved, String revKey) {
+        recentlyDecidedKeys.add(revKey);
+        Runnable work = () -> {
+            try {
+                JSONObject body = new JSONObject().put("id", proposal.id());
+                if (approved) {
+                    body.put("revision", proposal.revision());
+                }
+                String path = approved ? ROUTE_TELEGRAM_APPROVE : ROUTE_TELEGRAM_DECLINE;
+                AgentChannel.Response resp = rpc.request(
+                    "POST",
+                    path,
+                    body.toString().getBytes(StandardCharsets.UTF_8)
+                ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (resp == null || resp.status() < 200 || resp.status() >= 300) {
+                    recentlyDecidedKeys.remove(revKey);
+                }
+            } catch (Exception failed) {
+                recentlyDecidedKeys.remove(revKey);
+                warnQuietly("Resolving Telegram proposal " + proposal.id() + " failed: " + failed.getMessage());
+            }
+        };
+        submitResolution(work);
+    }
+
+    private void resolveSignalProposalAsync(Rpc rpc, SignalProposalItem proposal, boolean approved, String revKey) {
+        recentlyDecidedKeys.add(revKey);
+        Runnable work = () -> {
+            try {
+                JSONObject body = new JSONObject().put("id", proposal.id());
+                if (approved) {
+                    body.put("revision", proposal.revision());
+                }
+                String path = approved ? ROUTE_SIGNAL_APPROVE : ROUTE_SIGNAL_DECLINE;
+                AgentChannel.Response resp = rpc.request(
+                    "POST",
+                    path,
+                    body.toString().getBytes(StandardCharsets.UTF_8)
+                ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (resp == null || resp.status() < 200 || resp.status() >= 300) {
+                    recentlyDecidedKeys.remove(revKey);
+                }
+            } catch (Exception failed) {
+                recentlyDecidedKeys.remove(revKey);
+                warnQuietly("Resolving Signal proposal " + proposal.id() + " failed: " + failed.getMessage());
+            }
+        };
+        submitResolution(work);
+    }
+
+    private void submitResolution(Runnable work) {
+        if (closed.get()) return;
+        try {
+            executor.execute(work);
+        } catch (RuntimeException rejected) {
+            warnQuietly("Could not schedule review resolution: " + rejected.getMessage());
+        }
+    }
+
+    private JSONObject fetchJson(Rpc rpc, String path) {
+        try {
+            AgentChannel.Response resp = rpc.request("GET", path, null).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (resp == null || resp.status() < 200 || resp.status() >= 300) {
+                return null;
+            }
+            String text = new String(resp.body(), StandardCharsets.UTF_8).trim();
+            if (text.isEmpty()) return null;
+            return new JSONObject(text);
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private Rpc rpcForChannel(AgentChannel channel) {
+        return (method, path, body) -> {
+            CompletableFuture<AgentChannel.Response> future = new CompletableFuture<>();
+            String reqId = UUID.randomUUID().toString();
+            FailCode refused = channel.ask(
+                CallerKind.RENDERER,
+                channelOwner,
+                reqId,
+                method,
+                path,
+                false,
+                body,
+                Map.of(),
+                new AgentChannel.Listener() {
+                    @Override public void head(String id, long index, int status, Map<String, String> headers) {}
+                    @Override public void chunk(String id, long index, byte[] data) {}
+                    @Override public void event(String id, long index, JSONObject event) {}
+
+                    @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
+                        if (outcome != null && outcome.kind() == OutcomeKind.RESPONSE) {
+                            future.complete(new AgentChannel.Response(
+                                (int) outcome.status(),
+                                replyBody == null ? new byte[0] : replyBody
+                            ));
+                        } else {
+                            future.complete(null);
+                        }
+                    }
+                }
+            );
+            if (refused != null) {
+                future.complete(null);
+            }
+            return future;
+        };
+    }
+
+    private static boolean isCalendarChangeAction(String action) {
+        return "schedule_event".equals(action)
+            || "modify_event".equals(action)
+            || "cancel_event".equals(action)
+            || "respond_invitation".equals(action);
+    }
+
+    private static String formatCalendarApprovalTitle(JSONObject change) {
+        String action = change.optString("action", "");
+        JSONObject fields = change.optJSONObject("fields");
+        String eventTitle = fields == null ? "" : cleanSingleLine(fields.optString("title", ""), 80);
+        String prefix = switch (action) {
+            case "schedule_event" -> "Create calendar event";
+            case "modify_event" -> "Update calendar event";
+            case "cancel_event" -> "Delete calendar event";
+            case "respond_invitation" -> "Respond to calendar invite";
+            default -> "Calendar change";
+        };
+        return eventTitle.isEmpty() ? prefix : cleanSingleLine(prefix + ": " + eventTitle, MAX_TITLE_CHARS);
+    }
+
+    private static String formatCalendarApprovalDetail(JSONObject change, String reason) {
+        List<String> lines = new ArrayList<>();
+        JSONObject fields = change.optJSONObject("fields");
+        if (fields != null) {
+            String startAt = fields.optString("startAt", "").trim();
+            String endAt = fields.optString("endAt", "").trim();
+            if (!startAt.isEmpty()) {
+                lines.add(endAt.isEmpty() ? "When: " + startAt : "When: " + startAt + " to " + endAt);
+            }
+            String location = fields.optString("location", "").trim();
+            if (!location.isEmpty()) {
+                lines.add("Location: " + location);
+            }
+            String description = fields.optString("description", "").trim();
+            if (!description.isEmpty()) {
+                lines.add(description);
+            }
+        }
+        String response = change.optString("response", "").trim();
+        if (!response.isEmpty()) {
+            lines.add("Response: " + response);
+        }
+        if (reason != null && !reason.isBlank() && lines.isEmpty()) {
+            lines.add(reason.trim());
+        }
+        return cleanMultiLine(String.join("\n", lines), MAX_DETAIL_CHARS);
+    }
+
+    private static String formatGenericApprovalTitle(String action, String reason) {
+        String candidate = firstNonBlank(action, reason, "Review request");
+        return cleanSingleLine(candidate, MAX_TITLE_CHARS);
+    }
+
+    private static String formatGenericApprovalDetail(String reason, JSONObject payload) {
+        if (reason != null && !reason.isBlank()) {
+            return cleanMultiLine(reason, MAX_DETAIL_CHARS);
+        }
+        if (payload != null) {
+            String summary = firstNonBlank(
+                payload.optString("summary", ""),
+                payload.optString("description", ""),
+                payload.optString("title", "")
+            );
+            if (!summary.isEmpty()) {
+                return cleanMultiLine(summary, MAX_DETAIL_CHARS);
+            }
+        }
+        return "";
+    }
+
+    private static String buildEmailReviewDetail(
+        List<String> resolvedAddresses,
+        List<String> unaddressed,
+        String subject,
+        String body
+    ) {
+        List<String> parts = new ArrayList<>();
+        if (!resolvedAddresses.isEmpty()) {
+            parts.add("To: " + String.join(", ", resolvedAddresses));
+        }
+        if (!unaddressed.isEmpty()) {
+            parts.add("No single email in Contacts for: " + String.join(", ", unaddressed));
+        }
+        if (subject != null && !subject.isBlank()) {
+            parts.add("Subject: " + subject.trim());
+        }
+        if (body != null && !body.isBlank()) {
+            parts.add(body.trim());
+        }
+        return cleanMultiLine(String.join("\n", parts), MAX_DETAIL_CHARS);
+    }
+
+    private static List<String> parseStringList(JSONArray arr, boolean requireEmailAt) {
+        if (arr == null || arr.length() == 0) return List.of();
+        List<String> out = new ArrayList<>();
+        for (int index = 0; index < arr.length() && out.size() < MAX_RECIPIENTS; index++) {
+            String item = cleanSingleLine(arr.optString(index, ""), 254);
+            if (item.isEmpty()) continue;
+            if (requireEmailAt && !item.contains("@")) continue;
+            if (!out.contains(item)) {
+                out.add(item);
+            }
+        }
+        return out;
+    }
+
+    private static boolean containsWalletToken(String raw) {
+        return raw != null && !raw.isBlank() && WALLET_BLOCKED_PATTERN.matcher(raw).find();
+    }
+
+    private static boolean isExpired(String expiresAtIso, Instant now) {
+        try {
+            return !Instant.parse(expiresAtIso).isAfter(now);
+        } catch (Exception unparseable) {
+            return false;
+        }
+    }
+
+    static String makeReviewId(String prefix, String rawToken) {
+        if (prefix == null || rawToken == null) return null;
+        String cleanPrefix = prefix.trim().toLowerCase(Locale.ROOT);
+        String cleanToken = REVIEW_TOKEN_DISALLOWED.matcher(rawToken.trim()).replaceAll("_");
+        if (cleanToken.length() > 200) {
+            cleanToken = cleanToken.substring(0, 200);
+        }
+        String candidate = cleanPrefix + ":" + cleanToken;
+        return isValidReviewId(candidate) ? candidate : null;
+    }
+
+    static boolean isValidReviewId(String reviewId) {
+        return reviewId != null && REVIEW_ID_PATTERN.matcher(reviewId).matches();
+    }
+
+    private static String cleanSingleLine(String raw, int maxChars) {
+        if (raw == null) return "";
+        String cleaned = CONTROL_SINGLE_LINE.matcher(raw).replaceAll(" ").trim();
+        return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars);
+    }
+
+    private static String cleanMultiLine(String raw, int maxChars) {
+        if (raw == null) return "";
+        String cleaned = raw.replace("\r\n", "\n").replace('\r', '\n')
+            .replace('\u2028', '\n').replace('\u2029', '\n');
+        cleaned = CONTROL_MULTI_LINE.matcher(cleaned).replaceAll(" ").trim();
+        return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars);
+    }
+
+    private static String firstNonBlank(String... values) {
+        if (values == null) return "";
+        for (String value : values) {
+            if (value != null && !value.trim().isEmpty()) {
+                return value.trim();
+            }
+        }
+        return "";
+    }
+
+    private static String urlEncode(String raw) {
+        return URLEncoder.encode(raw, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    private static ResolvedEmailContact resolveAndroidEmailContact(Context appContext, String query) {
+        if (appContext == null || query == null || query.isBlank()) return null;
+        if (ContextCompat.checkSelfPermission(appContext, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        String needle = query.trim().toLowerCase(Locale.ROOT);
+        ContentResolver resolver = appContext.getContentResolver();
+        String[] projection = new String[] {
+            ContactsContract.CommonDataKinds.Email.DISPLAY_NAME,
+            ContactsContract.CommonDataKinds.Email.ADDRESS
+        };
+        Map<String, String> exactMatches = new LinkedHashMap<>();
+        Map<String, String> partialMatches = new LinkedHashMap<>();
+        try (Cursor cursor = resolver.query(
+            ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+            projection,
+            "LOWER(" + ContactsContract.CommonDataKinds.Email.DISPLAY_NAME + ") LIKE ?",
+            new String[] { "%" + needle + "%" },
+            ContactsContract.CommonDataKinds.Email.DISPLAY_NAME + " ASC"
+        )) {
+            if (cursor == null) return null;
+            int nameCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.DISPLAY_NAME);
+            int emailCol = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS);
+            while (cursor.moveToNext() && partialMatches.size() < 8) {
+                String name = nameCol >= 0 ? cursor.getString(nameCol) : null;
+                String email = emailCol >= 0 ? cursor.getString(emailCol) : null;
+                if (name == null || email == null) continue;
+                String trimmedEmail = email.trim();
+                if (!trimmedEmail.contains("@")) continue;
+                String key = trimmedEmail.toLowerCase(Locale.ROOT);
+                String trimmedName = name.trim();
+                if (trimmedName.toLowerCase(Locale.ROOT).equals(needle)) {
+                    exactMatches.putIfAbsent(key, trimmedName + "\0" + trimmedEmail);
+                }
+                partialMatches.putIfAbsent(key, trimmedName + "\0" + trimmedEmail);
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+        Map<String, String> chosen = !exactMatches.isEmpty() ? exactMatches : partialMatches;
+        if (chosen.isEmpty()) return null;
+        String first = chosen.values().iterator().next();
+        int split = first.indexOf('\0');
+        String displayName = split > 0 ? first.substring(0, split) : query.trim();
+        String address = split >= 0 ? first.substring(split + 1) : "";
+        return new ResolvedEmailContact(displayName, address, chosen.size() > 1);
+    }
+
+    private static InboxComposeLauncher createAndroidInboxComposeLauncher(Context appContext) {
+        return (to, cc, subject, body) -> {
+            AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+            List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "inbox");
+            AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
+                AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
+            String deepUri = buildInboxComposeUri(to, cc, subject, body);
+            String payloadJson;
+            try {
+                JSONObject payload = new JSONObject().put("view", "Inbox");
+                if (to != null && !to.isEmpty()) payload.put("to", String.join(", ", to));
+                if (cc != null && !cc.isBlank()) payload.put("cc", cc.trim());
+                if (subject != null && !subject.isBlank()) payload.put("subject", subject);
+                if (body != null && !body.isBlank()) payload.put("body", body);
+                payloadJson = payload.toString();
+            } catch (JSONException ignored) {
+                payloadJson = "";
+            }
+            for (AlphaSuitePolicy.AppRule rule : candidates) {
+                String pkg = rule.applicationId();
+                if (!launcher.isSignedAlphaInstalled(pkg)) continue;
+                if (launcher.launchAgentOpen(pkg, deepUri, null, payloadJson, null)) {
+                    launcher.collapseOverlay();
+                    return true;
+                }
+            }
+            return false;
+        };
+    }
+
+    private static void warnQuietly(String message) {
+        try {
+            Log.w(TAG, message);
+        } catch (RuntimeException ignored) {
+        }
+    }
+}

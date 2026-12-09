@@ -653,6 +653,7 @@ public final class AlphaFloatingOverlayController implements
     private AssistEntry assistEntry;
     private LinearLayout screenReviewRow;
     private Consumer<Boolean> pendingScreenReview;
+    private String pendingReviewId;
     private boolean pendingScreenReviewRequiresCoreVisit;
     private final ArrayDeque<ReviewRequest> queuedReviews = new ArrayDeque<>();
     private Object screenFocusYield;
@@ -1937,7 +1938,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onScreenReview(String title, String detail, Consumer<Boolean> choose) {
-        showReviewCard(title, detail, "Approve", "Decline", true, choose);
+        showReviewCard(null, title, detail, "Approve", "Decline", true, choose);
     }
 
     @Override public void onProposalReview(
@@ -1949,10 +1950,38 @@ public final class AlphaFloatingOverlayController implements
     ) {
         String safeApprove = approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim();
         String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
-        showReviewCard(title, detail, safeApprove, safeCancel, false, choose);
+        showReviewCard(null, title, detail, safeApprove, safeCancel, false, choose);
+    }
+
+    @Override public void onTrackedProposalReview(
+        String reviewId,
+        String kind,
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        Consumer<Boolean> choose
+    ) {
+        String safeApprove = approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim();
+        String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
+        showReviewCard(reviewId, title, detail, safeApprove, safeCancel, false, choose);
+    }
+
+    @Override public void dismissTrackedProposalReview(String reviewId) {
+        if (reviewId == null || reviewId.isBlank()) return;
+        mainHandler.post(() -> {
+            if (reviewId.equals(pendingReviewId)) {
+                clearReviewCard();
+                pendingScreenReviewRequiresCoreVisit = false;
+                presentNextQueuedReview();
+                return;
+            }
+            queuedReviews.removeIf(request -> reviewId.equals(request.reviewId()));
+        });
     }
 
     private void showReviewCard(
+        String reviewId,
         String title,
         String detail,
         String approveLabel,
@@ -1960,9 +1989,15 @@ public final class AlphaFloatingOverlayController implements
         boolean requireCoreVisit,
         Consumer<Boolean> choose
     ) {
-        ReviewRequest request = new ReviewRequest(title, detail, approveLabel, cancelLabel, requireCoreVisit, choose);
+        ReviewRequest request = new ReviewRequest(reviewId, title, detail, approveLabel, cancelLabel, requireCoreVisit, choose);
         mainHandler.post(() -> {
             if (pendingScreenReview != null) {
+                if (reviewId != null && !reviewId.isBlank()) {
+                    if (reviewId.equals(pendingReviewId)) {
+                        return;
+                    }
+                    queuedReviews.removeIf(queued -> reviewId.equals(queued.reviewId()));
+                }
                 queuedReviews.add(request);
                 return;
             }
@@ -1972,6 +2007,7 @@ public final class AlphaFloatingOverlayController implements
 
     /** A review awaiting the owner; a proposal ({@code requireCoreVisit == false}) resolves {@code null} unless the owner chooses. */
     private record ReviewRequest(
+        String reviewId,
         String title,
         String detail,
         String approveLabel,
@@ -1995,6 +2031,7 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         pendingScreenReview = request.choose();
+        pendingReviewId = request.reviewId();
         pendingScreenReviewRequiresCoreVisit = request.requireCoreVisit();
         Context ctx = messagesList.getContext();
         LinearLayout card = new LinearLayout(ctx);
@@ -2108,6 +2145,7 @@ public final class AlphaFloatingOverlayController implements
     private Consumer<Boolean> clearReviewCard() {
         Consumer<Boolean> choose = pendingScreenReview;
         pendingScreenReview = null;
+        pendingReviewId = null;
         if (screenReviewRow != null && messagesList != null) messagesList.removeView(screenReviewRow);
         screenReviewRow = null;
         return choose;
@@ -2276,7 +2314,7 @@ public final class AlphaFloatingOverlayController implements
     private void deliverAmbientVoice(String transcript) {
         voiceTranscribing = false;
         voicePartialText = "";
-        if (sensitiveHidden || isDeviceLocked() || turnInFlight || pendingScreenReview != null
+        if (sensitiveHidden || isDeviceLocked() || turnInFlight || pendingScreenReviewRequiresCoreVisit
             || transcript == null || transcript.isBlank() || inputField == null || inputField.length() != 0) return;
         if (mode != Mode.SHEET) expandSheet(null, PillAction.OPEN);
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
@@ -5477,7 +5515,7 @@ public final class AlphaFloatingOverlayController implements
         var composer = visit.field();
         var sheet = visit.sheet();
         var assist = visit.assist();
-        return mode == Mode.SHEET && !turnInFlight && pendingScreenReview == null && screenFocusYield == null
+        return mode == Mode.SHEET && !turnInFlight && !pendingScreenReviewRequiresCoreVisit && screenFocusYield == null
             && pendingLeasePackage.isEmpty() && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
             && visit.presentation() != null && visit.presentation() == sheetPresentation
             && assist == coreAssistVisit && (assist == null || assist.open()) && sheet == sheetCard && composer == inputField

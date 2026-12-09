@@ -1,0 +1,622 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
+
+import ai.eliza.os.agent.AgentChannel;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.AbstractExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.annotation.Config;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 35)
+public final class AlphaHeadlessReviewCoordinatorTest {
+    private static final Instant FIXED_NOW = Instant.parse("2026-12-09T18:00:00Z");
+
+    private static ExecutorService directExecutor() {
+        return new AbstractExecutorService() {
+            private volatile boolean shutdown;
+
+            @Override public void shutdown() {
+                shutdown = true;
+            }
+
+            @Override public List<Runnable> shutdownNow() {
+                shutdown = true;
+                return List.of();
+            }
+
+            @Override public boolean isShutdown() {
+                return shutdown;
+            }
+
+            @Override public boolean isTerminated() {
+                return shutdown;
+            }
+
+            @Override public boolean awaitTermination(long timeout, TimeUnit unit) {
+                return true;
+            }
+
+            @Override public void execute(Runnable command) {
+                if (!shutdown) {
+                    command.run();
+                }
+            }
+        };
+    }
+
+    private record PresentedCard(
+        String reviewId,
+        String kind,
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        Consumer<Boolean> choose
+    ) {}
+
+    private static final class RecordingPresenter implements AlphaHeadlessReviewCoordinator.ReviewPresenter {
+        final List<PresentedCard> shown = new ArrayList<>();
+        final List<String> dismissed = new ArrayList<>();
+
+        @Override public void showReview(
+            String reviewId,
+            String kind,
+            String title,
+            String detail,
+            String approveLabel,
+            String cancelLabel,
+            Consumer<Boolean> choose
+        ) {
+            shown.add(new PresentedCard(reviewId, kind, title, detail, approveLabel, cancelLabel, choose));
+        }
+
+        @Override public void dismissReview(String reviewId) {
+            dismissed.add(reviewId);
+        }
+    }
+
+    private record RpcCall(String method, String path, String body) {}
+
+    private static final class FakeRpc implements AlphaHeadlessReviewCoordinator.Rpc {
+        final Map<String, AgentChannel.Response> getResponses = new LinkedHashMap<>();
+        final List<RpcCall> calls = new ArrayList<>();
+
+        void onGet(String path, int status, String json) {
+            getResponses.put(path, new AgentChannel.Response(status, json.getBytes(StandardCharsets.UTF_8)));
+        }
+
+        @Override public CompletableFuture<AgentChannel.Response> request(String method, String path, byte[] body) {
+            String text = body == null ? "" : new String(body, StandardCharsets.UTF_8);
+            calls.add(new RpcCall(method, path, text));
+            if ("GET".equals(method)) {
+                AgentChannel.Response resp = getResponses.get(path);
+                return CompletableFuture.completedFuture(
+                    resp != null ? resp : new AgentChannel.Response(404, "{}".getBytes(StandardCharsets.UTF_8))
+                );
+            }
+            return CompletableFuture.completedFuture(
+                new AgentChannel.Response(200, "{\"ok\":true}".getBytes(StandardCharsets.UTF_8))
+            );
+        }
+    }
+
+    @Test
+    public void extractEmailDraftAndBuildInboxComposeUriMatchNativeContract() throws Exception {
+        JSONArray actionResults = new JSONArray()
+            .put(new JSONObject()
+                .put("action", "INBOX_COMPOSE_EMAIL")
+                .put("data", new JSONObject()
+                    .put("values", new JSONObject()
+                        .put("mode", "local-compose")
+                        .put("targetId", "inbox")
+                        .put("emailDraft", new JSONObject()
+                            .put("requestMessageId", "msg-email-42")
+                            .put("to", new JSONArray().put("alice@example.com"))
+                            .put("contacts", new JSONArray().put("Bob"))
+                            .put("subject", "Taco Night Friday")
+                            .put("body", "Bring salsa at 7pm!")))));
+
+        AlphaHeadlessReviewCoordinator.EmailDraft draft =
+            AlphaHeadlessReviewCoordinator.extractEmailDraft(actionResults, "fallback-1");
+        assertNotNull(draft);
+        assertEquals("msg-email-42", draft.requestMessageId());
+        assertEquals(List.of("alice@example.com"), draft.to());
+        assertEquals(List.of("Bob"), draft.contacts());
+        assertEquals("Taco Night Friday", draft.subject());
+        assertEquals("Bring salsa at 7pm!", draft.body());
+
+        String uri = AlphaHeadlessReviewCoordinator.buildInboxComposeUri(
+            List.of("alice@example.com", "bob@example.com"),
+            "team@example.com",
+            "Taco Night",
+            "See you at 7pm"
+        );
+        assertEquals(
+            "alpha://inbox/compose?to=alice%40example.com%2C%20bob%40example.com&cc=team%40example.com&subject=Taco%20Night&body=See%20you%20at%207pm",
+            uri
+        );
+
+        JSONArray ignored = new JSONArray()
+            .put(new JSONObject()
+                .put("action", "INBOX_COMPOSE_EMAIL")
+                .put("data", new JSONObject()
+                    .put("values", new JSONObject()
+                        .put("mode", "cloud-send")
+                        .put("targetId", "inbox"))));
+        assertNull(AlphaHeadlessReviewCoordinator.extractEmailDraft(ignored, "fallback-2"));
+    }
+
+    @Test
+    public void presentEmailDraftResolvesContactsRequiresOwnerTapAndNeverSendsSilently() {
+        List<String> openedUris = new ArrayList<>();
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true,
+            query -> {
+                if ("Bob".equals(query)) {
+                    return new AlphaHeadlessReviewCoordinator.ResolvedEmailContact("Bob", "bob@example.com", false);
+                }
+                if ("Alex".equals(query)) {
+                    return new AlphaHeadlessReviewCoordinator.ResolvedEmailContact("Alex", "alex1@example.com", true);
+                }
+                return null;
+            },
+            (to, cc, subject, body) -> {
+                openedUris.add(AlphaHeadlessReviewCoordinator.buildInboxComposeUri(to, cc, subject, body));
+                return true;
+            },
+            directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+        AlphaHeadlessReviewCoordinator.EmailDraft draft = new AlphaHeadlessReviewCoordinator.EmailDraft(
+            "msg-101",
+            List.of("alice@example.com"),
+            List.of("Bob", "Alex"),
+            "Taco Night",
+            "7pm at my place"
+        );
+
+        assertTrue(coordinator.presentEmailDraft(draft, presenter));
+        assertFalse(coordinator.presentEmailDraft(draft, presenter));
+        assertTrue(openedUris.isEmpty());
+        assertEquals(1, presenter.shown.size());
+
+        PresentedCard card = presenter.shown.get(0);
+        assertEquals("email:msg-101", card.reviewId());
+        assertEquals("email", card.kind());
+        assertEquals("Open email draft", card.approveLabel());
+        assertEquals("Cancel", card.cancelLabel());
+        assertTrue(card.detail().contains("To: alice@example.com, bob@example.com"));
+        assertTrue(card.detail().contains("No single email in Contacts for: Alex"));
+        assertTrue(card.detail().contains("Subject: Taco Night"));
+
+        AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot snap = coordinator.captureSnapshot(false);
+        assertEquals(1, snap.summaries().size());
+        assertEquals("email:msg-101", snap.summaries().get(0).id());
+        assertEquals("email", snap.summaries().get(0).kind());
+
+        card.choose().accept(true);
+        card.choose().accept(true);
+        assertEquals(1, openedUris.size());
+        assertTrue(openedUris.get(0).startsWith("alpha://inbox/compose?to=alice%40example.com%2C%20bob%40example.com"));
+        assertTrue(coordinator.captureSnapshot(false).isEmpty());
+
+        AlphaHeadlessReviewCoordinator.EmailDraft declinedDraft = new AlphaHeadlessReviewCoordinator.EmailDraft(
+            "msg-102",
+            List.of("carol@example.com"),
+            List.of(),
+            "Cancel me",
+            "Do not open"
+        );
+        assertTrue(coordinator.presentEmailDraft(declinedDraft, presenter));
+        presenter.shown.get(1).choose().accept(false);
+        assertEquals(1, openedUris.size());
+        coordinator.close();
+    }
+
+    @Test
+    public void pollApprovalsSurfacesCalendarAndWorkflowApprovalsAndStrictlyBlocksWallet() throws Exception {
+        FakeRpc rpc = new FakeRpc();
+        JSONArray approvals = new JSONArray()
+            .put(new JSONObject()
+                .put("id", "apr-cal-1")
+                .put("state", "pending")
+                .put("revision", "rev-cal-1")
+                .put("expiresAt", "2026-12-09T19:00:00Z")
+                .put("action", "calendar.create")
+                .put("reason", "Add Taco Night")
+                .put("payload", new JSONObject()
+                    .put("change", new JSONObject()
+                        .put("action", "schedule_event")
+                        .put("fields", new JSONObject()
+                            .put("title", "Taco Night")
+                            .put("startAt", "2026-12-11T19:00:00-08:00")
+                            .put("endAt", "2026-12-11T21:00:00-08:00")
+                            .put("location", "Home")))))
+            .put(new JSONObject()
+                .put("id", "apr-wf-1")
+                .put("state", "pending")
+                .put("revision", "rev-wf-2")
+                .put("expiresAt", "2026-12-09T19:00:00Z")
+                .put("action", "workflow.run_step")
+                .put("reason", "Run Friday prep workflow"))
+            .put(new JSONObject()
+                .put("id", "apr-wallet-1")
+                .put("state", "pending")
+                .put("revision", "rev-w-1")
+                .put("expiresAt", "2026-12-09T19:00:00Z")
+                .put("action", "wallet.transfer")
+                .put("reason", "Send 1 SOL")
+                .put("payload", new JSONObject()
+                    .put("walletId", "w-1")
+                    .put("asset", "SOL")
+                    .put("amount", "1.0")
+                    .put("recipient", "addr-1")))
+            .put(new JSONObject()
+                .put("id", "apr-wallet-camel")
+                .put("state", "pending")
+                .put("revision", "rev-w-2")
+                .put("expiresAt", "2026-12-09T19:00:00Z")
+                .put("action", "approveWalletTransfer")
+                .put("reason", "Transfer funds"))
+            .put(new JSONObject()
+                .put("id", "apr-expired-1")
+                .put("state", "pending")
+                .put("revision", "rev-exp-1")
+                .put("expiresAt", "2026-12-09T17:00:00Z")
+                .put("action", "workflow.expired")
+                .put("reason", "Too old"));
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_APPROVALS_PENDING,
+            200,
+            new JSONObject().put("approvals", approvals).toString()
+        );
+
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true, null, null, directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+
+        int count = coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
+        assertEquals(2, count);
+        assertEquals(2, presenter.shown.size());
+
+        PresentedCard calCard = presenter.shown.get(0);
+        assertEquals("calendar:apr-cal-1", calCard.reviewId());
+        assertEquals("calendar", calCard.kind());
+        assertEquals("Create calendar event: Taco Night", calCard.title());
+        assertTrue(calCard.detail().contains("Location: Home"));
+
+        PresentedCard wfCard = presenter.shown.get(1);
+        assertEquals("approval:apr-wf-1", wfCard.reviewId());
+        assertEquals("device_action", wfCard.kind());
+
+        calCard.choose().accept(true);
+        wfCard.choose().accept(false);
+
+        List<RpcCall> posts = rpc.calls.stream().filter(c -> "POST".equals(c.method())).toList();
+        assertEquals(2, posts.size());
+        assertEquals("/api/approvals/apr-cal-1/resolve", posts.get(0).path());
+        JSONObject calResolveBody = new JSONObject(posts.get(0).body());
+        assertEquals(2, calResolveBody.length());
+        assertEquals("approve", calResolveBody.getString("decision"));
+        assertEquals("rev-cal-1", calResolveBody.getString("revision"));
+
+        assertEquals("/api/approvals/apr-wf-1/resolve", posts.get(1).path());
+        JSONObject wfResolveBody = new JSONObject(posts.get(1).body());
+        assertEquals(2, wfResolveBody.length());
+        assertEquals("reject", wfResolveBody.getString("decision"));
+        assertEquals("rev-wf-2", wfResolveBody.getString("revision"));
+        coordinator.close();
+    }
+
+    @Test
+    public void pollMessagingProposalsSurfacesAndResolvesSlackTelegramAndSignalWithExactSchemas() throws Exception {
+        FakeRpc rpc = new FakeRpc();
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_SLACK_DRAFTS,
+            200,
+            new JSONObject().put("drafts", new JSONArray()
+                .put(new JSONObject()
+                    .put("id", "dr-1")
+                    .put("accountId", "acc-1")
+                    .put("teamName", "ElizaResearch")
+                    .put("channel", "C123")
+                    .put("destination", "#general")
+                    .put("text", "Taco Night is at 7pm")
+                    .put("revision", 3)
+                    .put("phase", "open"))
+                .put(new JSONObject()
+                    .put("id", "dr-2")
+                    .put("accountId", "acc-1")
+                    .put("channel", "C999")
+                    .put("destination", "#random")
+                    .put("text", "Skip me")
+                    .put("revision", 1)
+                    .put("phase", "open"))
+                .put(new JSONObject()
+                    .put("id", "dr-sent")
+                    .put("accountId", "acc-1")
+                    .put("channel", "C123")
+                    .put("text", "Already sent")
+                    .put("revision", 2)
+                    .put("phase", "sent"))).toString()
+        );
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS,
+            200,
+            new JSONObject().put("pending", new JSONObject()
+                .put("id", 42L)
+                .put("chat", "chat-42")
+                .put("title", "Sam")
+                .put("text", "See you Friday!")
+                .put("revision", 2)).toString()
+        );
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_SIGNAL_PROPOSALS,
+            200,
+            new JSONObject().put("pending", new JSONObject()
+                .put("id", 77L)
+                .put("chatId", "+14155550199")
+                .put("chatTitle", "Jordan")
+                .put("text", "On my way")
+                .put("revision", 5)).toString()
+        );
+
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true, null, null, directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+
+        int count = coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
+        assertEquals(4, count);
+        assertEquals("slack:dr-1", presenter.shown.get(0).reviewId());
+        assertEquals("slack", presenter.shown.get(0).kind());
+        assertEquals("slack:dr-2", presenter.shown.get(1).reviewId());
+        assertEquals("telegram:42", presenter.shown.get(2).reviewId());
+        assertEquals("telegram", presenter.shown.get(2).kind());
+        assertEquals("signal:77", presenter.shown.get(3).reviewId());
+        assertEquals("device_action", presenter.shown.get(3).kind());
+
+        presenter.shown.get(0).choose().accept(true);
+        presenter.shown.get(1).choose().accept(false);
+        presenter.shown.get(2).choose().accept(true);
+        presenter.shown.get(3).choose().accept(false);
+
+        List<RpcCall> posts = rpc.calls.stream().filter(c -> "POST".equals(c.method())).toList();
+        assertEquals(4, posts.size());
+
+        assertEquals("/api/slack/drafts/dr-1/approve", posts.get(0).path());
+        assertEquals(3, new JSONObject(posts.get(0).body()).getInt("revision"));
+
+        assertEquals("/api/slack/drafts/dr-2/decline", posts.get(1).path());
+        assertEquals(0, new JSONObject(posts.get(1).body()).length());
+
+        assertEquals("/api/telegram/account/proposals/approve", posts.get(2).path());
+        JSONObject tgApprove = new JSONObject(posts.get(2).body());
+        assertEquals(42L, tgApprove.getLong("id"));
+        assertEquals(2, tgApprove.getInt("revision"));
+
+        assertEquals("/api/signal/account/proposals/decline", posts.get(3).path());
+        JSONObject sigDecline = new JSONObject(posts.get(3).body());
+        assertEquals(1, sigDecline.length());
+        assertEquals(77L, sigDecline.getLong("id"));
+        coordinator.close();
+    }
+
+    @Test
+    public void sheetDismissClearsLocalCardWithoutMutatingBackendApproval() throws Exception {
+        FakeRpc rpc = new FakeRpc();
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS,
+            200,
+            new JSONObject().put("pending", new JSONObject()
+                .put("id", 99L)
+                .put("chat", "chat-99")
+                .put("title", "Dana")
+                .put("text", "Hello")
+                .put("revision", 1)).toString()
+        );
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true, null, null, directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+        presenter.shown.get(0).choose().accept(null);
+
+        long postCount = rpc.calls.stream().filter(c -> "POST".equals(c.method())).count();
+        assertEquals(0L, postCount);
+        assertTrue(coordinator.captureSnapshot(false).isEmpty());
+        coordinator.close();
+    }
+
+    @Test
+    public void pendingReviewsSnapshotAndDecidePendingReviewPreventSameTurnSelfApprovalAndHonorSensitiveScreens()
+        throws Exception {
+        AtomicInteger emailOpens = new AtomicInteger(0);
+        FakeRpc rpc = new FakeRpc();
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_APPROVALS_PENDING,
+            200,
+            new JSONObject().put("approvals", new JSONArray()
+                .put(new JSONObject()
+                    .put("id", "apr-cal-9")
+                    .put("state", "pending")
+                    .put("revision", "rev-9")
+                    .put("expiresAt", "2026-12-09T20:00:00Z")
+                    .put("action", "calendar.update")
+                    .put("payload", new JSONObject()
+                        .put("change", new JSONObject()
+                            .put("action", "modify_event")
+                            .put("fields", new JSONObject()
+                                .put("title", "Standup")))))).toString()
+        );
+
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true,
+            query -> null,
+            (to, cc, subject, body) -> {
+                emailOpens.incrementAndGet();
+                return true;
+            },
+            directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+        coordinator.presentEmailDraft(
+            new AlphaHeadlessReviewCoordinator.EmailDraft(
+                "msg-pre-1",
+                List.of("nubs@example.com"),
+                List.of(),
+                "Agenda",
+                "Notes inside"
+            ),
+            presenter
+        );
+        coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
+
+        assertTrue(coordinator.captureSnapshot(true).isEmpty());
+        AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurn = coordinator.captureSnapshot(false);
+        assertEquals(2, preTurn.summaries().size());
+
+        JSONObject turnPayload = new JSONObject().put("text", "Yes, open the email and decline the calendar change");
+        AlphaHeadlessReviewCoordinator.attachPendingReviewsMetadata(turnPayload, preTurn);
+        JSONArray wireReviews = turnPayload.getJSONObject("metadata").getJSONArray("pendingReviews");
+        assertEquals(2, wireReviews.length());
+        assertEquals("email:msg-pre-1", wireReviews.getJSONObject(0).getString("id"));
+        assertEquals("email", wireReviews.getJSONObject(0).getString("kind"));
+        assertEquals("awaiting_decision", wireReviews.getJSONObject(0).getString("status"));
+        assertEquals("calendar:apr-cal-9", wireReviews.getJSONObject(1).getString("id"));
+        assertEquals("calendar", wireReviews.getJSONObject(1).getString("kind"));
+
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_SLACK_DRAFTS,
+            200,
+            new JSONObject().put("drafts", new JSONArray()
+                .put(new JSONObject()
+                    .put("id", "same-turn-1")
+                    .put("accountId", "acc-1")
+                    .put("channel", "C1")
+                    .put("text", "Do not self-approve")
+                    .put("revision", 1)
+                    .put("phase", "open"))).toString()
+        );
+        coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
+
+        JSONArray actionResults = new JSONArray()
+            .put(new JSONObject()
+                .put("action", "DECIDE_PENDING_REVIEW")
+                .put("data", new JSONObject()
+                    .put("reviewId", "email:msg-pre-1")
+                    .put("kind", "email")
+                    .put("decision", "approve")))
+            .put(new JSONObject()
+                .put("action", "DECIDE_PENDING_REVIEW")
+                .put("data", new JSONObject()
+                    .put("reviewId", "calendar:apr-cal-9")
+                    .put("kind", "calendar")
+                    .put("decision", "decline")))
+            .put(new JSONObject()
+                .put("action", "DECIDE_PENDING_REVIEW")
+                .put("data", new JSONObject()
+                    .put("reviewId", "slack:same-turn-1")
+                    .put("kind", "slack")
+                    .put("decision", "approve")))
+            .put(new JSONObject()
+                .put("action", "DECIDE_PENDING_REVIEW")
+                .put("data", new JSONObject()
+                    .put("code", "unknown_review")
+                    .put("reviewId", "email:bogus")
+                    .put("decision", "approve")));
+
+        List<AlphaHeadlessReviewCoordinator.PendingReviewDecision> decisions =
+            AlphaHeadlessReviewCoordinator.extractPendingReviewDecisions(actionResults);
+        assertEquals(3, decisions.size());
+
+        Set<String> applied = coordinator.applyDecisions(preTurn, decisions, presenter);
+        assertEquals(Set.of("email:msg-pre-1", "calendar:apr-cal-9"), applied);
+        assertEquals(1, emailOpens.get());
+        assertEquals(List.of("email:msg-pre-1", "calendar:apr-cal-9"), presenter.dismissed);
+
+        List<RpcCall> posts = rpc.calls.stream().filter(c -> "POST".equals(c.method())).toList();
+        assertEquals(1, posts.size());
+        assertEquals("/api/approvals/apr-cal-9/resolve", posts.get(0).path());
+        assertEquals("reject", new JSONObject(posts.get(0).body()).getString("decision"));
+
+        AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot after = coordinator.captureSnapshot(false);
+        assertEquals(1, after.summaries().size());
+        assertEquals("slack:same-turn-1", after.summaries().get(0).id());
+        coordinator.close();
+    }
+
+    @Test
+    public void chatClientConsumesEmailDraftAndPendingReviewDecisionsFromSseDoneEvent() throws Exception {
+        AlphaOverlayChatClient.Listener noopListener = new AlphaOverlayChatClient.Listener() {
+            @Override public void onAssistantDelta(String accumulatedText) {}
+            @Override public void onAssistantDone(String finalText, boolean spoken) {}
+            @Override public void onAssistantError(String message) {}
+            @Override public void onVoiceState(boolean listening, String statusText) {}
+            @Override public void onLeaseRequested(String packageName, String appLabel) {}
+            @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+        };
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(
+            RuntimeEnvironment.getApplication(),
+            noopListener
+        );
+        try {
+            AlphaOverlayChatClient.StreamedReply reply = new AlphaOverlayChatClient.StreamedReply("Yes approve it");
+            JSONObject doneEvent = new JSONObject()
+                .put("type", "done")
+                .put("fullText", "Done.")
+                .put("actionResults", new JSONArray()
+                    .put(new JSONObject()
+                        .put("action", "INBOX_COMPOSE_EMAIL")
+                        .put("data", new JSONObject()
+                            .put("values", new JSONObject()
+                                .put("mode", "local-compose")
+                                .put("targetId", "inbox")
+                                .put("emailDraft", new JSONObject()
+                                    .put("requestMessageId", "sse-mail-1")
+                                    .put("to", new JSONArray().put("dev@example.com"))
+                                    .put("subject", "Hello")
+                                    .put("body", "World")))))
+                    .put(new JSONObject()
+                        .put("action", "DECIDE_PENDING_REVIEW")
+                        .put("data", new JSONObject()
+                            .put("reviewId", "calendar:apr-7")
+                            .put("kind", "calendar")
+                            .put("decision", "approve"))));
+
+            client.consumeEventObject(doneEvent, reply, null, false);
+
+            assertNotNull(reply.pendingEmailDraft);
+            assertEquals("sse-mail-1", reply.pendingEmailDraft.requestMessageId());
+            assertEquals(1, reply.pendingReviewDecisions.size());
+            assertEquals("calendar:apr-7", reply.pendingReviewDecisions.get(0).reviewId());
+            assertEquals("approve", reply.pendingReviewDecisions.get(0).decision());
+        } finally {
+            client.close();
+        }
+    }
+}

@@ -30,9 +30,11 @@ import java.io.IOException;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
@@ -142,6 +144,18 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         ) {
             choose.accept(null);
         }
+        default void onTrackedProposalReview(
+            String reviewId,
+            String kind,
+            String title,
+            String detail,
+            String approveLabel,
+            String cancelLabel,
+            Consumer<Boolean> choose
+        ) {
+            onProposalReview(title, detail, approveLabel, cancelLabel, choose);
+        }
+        default void dismissTrackedProposalReview(String reviewId) {}
     }
 
     /** Structured non-sensitive Browser page snapshot captured for Turn 4 {@code metadata.browserPage}. */
@@ -264,6 +278,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile long agentReadyTimeoutMs = AGENT_READY_TIMEOUT_MS;
     private volatile long agentReadyPollMs = AGENT_READY_POLL_MS;
     private volatile AlphaHeadlessDeviceActionClient deviceActionClient;
+    private volatile AlphaHeadlessReviewCoordinator reviewCoordinator;
     private final AlphaVoiceNoiseGate.LevelBargeInGuard bargeInGuard = new AlphaVoiceNoiseGate.LevelBargeInGuard();
     private AlphaCoreSpeechHost speechHost;
     private volatile String conversationId = "";
@@ -301,6 +316,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         this.screenJpeg = screenJpeg != null ? screenJpeg : this::captureScreenJpeg;
         this.ensureAgentStarted = () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
         this.deviceActionClient = new AlphaHeadlessDeviceActionClient(this.appContext);
+        this.reviewCoordinator = new AlphaHeadlessReviewCoordinator(this.appContext);
     }
 
     void setDeviceActionClientForTest(AlphaHeadlessDeviceActionClient client) {
@@ -309,6 +325,38 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (previous != null && previous != client) {
             previous.close();
         }
+    }
+
+    void setReviewCoordinatorForTest(AlphaHeadlessReviewCoordinator coordinator) {
+        AlphaHeadlessReviewCoordinator previous = this.reviewCoordinator;
+        this.reviewCoordinator = coordinator;
+        if (previous != null && previous != coordinator) {
+            previous.close();
+        }
+    }
+
+    AlphaHeadlessReviewCoordinator reviewCoordinator() {
+        return reviewCoordinator;
+    }
+
+    private AlphaHeadlessReviewCoordinator.ReviewPresenter reviewPresenter() {
+        return new AlphaHeadlessReviewCoordinator.ReviewPresenter() {
+            @Override public void showReview(
+                String reviewId,
+                String kind,
+                String title,
+                String detail,
+                String approveLabel,
+                String cancelLabel,
+                Consumer<Boolean> choose
+            ) {
+                listener.onTrackedProposalReview(reviewId, kind, title, detail, approveLabel, cancelLabel, choose);
+            }
+
+            @Override public void dismissReview(String reviewId) {
+                listener.dismissTrackedProposalReview(reviewId);
+            }
+        };
     }
 
     void setSpeechDispatchForTest(SpeechDispatch speechDispatchOverride) {
@@ -804,6 +852,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         conversationId = "";
         conversationRoom = "";
         pendingForkContext = forkContextSummary == null ? "" : truncate(forkContextSummary.trim(), 2400);
+        AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
+        if (coordinator != null) {
+            coordinator.clearLocalTracking();
+        }
     }
 
     /** Captures a bounded JPEG screenshot attachment of the underlying non-sensitive screen off the UI thread. */
@@ -1099,6 +1151,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (devClient != null) {
             devClient.close();
         }
+        AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
+        if (coordinator != null) {
+            coordinator.close();
+        }
         bridgeClient.disconnect();
         worker.shutdownNow();
     }
@@ -1279,6 +1335,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 return;
             }
             AlphaHeadlessViewOpenHandler.enrichTurnPayload(appContext, payload, headlessViewClientId);
+            boolean sensitiveTurn = isTurnPayloadSensitive(payload, screen);
+            AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
+            AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews =
+                coordinator != null && !sensitiveTurn
+                    ? coordinator.captureSnapshot(false)
+                    : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
+            AlphaHeadlessReviewCoordinator.attachPendingReviewsMetadata(payload, preTurnReviews);
             byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
             while (isTurnCurrent(turnGen)) {
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
@@ -1291,7 +1354,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     turnHeaders,
                     screen,
                     speakReply,
-                    new StreamedReply(prompt),
+                    new StreamedReply(prompt, preTurnReviews),
                     CHAT_TIMEOUT_MS,
                     true
                 );
@@ -1745,6 +1808,22 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             if (devClient != null && !safeHeaders.isEmpty()) {
                                 devClient.pollAndReviewPendingProposalsAsync(channel, listener::onProposalReview);
                             }
+                            AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
+                            if (coordinator != null) {
+                                extractUnaryReviewResultsIfMissing(replyBody, reply);
+                                AlphaHeadlessReviewCoordinator.ReviewPresenter presenter = reviewPresenter();
+                                Set<String> decidedIds = coordinator.applyDecisions(
+                                    reply.preTurnReviews,
+                                    reply.pendingReviewDecisions,
+                                    presenter
+                                );
+                                AlphaHeadlessReviewCoordinator.EmailDraft pendingEmail = reply.pendingEmailDraft;
+                                if (pendingEmail != null) {
+                                    reply.pendingEmailDraft = null;
+                                    coordinator.presentEmailDraftAsync(pendingEmail, presenter);
+                                }
+                                coordinator.pollAndReviewPendingAsync(channel, presenter, decidedIds);
+                            }
                         }
                     }
                     refreshControlState();
@@ -1784,10 +1863,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean done;
         AgentChannel viewChannel;
         final String turnScope = UUID.randomUUID().toString();
+        final AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews;
         AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowserOpen;
+        AlphaHeadlessReviewCoordinator.EmailDraft pendingEmailDraft;
+        final List<AlphaHeadlessReviewCoordinator.PendingReviewDecision> pendingReviewDecisions = new ArrayList<>();
 
         StreamedReply(String prompt) {
+            this(prompt, AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY);
+        }
+
+        StreamedReply(String prompt, AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot preTurnReviews) {
             quiet = QUIET.matcher(prompt).find();
+            this.preTurnReviews = preTurnReviews != null
+                ? preTurnReviews
+                : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
         }
 
         String nextActivity(JSONArray steps) {
@@ -1864,8 +1953,24 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 reply.words.append(full);
                 listener.onAssistantDelta(full);
             }
+            JSONArray actionResults = obj.optJSONArray("actionResults");
+            if (actionResults != null) {
+                AlphaHeadlessReviewCoordinator.EmailDraft emailDraft =
+                    AlphaHeadlessReviewCoordinator.extractEmailDraft(
+                        actionResults,
+                        AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope)
+                    );
+                if (emailDraft != null) {
+                    reply.pendingEmailDraft = emailDraft;
+                }
+                List<AlphaHeadlessReviewCoordinator.PendingReviewDecision> reviewDecisions =
+                    AlphaHeadlessReviewCoordinator.extractPendingReviewDecisions(actionResults);
+                if (!reviewDecisions.isEmpty()) {
+                    reply.pendingReviewDecisions.clear();
+                    reply.pendingReviewDecisions.addAll(reviewDecisions);
+                }
+            }
             if (reply.viewChannel != null) {
-                JSONArray actionResults = obj.optJSONArray("actionResults");
                 AlphaHeadlessViewOpenHandler.PreparedView preparedView =
                     AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId);
                 if (preparedView != null) {
@@ -1903,6 +2008,45 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             listener.onLeaseRequested(screen.packageName, screen.appLabel);
         }
         return false;
+    }
+
+    private static boolean isTurnPayloadSensitive(JSONObject payload, ScreenSnapshot screen) {
+        if (screen != null && (screen.protectedScreen || screen.blockedTarget)) {
+            return true;
+        }
+        if (payload == null) return false;
+        JSONObject metadata = payload.optJSONObject("metadata");
+        if (metadata == null) return false;
+        JSONObject observation = metadata.optJSONObject("observation");
+        return observation != null && observation.optBoolean("sensitive", false);
+    }
+
+    private static void extractUnaryReviewResultsIfMissing(byte[] replyBody, StreamedReply reply) {
+        if (replyBody == null || replyBody.length == 0 || reply == null) return;
+        if (reply.pendingEmailDraft != null && !reply.pendingReviewDecisions.isEmpty()) return;
+        try {
+            JSONObject root = new JSONObject(new String(replyBody, StandardCharsets.UTF_8));
+            JSONArray actionResults = root.optJSONArray("actionResults");
+            if (actionResults == null) return;
+            if (reply.pendingEmailDraft == null) {
+                AlphaHeadlessReviewCoordinator.EmailDraft draft =
+                    AlphaHeadlessReviewCoordinator.extractEmailDraft(
+                        actionResults,
+                        AlphaHeadlessViewOpenHandler.extractTurnKey(root, reply.turnScope)
+                    );
+                if (draft != null) {
+                    reply.pendingEmailDraft = draft;
+                }
+            }
+            if (reply.pendingReviewDecisions.isEmpty()) {
+                List<AlphaHeadlessReviewCoordinator.PendingReviewDecision> decisions =
+                    AlphaHeadlessReviewCoordinator.extractPendingReviewDecisions(actionResults);
+                if (!decisions.isEmpty()) {
+                    reply.pendingReviewDecisions.addAll(decisions);
+                }
+            }
+        } catch (JSONException ignored) {
+        }
     }
 
     private AlphaCoreSpeechHost ensureSpeechHost() {
