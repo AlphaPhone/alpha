@@ -339,10 +339,10 @@ Each typed or spoken turn sent to a peer that takes optional turn-context
 fields reports `observation.chatHeight` (`hidden`, `bar`, `typing`, `sheet`
 or `full`) from the live shell detent and dock state at send time: `Full`
 reports `full`, `Sheet` reports `sheet`, `Typing` reports `typing`, and
-`Bar` reports `hidden` when Ask Alpha is not drawn over the active bar app
-(`Phone`, `Messages` or `Contacts`) or is collapsed to the compact pill
-(either tucked by swipe-down or resting inside a non-Browser app), and
-`bar` otherwise. Following this document's rule that a sensitive screen
+`Bar` reports `hidden` when Ask Alpha rests as a pill: the compact pill
+inside a non-Browser app, or the white pill, stowed by a swipe down or
+resting over the bar of `Phone`, `Messages` or `Contacts`; and `bar`
+otherwise. Following this document's rule that a sensitive screen
 sends no optional field, `chatHeight` is omitted when the screen is
 sensitive or when the peer does not take optional turn-context fields.
 
@@ -350,37 +350,37 @@ sensitive or when the peer does not take optional turn-context fields.
 type ChatHeight = ChatHidden | ChatBar | ChatTyping | ChatSheet | ChatFull
 type TurnChatHeight = NoChatHeight | ReportedChatHeight({ height: ChatHeight })
 
-pure def chatHeightOf(detent: S::Detent, drawn: bool, pill: bool): ChatHeight =
+pure def chatHeightOf(detent: S::Detent, pill: bool): ChatHeight =
   if (detent == S::Full) ChatFull
   else if (detent == S::Sheet) ChatSheet
   else if (detent == S::Typing) ChatTyping
-  else if (not(drawn) or pill) ChatHidden
+  else if (pill) ChatHidden
   else ChatBar
 
 pure def sendsChatHeight(notSensitive: bool, peerTakes: bool): bool =
   notSensitive and peerTakes
 
-pure def chatHeightForTurn(source: Source, detent: S::Detent, drawn: bool, pill: bool, notSensitive: bool, peerTakes: bool): TurnChatHeight =
-  if (sendsChatHeight(notSensitive, peerTakes)) ReportedChatHeight({ height: chatHeightOf(detent, drawn, pill) }) else NoChatHeight
+pure def chatHeightForTurn(source: Source, detent: S::Detent, pill: bool, notSensitive: bool, peerTakes: bool): TurnChatHeight =
+  if (sendsChatHeight(notSensitive, peerTakes)) ReportedChatHeight({ height: chatHeightOf(detent, pill) }) else NoChatHeight
 
-pure def lawOpenSheetOrFullAlwaysReportsOpenHeight(detent: S::Detent, drawn: bool, pill: bool): bool =
-  (detent == S::Sheet implies chatHeightOf(detent, drawn, pill) == ChatSheet)
-    and (detent == S::Full implies chatHeightOf(detent, drawn, pill) == ChatFull)
+pure def lawOpenSheetOrFullAlwaysReportsOpenHeight(detent: S::Detent, pill: bool): bool =
+  (detent == S::Sheet implies chatHeightOf(detent, pill) == ChatSheet)
+    and (detent == S::Full implies chatHeightOf(detent, pill) == ChatFull)
 
-pure def lawHiddenHeightOccursOnlyAtBarWhenUndrawnOrPill(detent: S::Detent, drawn: bool, pill: bool): bool =
-  (chatHeightOf(detent, drawn, pill) == ChatHidden) == (detent == S::Bar and (not(drawn) or pill))
+pure def lawHiddenHeightOccursOnlyAtBarAsAPill(detent: S::Detent, pill: bool): bool =
+  (chatHeightOf(detent, pill) == ChatHidden) == (detent == S::Bar and pill)
 
-pure def lawSensitiveScreenSendsNoChatHeight(source: Source, detent: S::Detent, drawn: bool, pill: bool, peerTakes: bool): bool =
+pure def lawSensitiveScreenSendsNoChatHeight(source: Source, detent: S::Detent, pill: bool, peerTakes: bool): bool =
   not(sendsChatHeight(false, peerTakes))
-    and chatHeightForTurn(source, detent, drawn, pill, false, peerTakes) == NoChatHeight
+    and chatHeightForTurn(source, detent, pill, false, peerTakes) == NoChatHeight
 
-pure def lawUnsupportedPeerSendsNoChatHeight(source: Source, detent: S::Detent, drawn: bool, pill: bool, notSensitive: bool): bool =
+pure def lawUnsupportedPeerSendsNoChatHeight(source: Source, detent: S::Detent, pill: bool, notSensitive: bool): bool =
   not(sendsChatHeight(notSensitive, false))
-    and chatHeightForTurn(source, detent, drawn, pill, notSensitive, false) == NoChatHeight
+    and chatHeightForTurn(source, detent, pill, notSensitive, false) == NoChatHeight
 
-pure def lawSpokenAndTypedTurnsReportSameChatHeight(detent: S::Detent, drawn: bool, pill: bool, notSensitive: bool, peerTakes: bool): bool =
-  chatHeightForTurn(Spoken, detent, drawn, pill, notSensitive, peerTakes)
-    == chatHeightForTurn(Typed, detent, drawn, pill, notSensitive, peerTakes)
+pure def lawSpokenAndTypedTurnsReportSameChatHeight(detent: S::Detent, pill: bool, notSensitive: bool, peerTakes: bool): bool =
+  chatHeightForTurn(Spoken, detent, pill, notSensitive, peerTakes)
+    == chatHeightForTurn(Typed, detent, pill, notSensitive, peerTakes)
 ```
 
 ### A turn an agent refuses whole for a direct-request mode it does not know is sent once more without it
