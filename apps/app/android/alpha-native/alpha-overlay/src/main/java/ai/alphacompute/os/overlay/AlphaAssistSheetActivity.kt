@@ -37,6 +37,7 @@ import ai.alphacompute.os.overlay.model.AssistSheetReducer.Submission
 import ai.alphacompute.os.overlay.model.AssistSheetReducer.SubmissionOrigin
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistTurn
+import ai.alphacompute.os.overlay.model.OverlayRichTextParser
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
@@ -266,6 +267,16 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     },
                     onForkFromTurn = { turnId, includeAssistantReply ->
                         handleForkConversation(turnId, includeAssistantReply)
+                    },
+                    onOpenCard = { card ->
+                        if (OverlayRichTextParser.launchCardAction(this@AlphaAssistSheetActivity, card)) {
+                            finish()
+                        }
+                    },
+                    onSelectChoice = { value ->
+                        if (value.isNotBlank() && !sheetState.isSending) {
+                            submitAndPersist(value, SubmissionOrigin.Owner)
+                        }
                     },
                 )
             }
@@ -504,7 +515,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             return
         }
         val turn = sheetState.turns.firstOrNull { it.id == turnId } ?: return
-        val answer = turn.answer.trim()
+        val answer = OverlayRichTextParser.toSpokenText(turn.answer).ifBlank { turn.answer.trim() }
         if (answer.isEmpty() || sheetState.isSpeakerMuted) {
             sheetState = AssistSheetReducer.dismissMessageActions(sheetState)
             return

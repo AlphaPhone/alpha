@@ -212,6 +212,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onCancelEditing = store::cancelEditing,
                     onForkFromTurn = { turnId -> store.forkConversationFromTurn(turnId) },
                     onToggleReadAloud = store::toggleReadAloud,
+                    onSelectChoice = { value ->
+                        submitActivePrompt(explicitPrompt = value, fromVoice = false)
+                    },
                     onRuntimeSheetOpenChange = { open ->
                         store.setRuntimeSheetOpen(open)
                         if (open) {

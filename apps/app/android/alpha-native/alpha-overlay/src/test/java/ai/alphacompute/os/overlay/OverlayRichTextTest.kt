@@ -1,0 +1,77 @@
+package ai.alphacompute.os.overlay
+
+import ai.alphacompute.os.overlay.model.OverlayRichTextParser
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class OverlayRichTextTest {
+
+    @Test
+    fun parsesMapsCardsGenericCardsAndStreamingHoldback() {
+        val raw = "Here are **coffee** options.\n[MAPSCARD]\n{\"kind\":\"places\",\"query\":\"coffee\",\"near\":{\"name\":\"SoMa\"},\"places\":[{\"name\":\"Sightglass\",\"formattedAddress\":\"270 7th St\"}]}\n[/MAPSCARD]"
+        val parsed = OverlayRichTextParser.parse(raw, streaming = false)
+        assertEquals("Here are **coffee** options.", parsed.displayMarkdown)
+        assertEquals("Here are coffee options.", parsed.plainText)
+        assertEquals(1, parsed.cards.size)
+        val card = parsed.cards.single()
+        assertTrue(card.isMapsCard)
+        assertEquals("\"coffee\" near SoMa", card.title)
+        assertEquals(listOf("Sightglass \u2022 270 7th St"), card.lines)
+        assertEquals("geo:0,0?q=coffee", OverlayRichTextParser.buildMapsUriString(card))
+
+        val placeRaw = "[MAPSCARD]{\"kind\":\"place\",\"place\":{\"name\":\"Tartine\",\"formattedAddress\":\"600 Guerrero St\",\"latitude\":37.7614,\"longitude\":-122.4241}}[/MAPSCARD]"
+        val placeParsed = OverlayRichTextParser.parse(placeRaw, streaming = false)
+        assertEquals("", placeParsed.displayMarkdown)
+        assertEquals("Tartine", placeParsed.cards.single().title)
+        assertTrue(OverlayRichTextParser.buildMapsUriString(placeParsed.cards.single()).startsWith("geo:37.761400,-122.424100"))
+
+        val generic = "[promise] Checking.\n[TIMERCARD]{\"title\":\"3 min timer\",\"summary\":\"Running\"}[/TIMERCARD]"
+        val genericParsed = OverlayRichTextParser.parse(generic, streaming = false)
+        assertEquals("Checking.", genericParsed.displayMarkdown)
+        assertEquals("TIMERCARD", genericParsed.cards.single().tagName)
+        assertEquals("3 min timer", genericParsed.cards.single().title)
+
+        val partial = OverlayRichTextParser.parse("Searching...\n[MAPSCARD]\n{\"kind\":\"locate\"", streaming = true)
+        assertEquals("Searching...", partial.displayMarkdown)
+        assertTrue(partial.cards.isEmpty())
+
+        val fenced = "```\n[MAPSCARD]{\"kind\":\"locate\"}[/MAPSCARD]\n```"
+        assertTrue(OverlayRichTextParser.parse(fenced, streaming = false).cards.isEmpty())
+
+        val choiceRaw = "Use GPS?\n[CHOICE:maps-share id=g1]\nYes share=Yes\nNo=Cancel\n[/CHOICE]"
+        val choiceParsed = OverlayRichTextParser.parse(choiceRaw, streaming = false)
+        assertEquals("Use GPS?", choiceParsed.displayMarkdown)
+        assertEquals(1, choiceParsed.choices.size)
+        assertEquals("Yes share", choiceParsed.choices.single().options.first().value)
+    }
+
+    @Test
+    fun rendersMarkdownSpansAndStripsFormattingForSpeech() {
+        val md = "## Plan\n- **First** step with *emphasis* and `cmd`\n- See [docs](https://alphacompute.ai) [plain](http://plain.test) https://status.alphacompute.ai and ~~old~~"
+        val annotated = OverlayRichTextParser.buildMarkdownAnnotatedString(
+            markdown = md,
+            codeBgColor = Color.DarkGray,
+            codeTextColor = Color.White,
+            mutedTextColor = Color.Gray,
+            linkColor = Color.Blue,
+        )
+        assertFalse(annotated.text.contains("**"))
+        assertFalse(annotated.text.contains("~~"))
+        assertTrue(annotated.text.contains("\u2022 First step with emphasis and cmd"))
+        assertTrue(annotated.spanStyles.any { it.item.fontWeight == FontWeight.Bold })
+        assertTrue(annotated.spanStyles.any { it.item.fontStyle == FontStyle.Italic })
+        assertTrue(annotated.spanStyles.any { it.item.fontFamily == FontFamily.Monospace })
+        assertEquals(2, annotated.spanStyles.count { it.item.textDecoration == TextDecoration.Underline })
+        assertTrue(annotated.spanStyles.any { it.item.textDecoration == TextDecoration.LineThrough })
+
+        val spoken = OverlayRichTextParser.toSpokenText("**Bold** *italic* [MAPSCARD]{\"kind\":\"locate\",\"query\":\"coffee\",\"prompt\":\"Share location\"}[/MAPSCARD]")
+        assertEquals("Bold italic", spoken)
+    }
+}

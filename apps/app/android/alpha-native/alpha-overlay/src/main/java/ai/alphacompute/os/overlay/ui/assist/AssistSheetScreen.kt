@@ -83,6 +83,9 @@ import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.AssistTurn
 import ai.alphacompute.os.overlay.model.ControlLadderTier
 import ai.alphacompute.os.overlay.model.InlineApprovalRequest
+import ai.alphacompute.os.overlay.model.OverlayCardSpec
+import ai.alphacompute.os.overlay.model.OverlayRichTextParser
+import ai.alphacompute.os.overlay.model.OverlayShareChoice
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.ScreenshotAttachmentCodec
 import ai.alphacompute.os.overlay.ui.components.AlphaLucideIcons
@@ -140,6 +143,8 @@ fun AssistSheetScreen(
     onCancelEditing: () -> Unit = {},
     onReadAloudTurn: (Int) -> Unit = {},
     onForkFromTurn: (turnId: Int, includeAssistantReply: Boolean) -> Unit = { _, _ -> },
+    onOpenCard: (OverlayCardSpec) -> Unit = {},
+    onSelectChoice: (String) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
@@ -428,6 +433,8 @@ fun AssistSheetScreen(
                                         onEdit = onEditMessage,
                                         onReadAloud = onReadAloudTurn,
                                         onFork = onForkFromTurn,
+                                        onOpenCard = onOpenCard,
+                                        onSelectChoice = onSelectChoice,
                                     )
                                 }
                                 if (showVoiceInterim) {
@@ -897,6 +904,8 @@ private fun AssistTurnSection(
     onEdit: (Int) -> Unit,
     onReadAloud: (Int) -> Unit,
     onFork: (turnId: Int, includeAssistantReply: Boolean) -> Unit,
+    onOpenCard: (OverlayCardSpec) -> Unit,
+    onSelectChoice: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
@@ -1032,49 +1041,251 @@ private fun AssistTurnSection(
                 )
             }
         } else if (turn.answer.isNotEmpty()) {
+            val parsedReply = remember(turn.answer) {
+                OverlayRichTextParser.parse(turn.answer, streaming = false)
+            }
+            val formattedAnswer = remember(parsedReply.displayMarkdown, tokens) {
+                OverlayRichTextParser.buildMarkdownAnnotatedString(
+                    markdown = parsedReply.displayMarkdown,
+                    codeBgColor = tokens.composerSurface,
+                    codeTextColor = tokens.ink,
+                    mutedTextColor = tokens.muted,
+                    linkColor = tokens.alphaBlue,
+                )
+            }
+            val cleanAssistantText = remember(parsedReply, turn.answer) {
+                parsedReply.plainText.ifBlank { parsedReply.spokenText.ifBlank { turn.answer } }
+            }
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalAlignment = Alignment.Start,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    verticalAlignment = Alignment.Top,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                        .combinedClickable(
-                            onClick = { onToggleActions(assistantKey) },
-                            onLongClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                onToggleActions(assistantKey)
-                            },
+                if (formattedAnswer.text.isNotEmpty() || parsedReply.cards.isEmpty()) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .combinedClickable(
+                                onClick = { onToggleActions(assistantKey) },
+                                onLongClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    onToggleActions(assistantKey)
+                                },
+                            )
+                            .padding(horizontal = 2.dp, vertical = 2.dp),
+                    ) {
+                        AlphaStarburstBadge(
+                            size = 20.dp,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
-                        .padding(horizontal = 2.dp, vertical = 2.dp),
-                ) {
-                    AlphaStarburstBadge(
-                        size = 20.dp,
-                        modifier = Modifier.padding(top = 2.dp),
-                    )
-                    Text(
-                        text = turn.answer,
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = if (turn.isError) MaterialTheme.colorScheme.error else tokens.ink,
-                        modifier = Modifier.weight(1f),
-                    )
+                        Text(
+                            text = formattedAnswer,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = if (turn.isError) MaterialTheme.colorScheme.error else tokens.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+
+                if (parsedReply.cards.isNotEmpty()) {
+                    if (formattedAnswer.text.isEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.Top,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .combinedClickable(
+                                    onClick = { onToggleActions(assistantKey) },
+                                    onLongClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        onToggleActions(assistantKey)
+                                    },
+                                ),
+                        ) {
+                            AlphaStarburstBadge(
+                                size = 20.dp,
+                                modifier = Modifier.padding(top = 2.dp),
+                            )
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                parsedReply.cards.forEach { card ->
+                                    OverlayStructuredCardView(
+                                        card = card,
+                                        onAction = { onOpenCard(card) },
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 30.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            parsedReply.cards.forEach { card ->
+                                OverlayStructuredCardView(
+                                    card = card,
+                                    onAction = { onOpenCard(card) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (parsedReply.choices.isNotEmpty()) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 30.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        parsedReply.choices.forEach { choice ->
+                            OverlayShareChoiceRow(
+                                choice = choice,
+                                onSelect = onSelectChoice,
+                            )
+                        }
+                    }
                 }
 
                 if (assistantActionsOpen) {
                     MessageActionsRow(
                         isOwner = false,
                         readAloudActive = readingAloudTurnId == turn.id,
-                        onReply = { onQuote(turn.answer) },
-                        onCopy = { onCopy(turn.answer) },
+                        onReply = { onQuote(cleanAssistantText) },
+                        onCopy = { onCopy(cleanAssistantText) },
                         onEdit = null,
                         onReadAloud = if (!turn.isError) ({ onReadAloud(turn.id) }) else null,
                         onFork = { onFork(turn.id, true) },
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayStructuredCardView(
+    card: OverlayCardSpec,
+    onAction: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalAlphaOverlayDockTokens.current
+    val actionLabel = card.actionLabel.ifBlank { if (card.isMapsCard) "Open in Maps" else "" }
+    val icon = if (card.isMapsCard) AlphaLucideIcons.Waypoints else AlphaLucideIcons.FileText
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = tokens.composerSurface,
+        border = BorderStroke(width = 1.dp, color = tokens.border),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tokens.alphaBlue,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = card.title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = tokens.ink,
+                )
+            }
+            card.lines.forEach { line ->
+                if (line.isNotBlank()) {
+                    Text(
+                        text = line,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = tokens.muted,
+                    )
+                }
+            }
+            if (card.attribution.isNotBlank()) {
+                Text(
+                    text = card.attribution,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.muted.copy(alpha = 0.85f),
+                )
+            }
+            if (actionLabel.isNotEmpty()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = tokens.alphaBlue,
+                    modifier = Modifier
+                        .padding(top = 4.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(role = Role.Button, onClick = onAction),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = tokens.onAlphaBlue,
+                            modifier = Modifier.size(15.dp),
+                        )
+                        Text(
+                            text = actionLabel,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.onAlphaBlue,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OverlayShareChoiceRow(
+    choice: OverlayShareChoice,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val tokens = LocalAlphaOverlayDockTokens.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        choice.options.forEachIndexed { index, option ->
+            val primary = index == 0
+            Surface(
+                shape = RoundedCornerShape(18.dp),
+                color = if (primary) tokens.alphaBlue else tokens.composerSurface,
+                border = if (primary) null else BorderStroke(width = 1.dp, color = tokens.border),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(role = Role.Button) { onSelect(option.value) },
+            ) {
+                Text(
+                    text = option.label,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (primary) tokens.onAlphaBlue else tokens.ink,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                )
             }
         }
     }
