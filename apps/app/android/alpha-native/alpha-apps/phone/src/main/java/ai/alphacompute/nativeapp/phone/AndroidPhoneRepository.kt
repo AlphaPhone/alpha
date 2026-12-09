@@ -251,6 +251,7 @@ object PhoneProviderMappers {
 interface PhoneSystemProvider {
     fun permissionsSnapshot(): PhonePermissionsSnapshot
     fun readSystemContacts(): List<ContactEntry>?
+    fun lookupContactByNumber(phoneNumber: String): ContactEntry? = null
     fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>?
     fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean
     fun setContactStarred(contactId: String, starred: Boolean): Boolean = false
@@ -333,6 +334,103 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
             }
         }
         return PhoneProviderMappers.mapContacts(rows)
+    }
+
+    override fun lookupContactByNumber(phoneNumber: String): ContactEntry? {
+        if (!isGranted(Manifest.permission.READ_CONTACTS)) return null
+        val cleaned = phoneNumber.trim()
+        if (T9DialMatcher.digitsOnly(cleaned).length < 3) return null
+        val lookupUri = Uri.withAppendedPath(
+            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+            Uri.encode(cleaned),
+        )
+        val projection = arrayOf(
+            ContactsContract.PhoneLookup.CONTACT_ID,
+            ContactsContract.PhoneLookup.DISPLAY_NAME,
+            ContactsContract.PhoneLookup.NUMBER,
+            ContactsContract.PhoneLookup.TYPE,
+            ContactsContract.PhoneLookup.LABEL,
+            ContactsContract.PhoneLookup.STARRED,
+        )
+        var row: RawContactPhoneRow? = null
+        runCatching {
+            appContext.contentResolver.query(lookupUri, projection, null, null, null)?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
+                    val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
+                    val numIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.NUMBER)
+                    val typeIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.TYPE)
+                    val labelIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.LABEL)
+                    val starredIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.STARRED)
+                    val contactId = if (idIdx >= 0) cursor.getString(idIdx).orEmpty() else ""
+                    val displayName = if (nameIdx >= 0) cursor.getString(nameIdx).orEmpty() else ""
+                    val number = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else cleaned
+                    val phoneType = if (typeIdx >= 0) cursor.getInt(typeIdx) else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                    val customLabel = if (labelIdx >= 0) cursor.getString(labelIdx) else null
+                    val starred = starredIdx >= 0 && cursor.getInt(starredIdx) == 1
+                    row = RawContactPhoneRow(
+                        contactId = contactId,
+                        displayName = displayName,
+                        number = number.ifBlank { cleaned },
+                        phoneType = phoneType,
+                        customLabel = customLabel,
+                        starred = starred,
+                        email = readEmailForContact(contactId),
+                        organization = readOrganizationForContact(contactId),
+                    )
+                }
+            }
+        }
+        return row?.let { PhoneProviderMappers.mapContacts(listOf(it)).firstOrNull() }
+    }
+
+    private fun readOrganizationForContact(contactId: String): String? {
+        if (contactId.isBlank()) return null
+        var label: String? = null
+        runCatching {
+            appContext.contentResolver.query(
+                ContactsContract.Data.CONTENT_URI,
+                arrayOf(
+                    ContactsContract.CommonDataKinds.Organization.TITLE,
+                    ContactsContract.CommonDataKinds.Organization.COMPANY,
+                ),
+                "${ContactsContract.Data.CONTACT_ID} = ? AND ${ContactsContract.Data.MIMETYPE} = ?",
+                arrayOf(contactId, ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE),
+                null,
+            )?.use { cursor ->
+                val titleIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.TITLE)
+                val companyIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Organization.COMPANY)
+                while (cursor.moveToNext() && label == null) {
+                    val title = if (titleIdx >= 0) cursor.getString(titleIdx)?.trim() else null
+                    val company = if (companyIdx >= 0) cursor.getString(companyIdx)?.trim() else null
+                    label = title?.takeIf { it.isNotEmpty() } ?: company?.takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+        return label
+    }
+
+    private fun readEmailForContact(contactId: String): String? {
+        if (contactId.isBlank()) return null
+        var address: String? = null
+        runCatching {
+            appContext.contentResolver.query(
+                ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                arrayOf(ContactsContract.CommonDataKinds.Email.ADDRESS),
+                "${ContactsContract.CommonDataKinds.Email.CONTACT_ID} = ?",
+                arrayOf(contactId),
+                null,
+            )?.use { cursor ->
+                val emailIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Email.ADDRESS)
+                while (cursor.moveToNext() && address == null) {
+                    val addr = if (emailIdx >= 0) cursor.getString(emailIdx)?.trim() else null
+                    if (!addr.isNullOrEmpty()) {
+                        address = addr
+                    }
+                }
+            }
+        }
+        return address
     }
 
     private fun readOrganizationsByContactId(): Map<String, String> {

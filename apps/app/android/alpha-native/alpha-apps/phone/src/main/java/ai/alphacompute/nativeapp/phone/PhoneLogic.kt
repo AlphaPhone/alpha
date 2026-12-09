@@ -9,11 +9,14 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.io.ByteArrayOutputStream
 import java.util.Locale
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withContext
 
 enum class PhoneTab(val label: String) {
     RECENTS("Recents"),
@@ -297,12 +300,14 @@ object ContactsOrganizer {
 }
 
 class PhoneStore(
+    @Suppress("unused")
     private val transport: AlphaAgentTransport,
     private val systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
     initialContacts: List<ContactEntry> = emptyList(),
     initialRecents: List<CallLogEntry> = emptyList(),
     private val blockedNumbersStore: BlockedNumbersStore = InMemoryBlockedNumbersStore(),
     initialVoicemails: List<VoicemailEntry> = emptyList(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
     private val _uiState = MutableStateFlow(
         PhoneUiState(
@@ -627,15 +632,109 @@ class PhoneStore(
     }
 
     suspend fun enrichRecentInsight(entryId: String) {
-        val target = _uiState.value.recents.firstOrNull { it.id == entryId } ?: return
-        val insight = transport.lookupCallerOrVoicemail(target.phoneNumber, target.displayName) ?: return
+        val snapshot = _uiState.value
+        val target = snapshot.recents.firstOrNull { it.id == entryId } ?: return
+
+        val matchingVoicemail = snapshot.voicemails.firstOrNull {
+            PhoneBlockingUtils.numbersMatch(it.phoneNumber, target.phoneNumber)
+        }
+        val isBlocked = PhoneBlockingUtils.isBlocked(target.phoneNumber, snapshot.blockedNumbers)
+        val cachedContact = target.contactId?.let { id -> snapshot.contacts.firstOrNull { it.id == id } }
+            ?: ContactsOrganizer.resolveContactByNumber(target.phoneNumber, snapshot.contacts)
+        val resolvedContact = cachedContact ?: withContext(ioDispatcher) {
+            systemProvider.lookupContactByNumber(target.phoneNumber)
+        }
+
+        val insight = buildLocalRecentInsight(
+            target = target,
+            voicemail = matchingVoicemail,
+            isBlocked = isBlocked,
+            contact = resolvedContact,
+        )
+        val nextContactId = target.contactId ?: resolvedContact?.id
+        val nextDisplayName = target.displayName ?: resolvedContact?.name
+        val needsContactMerge = resolvedContact != null && snapshot.contacts.none { it.id == resolvedContact.id }
+        if (target.agentInsight == insight &&
+            target.contactId == nextContactId &&
+            target.displayName == nextDisplayName &&
+            !needsContactMerge
+        ) {
+            return
+        }
+
         _uiState.update { state ->
+            val mergedContacts = if (resolvedContact != null && state.contacts.none { it.id == resolvedContact.id }) {
+                (state.contacts + resolvedContact).sortedBy { it.name.lowercase() }
+            } else {
+                state.contacts
+            }
             state.copy(
+                contacts = mergedContacts,
                 recents = state.recents.map { log ->
-                    if (log.id == entryId) log.copy(agentInsight = insight) else log
+                    if (log.id != entryId) {
+                        log
+                    } else {
+                        log.copy(
+                            contactId = log.contactId ?: resolvedContact?.id,
+                            displayName = log.displayName ?: resolvedContact?.name,
+                            agentInsight = insight,
+                        )
+                    }
                 },
             )
         }
+    }
+
+    private fun buildLocalRecentInsight(
+        target: CallLogEntry,
+        voicemail: VoicemailEntry?,
+        isBlocked: Boolean,
+        contact: ContactEntry?,
+    ): CallAgentInsight? {
+        if (target.direction == CallDirection.VOICEMAIL && voicemail != null) {
+            return buildVoicemailInsight(voicemail)
+        }
+        if (isBlocked) {
+            return CallAgentInsight(
+                label = "Blocked number",
+                detail = "Blocked on this device",
+                isVoicemailSummary = false,
+            )
+        }
+        if (voicemail != null) {
+            return buildVoicemailInsight(voicemail)
+        }
+        if (contact != null) {
+            val detailParts = listOfNotNull(
+                contact.role?.trim()?.takeIf { it.isNotEmpty() },
+                contact.email?.trim()?.takeIf { it.isNotEmpty() },
+            )
+            if (detailParts.isNotEmpty()) {
+                return CallAgentInsight(
+                    label = contact.name,
+                    detail = detailParts.joinToString(" - "),
+                    isVoicemailSummary = false,
+                )
+            }
+            if (target.displayName.isNullOrBlank()) {
+                return CallAgentInsight(
+                    label = contact.name,
+                    detail = "Saved contact (${contact.phoneLabel})",
+                    isVoicemailSummary = false,
+                )
+            }
+        }
+        return null
+    }
+
+    private fun buildVoicemailInsight(voicemail: VoicemailEntry): CallAgentInsight {
+        val transcript = voicemail.transcript?.trim()?.takeIf { it.isNotEmpty() }
+        val detail = transcript ?: "${voicemail.durationLabel} (${voicemail.timeLabel})"
+        return CallAgentInsight(
+            label = "Voicemail",
+            detail = detail,
+            isVoicemailSummary = true,
+        )
     }
 
     fun updateVoicemailPlayback(playback: VoicemailPlaybackState) {

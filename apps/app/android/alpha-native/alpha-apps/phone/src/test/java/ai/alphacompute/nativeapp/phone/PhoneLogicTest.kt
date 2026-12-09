@@ -2,17 +2,23 @@ package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -40,14 +46,22 @@ class PhoneLogicTest {
         private val contactsList: MutableList<ContactEntry> = mutableListOf(),
         private val callLogsList: MutableList<CallLogEntry> = mutableListOf(),
         private val placeOutcome: CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK,
+        private val lookupContacts: List<ContactEntry> = emptyList(),
     ) : PhoneSystemProvider {
         val placedNumbers = mutableListOf<String>()
         val starredMutations = mutableListOf<Pair<String, Boolean>>()
+        val lookedUpNumbers = mutableListOf<String>()
 
         override fun permissionsSnapshot(): PhonePermissionsSnapshot = perms
 
         override fun readSystemContacts(): List<ContactEntry>? {
             return if (perms.readContacts) contactsList.toList() else null
+        }
+
+        override fun lookupContactByNumber(phoneNumber: String): ContactEntry? {
+            lookedUpNumbers += phoneNumber
+            if (!perms.readContacts) return null
+            return ContactsOrganizer.resolveContactByNumber(phoneNumber, lookupContacts)
         }
 
         override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? {
@@ -118,14 +132,24 @@ class PhoneLogicTest {
         systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
         initialContacts: List<ContactEntry> = emptyList(),
         initialRecents: List<CallLogEntry> = emptyList(),
+        blockedNumbersStore: BlockedNumbersStore = InMemoryBlockedNumbersStore(),
+        initialVoicemails: List<VoicemailEntry> = emptyList(),
+        probe: BinderBrokerProbe = object : BinderBrokerProbe {
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
+            override fun unbind() = Unit
+        },
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
     ): PhoneStore {
-        val transport = ResilientAlphaAgentTransport(
-            probe = object : BinderBrokerProbe {
-                override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
-                override fun unbind() = Unit
-            },
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        return PhoneStore(
+            transport = transport,
+            systemProvider = systemProvider,
+            initialContacts = initialContacts,
+            initialRecents = initialRecents,
+            blockedNumbersStore = blockedNumbersStore,
+            initialVoicemails = initialVoicemails,
+            ioDispatcher = ioDispatcher,
         )
-        return PhoneStore(transport, systemProvider, initialContacts, initialRecents)
     }
 
     @Test
@@ -636,7 +660,25 @@ class PhoneLogicTest {
 
     @Test
     fun placingCallLogsOutgoingEntryAndEnrichesVoicemailLookup() = runTest {
-        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
+        val voicemail = VoicemailEntry(
+            id = "vm-1",
+            contactId = "c-priya",
+            displayName = "Dr. Priya Nair",
+            phoneNumber = "(415) 555-0194",
+            groupLabel = "Today",
+            timeLabel = "1:42 PM",
+            durationSec = 38L,
+            durationLabel = "0:38",
+            transcript = "Follow-up appointment confirmed for Thursday at 2:00 PM.",
+            contentUri = "content://com.android.voicemail/voicemail/1",
+            hasAudioContent = true,
+            isRead = false,
+        )
+        val store = createStore(
+            initialContacts = fixtureContacts(),
+            initialRecents = fixtureCallLogs(),
+            initialVoicemails = listOf(voicemail),
+        )
         val initialCount = store.uiState.value.recents.size
         val caller = Any()
         val mounts = PhoneScreenMounts(store::canOpenContactDraft)
@@ -661,6 +703,171 @@ class PhoneLogicTest {
         val voicemailLog = store.uiState.value.recents.first { it.id == "log-2" }
         assertNotNull(voicemailLog.agentInsight)
         assertTrue(voicemailLog.agentInsight!!.isVoicemailSummary)
+        assertEquals("Follow-up appointment confirmed for Thursday at 2:00 PM.", voicemailLog.agentInsight!!.detail)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun enrichRecentInsightUsesOnDeviceProvidersAndNeverCallsDeadPhoneLookupRoute() = runTest {
+        val capturedBinderPaths = mutableListOf<String>()
+        val liveProbe = object : BinderBrokerProbe {
+            override var isConnected: Boolean = false
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                isConnected = true
+                onConnected("""{"ready":true,"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() {
+                isConnected = false
+            }
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                capturedBinderPaths += frame.path
+                return BrokerResponseFrame(callId = frame.callId, status = 404, bodyJson = """{"error":"not found"}""")
+            }
+        }
+        val transport = ResilientAlphaAgentTransport(probe = liveProbe)
+        transport.connect()
+        assertEquals(TransportMode.BINDER_LIVE, transport.connectionState.value.mode)
+
+        val provider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, readCallLog = true),
+            lookupContacts = listOf(
+                ContactEntry(
+                    id = "sys-lookup-1",
+                    name = "Alex Rivera",
+                    phoneNumber = "(415) 555-0177",
+                    phoneLabel = "Work",
+                    email = "alex@example.com",
+                    role = "Facilities",
+                ),
+                ContactEntry(
+                    id = "sys-lookup-2",
+                    name = "Jordan Kim",
+                    phoneNumber = "(415) 555-0182",
+                    phoneLabel = "Work",
+                ),
+            ),
+        )
+        val blockedStore = InMemoryBlockedNumbersStore(
+            initialBlocked = listOf(
+                BlockedNumberEntry(
+                    id = "blk-1",
+                    phoneNumber = "(415) 555-0166",
+                    normalizedDigits = "4155550166",
+                ),
+            ),
+        )
+        val recents = listOf(
+            CallLogEntry(
+                id = "log-vm-notranscript",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0191",
+                direction = CallDirection.VOICEMAIL,
+                groupLabel = "Today",
+                timeLabel = "9:15 AM",
+                durationLabel = "0:24",
+            ),
+            CallLogEntry(
+                id = "log-blocked",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0166",
+                direction = CallDirection.INCOMING,
+                groupLabel = "Today",
+                timeLabel = "10:05 AM",
+            ),
+            CallLogEntry(
+                id = "log-provider-rich",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0177",
+                direction = CallDirection.MISSED,
+                groupLabel = "Today",
+                timeLabel = "10:30 AM",
+            ),
+            CallLogEntry(
+                id = "log-provider-basic",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0182",
+                direction = CallDirection.INCOMING,
+                groupLabel = "Today",
+                timeLabel = "10:45 AM",
+            ),
+            CallLogEntry(
+                id = "log-unknown",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 890-2410",
+                direction = CallDirection.MISSED,
+                groupLabel = "Today",
+                timeLabel = "11:18 AM",
+            ),
+        )
+        val voicemails = listOf(
+            VoicemailEntry(
+                id = "vm-notranscript",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0191",
+                groupLabel = "Today",
+                timeLabel = "9:15 AM",
+                durationSec = 24L,
+                durationLabel = "0:24",
+                transcript = null,
+                contentUri = "content://com.android.voicemail/voicemail/2",
+                hasAudioContent = true,
+                isRead = false,
+            ),
+        )
+        val store = PhoneStore(
+            transport = transport,
+            systemProvider = provider,
+            initialRecents = recents,
+            blockedNumbersStore = blockedStore,
+            initialVoicemails = voicemails,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        store.enrichRecentInsight("log-vm-notranscript")
+        val vmLog = store.uiState.value.recents.first { it.id == "log-vm-notranscript" }
+        assertNotNull(vmLog.agentInsight)
+        assertTrue(vmLog.agentInsight!!.isVoicemailSummary)
+        assertEquals("0:24 (9:15 AM)", vmLog.agentInsight!!.detail)
+
+        store.enrichRecentInsight("log-blocked")
+        val blockedLog = store.uiState.value.recents.first { it.id == "log-blocked" }
+        assertNotNull(blockedLog.agentInsight)
+        assertEquals("Blocked number", blockedLog.agentInsight!!.label)
+        assertEquals("Blocked on this device", blockedLog.agentInsight!!.detail)
+        assertFalse(blockedLog.agentInsight!!.isVoicemailSummary)
+
+        assertTrue(store.unblockNumber("(415) 555-0166"))
+        store.enrichRecentInsight("log-blocked")
+        assertNull(store.uiState.value.recents.first { it.id == "log-blocked" }.agentInsight)
+
+        store.enrichRecentInsight("log-provider-rich")
+        val richLog = store.uiState.value.recents.first { it.id == "log-provider-rich" }
+        assertEquals("sys-lookup-1", richLog.contactId)
+        assertEquals("Alex Rivera", richLog.displayName)
+        assertNotNull(richLog.agentInsight)
+        assertEquals("Facilities - alex@example.com", richLog.agentInsight!!.detail)
+        assertTrue(store.uiState.value.contacts.any { it.id == "sys-lookup-1" })
+
+        store.enrichRecentInsight("log-provider-basic")
+        val basicLog = store.uiState.value.recents.first { it.id == "log-provider-basic" }
+        assertEquals("sys-lookup-2", basicLog.contactId)
+        assertEquals("Jordan Kim", basicLog.displayName)
+        assertNotNull(basicLog.agentInsight)
+        assertEquals("Saved contact (Work)", basicLog.agentInsight!!.detail)
+
+        store.enrichRecentInsight("log-unknown")
+        val unknownLog = store.uiState.value.recents.first { it.id == "log-unknown" }
+        assertNull(unknownLog.displayName)
+        assertNull(unknownLog.agentInsight)
+
+        assertTrue(capturedBinderPaths.isEmpty())
     }
 
     @Test
