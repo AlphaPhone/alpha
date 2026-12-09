@@ -9,6 +9,8 @@ import ai.alphacompute.alphaphone.LauncherUpdatePolicy.UpdateBarrier;
 import ai.alphacompute.alphaphone.LauncherUpdatePolicy.UpdateMismatch;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import android.app.Activity;
+import android.app.ActivityManager;
+import android.app.KeyguardManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
@@ -21,8 +23,6 @@ import android.content.pm.SigningInfo;
 import android.media.AudioManager;
 import android.net.Uri;
 import android.os.Build;
-import android.os.Handler;
-import android.os.Looper;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.os.UserManager;
@@ -123,7 +123,7 @@ final class LauncherUpdateCoordinator {
   BackgroundDeferred(BackgroundOutcome outcome) { this.outcome = outcome; }
  }
 
- private record ParsedOffer(String apkUrl, String sha256, long sizeBytes, long versionCode) {}
+ record ParsedOffer(JSONObject release, String apkUrl, String sha256, long sizeBytes, long versionCode) {}
 
  private static final UpdateBarrier<BridgeClient> BARRIER = new UpdateBarrier<>();
  private static final ExecutorService OFFER_READER = new ThreadPoolExecutor(
@@ -210,6 +210,56 @@ final class LauncherUpdateCoordinator {
   } catch (RuntimeException unavailable) {
    return false;
   }
+ }
+
+ private static boolean isInteractiveAndUnlocked(Context context) {
+  try {
+   PowerManager power = context.getSystemService(PowerManager.class);
+   KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+   UserManager users = context.getSystemService(UserManager.class);
+   return power != null && power.isInteractive()
+    && keyguard != null && !keyguard.isDeviceLocked() && !keyguard.isKeyguardLocked()
+    && users != null && users.isUserUnlocked();
+  } catch (RuntimeException unavailable) {
+   return false;
+  }
+ }
+
+ private static boolean isSettingsForegroundIfObservable(Context context) {
+  try {
+   ActivityManager manager = context.getSystemService(ActivityManager.class);
+   if (manager == null) return true;
+   List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
+   if (processes == null || processes.isEmpty()) return true;
+   boolean sawSettings = false;
+   boolean sawOtherPackage = false;
+   String ownPkg = context.getPackageName();
+   for (ActivityManager.RunningAppProcessInfo proc : processes) {
+    if (proc == null) continue;
+    boolean isSettings = matchesProcessPackage(proc, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE)
+     || matchesProcessPackage(proc, "ai.alphacompute.settings");
+    if (isSettings) {
+     sawSettings = true;
+     if (proc.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND) return true;
+    } else if (!matchesProcessPackage(proc, ownPkg)) {
+     sawOtherPackage = true;
+    }
+   }
+   return !sawSettings && !sawOtherPackage;
+  } catch (RuntimeException unavailable) {
+   return false;
+  }
+ }
+
+ private static boolean matchesProcessPackage(ActivityManager.RunningAppProcessInfo proc, String pkg) {
+  if (pkg == null) return false;
+  if (pkg.equals(proc.processName)) return true;
+  if (proc.pkgList != null) {
+   for (String item : proc.pkgList) {
+    if (pkg.equals(item)) return true;
+   }
+  }
+  return false;
  }
 
  private static boolean isCallActive(Context context) {
@@ -306,9 +356,19 @@ final class LauncherUpdateCoordinator {
   static void committing(String id) throws Exception { store().committing(id); }
 
   static boolean binds(RuntimeUpdatePause.Record record, PackageInstaller.SessionInfo session) {
+   if (session == null) return false;
+   try {
+    LauncherApkVariant installed = LauncherApkVariant.installed(context);
+    return installed != null && binds(record, session, installed);
+   } catch (PackageManager.NameNotFoundException unavailable) {
+    return false;
+   }
+  }
+
+  private static boolean binds(RuntimeUpdatePause.Record record, PackageInstaller.SessionInfo session, LauncherApkVariant variant) {
    String expected = "alpha-update://" + context.getPackageName() + "/" + record.targetCode
-    + "/" + record.targetDigest + "/" + record.signer + "/" + record.boot + "/intent";
-   return session != null && (expected.equals(String.valueOf(session.getReferrerUri()))
+    + "/" + record.targetDigest + "/" + record.signer + "/" + record.boot + variant.sessionIntent;
+   return session.getSessionId() == record.session && (expected.equals(String.valueOf(session.getReferrerUri()))
     || (expected + "/automatic").equals(String.valueOf(session.getReferrerUri())));
   }
 
@@ -321,8 +381,14 @@ final class LauncherUpdateCoordinator {
    var observation = RuntimeUpdatePause.Session.PENDING;
    if (session == null) observation = RuntimeUpdatePause.Session.ABSENT;
    else {
+    LauncherApkVariant installed = LauncherApkVariant.installed(context);
+    if (installed == LauncherApkVariant.CORE && binds(record, session, LauncherApkVariant.LAUNCHER)
+      && context.getPackageName().equals(session.getInstallerPackageName()) && record.signer.equals(appSigner(context))) {
+     installer.abandonSession(record.session);
+     return null;
+    }
     int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT);
-    boolean uncommitted = binds(record, session) && !session.isSealed()
+    boolean uncommitted = installed != null && binds(record, session, installed) && !session.isSealed()
      && (!record.committing || record.boot != boot
       || "REL".equals(Build.VERSION.CODENAME)
        && (Build.VERSION.SDK_INT <= 30 || Build.VERSION.SDK_INT >= 33 && Build.VERSION.SDK_INT <= 37)
@@ -345,7 +411,6 @@ final class LauncherUpdateCoordinator {
 
  private final Context context;
  private final FailureQuarantine failureQuarantine;
- private final Handler mainHandler = new Handler(Looper.getMainLooper());
  private final BridgeClient headlessBridge;
  private final ExecutorService checkWorker = Executors.newSingleThreadExecutor();
  private final ExecutorService installWorker = Executors.newSingleThreadExecutor();
@@ -396,7 +461,7 @@ final class LauncherUpdateCoordinator {
    @Override public void notifyListeners(String event, JSObject data) {}
    @Override public Activity activity() { return null; }
    @Override public boolean isDestroyed() { return false; }
-   @Override public boolean inFront() { return isUserUnlocked(applicationContext); }
+   @Override public boolean inFront() { return false; }
    @Override public boolean automaticUpdateReady() {
     if (!isUserUnlocked(applicationContext)) return false;
     try {
@@ -416,18 +481,9 @@ final class LauncherUpdateCoordinator {
      call.reject("Update unavailable");
     }
    }
-   @Override public boolean canLaunchConfirmation() {
-    return isUserUnlocked(applicationContext);
-   }
-   @Override public boolean launchConfirmation(Intent confirm) {
-    if (!isUserUnlocked(applicationContext) || confirm == null) return false;
-    Intent launch = new Intent(confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-    applicationContext.startActivity(launch);
-    return true;
-   }
-   @Override public void runConfirmationOnMain(Runnable task) {
-    if (task != null) mainHandler.post(task);
-   }
+   @Override public boolean canLaunchConfirmation() { return false; }
+   @Override public boolean launchConfirmation(Intent confirm) { return false; }
+   @Override public void runConfirmationOnMain(Runnable task) {}
   };
  }
 
@@ -687,12 +743,14 @@ final class LauncherUpdateCoordinator {
   runInstall(headlessBridge, preflight, true, resolve::accept, reject);
  }
 
- /** Headless confirmation reopener for a committing PackageInstaller session owned by Headless Core. */
+ /** Headless confirmation reopener requiring a visible owner-initiated Settings action; resolves opened only after launch. */
  void continueUpdateHeadless(JSONObject options, Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {
   String activationId = optNullableString(options, "activationId");
   String rawBridgeId = optNullableString(options, "bridgeId");
   String effectiveBridgeId = rawBridgeId == null ? HEADLESS_BRIDGE_ID : rawBridgeId;
-  if (activationId == null || !HEADLESS_BRIDGE_ID.equals(effectiveBridgeId)) {
+  boolean ownerInitiated = options != null && Boolean.TRUE.equals(options.opt("ownerInitiated"));
+  if (activationId == null || !HEADLESS_BRIDGE_ID.equals(effectiveBridgeId)
+    || !ownerInitiated || !isInteractiveAndUnlocked(context) || !isSettingsForegroundIfObservable(context)) {
    reject.accept("UNAVAILABLE", "Update confirmation unavailable");
    return;
   }
@@ -708,11 +766,11 @@ final class LauncherUpdateCoordinator {
      throw new IOException("Update confirmation unavailable");
     }
     var pending = context.getPackageManager().getPackageInstaller().getSessionInfo(record.session);
-    if (!UpdatePause.binds(record, pending) || !headlessBridge.canLaunchConfirmation() || !canContinueRecord(record)) {
+    if (!UpdatePause.binds(record, pending)) {
      throw new IOException("Update confirmation unavailable");
     }
     throwIfDestroyed(headlessBridge);
-    reopenUpdateConfirmation(headlessBridge, pending);
+    launchHeadlessConfirmation(record, pending);
     resolve.accept(new JSObject().put("status", "opened"));
    } catch (Exception unavailable) {
     reject.accept("UNAVAILABLE", "Update confirmation unavailable");
@@ -720,6 +778,61 @@ final class LauncherUpdateCoordinator {
     updating.set(false);
    }
   }, () -> reject.accept("UNAVAILABLE", "Update confirmation unavailable"));
+ }
+
+ private void launchHeadlessConfirmation(RuntimeUpdatePause.Record record, PackageInstaller.SessionInfo pending) throws Exception {
+  int id = pending.getSessionId();
+  Intent confirm;
+  boolean receiptRequired;
+  long asked;
+  boolean open;
+  synchronized (uiLock) {
+   if (id == updateSession && updateConfirm != null) {
+    confirm = updateConfirm;
+    receiptRequired = updateReceiptRequired;
+    asked = updateAsked;
+    open = updateOpen;
+   } else {
+    confirm = null;
+    receiptRequired = true;
+    asked = 0;
+    open = false;
+   }
+  }
+  if (confirm == null) {
+   confirm = readUpdateConfirmation(record, pending);
+   if (confirm == null) throw new IOException("Update confirmation unavailable");
+  } else {
+   if (pastConfirmation(pending, confirm)) throw new IOException("Update confirmation unavailable");
+   if (open && asked != 0 && System.nanoTime() - asked < TimeUnit.SECONDS.toNanos(3)) {
+    throw new IOException("Update confirmation unavailable");
+   }
+  }
+  if (!isInteractiveAndUnlocked(context) || !isSettingsForegroundIfObservable(context)) {
+   throw new IOException("Update confirmation unavailable");
+  }
+  if (receiptRequired && !UpdateConfirmationReceipt.markOpened(context, record, confirm)) {
+   throw new IOException("Update confirmation unavailable");
+  }
+  Intent launch = new Intent(confirm).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+  try {
+   context.startActivity(launch);
+  } catch (RuntimeException unavailable) {
+   synchronized (uiLock) {
+    if (updateSession == id) updateOpen = false;
+   }
+   throw new IOException("Update confirmation unavailable", unavailable);
+  }
+  synchronized (uiLock) {
+   updateAutomatic = false;
+   updateOwner = headlessBridge;
+   updateSession = id;
+   updateConfirm = confirm;
+   updateReceiptRequired = receiptRequired;
+   updateDue = false;
+   updateOpen = true;
+   updateAsked = System.nanoTime();
+  }
  }
 
  /** Headless verified HTTPS manifest check shared by Capacitor and brokered thin-app callers. */
@@ -830,7 +943,7 @@ final class LauncherUpdateCoordinator {
      PackageInstaller.SessionInfo pending = findPendingSession(installer);
      if (pending != null) {
       throwIfDestroyed(bridge);
-      if (!automatic) reopenUpdateConfirmation(bridge, pending);
+      if (!automatic && !headless) reopenUpdateConfirmation(bridge, pending);
       started.run();
      } else {
       if (UpdatePause.store().read() != null) throw new IOException("Update outcome is pending");
@@ -973,7 +1086,7 @@ final class LauncherUpdateCoordinator {
    byte[] manifestBytes = LauncherUpdatePolicy.readUpdateManifest(connection, 0);
    if (manifestBytes == null) return BackgroundOutcome.UP_TO_DATE;
    String manifestSha256 = AlphaUtil.sha256Hex(manifestBytes);
-   ParsedOffer offer = parseOfferForPhone(manifestBytes, signer);
+   ParsedOffer offer = parseOfferForPhone(manifestBytes, installedVariant(), signer);
    if (offer == null || offer.versionCode() <= BuildConfig.VERSION_CODE) return BackgroundOutcome.UP_TO_DATE;
 
    FailureQuarantine quarantine = quarantine();
@@ -1127,9 +1240,15 @@ final class LauncherUpdateCoordinator {
   BARRIER.clearActivationIf(preparation);
  }
 
- private int validateArchive(Path stagedApk, long versionCode, String signer) throws Exception {
+ private LauncherApkVariant installedVariant() throws Exception {
+  LauncherApkVariant variant = LauncherApkVariant.installed(context);
+  if (variant == null) throw new IOException("Installed Alpha package flavor is unrecognized");
+  return variant;
+ }
+
+ int validateArchive(Path stagedApk, long versionCode, String signer) throws Exception {
   PackageInfo archive = context.getPackageManager().getPackageArchiveInfo(
-   stagedApk.toString(), PackageManager.GET_PERMISSIONS | PackageManager.GET_SIGNING_CERTIFICATES);
+   stagedApk.toString(), LauncherApkVariant.PACKAGE_FLAGS | PackageManager.GET_PERMISSIONS | PackageManager.GET_SIGNING_CERTIFICATES);
   if (archive == null || !context.getPackageName().equals(archive.packageName)
     || archive.getLongVersionCode() != versionCode || versionCode <= BuildConfig.VERSION_CODE) {
    Files.deleteIfExists(stagedApk);
@@ -1137,7 +1256,7 @@ final class LauncherUpdateCoordinator {
   }
   if (archive.requestedPermissions == null
     || !Arrays.asList(archive.requestedPermissions).contains("android.permission.READ_CONTACTS")
-    || !signer.equals(signingRoot(archive.signingInfo))) {
+    || !signer.equals(signingRoot(archive.signingInfo)) || installedVariant() != LauncherApkVariant.fromPackage(archive)) {
    Files.deleteIfExists(stagedApk);
    throw new ArchiveValidationException("Update does not match this installation");
   }
@@ -1146,13 +1265,19 @@ final class LauncherUpdateCoordinator {
 
  private String sessionBinding(long versionCode, String sha256, String signer, boolean automatic) throws Exception {
   return "alpha-update://" + context.getPackageName() + "/" + versionCode + "/" + sha256
-   + "/" + signer + "/" + updateBoot() + "/intent" + (automatic ? "/automatic" : "");
+   + "/" + signer + "/" + updateBoot() + installedVariant().sessionIntent + (automatic ? "/automatic" : "");
  }
 
- private PackageInstaller.SessionInfo findPendingSession(PackageInstaller installer) throws Exception {
+ PackageInstaller.SessionInfo findPendingSession(PackageInstaller installer) throws Exception {
   long installedCode = context.getPackageManager().getPackageInfo(context.getPackageName(), 0).getLongVersionCode();
   for (PackageInstaller.SessionInfo listed : installer.getMySessions()) {
    Matcher binding = updateBinding(listed);
+   if (binding != null && !listed.isSealed() && installedVariant() == LauncherApkVariant.CORE
+     && LauncherApkVariant.LAUNCHER.sessionIntent.equals(binding.group(5))
+     && context.getPackageName().equals(listed.getInstallerPackageName()) && UpdatePause.store().read() == null) {
+    installer.abandonSession(listed.getSessionId());
+    continue;
+   }
    if (binding != null && !listed.isSealed()
      && (!binding.group(4).equals(String.valueOf(updateBoot()))
       || binding.group(5) != null && "REL".equals(Build.VERSION.CODENAME)
@@ -1242,7 +1367,8 @@ final class LauncherUpdateCoordinator {
    try {
     PackageInstaller.SessionInfo session = context.getPackageManager().getPackageInstaller().getSessionInfo(id);
     Matcher binding = session == null ? null : updateBinding(session);
-    if (binding != null && binding.group(4).equals(String.valueOf(updateBoot()))) {
+    if (binding != null && installedVariant().admitsSessionIntent(binding.group(5))
+      && binding.group(4).equals(String.valueOf(updateBoot()))) {
      BridgeClient candidate = pickLiveBridge();
      if (candidate != null) {
       synchronized (uiLock) {
@@ -1282,8 +1408,7 @@ final class LauncherUpdateCoordinator {
   for (BridgeClient bridge : live) {
    if (bridge.inFront()) return bridge;
   }
-  if (!live.isEmpty()) return live.get(0);
-  return BuildConfig.ALPHA_CORE_HEADLESS ? headlessBridge : null;
+  return live.isEmpty() ? null : live.get(0);
  }
 
  private static boolean pastConfirmation(PackageInstaller.SessionInfo session, Intent confirm) {
@@ -1438,10 +1563,6 @@ final class LauncherUpdateCoordinator {
   }
  }
 
- private static boolean manifestNumberEquals(Object value, long expected) {
-  return value instanceof Number && ((Number) value).doubleValue() == expected;
- }
-
  private static long manifestWholeNumber(Object value) {
   if (!(value instanceof Number)) return -1;
   double d = ((Number) value).doubleValue();
@@ -1449,41 +1570,34 @@ final class LauncherUpdateCoordinator {
   return (long) d;
  }
 
- private static JSONObject selectUpdateOffer(JSONObject document, String variant, String signer) throws Exception {
-  if ("alpha-update/v1".equals(document.opt("schema"))) return document;
-  JSONArray releases = document.optJSONArray("releases");
-  if (!"alpha-update/index-v1".equals(document.opt("schema")) || releases == null
-    || releases.length() < 1 || releases.length() > 16) return null;
+ static ParsedOffer parseOfferForPhone(byte[] bytes, LauncherApkVariant variant, String signer) throws Exception {
+  if (signer == null) throw new IOException("Installed signing identity is unavailable");
+  String decoded = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+  JSONTokener parser = new JSONTokener(decoded);
+  Object value = parser.nextValue();
+  if (!(value instanceof JSONObject document) || parser.nextClean() != 0) throw new IOException("Malformed update manifest");
+  JSONArray releases = "alpha-update/v1".equals(document.opt("schema")) ? new JSONArray().put(document)
+   : "alpha-update/index-v1".equals(document.opt("schema")) ? document.optJSONArray("releases") : null;
+  if (releases == null || releases.length() < 1 || releases.length() > 16) throw new IOException("Malformed update manifest");
   Set<String> pairs = new HashSet<>();
-  JSONObject selected = null;
+  ParsedOffer selected = null;
   for (int i = 0; i < releases.length(); i++) {
    JSONObject row = releases.getJSONObject(i);
    String flavor = row.optString("variant"), root = row.optString("signerSha256");
-   if (!"alpha-update/v1".equals(row.opt("schema")) || !"launcher".equals(flavor)
-     || !AlphaUtil.isSha256Hex(root) || !pairs.add(flavor + ":" + root)) return null;
-   if (variant.equals(flavor) && signer.equals(root)) selected = row;
+   String apkUrl = row.optString("apkUrl", ""), sha256 = row.optString("sha256", "");
+   long sizeBytes = manifestWholeNumber(row.opt("sizeBytes")), versionCode = manifestWholeNumber(row.opt("versionCode"));
+   if (!"alpha-update/v1".equals(row.opt("schema")) || !("launcher".equals(flavor) || "core".equals(flavor))
+     || !AlphaUtil.isSha256Hex(root) || !pairs.add(flavor + ":" + root)
+     || apkUrl.length() > 2048 || !AlphaUtil.isSha256Hex(sha256)
+     || sizeBytes <= 0 || sizeBytes > LauncherUpdatePolicy.UPDATE_MAX_BYTES || versionCode < 1) {
+    throw new IOException("Malformed update offer");
+   }
+   LauncherUpdatePolicy.requireHttpsUpdateUri(apkUrl);
+   if (variant.wireName.equals(flavor) && signer.equals(root)) {
+    selected = new ParsedOffer(row, apkUrl, sha256, sizeBytes, versionCode);
+   }
   }
   return selected;
- }
-
- private static ParsedOffer parseOfferForPhone(byte[] manifestBytes, String signer) throws Exception {
-  String decoded = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(manifestBytes)).toString();
-  JSONTokener parser = new JSONTokener(decoded);
-  Object document = parser.nextValue();
-  if (!(document instanceof JSONObject) || parser.nextClean() != 0) throw new IOException("Malformed update manifest");
-  JSONObject offer = selectUpdateOffer((JSONObject) document, "launcher", signer);
-  if (offer == null) return null;
-  if (!"launcher".equals(offer.opt("variant")) || !signer.equals(offer.opt("signerSha256"))) return null;
-  String apkUrl = offer.optString("apkUrl", "");
-  String sha256 = offer.optString("sha256", "");
-  long sizeBytes = manifestWholeNumber(offer.opt("sizeBytes"));
-  long versionCode = manifestWholeNumber(offer.opt("versionCode"));
-  if (apkUrl.length() > 2048 || !AlphaUtil.isSha256Hex(sha256)
-    || sizeBytes <= 0 || sizeBytes > LauncherUpdatePolicy.UPDATE_MAX_BYTES || versionCode < 1) {
-   throw new IOException("Malformed update offer");
-  }
-  LauncherUpdatePolicy.requireHttpsUpdateUri(apkUrl);
-  return new ParsedOffer(apkUrl, sha256, sizeBytes, versionCode);
  }
 
  private void requireCurrentUpdateOffer(String manifestSha256, String apkUrl, String sha256, long size, long versionCode, String signer) throws UpdateOfferUnavailable {
@@ -1495,17 +1609,9 @@ final class LauncherUpdateCoordinator {
     String decoded = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(manifest)).toString();
     throw new UpdateOfferUnavailable("offer-response-changed", decoded);
    }
-   JSONTokener parser = new JSONTokener(new String(manifest, StandardCharsets.UTF_8));
-   Object document = parser.nextValue();
-   if (document instanceof JSONObject && parser.nextClean() == 0) {
-    String variant = "launcher";
-    JSONObject offer = selectUpdateOffer((JSONObject) document, variant, signer);
-    if (offer != null
-      && variant.equals(offer.opt("variant")) && signer.equals(offer.opt("signerSha256"))
-      && apkUrl.equals(offer.opt("apkUrl")) && sha256.equals(offer.opt("sha256"))
-      && manifestNumberEquals(offer.opt("sizeBytes"), size)
-      && manifestNumberEquals(offer.opt("versionCode"), versionCode)) return;
-   }
+   ParsedOffer offer = parseOfferForPhone(manifest, installedVariant(), signer);
+   if (offer != null && apkUrl.equals(offer.apkUrl()) && sha256.equals(offer.sha256())
+     && size == offer.sizeBytes() && versionCode == offer.versionCode()) return;
   } catch (UpdateOfferUnavailable changed) {
    throw changed;
   } catch (Exception unavailable) {}
