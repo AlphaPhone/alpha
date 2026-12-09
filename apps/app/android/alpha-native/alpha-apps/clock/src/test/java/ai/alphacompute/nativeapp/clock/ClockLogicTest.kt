@@ -530,4 +530,209 @@ class ClockLogicTest {
         assertEquals(0L, store.uiState.value.stopwatch.currentElapsedMs)
         assertTrue(store.uiState.value.stopwatch.laps.isEmpty())
     }
+
+    @Test
+    fun ringerUsesAlarmVibrationUsageAndStopsCleanlyOnDismissOrProcessCancel() {
+        val startedVibrations = mutableListOf<Triple<List<Long>, Int, ClockVibrationUsage>>()
+        var soundStarts = 0
+        var soundStops = 0
+        var vibrationStops = 0
+        val backend = object : ClockRingerBackend {
+            override fun startSound(ringtoneUri: String?) {
+                soundStarts++
+            }
+
+            override fun stopSound() {
+                soundStops++
+            }
+
+            override fun startVibration(pattern: LongArray, repeatIndex: Int, usage: ClockVibrationUsage) {
+                startedVibrations += Triple(pattern.toList(), repeatIndex, usage)
+            }
+
+            override fun stopVibration() {
+                vibrationStops++
+            }
+        }
+        val controller = ClockRingerController(backend)
+        try {
+            val timerAlert = RingingAlert(
+                kind = RingingAlert.Kind.TIMER,
+                id = "timer-vibe-1",
+                title = "Tea",
+                subtitle = "1m",
+                ringtoneUri = null,
+                vibrate = true,
+            )
+            controller.syncRinging(timerAlert)
+            assertEquals("timer-vibe-1", controller.currentAlertId)
+            assertTrue(controller.isVibrating)
+            assertEquals(1, soundStarts)
+            assertEquals(1, startedVibrations.size)
+            assertEquals(ClockRingerController.ALARM_VIBRATION_PATTERN.toList(), startedVibrations.single().first)
+            assertEquals(0, startedVibrations.single().second)
+            assertEquals(ClockVibrationUsage.ALARM, startedVibrations.single().third)
+
+            ClockRingerController.stopAlertInProcess("unrelated-id")
+            assertEquals("timer-vibe-1", controller.currentAlertId)
+            assertTrue(controller.isVibrating)
+
+            val stopsBeforeCancel = vibrationStops
+            ClockRingerController.stopAlertInProcess("timer-vibe-1")
+            assertNull(controller.currentAlertId)
+            assertFalse(controller.isVibrating)
+            assertTrue(vibrationStops > stopsBeforeCancel)
+            assertTrue(soundStops > 0)
+
+            val quietAlarm = RingingAlert(
+                kind = RingingAlert.Kind.ALARM,
+                id = "alarm-quiet-1",
+                title = "Silent Vibe",
+                subtitle = "07:00",
+                ringtoneUri = null,
+                vibrate = false,
+            )
+            controller.syncRinging(quietAlarm)
+            assertEquals("alarm-quiet-1", controller.currentAlertId)
+            assertFalse(controller.isVibrating)
+            assertEquals(1, startedVibrations.size)
+
+            controller.syncRinging(null)
+            assertNull(controller.currentAlertId)
+            assertFalse(controller.isVibrating)
+        } finally {
+            controller.release()
+        }
+    }
+
+    @Test
+    fun stalePersistedTimersAndAlarmsDoNotTriggerRingingOnOpen() {
+        val nowMs = LocalDateTime.of(2026, 12, 9, 15, 43).atZone(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val morningMs = nowMs - 5 * 3_600_000L
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+
+        persistence.upsertTimer(
+            TimerRecord(
+                id = "legacy-ringing-timer",
+                label = "Morning tea",
+                durationMs = 60_000L,
+                remainingMs = 0L,
+                endEpochMs = 0L,
+                status = TimerStatus.RINGING,
+                createdAtMs = morningMs,
+            ),
+        )
+        persistence.upsertTimer(
+            TimerRecord(
+                id = "stale-running-timer",
+                label = "Old pasta",
+                durationMs = 300_000L,
+                remainingMs = 10_000L,
+                endEpochMs = nowMs - ClockStore.STALE_EXPIRED_TIMER_GRACE_MS - 60_000L,
+                status = TimerStatus.RUNNING,
+                createdAtMs = morningMs,
+            ),
+        )
+        persistence.upsertAlarm(
+            AlarmRecord(
+                id = "disabled-ringing-alarm",
+                hour = 7,
+                minute = 0,
+                daysMask = 0,
+                label = "Disabled",
+                vibrate = true,
+                enabled = false,
+                nextTriggerEpochMs = 0L,
+                isRinging = true,
+                createdAtMs = morningMs,
+            ),
+        )
+        persistence.upsertAlarm(
+            AlarmRecord(
+                id = "stale-oneshot-alarm",
+                hour = 10,
+                minute = 23,
+                daysMask = 0,
+                label = "Morning alarm",
+                vibrate = true,
+                enabled = true,
+                nextTriggerEpochMs = morningMs,
+                isRinging = true,
+                createdAtMs = morningMs - 60_000L,
+            ),
+        )
+
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+
+        assertNull(store.uiState.value.ringingAlert)
+        assertTrue(store.uiState.value.timers.all { it.status == TimerStatus.IDLE })
+        assertTrue(persistence.loadTimers().all { it.status == TimerStatus.IDLE })
+        assertTrue(store.uiState.value.alarms.none { it.isRinging })
+        assertTrue(persistence.loadAlarms().none { it.isRinging })
+        assertTrue(scheduler.canceledTimerIds.contains("legacy-ringing-timer"))
+        assertTrue(scheduler.canceledTimerIds.contains("stale-running-timer"))
+        assertTrue(scheduler.canceledAlarmIds.contains("disabled-ringing-alarm"))
+        assertTrue(scheduler.canceledAlarmIds.contains("stale-oneshot-alarm"))
+    }
+
+    @Test
+    fun dismissSnoozeAddMinuteAndReceiverGuardsStopRingingAndBlockStaleFires() {
+        var nowMs = LocalDateTime.of(2026, 12, 9, 8, 0).atZone(ZoneOffset.UTC).toInstant().toEpochMilli()
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+
+        val repeating = store.createAlarmDirectly(
+            hour = 8,
+            minute = 30,
+            label = "Standup",
+            daysMask = 0b1111111,
+        )
+        assertTrue(ClockAlarmReceiver.shouldFireAlarm(repeating))
+        assertFalse(ClockAlarmReceiver.shouldFireAlarm(repeating.copy(enabled = false)))
+        assertFalse(ClockAlarmReceiver.shouldFireAlarm(null))
+
+        assertTrue(store.triggerAlarmRinging(repeating.id))
+        scheduler.canceledAlarmIds.clear()
+        assertTrue(store.dismissAlarm(repeating.id))
+        assertNull(store.uiState.value.ringingAlert)
+        assertTrue(scheduler.canceledAlarmIds.contains(repeating.id))
+
+        assertTrue(store.triggerAlarmRinging(repeating.id))
+        scheduler.canceledAlarmIds.clear()
+        assertTrue(store.snoozeAlarm(repeating.id))
+        assertNull(store.uiState.value.ringingAlert)
+        assertTrue(scheduler.canceledAlarmIds.contains(repeating.id))
+
+        val timer = requireNotNull(store.createAndStartTimer(60_000L, "Eggs"))
+        assertTrue(ClockAlarmReceiver.shouldFireTimer(timer))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer.copy(status = TimerStatus.PAUSED)))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(timer.copy(status = TimerStatus.IDLE)))
+        assertFalse(ClockAlarmReceiver.shouldFireTimer(null))
+
+        assertTrue(store.triggerTimerRinging(timer.id))
+        scheduler.canceledTimerIds.clear()
+        assertTrue(store.addMinuteToTimer(timer.id))
+        assertNull(store.uiState.value.ringingAlert)
+        assertTrue(scheduler.canceledTimerIds.contains(timer.id))
+
+        assertTrue(store.triggerTimerRinging(timer.id))
+        nowMs += ClockStore.MAX_RINGING_AGE_MS + 1_000L
+        scheduler.canceledTimerIds.clear()
+        store.tick()
+        assertNull(store.uiState.value.ringingAlert)
+        assertEquals(TimerStatus.IDLE, store.uiState.value.timers.single().status)
+        assertTrue(scheduler.canceledTimerIds.contains(timer.id))
+    }
 }
