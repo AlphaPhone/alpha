@@ -417,6 +417,8 @@ private fun AlphaContactDisambiguationSheet(
     }
 }
 
+internal val CONTACTS_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+
 @Composable
 private fun ContactsDirectoryScreen(
     uiState: ContactsUiState,
@@ -454,7 +456,14 @@ private fun ContactsDirectoryScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = CONTACTS_ASK_ALPHA_DOCK_CLEARANCE),
+            )
+        },
         floatingActionButton = {
             if (!uiState.isPickerMode) {
                 FloatingActionButton(
@@ -462,7 +471,9 @@ private fun ContactsDirectoryScreen(
                     containerColor = AlphaCobalt,
                     contentColor = Color.White,
                     shape = CircleShape,
-                    modifier = Modifier.navigationBarsPadding(),
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(bottom = CONTACTS_ASK_ALPHA_DOCK_CLEARANCE),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
@@ -584,7 +595,7 @@ private fun ContactsDirectoryScreen(
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = if (letters.size > 1) 34.dp else 16.dp,
-                                bottom = 96.dp,
+                                bottom = 168.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                             modifier = Modifier.fillMaxSize(),

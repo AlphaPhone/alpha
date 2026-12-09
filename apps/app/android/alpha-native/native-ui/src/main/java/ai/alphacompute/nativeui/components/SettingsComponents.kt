@@ -146,7 +146,7 @@ fun AndroidSettingsScaffold(
                 start = SettingsCardTokens.HorizontalScreenPadding,
                 end = SettingsCardTokens.HorizontalScreenPadding,
                 top = 8.dp,
-                bottom = 32.dp + navBarBottom,
+                bottom = 112.dp + navBarBottom,
             ),
             content = content,
         )
