@@ -271,7 +271,7 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "6fd29d7523a1",
+        "fdf3953c9e62",
         "d8183bc3e375",
         "5c5599d3bc0d"
       ],
@@ -25683,7 +25683,7 @@
         "0b500869e0f6"
       ],
       "Story: Deploy an environment without reading a secret into the repository / Reading the secrets generates each missing internal secret once, except in a frozen rollout, and they are complete only when every one is there and fits its environment": [
-        "f4362562d0c2",
+        "16079a010a7c",
         "e56a761b2233",
         "0b500869e0f6"
       ],
@@ -25794,7 +25794,7 @@
         "08db638f58b8"
       ],
       "## Story: Tell whether a deployed environment is ready": [
-        "2d17203f2d0b"
+        "05ffb5d096c2"
       ],
       "Story: Tell whether a deployed environment is ready / Alpha's own cloud is ready only when each public gate passes: the provisioning smoke reads, then the entitlement keys, Alpha's sign-in configuration, the plans and the sign-in return page on the App Link host": [
         "5b084e723fc5",

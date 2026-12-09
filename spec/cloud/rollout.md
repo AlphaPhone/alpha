@@ -37,6 +37,10 @@ pure def freeze(r: Rollout): Rollout = { ...r, frozen: true }
 
 Each environment supplies its inference cache's HTTPS Redis REST URL and token
 as API Worker secrets. The Worker uses this cache for chat and speech admission.
+Each also supplies Alpha's Slack app and Telegram application: they fit only
+in the shapes the API Worker publishes and relays, a Slack client ID, an app
+ID, an `xapp-` app-level token, a 32-hex signing secret and a Telegram
+application ID from 1 through 2,147,483,647.
 
 ```quint
 pure def canReadSecrets(r: Rollout): bool = r.vault == Unread
@@ -355,6 +359,8 @@ without a credential and verifies that the running relay requires a grant.
 It fetches the Slack browser opener, its return document and their entry modules on the web host.
 It reports each result independently.
 Account consent is checked on the phone.
+Each deploy ends with both `smoke` and `smoke --messaging`, retried while the
+Workers settle, and succeeds only when every gate of both passes.
 
 ### Alpha's own cloud is ready only when each public gate passes: the provisioning smoke reads, then the entitlement keys, Alpha's sign-in configuration, the plans and the sign-in return page on the App Link host
 
