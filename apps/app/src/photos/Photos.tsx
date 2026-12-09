@@ -13,7 +13,7 @@ import { useMachine as useTrash } from "../../gen/app__photos__trash.react.ts";
 import { useMachine as useAgent } from "../../gen/app__photos__agent.react.ts";
 import { useMachine as useViewer } from "../../gen/app__photos__viewer.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
-import { canChooseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canOpenAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, openAlbum, sameImageScanRoute, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
+import { canChooseAlbum, canCloseAlbum, canCloseDialog, canEndSelect, canNarrow, canNewAlbum, canOpenAlbum, canRenameAlbum, canStartSelect, chooseAlbum, chooserTakes, chooserTypes, closeAlbum, memoryShown, narrow, openAlbum, sameImageScanRoute, still, unlocked, type Density, type Event, type Photos as PhotosState, type Tab } from "../../gen/app__photos.ts";
 import type { Shelf } from "../../gen/app__photos__albums.ts";
 import type { Event as TrashEvent } from "../../gen/app__photos__trash.ts";
 import { cameraBack, type Viewer as ViewerState } from "../../gen/app__photos__viewer.ts";
@@ -408,6 +408,7 @@ function PhotosAlbumsList({ state, content, owner, binOwner, openBin, talk, binT
 }) {
   return (
     <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-4", dockClearance)} data-alpha-app-scroll="photos"
+      data-alpha-photos-albums-list={state.library.status === "Loaded" ? state.library.ticket : undefined}
       data-screen-scrollport={albumOpen === undefined ? undefined : ""}>
       <div className="grid grid-cols-2 gap-x-3 gap-y-4 pt-2">
         {state.albums.map((number) => {
@@ -751,6 +752,7 @@ function usePhotosThinBindings({
   const toolsMenuRef = useRef<HTMLDivElement>(null);
   const albumDraftRef = useRef<HTMLDivElement>(null);
   const albumChooserRef = useRef<HTMLDivElement>(null);
+  const albumBacks = useRef(new WeakMap<HTMLButtonElement, () => void>());
   const albumNameSurface = standalone && ordinaryLibrarySurface && state.tab === "Albums" && opened === 0 && albumOutcome === undefined;
   const albumNameOrigin: AlbumDraftOrigin | undefined = !albumNameSurface ? undefined
     : albumList ? { kind: "new", number: 0 }
@@ -833,16 +835,43 @@ function usePhotosThinBindings({
   const albumLayer = gridShowing && album !== undefined ? photosGridLayer : undefined;
   const closeAlbumEvent = { type: "closeAlbum" } satisfies Event;
   const bindAlbumBack = (button: HTMLButtonElement | null, albumVisit: string | undefined) => {
-    if (button === null) return;
+    if (button === null || albumVisit === undefined || album === undefined) return undefined;
     return thinScreenDestination(button, () => {
       const source = gridRef.current;
       const parent = source?.parentElement;
-      if (!source || !parent || !source.contains(button) || source.dataset.alphaPhotoAlbum !== albumVisit) return undefined;
-      const returned = closeAlbum(state, "Owner").state;
-      const expected = [returned.album, returned.library.ticket].join("/");
-      return (anchor) => anchor === gridRef.current && anchor !== source && anchor.parentElement === parent
-        && anchor.getAttribute("data-alpha-photo-album") === expected;
-    });
+      const doc = button.ownerDocument;
+      const root = seeScreen(doc)?.root;
+      if (!source || !parent || !root?.contains(source)) return undefined;
+      const front = () => doc.visibilityState === "visible" && seeScreen(doc)?.root === root && photoGridUnobstructed(runtime)
+        && runtime.runSync(Effect.flatMap(PhotoViewerMachine, (machine) => machine.get())).open === 0;
+      const current = (live: PhotosState) => gridRef.current === source && source.parentElement === parent && source.contains(button)
+        && source.dataset.alphaThinLayer === albumGridLayer && source.dataset.alphaPhotoAlbum === albumVisit
+        && !button.disabled && screenFullyVisible(button) && front() && sameSelectionGrid(state, live) && !live.selecting
+        && still(live) && canCloseAlbum(live, "Owner") && catalogShelf.snapshot().albums.get(live.album)?.target === album.target;
+      const before = currentPhotoState();
+      if (!current(before)) return undefined;
+      const ticket = closeAlbum(before, "Owner").state.library.ticket;
+      let accepted = false;
+      albumBacks.current.set(button, () => {
+        void runtime.runPromiseExit(Effect.flatMap(PhotosMachine, (machine) => machine.send(closeAlbumEvent, From.owner, current)))
+          .then((result) => { accepted = result._tag === "Success"; });
+      });
+      return (anchor) => {
+        if (!accepted || anchor !== gridRef.current || source.isConnected || anchor.parentElement !== parent || !root.contains(anchor)
+          || anchor.getAttribute("data-alpha-photo-album") !== `0/${ticket}` || !front()) return false;
+        const after = currentPhotoState();
+        return unlocked(after) && !after.locked && after.tab === "Albums" && after.album === 0 && !after.memory && !after.selecting
+          && after.library.status === "Loaded" && after.library.ticket === ticket && after.shelf.dialog === "NoDialog"
+          && anchor.querySelector(`[data-alpha-photos-albums-list="${ticket}"]`)?.checkVisibility() === true;
+      };
+    }, JSON.stringify([albumVisit, state.revision, state.density, album.target]), "read");
+  };
+  const pressAlbumBack = (button: HTMLButtonElement, trusted: boolean) => {
+    const close = albumBacks.current.get(button);
+    albumBacks.current.delete(button);
+    if (trusted || !close) return false;
+    close();
+    return true;
   };
   const selectionGridSurface = standalone && plainLibrary && opened === 0 && rows.length > 0
     && (state.tab === "Library" ? state.album === 0 : album !== undefined) && state.shelf.write.outcome !== "Sent";
@@ -908,7 +937,7 @@ function usePhotosThinBindings({
   return {
     toolsMenuRef, albumChooserRef,
     albumTools, thinAlbumName, gridShowing, photosGridLayer, clearFilterSurface, offersClearFilter, bindClearFilter,
-    albumLayer, closeAlbumEvent, bindAlbumBack, offersAlbumChoice, offersChooserCancel, bindAlbumChooser,
+    albumLayer, closeAlbumEvent, bindAlbumBack, pressAlbumBack, offersAlbumChoice, offersChooserCancel, bindAlbumChooser,
     offerSelect, cancelStage, bindAlbumStage, bindSelectionStage, attachTools, toolsLayer,
   };
 }
@@ -1099,7 +1128,7 @@ function PhotosReady({
   const {
     toolsMenuRef, albumChooserRef,
     albumTools, thinAlbumName, gridShowing, photosGridLayer, clearFilterSurface, offersClearFilter, bindClearFilter,
-    albumLayer, closeAlbumEvent, bindAlbumBack, offersAlbumChoice, offersChooserCancel, bindAlbumChooser,
+    albumLayer, closeAlbumEvent, bindAlbumBack, pressAlbumBack, offersAlbumChoice, offersChooserCancel, bindAlbumChooser,
     offerSelect, cancelStage, bindAlbumStage, bindSelectionStage, attachTools, toolsLayer,
   } = usePhotosThinBindings({
     runtime, state, album, albumList, rows, selection, selected, selectedVisit, standalone,
@@ -1122,7 +1151,11 @@ function PhotosReady({
       key={cancelStage ?? "photos-back"}
       ref={cancelStage === undefined ? offersAlbumBack ? (button) => bindAlbumBack(button, albumVisit) : undefined : (button) => bindSelectionStage(button, cancelStage, "grid")}
       data-alpha-thin-control={cancelStage === undefined ? offersAlbumBack ? "photos-sections" : undefined : photosGridLayer}
-      onClick={() => selection ? cancelSelection() : inTrash ? binTalk({ type: "leave" }) : talk(closeAlbumEvent)}>{selection ? <X /> : <ChevronLeft />}</Button>
+      onClick={(event) => {
+        if (selection) cancelSelection();
+        else if (inTrash) binTalk({ type: "leave" });
+        else if (!pressAlbumBack(event.currentTarget, event.isTrusted)) talk(closeAlbumEvent);
+      }}>{selection ? <X /> : <ChevronLeft />}</Button>
       : <AppBack alpha={alpha} firstPage label="Back to apps" />}>
     {selection && (inTrash ? binOwner({ type: "selectAll" }) : owner({ type: "selectAll" })) && <Button variant="ghost" className="h-11 px-3 text-body font-semibold whitespace-nowrap text-primary hover:text-primary" onClick={() => inTrash ? binTalk({ type: "selectAll" }) : talk({ type: "selectAll" })}>{allSelected ? "Deselect all" : "Select all"}</Button>}
     {!selection && (menu.length > 0 || scanFromMenu) && <Menu><MenuTrigger asChild><Button variant="ghost" size="icon" ref={attachTools}

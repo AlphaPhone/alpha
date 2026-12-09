@@ -1148,19 +1148,28 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await selectionRoundTrip("Clip.mp4", true);
   const retired = id(albumBack.label);
   const loadingAlbums = Promise.withResolvers<void>();
+  const newAlbumTitle = "Fresh private album";
+  const newAlbumCard = page.getByRole("button", { name: newAlbumTitle, exact: true });
+  const oldGrid = grid();
   world.photos.albumList = async () => {
     await loadingAlbums.promise;
-    return { items: world.photos.albums };
+    return { items: [{ id: "fresh-private-album", name: newAlbumTitle, revision: "1", count: 0, memberIds: [] }, ...world.photos.albums] };
   };
   try {
+    const pressed = performance.now();
     expect(bridge?.perform(retired)).toBe("pending");
     await until(alpha, runtime, Library, (state) => state.album === 0 && state.library.status === "Loading");
+    await expect.element(newAlbumCard).not.toBeInTheDocument();
+    await expect.poll(() => performance.now() - pressed).toBeGreaterThan(1_250);
     expect(bridge?.status(retired)).toBe("pending");
   } finally {
     loadingAlbums.resolve();
     world.photos.albumList = undefined;
   }
   await expect.poll(() => bridge?.status(retired)).toBe("applied");
+  await expect.element(newAlbumCard).toBeVisible();
+  expect(oldGrid?.isConnected).toBe(false);
+  expect(JSON.stringify(bridge?.read())).not.toMatch(/Fresh private album|fresh-private-album/u);
   await expect.element(album).toBeVisible();
   await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
   await press("Private empty album");
