@@ -3,8 +3,9 @@ package ai.alphacompute.alphaphone.ipc;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
-import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
+import ai.alphacompute.alphaphone.AlphaGoogleReturnActivity;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
@@ -140,6 +141,8 @@ public final class AlphaPlatformBrokerService extends Service {
             }
             if (path.startsWith("/api/v1/subscriptions/checkout") || path.startsWith("/api/v1/subscriptions/portal")) {
                 BillingReturn.recordCheckoutCaller(callingPkg);
+            } else if (path.startsWith("/api/v1/eliza/google/connect/initiate")) {
+                AlphaGoogleReturnActivity.recordConnectCaller(callingPkg);
             }
             Map<String, String> headers = parseStringMap(headersJson);
             boolean billingSession = expectedSessionCredentialId != null && !expectedSessionCredentialId.isBlank();

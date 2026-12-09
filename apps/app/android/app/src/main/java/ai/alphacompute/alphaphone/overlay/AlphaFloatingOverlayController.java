@@ -111,8 +111,12 @@ public final class AlphaFloatingOverlayController implements
     static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
     private static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
+    private static final Uri OOBE_STATUS_URI = Uri.parse("content://ai.alphacompute.os.settings.oobe/status");
     private static final String COLUMN_THEME_MODE = "active_theme_mode";
     static final String COLUMN_SEE_SCREEN_ENABLED = "see_screen_enabled";
+    static final String SETTING_USER_SETUP_COMPLETE = "user_setup_complete";
+    private static final String COLUMN_OOBE_COMPLETED = "oobe_completed";
+    private static final String COLUMN_OOBE_CONFIGURED = "configured";
     private static final int COLOR_SCRIM_DARK = 0x80000000;
     private static final int COLOR_SCRIM_LIGHT = 0x26000000;
     private static final int PILL_SHADOW_INSET_H_DP = 10;
@@ -390,6 +394,22 @@ public final class AlphaFloatingOverlayController implements
             }
         }
         return false;
+    }
+
+    static boolean isOnboardingOrSetupSurface(
+        String packageName,
+        String activityName,
+        boolean userSetupIncomplete,
+        boolean oobeIncomplete
+    ) {
+        if (userSetupIncomplete) return true;
+        if (isOnboardingOrSetupSurface(packageName, activityName)) return true;
+        if (!oobeIncomplete) return false;
+        String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
+        String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
+        if (pkg.isEmpty()) return true;
+        return NATIVE_SETTINGS_PACKAGE.equals(pkg)
+            && (act.isEmpty() || !act.endsWith("alphasettingshubactivity"));
     }
 
     static OverlayPalette resolvePalette(String rawThemeId, boolean systemNightMode) {
@@ -755,12 +775,19 @@ public final class AlphaFloatingOverlayController implements
         if (!BuildConfig.ALPHA_CORE_HEADLESS || serviceContext == null) return;
         mainHandler.post(() -> {
             fallbackServiceHost = serviceContext;
+            if (isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity)) {
+                sensitiveHidden = true;
+            }
             if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 && mode != Mode.SHEET
                 && Settings.canDrawOverlays(appContext)) {
                 detachWindow();
             }
-            ensureWindowAttached(pendingExpand != null);
+            if (rootView == null && (!sensitiveHidden || pendingExpand != null)) {
+                ensureWindowAttached(pendingExpand != null);
+            } else {
+                applyVisibilityState();
+            }
             flushPendingExpandIfAttached();
         });
     }
@@ -1337,11 +1364,15 @@ public final class AlphaFloatingOverlayController implements
         String currentAct = service.currentForegroundActivity();
         mainHandler.post(() -> {
             accessibilityHost = service;
-            if (isOnboardingOrSetupSurface(currentPkg, currentAct)
-                || isOnboardingOrSetupSurface(foregroundPackage, foregroundActivity)) {
+            boolean hasCurrentPkg = currentPkg != null && !currentPkg.isBlank();
+            String activePkg = hasCurrentPkg ? currentPkg.trim() : foregroundPackage;
+            String cleanCurrentAct = currentAct == null ? "" : currentAct.trim();
+            String activeAct = !cleanCurrentAct.isEmpty()
+                ? cleanCurrentAct
+                : (activePkg.equals(foregroundPackage) ? foregroundActivity : "");
+            if (isCurrentSurfaceOnboarding(activePkg, activeAct)) {
                 sensitiveHidden = true;
             }
-            String activePkg = currentPkg != null && !currentPkg.isBlank() ? currentPkg : foregroundPackage;
             assistantForegroundHidden = isFullScreenAssistantSurface(activePkg);
             if (rootView == null
                 && !sensitiveHidden
@@ -1407,7 +1438,7 @@ public final class AlphaFloatingOverlayController implements
             boolean ownerSheet = mode == Mode.SHEET && coreAssistVisit != null
                 && coreAssistVisit.currentLocalAssistant(packageName);
             boolean shouldHide = protectedWindow
-                || isOnboardingOrSetupSurface(cleanPkg, effectiveAct)
+                || isCurrentSurfaceOnboarding(cleanPkg, effectiveAct)
                 || (hiddenAmbient && !ownerSheet);
             sensitiveHidden = shouldHide;
             assistantForegroundHidden = assistantHidden;
@@ -7200,6 +7231,51 @@ public final class AlphaFloatingOverlayController implements
             return true;
         }
         return fallback;
+    }
+
+    private boolean isUserSetupIncomplete() {
+        try {
+            return Settings.Secure.getInt(
+                appContext.getContentResolver(),
+                SETTING_USER_SETUP_COMPLETE,
+                1
+            ) == 0;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    static boolean queryOobeIncomplete(Context context) {
+        if (context == null || !AlphaIpcContract.hasCoreSignature(context, NATIVE_SETTINGS_PACKAGE)) {
+            return false;
+        }
+        try (Cursor cursor = context.getContentResolver().query(
+            OOBE_STATUS_URI,
+            new String[] { COLUMN_OOBE_COMPLETED, COLUMN_OOBE_CONFIGURED },
+            null,
+            null,
+            null
+        )) {
+            if (cursor == null || !cursor.moveToFirst()) return false;
+            int completedCol = cursor.getColumnIndex(COLUMN_OOBE_COMPLETED);
+            int configuredCol = cursor.getColumnIndex(COLUMN_OOBE_CONFIGURED);
+            boolean completed = completedCol >= 0 && !cursor.isNull(completedCol) && cursor.getInt(completedCol) != 0;
+            boolean configured = configuredCol >= 0 && !cursor.isNull(configuredCol) && cursor.getInt(configuredCol) != 0;
+            return !completed && !configured;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean isCurrentSurfaceOnboarding(String packageName, String activityName) {
+        if (isUserSetupIncomplete()) return true;
+        if (isOnboardingOrSetupSurface(packageName, activityName)) return true;
+        String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
+        String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
+        if (pkg.isEmpty() || (NATIVE_SETTINGS_PACKAGE.equals(pkg) && !act.endsWith("alphasettingshubactivity"))) {
+            return isOnboardingOrSetupSurface(packageName, activityName, false, queryOobeIncomplete(appContext));
+        }
+        return false;
     }
 
     private boolean querySeeScreenEnabled() {

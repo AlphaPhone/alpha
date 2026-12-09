@@ -931,6 +931,16 @@ class NativeSuitePlanTest(unittest.TestCase):
         )
         overlay_bools = {node.attrib["name"]: (node.text or "").strip() for node in overlay_config.findall("bool")}
         self.assertEqual(overlay_bools.get("config_alpha_qsb_ask_bar"), "false")
+        filtered_items = [
+            (item.text or "").strip()
+            for array in overlay_config.findall("string-array")
+            if array.attrib.get("name") == "filtered_components"
+            for item in array.findall("item")
+        ]
+        self.assertIn(
+            "ai.alphacompute.os.overlay/ai.alphacompute.os.overlay.AlphaAssistSheetActivity",
+            filtered_items,
+        )
 
     def test_aosp_privileged_bridges_authorize_native_os_settings_with_least_privilege(self):
         bridge_bp = (AOSP_ROOT / "control-bridge" / "Android.bp").read_text()
