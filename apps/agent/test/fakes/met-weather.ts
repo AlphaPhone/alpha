@@ -102,6 +102,50 @@ function isIdentifyingUserAgent(value: string): boolean {
 }
 
 /** Start the loopback MET Norway + Nominatim network-boundary emulator. */
+function writeJsonPayload(response: http.ServerResponse, statusCode: number, body: string): void {
+  response.statusCode = statusCode;
+  response.setHeader("content-type", "application/json");
+  response.end(body);
+}
+
+function handleMetFault(fault: MetWeatherFault, request: http.IncomingMessage, response: http.ServerResponse): void {
+  switch (fault.kind) {
+    case "drop":
+      request.socket.destroy();
+      return;
+    case "status":
+      writeJsonPayload(response, fault.status, JSON.stringify({ error: "Service Unavailable" }));
+      return;
+    case "body":
+      writeJsonPayload(response, 200, fault.body);
+      return;
+    case "redirect":
+      response.writeHead(302, { location: fault.location }).end();
+      return;
+    case "oversized": {
+      response.writeHead(200, { "content-type": "application/json" });
+      const chunk = "a".repeat(16 * 1024);
+      let remaining = fault.bytes;
+      while (remaining > 0) {
+        const piece = remaining >= chunk.length ? chunk : "a".repeat(remaining);
+        response.write(piece);
+        remaining -= piece.length;
+      }
+      response.end();
+      return;
+    }
+  }
+}
+
+function shutdownMetServer(server: http.Server): Promise<void> {
+  return new Promise<void>((resolve) => {
+    server.closeAllConnections();
+    server.close(() => {
+      resolve();
+    });
+  });
+}
+
 export async function startMetWeather(at: {
   readonly places: readonly NominatimPlace[];
   readonly timeseries: readonly MetTimeseriesEntry[];
@@ -116,37 +160,27 @@ export async function startMetWeather(at: {
     const acceptLanguage = typeof request.headers["accept-language"] === "string" ? request.headers["accept-language"] : "";
     requests.push({ url, userAgent, accept, acceptLanguage });
 
-    const answer = (status: number, body: string) =>
-      response.writeHead(status, { "content-type": "application/json" }).end(body);
-
-    const fault = faults.shift();
-    if (fault?.kind === "drop") return request.socket.destroy();
-    if (fault?.kind === "status") return answer(fault.status, JSON.stringify({ error: "Service Unavailable" }));
-    if (fault?.kind === "body") return answer(200, fault.body);
-    if (fault?.kind === "redirect") return response.writeHead(302, { location: fault.location }).end();
-    if (fault?.kind === "oversized") {
-      response.writeHead(200, { "content-type": "application/json" });
-      const chunk = "a".repeat(16 * 1024);
-      let remaining = fault.bytes;
-      while (remaining > 0) {
-        const piece = remaining >= chunk.length ? chunk : "a".repeat(remaining);
-        response.write(piece);
-        remaining -= piece.length;
-      }
-      response.end();
+    const queuedFault = faults.shift();
+    if (queuedFault !== undefined) {
+      handleMetFault(queuedFault, request, response);
       return;
     }
 
-    if (request.method !== "GET") return answer(405, JSON.stringify({ error: "Method not allowed" }));
+    if (request.method !== "GET") {
+      writeJsonPayload(response, 405, JSON.stringify({ error: "Method not allowed" }));
+      return;
+    }
     if (!isIdentifyingUserAgent(userAgent)) {
-      return answer(403, JSON.stringify({ error: "Forbidden: identifying User-Agent header is required" }));
+      writeJsonPayload(response, 403, JSON.stringify({ error: "Forbidden: identifying User-Agent header is required" }));
+      return;
     }
 
     if (url.pathname === "/search") {
       const q = url.searchParams.get("q") ?? "";
       const limit = Math.max(1, Math.min(Number(url.searchParams.get("limit") ?? "8") || 8, 20));
       const matched = at.places.filter((place) => matchesNominatimQuery(place, q)).slice(0, limit);
-      return answer(200, JSON.stringify(matched));
+      writeJsonPayload(response, 200, JSON.stringify(matched));
+      return;
     }
 
     if (url.pathname === "/weatherapi/locationforecast/2.0/compact") {
@@ -155,9 +189,11 @@ export async function startMetWeather(at: {
       const lat = latRaw === null ? Number.NaN : Number(latRaw);
       const lon = lonRaw === null ? Number.NaN : Number(lonRaw);
       if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) {
-        return answer(422, JSON.stringify({ error: "Invalid lat/lon coordinates" }));
+        writeJsonPayload(response, 422, JSON.stringify({ error: "Invalid lat/lon coordinates" }));
+        return;
       }
-      return answer(
+      writeJsonPayload(
+        response,
         200,
         JSON.stringify({
           type: "Feature",
@@ -176,20 +212,19 @@ export async function startMetWeather(at: {
           },
         }),
       );
+      return;
     }
 
-    return answer(404, JSON.stringify({ error: "Not found" }));
+    writeJsonPayload(response, 404, JSON.stringify({ error: "Not found" }));
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
+  await new Promise<void>((resolve) => {
+    server.listen(0, "127.0.0.1", () => resolve());
+  });
+  const address = server.address() as AddressInfo;
   return {
-    base: `http://127.0.0.1:${port}`,
+    base: `http://127.0.0.1:${address.port}`,
     requests,
     faults,
-    stop: () =>
-      new Promise<void>((resolve) => {
-        server.closeAllConnections();
-        server.close(() => resolve());
-      }),
+    stop: () => shutdownMetServer(server),
   };
 }
