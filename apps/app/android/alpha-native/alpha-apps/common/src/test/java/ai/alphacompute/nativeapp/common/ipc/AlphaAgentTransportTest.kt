@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -219,19 +220,20 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun callerLookupAndNoteAnalysisReturnGroundedResults() = runTest {
-        val transport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
+    fun callerLookupDoesNotFabricateResultsOrCallRemovedAgentRouteAndNoteAnalysisStaysGrounded() = runTest {
+        val localTransport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
 
-        val businessInsight = transport.lookupCallerOrVoicemail("(415) 890-2410", null)
-        assertNotNull(businessInsight)
-        assertEquals("Blue Bottle Roasters", businessInsight!!.label)
-        assertFalse(businessInsight.isVoicemailSummary)
+        assertNull(localTransport.lookupCallerOrVoicemail("(415) 890-2410", null))
+        assertNull(localTransport.lookupCallerOrVoicemail("(415) 555-0194", "Dr. Priya Nair"))
 
-        val voicemailInsight = transport.lookupCallerOrVoicemail("(415) 555-0194", "Dr. Priya Nair")
-        assertNotNull(voicemailInsight)
-        assertTrue(voicemailInsight!!.isVoicemailSummary)
+        val liveProbe = FakeBinderProbe(bindSucceeds = true)
+        val liveTransport = ResilientAlphaAgentTransport(liveProbe)
+        liveTransport.connect()
+        assertEquals(TransportMode.BINDER_LIVE, liveTransport.connectionState.value.mode)
+        assertNull(liveTransport.lookupCallerOrVoicemail("(415) 890-2410", null))
+        assertTrue(liveProbe.capturedRequests.isEmpty())
 
-        val noteAnalysis = transport.analyzeNote(
+        val noteAnalysis = localTransport.analyzeNote(
             title = "Weekend Packing",
             body = "",
             uncheckedItems = listOf("USB-C PD charger", "Passport"),

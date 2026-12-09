@@ -416,7 +416,7 @@ public final class AlphaSuitePolicy {
         put(rules, "native_assistant", null, "native", "ai.alphacompute.native.assistant",
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "native_phone", null, "native", "ai.alphacompute.native.phone",
-            Set.of("/api/health", "/api/status", "/api/views/phone/lookup"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status"), Set.of(), Set.of(), false);
         put(rules, "native_messages", null, "native", "ai.alphacompute.native.messages",
             Set.of("/api/health", "/api/status", "/api/messages/reply-draft"), Set.of(), Set.of(), false);
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
