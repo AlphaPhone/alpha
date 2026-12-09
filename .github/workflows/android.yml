@@ -22,6 +22,12 @@ on:
       - 'pnpm-workspace.yaml'
       - '.github/workflows/android.yml'
   workflow_dispatch:
+    inputs:
+      flavor:
+        description: Build the launcher distribution or a debug Core APK for the device lab
+        type: choice
+        options: [launcher, core]
+        default: launcher
 
 permissions:
   contents: read
@@ -145,6 +151,7 @@ jobs:
     timeout-minutes: 180
     environment: ${{ github.event_name == 'push' && 'turbo-cache-publish' || 'turbo-cache-read' }}
     env:
+      ALPHA_ANDROID_CHECK_FLAVOR: ${{ inputs.flavor || 'launcher' }}
       TURBO_TOKEN: ${{ secrets.TURBO_TOKEN }}
       TURBO_CACHE: ${{ secrets.TURBO_TOKEN != '' && (github.event_name == 'push' && 'local:rw,remote:rw' || 'local:rw,remote:r') || 'local:rw' }}
     steps:
@@ -235,12 +242,17 @@ jobs:
         with:
           path: ~/.cache/pip
           key: android-pip-torch-v1-${{ runner.os }}-${{ runner.arch }}-py312-torch280
-      - name: Build and verify the launcher APKs (debug, instrumentation, release)
+      - name: Build and verify the selected Android artifacts
         env:
           SLACK_CLIENT_ID: ${{ vars.SLACK_CLIENT_ID }}
           ELIZA_DEV_ALLOW_TEST_MOCKS: ""
           GRADLE_OPTS: "-Dorg.gradle.jvmargs=-Xmx4096m -Dorg.gradle.caching=true"
-        run: pnpm --filter @repo/app android build --release --without-telegram
+        run: |
+          if [[ "$ALPHA_ANDROID_CHECK_FLAVOR" == core ]]; then
+            pnpm --filter @repo/app android build --without-telegram --flavor core
+          else
+            pnpm --filter @repo/app android build --release --without-telegram
+          fi
       - name: Save cached native voice libraries and models
         if: >-
           steps.restore-voice.outputs.cache-hit != 'true' &&
@@ -265,10 +277,14 @@ jobs:
         run: |
           eliza_pin=$(node -p 'require(process.env.GITHUB_WORKSPACE + "/eliza.lock.json").commit')
           engine_pin=$(node -p 'require(process.env.GITHUB_WORKSPACE + "/.eliza/packages/os/android/local-inference/engine.lock.json").engine.commit')
+          test_tasks=(testLauncherDebugUnitTest)
+          if [[ "$ALPHA_ANDROID_CHECK_FLAVOR" == core ]]; then
+            test_tasks=(:alpha-control:testDebugUnitTest :alpha-ipc:testDebugUnitTest :app:testCoreDebugUnitTest)
+          fi
           ./gradlew --no-daemon --build-cache \
             "-PelizaInferenceEngineDir=$PWD/.cache/voice-engine/$engine_pin" \
             "-PelizaParadeeNativeDir=$PWD/.cache/voice/$eliza_pin" \
-            -PelizaSpeechBridgeCapacitor=true testLauncherDebugUnitTest
+            -PelizaSpeechBridgeCapacitor=true "${test_tasks[@]}"
       - name: Verify AOSP Fresh Presets host JVM checks
         run: python3 apps/app/aosp/branding/provision/test_fresh_presets.py
       - name: Require flag-off APKs with packaged runtime
@@ -278,15 +294,19 @@ jobs:
           const fs = require("node:fs");
           const manifest = JSON.parse(fs.readFileSync("apps/app/artifacts/apk-manifest.json", "utf8"));
           if (manifest.testMocks !== false) throw new Error("APKs must be testMocks:false");
-          if (manifest.results.length !== 2 || manifest.results.some((row) => row.testMocks !== false || row.bundleAudit !== "passed" || row.runtime !== "PACKAGED")) {
-            throw new Error("Both launcher APKs must pass the flag-off bundle audit and package the runtime");
+          const flavor = process.env.ALPHA_ANDROID_CHECK_FLAVOR;
+          const expected = flavor === "core" ? ["core-debug.apk"] : ["launcher-debug.apk", "launcher-release-unsigned.apk"];
+          const names = manifest.results.map((row) => row.name).sort();
+          if (JSON.stringify(names) !== JSON.stringify(expected) || manifest.results.some((row) =>
+            row.flavor !== flavor || row.testMocks !== false || row.bundleAudit !== "passed" || row.runtime !== "PACKAGED")) {
+            throw new Error("All selected APKs must pass the flag-off bundle audit and package the runtime");
           }
           process.stdout.write(`${JSON.stringify({ testMocks: manifest.testMocks, version: manifest.version, abis: manifest.results.map((r) => ({ mode: r.mode, abis: r.abis })) }, null, 2)}\n`);
           NODE
       - uses: actions/upload-artifact@v5
         if: github.event_name != 'pull_request'
         with:
-          name: android-distribution-apks-${{ github.run_id }}-${{ github.run_attempt }}
+          name: ${{ inputs.flavor == 'core' && 'android-core-lab-apks' || 'android-distribution-apks' }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             apps/app/artifacts/*.apk
             apps/app/artifacts/mapping/*.txt
