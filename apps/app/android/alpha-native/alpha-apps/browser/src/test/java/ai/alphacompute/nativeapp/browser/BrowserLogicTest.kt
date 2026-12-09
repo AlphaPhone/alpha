@@ -19,6 +19,7 @@ class BrowserLogicTest {
     private fun createStore(
         persistence: BrowserPersistence = InMemoryBrowserPersistence(),
         clock: () -> Long = { 1_764_700_000_000L },
+        askAlphaDispatcher: BrowserAskAlphaDispatcher? = null,
     ): BrowserStore {
         val probe = object : BinderBrokerProbe {
             override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
@@ -26,7 +27,12 @@ class BrowserLogicTest {
         }
         val transport = ResilientAlphaAgentTransport(probe = probe)
         transport.connect()
-        return BrowserStore(transport = transport, persistence = persistence, nowMs = clock)
+        return BrowserStore(
+            transport = transport,
+            persistence = persistence,
+            nowMs = clock,
+            askAlphaDispatcher = askAlphaDispatcher,
+        )
     }
 
     @Test
@@ -185,9 +191,48 @@ class BrowserLogicTest {
         val prompt = requireNotNull(store.buildAskAlphaPromptForActivePage())
         assertTrue(prompt.contains("https://alphacompute.ai"))
 
-        store.runAskAlphaFallbackForActivePage()
-        assertNotNull(store.uiState.value.askAlphaReply)
-        assertFalse(store.uiState.value.askAlphaLoading)
+        assertFalse(store.askAlphaAboutActivePage())
+        assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
+        assertNull(store.uiState.value.askAlphaReply)
+    }
+
+    @Test
+    fun askAlphaRoutesThroughPlatformOverlayBridgeWithoutCallingForbiddenChatRoutes() = runTest {
+        val recordedBrokerPaths = mutableListOf<String>()
+        val probe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() = Unit
+            override suspend fun request(
+                frame: ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame,
+                timeoutMs: Long,
+            ): ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame {
+                recordedBrokerPaths += frame.path
+                return ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame(frame.callId, 403, "")
+            }
+        }
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        val overlayCalls = mutableListOf<Triple<String, String, Boolean>>()
+        val dispatcher = object : BrowserAskAlphaDispatcher {
+            override suspend fun openOverlay(entrySource: String, initialPrompt: String, startVoice: Boolean): Boolean {
+                overlayCalls += Triple(entrySource, initialPrompt, startVoice)
+                return true
+            }
+        }
+        val store = BrowserStore(transport = transport, askAlphaDispatcher = dispatcher)
+        assertTrue(store.navigateActiveTab("https://alphacompute.ai/docs"))
+        store.onWebPageFinished(store.uiState.value.activeTabId, "https://alphacompute.ai/docs", "Alpha Docs", false, false)
+
+        assertTrue(store.askAlphaAboutActivePage())
+        assertEquals(1, overlayCalls.size)
+        assertEquals("browser", overlayCalls.single().first)
+        assertTrue(overlayCalls.single().second.contains("https://alphacompute.ai/docs"))
+        assertFalse(overlayCalls.single().third)
+        assertFalse(recordedBrokerPaths.any { it.startsWith("/api/conversations") || it.startsWith("/api/chat") })
     }
 
     @Test

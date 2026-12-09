@@ -108,6 +108,7 @@ class BrowserStore(
     private val transport: AlphaAgentTransport,
     private val persistence: BrowserPersistence = InMemoryBrowserPersistence(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val askAlphaDispatcher: BrowserAskAlphaDispatcher? = null,
 ) {
     private val _uiState: MutableStateFlow<BrowserUiState>
     val uiState: StateFlow<BrowserUiState>
@@ -580,39 +581,26 @@ class BrowserStore(
         return BrowserUrlEngine.buildAskAlphaPrompt(active.title, active.url)
     }
 
-    suspend fun runAskAlphaFallbackForActivePage() {
-        val active = _uiState.value.activeTab ?: return
-        val prompt = buildAskAlphaPromptForActivePage() ?: return
-        _uiState.update {
-            it.copy(
-                activeSheet = BrowserSheet.ASK_ALPHA_FALLBACK,
-                askAlphaLoading = true,
-                askAlphaReply = null,
-                askAlphaPageTitle = active.title,
-                askAlphaPageUrl = active.url,
-            )
-        }
-        val reply = try {
-            transport.sendAssistantPrompt(prompt)
+    suspend fun askAlphaAboutActivePage(): Boolean {
+        val prompt = buildAskAlphaPromptForActivePage() ?: return false
+        val opened = try {
+            askAlphaDispatcher?.openOverlay("browser", prompt, false) == true
         } catch (e: CancellationException) {
-            _uiState.update { it.copy(askAlphaLoading = false) }
             throw e
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
+            false
+        }
+        if (!opened) {
             _uiState.update {
                 it.copy(
-                    askAlphaLoading = false,
-                    statusBanner = t.message?.takeIf { msg -> msg.isNotBlank() } ?: "Alpha Assistant unavailable.",
+                    statusBanner = "Ask Alpha overlay is not available right now.",
                 )
             }
-            return
         }
-        _uiState.update {
-            it.copy(
-                askAlphaLoading = false,
-                askAlphaReply = reply,
-            )
-        }
+        return opened
     }
+
+    suspend fun runAskAlphaFallbackForActivePage(): Boolean = askAlphaAboutActivePage()
 
     fun dismissAskAlphaFallback() {
         _uiState.update {
