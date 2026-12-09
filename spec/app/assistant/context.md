@@ -1024,9 +1024,9 @@ conversation and the previews of conversations and emails, the call log,
 voicemail and the launcher keypad, and every Call and Send control of a
 call, text, email or chat, so a call or a message goes only through its own reviewed
 operation; a code the owner types for an account is marked secret. On
-Android, Ask Alpha never captures a picture of an Alpha app's screen on its
-own, and a turn from one carries neither its pixels nor its name; the
-owner can choose Screen in the composer to attach a picture. Android must
+Android, the overlay never adds an Alpha app's picture or identifies that
+app from its screenshot context on its own. The owner can choose Screen
+in the composer to attach a picture. Android must
 observe the same clear, unblocked app before and after taking it. If either
 observation is missing or the target changes, no picture is attached. A
 successful choice adds just that picture from this source, without the app's
