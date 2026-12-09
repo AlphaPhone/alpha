@@ -273,6 +273,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile SpeechDispatch speechDispatchOverride;
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
     private final Supplier<byte[]> screenJpeg;
+    private volatile BooleanSupplier askBeforeActingSupplier;
     private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
     private volatile Runnable ensureAgentStarted;
     private volatile Function<Runnable, AutoCloseable> readySubscriber = AlphaAgentService::onReady;
@@ -315,6 +316,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return active != null ? active.captureScreenTarget() : null;
         };
         this.screenJpeg = screenJpeg != null ? screenJpeg : this::captureScreenJpeg;
+        this.askBeforeActingSupplier = this::queryAskBeforeActingEnabled;
         this.ensureAgentStarted = () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
         this.deviceActionClient = new AlphaHeadlessDeviceActionClient(this.appContext);
         this.reviewCoordinator = new AlphaHeadlessReviewCoordinator(this.appContext);
@@ -334,6 +336,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (previous != null && previous != coordinator) {
             previous.close();
         }
+    }
+
+    void setAskBeforeActingSupplierForTest(BooleanSupplier supplier) {
+        this.askBeforeActingSupplier = supplier != null ? supplier : this::queryAskBeforeActingEnabled;
     }
 
     AlphaHeadlessReviewCoordinator reviewCoordinator() {
@@ -1343,6 +1349,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     ? coordinator.captureSnapshot(false)
                     : AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY;
             AlphaHeadlessReviewCoordinator.attachPendingReviewsMetadata(payload, preTurnReviews);
+            attachAskBeforeActingMetadata(payload, askBeforeActingSupplier.getAsBoolean());
             byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
             while (isTurnCurrent(turnGen)) {
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
@@ -1413,6 +1420,34 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         String text = applyQuoteAndForkContext(prompt, quotedText, forkContext);
         return new JSONObject().put("text", text).put("metadata", metaCopy);
+    }
+
+    static boolean queryAskBeforeActingEnabled(Context context) {
+        String document = AlphaPreferencesProvider.readForCore(context, AlphaIpcContract.KEY_PREFERENCES);
+        if (document == null) return false;
+        try {
+            return !Boolean.FALSE.equals(new JSONObject(document).opt("askFirst"));
+        } catch (JSONException unreadable) {
+            return true;
+        }
+    }
+
+    private boolean queryAskBeforeActingEnabled() {
+        return queryAskBeforeActingEnabled(appContext);
+    }
+
+    static void attachAskBeforeActingMetadata(JSONObject payload, boolean askBeforeActing) throws JSONException {
+        if (payload == null) return;
+        JSONObject metadata = payload.optJSONObject("metadata");
+        if (askBeforeActing) {
+            if (metadata == null) {
+                metadata = new JSONObject();
+                payload.put("metadata", metadata);
+            }
+            metadata.put("askBeforeActing", true);
+        } else if (metadata != null) {
+            metadata.remove("askBeforeActing");
+        }
     }
 
     static String missingOwnedScreenReply(String prompt, boolean ownedScreen, boolean seeScreen) {
