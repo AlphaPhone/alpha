@@ -1156,8 +1156,8 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
     return { items: [{ id: "fresh-private-album", name: newAlbumTitle, revision: "1", count: 0, memberIds: [] }, ...world.photos.albums] };
   };
   try {
-    const pressed = performance.now();
     expect(bridge?.perform(retired)).toBe("pending");
+    const pressed = performance.now();
     await until(alpha, runtime, Library, (state) => state.album === 0 && state.library.status === "Loading");
     await expect.element(newAlbumCard).not.toBeInTheDocument();
     await expect.poll(() => performance.now() - pressed).toBeGreaterThan(1_250);
