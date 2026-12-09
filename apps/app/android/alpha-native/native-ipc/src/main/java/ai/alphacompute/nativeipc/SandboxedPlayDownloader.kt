@@ -31,6 +31,7 @@ class SandboxedPlayDownloader(
     private val apkSignerInspector: (Path) -> String? = { null },
     private val signifyPublicKey: String = GraphenePlayRepository.GRAPHENE_SIGNIFY_PUBLIC_KEY,
     private val minTimestampEpochSec: Long = GraphenePlayRepository.MIN_METADATA_TIMESTAMP_EPOCH_SEC,
+    private val metadataFloorFile: Path? = null,
 ) {
     interface PlayHttpTransport {
         fun fetchBytes(url: String, maxBytes: Int): ByteArray
@@ -118,12 +119,13 @@ class SandboxedPlayDownloader(
                 error,
             )
         }
+        val timestampFloor = maxOf(minTimestampEpochSec, readSavedMetadataTimestamp())
         val plan = try {
             val verifiedJson = GraphenePlayRepository.verifySignifyMetadata(rawMetadata, signifyPublicKey)
             GraphenePlayRepository.parseAndSelectPlan(
                 verifiedJsonBytes = verifiedJson,
                 device = deviceProfileProvider(),
-                minTimestampEpochSec = minTimestampEpochSec,
+                minTimestampEpochSec = timestampFloor,
             )
         } catch (verifyError: GraphenePlayRepository.MetadataVerificationException) {
             throw DownloadFailureException(
@@ -131,6 +133,9 @@ class SandboxedPlayDownloader(
                 verifyError.message ?: "Repository verification failed",
                 verifyError,
             )
+        }
+        if (plan.releaseTimestampEpochSec > timestampFloor) {
+            saveMetadataTimestamp(plan.releaseTimestampEpochSec)
         }
 
         val normalizedDir = stagingDir.toAbsolutePath().normalize()
@@ -145,6 +150,22 @@ class SandboxedPlayDownloader(
         }
         if (Files.isSymbolicLink(normalizedDir)) {
             throw DownloadFailureException("STAGING_DIR_UNSAFE", "Staging directory must not be a symlink")
+        }
+
+        val usableBytes = try {
+            Files.getFileStore(normalizedDir).usableSpace
+        } catch (ioError: IOException) {
+            throw DownloadFailureException(
+                "STAGING_DIR_FAILED",
+                "Unable to read free space of staging directory: ${ioError.message}",
+                ioError,
+            )
+        }
+        if (usableBytes < plan.totalSizeBytes) {
+            throw DownloadFailureException(
+                "INSUFFICIENT_STORAGE",
+                "Not enough free storage: ${formatMegabytes(plan.totalSizeBytes)} needed, ${formatMegabytes(usableBytes)} available",
+            )
         }
 
         val stagedFiles = mutableListOf<Path>()
@@ -295,6 +316,36 @@ class SandboxedPlayDownloader(
         }
     }
 
+    private fun readSavedMetadataTimestamp(): Long {
+        val file = metadataFloorFile ?: return 0L
+        if (!Files.isRegularFile(file)) return 0L
+        return try {
+            String(Files.readAllBytes(file), StandardCharsets.UTF_8).trim().toLong()
+        } catch (error: Exception) {
+            throw DownloadFailureException(
+                "METADATA_FLOOR_UNREADABLE",
+                "Unable to read the saved repository timestamp: ${error.message}",
+                error,
+            )
+        }
+    }
+
+    private fun saveMetadataTimestamp(timestampEpochSec: Long) {
+        val file = metadataFloorFile ?: return
+        try {
+            file.parent?.let { Files.createDirectories(it) }
+            val temp = file.resolveSibling("${file.fileName}.tmp")
+            Files.write(temp, timestampEpochSec.toString().toByteArray(StandardCharsets.UTF_8))
+            Files.move(temp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)
+        } catch (ioError: IOException) {
+            throw DownloadFailureException(
+                "METADATA_FLOOR_WRITE_FAILED",
+                "Unable to save the repository timestamp: ${ioError.message}",
+                ioError,
+            )
+        }
+    }
+
     private fun resolveVerifiedSigner(
         pkg: GraphenePlayRepository.PackageDownloadSpec,
         baseApkPath: Path?,
@@ -303,17 +354,15 @@ class SandboxedPlayDownloader(
             ?.trim()
             ?.lowercase(Locale.ROOT)
             ?.takeIf { it.isNotEmpty() }
-        if (observed != null) {
-            val matchesRepo = pkg.allowedSigners.any { SandboxedPlayPolicy.constantTimeHexEquals(it, observed) }
-            if (!matchesRepo || !SandboxedPlayPolicy.isOfficialGoogleSigner(observed)) {
-                throw DownloadFailureException(
-                    "SIGNING_CERT_MISMATCH",
-                    "Downloaded APK signer for ${pkg.packageName} does not match pinned official Google certificate",
-                )
-            }
-            return observed
+        val matchesRepo = observed != null &&
+            pkg.allowedSigners.any { SandboxedPlayPolicy.constantTimeHexEquals(it, observed) }
+        if (observed == null || !matchesRepo || !SandboxedPlayPolicy.isOfficialGoogleSigner(observed)) {
+            throw DownloadFailureException(
+                "SIGNING_CERT_MISMATCH",
+                "Downloaded APK signer for ${pkg.packageName} does not match pinned official Google certificate",
+            )
         }
-        return pkg.defaultSignerSha256
+        return observed
     }
 
     class HttpsPlayTransport(
@@ -420,6 +469,7 @@ class SandboxedPlayDownloader(
         private const val DEFAULT_READ_TIMEOUT_MS = 60_000
         private const val STREAM_BUFFER_BYTES = 64 * 1024
         private const val PROGRESS_STEP_BYTES = 256L * 1024L
+        private const val METADATA_FLOOR_FILE_NAME = "sandboxed-play-metadata-time"
 
         fun forAndroid(context: Context): SandboxedPlayDownloader {
             val appContext = context.applicationContext
@@ -428,6 +478,7 @@ class SandboxedPlayDownloader(
                 deviceProfileProvider = { buildAndroidDeviceProfile(appContext) },
                 httpTransport = HttpsPlayTransport(),
                 apkSignerInspector = { apkPath -> readApkSingleSignerSha256(appContext, apkPath) },
+                metadataFloorFile = appContext.noBackupFilesDir.toPath().resolve(METADATA_FLOOR_FILE_NAME),
             )
         }
 

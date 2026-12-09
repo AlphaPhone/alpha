@@ -277,7 +277,7 @@ public final class AlphaPlayBridge {
                 notifyProgress(listener, "failed", "", verified.failureCode());
                 return serializeOutcome(verified, before);
             }
-            Set<String> completed = installedPackageSet(before);
+            Set<String> completed = upToDatePackageSet(before, manifest);
             for (SandboxedPlayPolicy.ManifestPackageSpec entry : manifest.entries()) {
                 if (completed.contains(entry.packageName())) {
                     continue;
@@ -680,6 +680,32 @@ public final class AlphaPlayBridge {
         if (audit.gms().installed()) set.add(SandboxedPlayPolicy.PACKAGE_GMS);
         if (audit.store().installed()) set.add(SandboxedPlayPolicy.PACKAGE_VENDING);
         return set;
+    }
+
+    private static Set<String> upToDatePackageSet(
+        SandboxedPlayPolicy.SandboxAudit audit,
+        SandboxedPlayPolicy.InstallManifestSpec manifest
+    ) {
+        Set<String> set = new HashSet<>();
+        for (SandboxedPlayPolicy.ManifestPackageSpec entry : manifest.entries()) {
+            SandboxedPlayPolicy.PackageInspection inspection = inspectionFor(audit, entry.packageName());
+            if (inspection != null && inspection.installed() && inspection.versionCode() >= entry.versionCode()) {
+                set.add(entry.packageName());
+            }
+        }
+        return set;
+    }
+
+    private static SandboxedPlayPolicy.PackageInspection inspectionFor(
+        SandboxedPlayPolicy.SandboxAudit audit,
+        String packageName
+    ) {
+        return switch (packageName) {
+            case SandboxedPlayPolicy.PACKAGE_GSF -> audit.gsf();
+            case SandboxedPlayPolicy.PACKAGE_GMS -> audit.gms();
+            case SandboxedPlayPolicy.PACKAGE_VENDING -> audit.store();
+            default -> null;
+        };
     }
 
     private static SandboxedPlayPolicy.ManifestPackageSpec findEntry(

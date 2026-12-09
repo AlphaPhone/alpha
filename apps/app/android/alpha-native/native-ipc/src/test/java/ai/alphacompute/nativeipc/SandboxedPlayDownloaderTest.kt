@@ -234,6 +234,71 @@ class SandboxedPlayDownloaderTest {
         }
     }
 
+    private val officialSigner: (Path) -> String? = { SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256 }
+
+    private val pixelProfile = GraphenePlayRepository.DeviceProfile(
+        sdkInt = 36,
+        primaryAbi = "arm64-v8a",
+        densityDpi = 420,
+        languageTags = setOf("en"),
+        gmsCompatVersionCode = 1000L,
+    )
+
+    private fun <T> withStaging(block: (Path) -> T): T {
+        val staging = Files.createTempDirectory("alpha-play-dl-test-")
+        try {
+            return block(staging)
+        } finally {
+            Files.walk(staging).use { stream ->
+                stream.sorted(Comparator.reverseOrder()).forEach { runCatching { Files.deleteIfExists(it) } }
+            }
+        }
+    }
+
+    private fun expectFailure(code: String, action: () -> Unit) {
+        try {
+            action()
+            fail("expected $code")
+        } catch (expected: SandboxedPlayDownloader.DownloadFailureException) {
+            assertEquals(code, expected.failureCode)
+        }
+    }
+
+    @Test
+    fun refusesToStageWhenNoSingleOfficialSignerCanBeRead() = withStaging { staging ->
+        val payloads = defaultPayloads()
+        val (pubB64, signedBytes) = generateSignifyFixture(sampleMetadataJson(payloads))
+        val downloader = SandboxedPlayDownloader(
+            stagingDir = staging.resolve("staged"),
+            deviceProfileProvider = { pixelProfile },
+            httpTransport = fakeTransport(signedBytes, payloads),
+            apkSignerInspector = { null },
+            signifyPublicKey = pubB64,
+        )
+        expectFailure("SIGNING_CERT_MISMATCH") { downloader.fetchAndStage() }
+        assertEquals(0L, Files.list(staging.resolve("staged")).use { it.count() })
+    }
+
+    @Test
+    fun refusesMetadataOlderThanTheLastVerifiedRelease() = withStaging { staging ->
+        val payloads = defaultPayloads()
+        val floorFile = staging.resolve("metadata-time")
+        fun downloaderFor(timestamp: Long): SandboxedPlayDownloader {
+            val (pubB64, signedBytes) = generateSignifyFixture(sampleMetadataJson(payloads, timestamp))
+            return SandboxedPlayDownloader(
+                stagingDir = staging.resolve("staged"),
+                deviceProfileProvider = { pixelProfile },
+                httpTransport = fakeTransport(signedBytes, payloads),
+                apkSignerInspector = officialSigner,
+                signifyPublicKey = pubB64,
+                metadataFloorFile = floorFile,
+            )
+        }
+        downloaderFor(1_796_837_189L).fetchAndStage().cleanup()
+        expectFailure("METADATA_ROLLBACK_DETECTED") { downloaderFor(1_795_000_000L).fetchAndStage() }
+        downloaderFor(1_796_837_189L).fetchAndStage().cleanup()
+    }
+
     @Test
     fun verifySignifyMetadataRejectsTamperingAndEnforcesHttpsAllowlist() {
         assertTrue(GraphenePlayRepository.isAllowedRepoUrl("https://apps.grapheneos.org/metadata.1.0.sjson"))
@@ -330,6 +395,7 @@ class SandboxedPlayDownloaderTest {
                 stagingDir = staging,
                 deviceProfileProvider = { deviceProfile },
                 httpTransport = fakeTransport(signedBytes, payloads),
+                apkSignerInspector = officialSigner,
                 signifyPublicKey = pubB64,
             )
             val staged = downloader.fetchAndStage { progressPhases.add(it.phase) }
@@ -351,6 +417,7 @@ class SandboxedPlayDownloaderTest {
                 stagingDir = staging,
                 deviceProfileProvider = { deviceProfile },
                 httpTransport = fakeTransport(signedBytes, corruptedPayloads),
+                apkSignerInspector = officialSigner,
                 signifyPublicKey = pubB64,
             )
             try {
@@ -408,15 +475,9 @@ class SandboxedPlayDownloaderTest {
                 ioDispatcher = testDispatcher,
                 playStepDelayMs = 1L,
             )
-            val syncField = AlphaOsClient::class.java.getDeclaredField("playStateMachine")
-            syncField.isAccessible = true
-            val stateMachine = syncField.get(client) as SandboxedPlayStateMachine
-            val readyState = stateMachine.syncFromAlphaPlayAudit(bridge.audit())
-            val stateFlowField = AlphaOsClient::class.java.getDeclaredField("_state")
-            stateFlowField.isAccessible = true
-            @Suppress("UNCHECKED_CAST")
-            val mutableState = stateFlowField.get(client) as kotlinx.coroutines.flow.MutableStateFlow<AlphaOsUiState>
-            mutableState.value = mutableState.value.copy(sandboxedPlay = readyState)
+            val refreshed = client.refreshSandboxedPlay()
+            advanceUntilIdle()
+            assertTrue(refreshed.await()?.installerServiceReady == true)
 
             client.startSandboxedPlayInstall()
             advanceUntilIdle()

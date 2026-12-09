@@ -20,6 +20,7 @@ import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.IBinder
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -526,6 +527,8 @@ class AlphaOsClient(
                         failureMessage = downloadError.message ?: downloadError.failureCode,
                     )
                     _state.update { current -> current.copy(sandboxedPlay = failed) }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
                 } catch (unexpected: Exception) {
                     val failed = playStateMachine.onBridgePhase(
                         phase = "failed",
@@ -551,6 +554,13 @@ class AlphaOsClient(
                 _state.update { current -> current.copy(sandboxedPlay = next) }
             }
         }
+    }
+
+    fun refreshSandboxedPlay(): Deferred<SandboxedPlayState?> = scope.async(ioDispatcher) {
+        val audit = runCatching { playBridge?.audit() }.getOrNull() ?: return@async null
+        val synced = playStateMachine.syncFromAlphaPlayAudit(audit)
+        _state.update { it.copy(sandboxedPlay = synced) }
+        synced
     }
 
     fun uninstallSandboxedPlay() {
