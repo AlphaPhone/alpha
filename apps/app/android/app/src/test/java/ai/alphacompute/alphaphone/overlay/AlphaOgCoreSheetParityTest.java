@@ -738,18 +738,24 @@ public final class AlphaOgCoreSheetParityTest {
             View grabber = root.findViewById(R.id.alpha_overlay_grabber);
             View minimizeBtn = root.findViewById(R.id.alpha_overlay_minimize);
             View messagesScroll = root.findViewById(R.id.alpha_overlay_messages);
+            View footer = controller.debugSheetFooterContainer();
             assertNotNull(sheetCard);
-            assertEquals(0f, sheetCard.getTranslationY(), 0.5f);
+            assertNotNull(footer);
+            assertTrue(sheetCard.getTranslationY() > 0f);
+            assertEquals(-sheetCard.getTranslationY(), footer.getTranslationY(), 1f);
             assertEquals(1f, sheetCard.getAlpha(), 0.05f);
 
+            int layoutUpdatesBeforeDrag = controller.debugSheetLayoutParamsUpdateCount();
+            int initialLayoutH = sheetCard.getLayoutParams().height;
             long t1 = 2000L;
             MotionEvent d1 = MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 200f, 200f, 0);
             MotionEvent m1 = MotionEvent.obtain(t1, t1 + 40L, MotionEvent.ACTION_MOVE, 200f, 800f, 0);
             grabber.dispatchTouchEvent(d1);
             grabber.dispatchTouchEvent(m1);
             assertEquals(0, controller.currentSheetHeightPx());
-            assertTrue(sheetCard.getLayoutParams().height > 0);
-            assertEquals(0f, sheetCard.getTranslationY(), 0.01f);
+            assertEquals(initialLayoutH, sheetCard.getLayoutParams().height);
+            assertEquals(layoutUpdatesBeforeDrag, controller.debugSheetLayoutParamsUpdateCount());
+            assertTrue(sheetCard.getTranslationY() >= controller.debugSheetFullHeightPx() - 1f);
             assertEquals(1f, sheetCard.getAlpha(), 0.01f);
 
             MotionEvent u1 = MotionEvent.obtain(t1, t1 + 80L, MotionEvent.ACTION_UP, 200f, 820f, 0);
@@ -766,7 +772,8 @@ public final class AlphaOgCoreSheetParityTest {
             controller.expandFromAssist("launcher", "", false);
             advanceAnimFrames(25);
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
-            assertEquals(0f, sheetCard.getTranslationY(), 0.5f);
+            assertTrue(sheetCard.getTranslationY() > 0f);
+            int layoutUpdatesBeforeDismiss = controller.debugSheetLayoutParamsUpdateCount();
 
             long t2 = 3000L;
             MotionEvent d2 = MotionEvent.obtain(t2, t2, MotionEvent.ACTION_DOWN, 200f, 260f, 0);
@@ -784,22 +791,23 @@ public final class AlphaOgCoreSheetParityTest {
 
             assertTrue(controller.isSheetDismissing());
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
-            int initialH = sheetCard.getLayoutParams().height;
+            float initialY = sheetCard.getTranslationY();
 
             advanceAnimFrames(4);
-            int midH = sheetCard.getLayoutParams().height;
-            assertTrue(midH < initialH);
-            assertEquals(0f, sheetCard.getTranslationY(), 0.01f);
+            float midY = sheetCard.getTranslationY();
+            assertTrue(midY > initialY);
             assertEquals(1f, sheetCard.getAlpha(), 0.01f);
+            assertEquals(layoutUpdatesBeforeDismiss, controller.debugSheetLayoutParamsUpdateCount());
 
             minimizeBtn.performClick();
-            assertTrue(sheetCard.getLayoutParams().height <= midH);
+            assertTrue(sheetCard.getTranslationY() >= midY);
 
             advanceAnimFrames(25);
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
             assertFalse(controller.isSheetDismissing());
             assertEquals(0f, sheetCard.getTranslationY(), 0.01f);
             assertEquals(1f, sheetCard.getAlpha(), 0.01f);
+            assertEquals(layoutUpdatesBeforeDismiss, controller.debugSheetLayoutParamsUpdateCount());
 
             controller.expandFromAssist("launcher", "", false);
             advanceAnimFrames(25);

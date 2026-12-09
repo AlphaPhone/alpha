@@ -418,6 +418,16 @@ public final class AlphaDevicePlugin extends Plugin {
   return LauncherUpdateCoordinator.get(context).checkForUpdateHeadless();
  }
 
+ /** Headless OTA installer reusing LauncherUpdateCoordinator's verified staging and commit pipeline. */
+ static void installUpdateHeadless(
+  Context context,
+  org.json.JSONObject options,
+  java.util.function.Consumer<org.json.JSONObject> resolve,
+  java.util.function.BiConsumer<String, String> reject
+ ) {
+  LauncherUpdateCoordinator.get(context).installUpdateHeadless(options, resolve, reject);
+ }
+
  /** Headless opener for Android's install-unknown-apps permission page. */
  static JSObject openUpdatePermissionSettingsHeadless(Context context) {
   if (Build.VERSION.SDK_INT < 31) return new JSObject().put("status", "unsupported");

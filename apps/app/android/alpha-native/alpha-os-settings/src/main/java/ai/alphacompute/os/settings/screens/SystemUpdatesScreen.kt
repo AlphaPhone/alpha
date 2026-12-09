@@ -55,6 +55,7 @@ fun SystemUpdatesScreen(
     onRefresh: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
+    onContinueUpdate: (String) -> Unit,
     onOpenInstallPermission: () -> Unit,
     onOpenAndroidSystemUpdate: () -> Unit,
     onRequestReboot: () -> Unit,
@@ -62,7 +63,7 @@ fun SystemUpdatesScreen(
     onConfirmReboot: () -> Unit,
 ) {
     val isChecking = state.checkStatus == UpdateCheckStatus.CHECKING
-    val anyBusy = state.loading || isChecking || state.installing
+    val anyBusy = state.loading || isChecking || state.installing || state.coordinatorState.pending
 
     if (state.rebootDialogVisible) {
         AlertDialog(
@@ -88,6 +89,7 @@ fun SystemUpdatesScreen(
 
     val heroTitle = when {
         state.coordinatorState.pending -> "Update in progress"
+        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No compatible Core update offered"
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Update available"
         state.rebootRecommended -> "Restart to finish update"
         state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No compatible Core update offered"
@@ -99,6 +101,7 @@ fun SystemUpdatesScreen(
     val heroPillLabel = when {
         state.coordinatorState.pending -> state.coordinatorState.phase.ifBlank { "Staging" }.replaceFirstChar { it.uppercase() }
         isChecking -> "Checking"
+        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No offer"
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Available"
         state.rebootRecommended -> "Restart ready"
         state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No offer"
@@ -218,6 +221,11 @@ fun SystemUpdatesScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Check for updates")
+                                }
+                            }
+                            state.confirmationId?.let { id ->
+                                OutlinedButton(onClick = { onContinueUpdate(id) }) {
+                                    Text("Continue in Android")
                                 }
                             }
                             if (state.rebootRecommended) {

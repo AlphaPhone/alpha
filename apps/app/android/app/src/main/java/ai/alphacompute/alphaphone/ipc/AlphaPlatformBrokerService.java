@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.ipc;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -213,6 +214,11 @@ public final class AlphaPlatformBrokerService extends Service {
                 && !policy.isGoogleConsentAllowed(callingPkg)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "Google consent change not permitted for " + callingPkg);
             }
+            if ("AlphaDevice".equals(pluginName)
+                && ("installUpdate".equals(method) || "continueUpdate".equals(method))
+                && !isUpdateControlAllowed(callingPkg)) {
+                return pluginErrorEnvelope("UNAUTHORIZED", "App update controls are restricted to Alpha Settings");
+            }
             if ("AlphaVoiceCloud".equals(pluginName) && "transcribeSavedNote".equals(method)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "A saved note must supply its owned audio window");
             }
@@ -291,6 +297,12 @@ public final class AlphaPlatformBrokerService extends Service {
             return !destroyed && AlphaVoiceInteractionService.requestQuickSettingsAssist(AlphaPlatformBrokerService.this);
         }
     };
+
+    public static boolean isUpdateControlAllowed(String callingPkg) {
+        return AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPkg)
+            || "ai.alphacompute.settings".equals(callingPkg)
+            || AlphaIpcContract.CORE_PACKAGE.equals(callingPkg);
+    }
 
     @Override public void onCreate() {
         super.onCreate();

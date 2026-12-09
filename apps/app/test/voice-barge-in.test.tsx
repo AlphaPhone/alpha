@@ -317,14 +317,20 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
     await expectNextTurn(talk, "What time is it");
   });
 
+async function thinkingStory() {
+  const talk = await talking();
+  const { world, alpha, area, hear } = talk;
+  const captures = world.voice.startLiveCaptureCalls;
+  world.ask.holdAfterTools = true;
+  world.ask.nextReplyChunks = [STORY];
+  hear.final("Tell me a story");
+  await until(alpha, area, Voice.Machine, (s) => s.phase === "Thinking" && s.mic === "On");
+  await drawn(() => vi.waitFor(() => expect(world.ask.turns.size).toBe(1)));
+  return { ...talk, captures };
+}
+
   it("listens while Alpha thinks: a filler keeps the reply, and the owner's words give it up and start the next turn", async () => {
-    const { world, alpha, area, hear, settle, voice } = await talking();
-    const captures = world.voice.startLiveCaptureCalls;
-    world.ask.holdAfterTools = true;
-    world.ask.nextReplyChunks = [STORY];
-    hear.final("Tell me a story");
-    await until(alpha, area, Voice.Machine, (s) => s.phase === "Thinking" && s.mic === "On");
-    await drawn(() => vi.waitFor(() => expect(world.ask.turns.size).toBe(1)));
+    const { world, alpha, area, hear, settle, voice, captures } = await thinkingStory();
     expect(world.voice.startLiveCaptureCalls - captures).toBe(1);
 
     hear.final("Hmm.");
@@ -340,6 +346,33 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
   it("stops Alpha for the owner's words over it however quietly the phone hears them, as the Pixel heard \"Wait, what time is it?\" at -46 dBFS", async () => {
     const talk = await speaking();
     await expectInterruptedAndSent(talk, "wait what time", "Wait, what time is it?", "Wait, what time is it?", { turnId: "owner", levelDbfs: -46 });
+  });
+
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  it("immediately hushes Alpha and opens the next turn on sustained voice onset (VoiceDetected) while Speaking before any transcript arrives", async () => {
+    const talk = await speaking();
+    const { world, alpha, area, playing, hushed } = talk;
+    expect(world.voice.sounding.size).toBe(1);
+
+    world.voice.emitLocal?.("liveCaptureBargeIn", { captureId: world.voice.activeMicSession, reason: "voiceOnset", level: 0.35, atMs: Date.now() });
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
+    expect([world.voice.hushCalls > hushed, world.voice.sounding.size, world.ask.said]).toEqual([true, 0, ["Tell me a story"]]);
+
+    playing.resolve();
+    await expectNextTurn(talk, "Wait, what time is it?");
+  });
+
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  it("immediately aborts Alpha while Thinking on sustained voice onset (VoiceDetected) and accepts the interrupting utterance", async () => {
+    const talk = await thinkingStory();
+    const { world, alpha, area } = talk;
+
+    world.voice.emitLocal?.("liveCaptureBargeIn", { captureId: world.voice.activeMicSession, reason: "voiceOnset", level: 0.35, atMs: Date.now() });
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
+    await drawn(() => vi.waitFor(() => expect(world.ask.turns.size).toBe(0)));
+
+    world.ask.holdAfterTools = false;
+    await expectNextTurn(talk, "Actually, what time is it?");
   });
 });
 

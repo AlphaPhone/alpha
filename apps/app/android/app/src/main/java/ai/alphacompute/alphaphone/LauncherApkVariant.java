@@ -12,7 +12,6 @@ enum LauncherApkVariant {
  static final int PACKAGE_FLAGS = PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES
   | PackageManager.MATCH_DISABLED_COMPONENTS;
  final String wireName;
-
  final String sessionIntent;
 
  LauncherApkVariant(String wireName, String sessionIntent) {
@@ -27,7 +26,6 @@ enum LauncherApkVariant {
  static LauncherApkVariant installed(Context context) throws PackageManager.NameNotFoundException {
   return fromPackage(context.getPackageManager().getPackageInfo(context.getPackageName(), PACKAGE_FLAGS));
  }
-
 
  static LauncherApkVariant fromPackage(PackageInfo info) {
   if (info == null || info.activities == null || info.services == null) return null;

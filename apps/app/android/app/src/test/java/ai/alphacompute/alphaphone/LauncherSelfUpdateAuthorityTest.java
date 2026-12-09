@@ -1,4 +1,6 @@
 // spec/app/update/index.md, "A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable"
+// spec/app/update/index.md, "Each installed flavor selects only the well-formed release matching its own flavor and signing root"
+// spec/app/update/index.md, "A staged APK is admitted only when its parsed package flavor matches the installed flavor"
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
@@ -24,6 +26,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.junit.After;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -34,6 +38,14 @@ import org.robolectric.util.ReflectionHelpers;
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, manifest = Config.NONE)
 public final class LauncherSelfUpdateAuthorityTest {
+ @Before public void setUp() {
+  LauncherUpdateCoordinator.resetForTest();
+ }
+
+ @After public void tearDown() {
+  LauncherUpdateCoordinator.resetForTest();
+ }
+
  @Test public void sideloadedLauncherCanRequestItsOwnUpdateOnceAndroidConsentAndTargetAllowIt() {
   Application app = RuntimeEnvironment.getApplication();
   var permissions = shadowOf(app);
@@ -69,10 +81,17 @@ public final class LauncherSelfUpdateAuthorityTest {
     .put("signerSha256", signer).put("apkUrl", "https://example.com/update.apk")
     .put("sha256", "1".repeat(64)).put("sizeBytes", 2048).put("versionCode", next);
    var wrong = new JSONObject(selected.toString()).put("variant", other.wireName);
-   var index = new JSONObject().put("schema", "alpha-update/index-v1").put("releases", new JSONArray().put(wrong).put(selected));
+   var unknown = new JSONObject(selected.toString()).put("variant", "other");
+   var index = new JSONObject().put("schema", "alpha-update/index-v1")
+    .put("releases", new JSONArray().put(wrong).put(unknown).put(selected));
    assertEquals(flavor.wireName, offer(index, flavor, signer).release().getString("variant"));
    assertNull(offer(wrong, flavor, signer));
+   assertNull(offer(unknown, flavor, signer));
    assertNull(offer(selected, flavor, "0".repeat(64)));
+   var malformedUnknown = new JSONObject(unknown.toString()).put("apkUrl", "http://example.com/update.apk");
+   assertThrows(IOException.class, () -> offer(
+    new JSONObject().put("schema", "alpha-update/index-v1").put("releases", new JSONArray().put(malformedUnknown).put(selected)),
+    flavor, signer));
    index.getJSONArray("releases").put(selected);
    assertThrows(IOException.class, () -> offer(index, flavor, signer));
 
@@ -122,17 +141,20 @@ public final class LauncherSelfUpdateAuthorityTest {
 
  @Test public void coreRemovesAnUnsealedLegacySessionThatNeverAcquiredRuntimeOwnership() throws Exception {
   Application app = RuntimeEnvironment.getApplication();
+  LauncherUpdateCoordinator.configureOnBoot(app);
   shadowOf(app.getPackageManager()).installPackage(variantPackage(app, LauncherApkVariant.CORE, 2));
   var coordinator = LauncherUpdateCoordinator.get(app);
   var installer = app.getPackageManager().getPackageInstaller();
-  int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
-  var session = installer.getSessionInfo(id);
   String signer = LauncherUpdateCoordinator.appSigner(app);
-  String referrer = "alpha-update://" + app.getPackageName() + "/3/" + "3".repeat(64) + "/" + signer + "/4/intent";
-  ReflectionHelpers.setField(session, "installerPackageName", app.getPackageName());
-  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(referrer));
-  assertNull(coordinator.findPendingSession(installer));
-  assertNull(installer.getSessionInfo(id));
+  for (String suffix : new String[] {"/intent", ""}) {
+   int id = installer.createSession(new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+   var session = installer.getSessionInfo(id);
+   String referrer = "alpha-update://" + app.getPackageName() + "/3/" + "3".repeat(64) + "/" + signer + "/4" + suffix;
+   ReflectionHelpers.setField(session, "installerPackageName", app.getPackageName());
+   ReflectionHelpers.setField(session, "referrerUri", Uri.parse(referrer));
+   assertNull(coordinator.findPendingSession(installer));
+   assertNull(installer.getSessionInfo(id));
+  }
  }
 
  private static LauncherUpdateCoordinator.ParsedOffer offer(JSONObject manifest, LauncherApkVariant variant, String signer) throws Exception {

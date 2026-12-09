@@ -23538,29 +23538,29 @@
         "d7a94c77daeb"
       ],
       "Story: Hold a spoken conversation / Voice holds the conversation's phase, its session and turn, the microphone, what was heard, the reply being spoken, and the recorder, permission and route it shares": [
-        "c009ac01f1ec",
-        "a58050967631",
+        "4f775b736d39",
+        "c0c698133d7e",
         "11a049b36de5"
       ],
       "Story: Hold a spoken conversation / What voice asks the phone and the voice service to do": [
         "8098266d3af3",
-        "6fae8e674b3e",
-        "61db4215322c"
+        "343c5a1b3c7f",
+        "38a3e68e1e35"
       ],
       "Story: Hold a spoken conversation / On-device Talk audio stays in the current owner's native capture and resident recognizer": [
         "b7b0618403d2",
         "bfe5cc521209",
-        "59b493580655"
+        "c449f9dbccab"
       ],
       "Story: Hold a spoken conversation / The speech pipeline warms on startup, foreground return and account readiness without opening the microphone": [
         "a1a7cd92f3e3",
         "d326ec7ff6f6",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking": [
         "f1218927ffa5",
-        "622df56eb63e",
-        "e6c513d53d65"
+        "c55f068f5c67",
+        "177512255b09"
       ],
       "Story: Hold a spoken conversation / Talk started from the bar or the pill stays there with speech on the phone; with Cloud speech or while typing it brings up the sheet": [
         "c060b3fca4bb",
@@ -23569,149 +23569,149 @@
       "Story: Hold a spoken conversation / Before audio first leaves the phone, the owner is shown what is sent and where, and decides": [
         "78e4bf136b02",
         "8925805f9c93",
-        "cc7b4d002528"
+        "ea1e318a1523"
       ],
       "Story: Hold a spoken conversation / Android's answer to the prompt opens the microphone, or ends the start quietly when it was denied": [
         "31372e00fcae",
         "e1a38ae4865c",
-        "9d374f674a3e"
+        "61dade0ff3f5"
       ],
       "Story: Hold a spoken conversation / The prompt hiding Alpha does not end a start that waits on it": [
         "9487f575ea2c",
         "9197ce35f8ba",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / The microphone opens for the current session only, and a microphone that cannot open fails the conversation": [
-        "b1b0322a92da",
+        "2b291d90dde4",
         "d5bc71e902db",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / What the owner says is shown as it is heard": [
-        "5dd438fe4f5d",
-        "351dc6632995",
-        "f2eb8d1bec6c"
+        "7a93dd4e6ce1",
+        "7d400a09161a",
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": [
-        "16cd38a84ebb",
-        "d0b03362f73b",
-        "731b278a3cf4"
+        "72c4757c00a6",
+        "6d4d73c7e3ac",
+        "52a4c13f24c3"
+      ],
+      "Story: Hold a spoken conversation / Pressing Send while listening commits what was captured at once without waiting for silence": [
+        "8b3794b04a35",
+        "8607b8e530b8",
+        "869d3b33524f"
       ],
       "Story: Hold a spoken conversation / What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": [
         "01a635563b9c",
         "0b7b76e0ffbc",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A microphone that cannot be closed sends nothing, and shuts the conversation down": [
         "e3b0c44298fc",
         "fb4788a594a7",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": [
         "e91b00a7c0d2",
-        "5219205e2f75",
-        "15e0259914e2"
+        "4a4b1b05d4c9",
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A spoken reply says a written date, clock time, range and percentage in words": [
         "7e23cc79d7fc",
         "a75e4e9887a5"
       ],
       "Story: Hold a spoken conversation / When the whole reply has been heard, Alpha listens for the next turn": [
-        "ef08cfb28214",
-        "64d53ec3c139",
-        "f2eb8d1bec6c"
+        "a9059b96b806",
+        "5bd724b61709",
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A reply that needs the owner's review in chat keeps voice listening with the microphone open": [
-        "e220883a62ea",
+        "66644b322e02",
         "035c2c11f951",
-        "f25f05cd9ae1"
+        "9cfcd4ee7ad1"
       ],
       "Story: Hold a spoken conversation / A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does": [
         "ab97bff61497",
         "ed4d62baa3cd",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / The conversation can be answered aloud, keep listening while review is pending, and listen again": [
         "e3b0c44298fc",
         "2123558e21ff",
-        "59b493580655"
+        "c449f9dbccab"
       ],
       "Story: Hold a spoken conversation / The microphone is off while Alpha transcribes or is stopping, and while it thinks unless its capture cancels Alpha's voice": [
         "e3b0c44298fc",
         "0fbec9340a79",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / Only the conversation's own start waits on Android's prompt": [
         "e3b0c44298fc",
         "f8c437c6b83c",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A quiet or stopping conversation holds nothing: no disclosure, no speech, no engine hold, no review notice and no claim, and a quiet one no microphone": [
         "4cf3edf5de56",
         "8fadfeb27a4f",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / Talk keeps what it sends in the selected Ask Alpha conversation": [
         "cca62a80e823",
         "36129c722b9b",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s": [
         "fe9b40cc145a",
         "14cdf6676a4c",
-        "4f112dbeb700"
+        "03fecff2fe2c"
       ],
       "Story: Hold a spoken conversation / What was heard but not sent is never counted as sent": [
         "8fc2838260f9",
-        "62f60153e8ee",
-        "59b493580655"
+        "c4ceab371dbc",
+        "c449f9dbccab"
       ],
       "Story: Hold a spoken conversation / Alpha is speaking exactly while sentences of the current turn are queued": [
         "84d87dc76581",
         "d0e460fd50b6",
-        "59b493580655"
+        "c449f9dbccab"
       ],
       "## Story: Mute, interrupt and stop": [
         "6beae32c8a97"
       ],
       "Story: Mute, interrupt and stop / Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens": [
-        "42aa08249ada",
-        "abdc4fda1bc4",
-        "15e0259914e2"
+        "24b0f464596d",
+        "7392e2547cd0",
+        "4a4a6694fd74"
       ],
       "Story: Mute, interrupt and stop / Speaker mute is offered after the current speech bridge confirms gain control": [
         "e63c06b854f7",
         "44b8a09ad847",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Mute, interrupt and stop / Only admitted speech interrupts Alpha's thinking or spoken reply": [
-        "cb1d241a6de8",
-        "e86f2cd31aaa",
-        "f25f05cd9ae1"
+        "a08713648a13",
+        "e7fda1ed1b79",
+        "9cfcd4ee7ad1"
       ],
       "Story: Mute, interrupt and stop / Interrupt stops Alpha speaking and listens for the next turn": [
-        "9b6acb85d107",
+        "e3b0c44298fc",
         "86a9cf09c36c",
-        "f25f05cd9ae1"
-      ],
-      "Story: Mute, interrupt and stop / Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends": [
-        "dd085ed9fab8",
-        "1f06145fd0d7",
-        "15e0259914e2"
+        "9cfcd4ee7ad1"
       ],
       "Story: Mute, interrupt and stop / Stop shuts the conversation down, and a stop asked for the keyboard then hands it over": [
-        "260216f854d1",
-        "a0169370ae72",
-        "346aea0aa0ad"
+        "6ae1ab1ef208",
+        "ac09f29789c5",
+        "bfa8b5f68abb"
       ],
       "Story: Mute, interrupt and stop / A stop that could not be confirmed keeps voice closed until the microphone and speech are confirmed off": [
         "b107fa9f8b1c",
         "b09cd24cfe45",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Mute, interrupt and stop / A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown": [
         "7d138a398517",
         "94d4cc4467c4",
-        "3f00d44bbe8e"
+        "07a144060145"
       ],
       "## Story: Pause for a phone call": [
         "86e8318a5aff"
@@ -23719,25 +23719,25 @@
       "Story: Pause for a phone call / A phone call ends Talk quietly, and only the owner starts it again": [
         "ef3672025664",
         "773623ddaf8e",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "## Story: Keep talking when speech fails": [
         "22fe46193b87"
       ],
       "Story: Keep talking when speech fails / A network failure moves the conversation to the phone at once: a turn not yet sent is not sent again, and a reply under way finishes in the phone's voice": [
-        "00b43a06238c",
-        "6ca1198d6818",
-        "6346e7629fb7"
+        "dfa72abe0f0d",
+        "1b18a0e801ab",
+        "d346178753f8"
       ],
       "Story: Keep talking when speech fails / A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes": [
         "a6568513851e",
         "0aabbccb0b09",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Keep talking when speech fails / A brief refusal is retried quietly after the server's wait, at most twice; a long wait or a third refusal ends voice calmly": [
         "97407b1c371b",
         "152b9c3b8f7b",
-        "cc7b4d002528"
+        "ea1e318a1523"
       ],
       "## Story: Go where the conversation takes me": [
         "ea6d381a81f2"
@@ -23745,22 +23745,22 @@
       "Story: Go where the conversation takes me / An active voice conversation may ask the shell to open Home or any admitted screen": [
         "ccefe1733c12",
         "1144ee2b0655",
-        "6618954631d7"
+        "fd943ef4f5c3"
       ],
       "Story: Go where the conversation takes me / An exact spoken Files request may follow its own leased navigation once": [
         "cc1cbe285f73",
         "a5adb4eca0b1",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Go where the conversation takes me / A navigation claim is released when the shell does not open its destination": [
         "e3b0c44298fc",
         "9feb7cfcea3c",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Go where the conversation takes me / Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for": [
         "dac282755a6e",
         "a24089bf7c42",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "## Story: Choose where my speech goes": [
         "fa3c3f901a75"
@@ -23768,22 +23768,22 @@
       "Story: Choose where my speech goes / Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation": [
         "be164c79a769",
         "b21a8bfd2550",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Choose where my speech goes / Cloud's plan and rate limits are recorded on the route": [
         "e3b0c44298fc",
         "9382b8eeba04",
-        "61db4215322c"
+        "38a3e68e1e35"
       ],
       "Story: Choose where my speech goes / The owner can agree to network speech, or withdraw, in Settings while no conversation runs": [
         "e3b0c44298fc",
         "447bd809cb87",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Choose where my speech goes / Audio leaves the phone only on a route the owner agreed to": [
         "e3b0c44298fc",
         "b0a42df09ea5",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Choose where my speech goes / A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk": [
         "9aa940f624a6",
@@ -23792,7 +23792,7 @@
       "Story: Choose where my speech goes / After a restart only the account and the owner's answer to the disclosure remain": [
         "36ced2622bc8",
         "a39c93cc7da1",
-        "e85515ccfa77"
+        "7cd880915798"
       ],
       "## Story: Dictate into a field": [
         "49145a3cae1d"
@@ -23800,42 +23800,42 @@
       "Story: Dictate into a field / The recorder opens only while no conversation is running, and a conversation starts only while the recorder is closed": [
         "05d8b2524a97",
         "da9e5705bebe",
-        "805dab595ade"
+        "ed9b06ce5cee"
       ],
       "Story: Dictate into a field / Only the current Ask Alpha recorder takes the answer to its recognition check": [
         "e3b0c44298fc",
         "b0389bab6e31",
-        "28d2d556c6d5"
+        "343d1a938213"
       ],
       "Story: Dictate into a field / Recording asks for the microphone the first time, like a conversation": [
         "e3b0c44298fc",
         "0771c6fbb65e",
-        "19bbe0aff59a"
+        "3e9814f6eb5c"
       ],
       "Story: Dictate into a field / A clip is transcribed on the route speech takes now": [
         "3e83939ef9c8",
         "07cdea47f088",
-        "45ed3edfdc70"
+        "376357187e22"
       ],
       "Story: Dictate into a field / Ask Alpha can review typed words for the clip that recognition could not transcribe": [
         "e3b0c44298fc",
         "031facd35cee",
-        "4210d294ac7e"
+        "60a240742077"
       ],
       "Story: Dictate into a field / Using the transcript fills the field dictation started in, and dictation never sends": [
         "1d02f9b69304",
         "1ca5af4b9020",
-        "cac27c517a35"
+        "fb632a456f9e"
       ],
       "Story: Dictate into a field / Closing the recorder abandons any recording or transcription it was waiting for": [
         "4a762b81d9bd",
         "399f4a4d9250",
-        "09a514a6f3b4"
+        "a11c825e6929"
       ],
       "Story: Dictate into a field / The recorder Voice holds keeps the recorder's own rules": [
         "e3b0c44298fc",
         "919c4bed861f",
-        "c66010cfeb0f"
+        "6c140c9de401"
       ]
     },
     "spec/app/voice/listener.md": {
