@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.SpokenDomainNormalizer;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
@@ -225,6 +226,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile String activeRecordingId = "";
     private volatile String foregroundAppMode = "standard";
     private volatile float lastAdjustedVoiceLevel = 0f;
+    private final String headlessViewClientId = AlphaHeadlessViewOpenHandler.newClientId();
 
     public AlphaOverlayChatClient(Context context, Listener listener) {
         this(context, listener, null, null);
@@ -898,6 +900,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(unsupported, speakReply);
                 return;
             }
+            String directNav = AlphaHeadlessViewOpenHandler.tryHandleDirectDeviceNavigation(appContext, prompt);
+            if (directNav != null) {
+                finishLocal(directNav, speakReply);
+                return;
+            }
             ensureAgentStarted.run();
             AgentChannel channel = channelSupplier.get();
             long readyDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
@@ -955,6 +962,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(SCREEN_UNAVAILABLE, speakReply);
                 return;
             }
+            AlphaHeadlessViewOpenHandler.enrichTurnPayload(appContext, payload, headlessViewClientId);
             byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
             while (isTurnCurrent(turnGen)) {
                 StreamTurnResult result = streamTurnInternal(
@@ -1339,6 +1347,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         long timeoutMs,
         boolean allowNotReadyRetry
     ) throws Exception {
+        reply.viewChannel = channel;
         ByteArrayOutputStream sseRemainder = new ByteArrayOutputStream();
         AtomicBoolean terminalReported = new AtomicBoolean(false);
         String path = "/api/conversations/" + convId + "/messages/stream";
@@ -1453,6 +1462,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean ranTool;
         boolean ready;
         boolean done;
+        AgentChannel viewChannel;
 
         StreamedReply(String prompt) {
             quiet = QUIET.matcher(prompt).find();
@@ -1531,6 +1541,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 reply.words.setLength(0);
                 reply.words.append(full);
                 listener.onAssistantDelta(full);
+            }
+            if (reply.viewChannel != null) {
+                AlphaHeadlessViewOpenHandler.handleSseEventAsync(appContext, reply.viewChannel, obj, headlessViewClientId);
             }
         } else if (!reply.ready && (type.isEmpty() || "token".equals(type) || "chunk".equals(type) || "delta".equals(type))) {
             if (obj.has("fullText")) {

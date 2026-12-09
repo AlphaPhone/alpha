@@ -45,6 +45,21 @@ public final class AlphaSiblingAppResolutionTest {
         List<AlphaSuitePolicy.AppRule> signal = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "signal");
         assertEquals(1, signal.size());
         assertEquals("ai.alphacompute.native.signal", signal.get(0).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> settings = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "settings");
+        assertEquals(2, settings.size());
+        assertEquals("ai.alphacompute.os.settings", settings.get(0).applicationId());
+        assertEquals("ai.alphacompute.settings", settings.get(1).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> timers = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "timers");
+        assertEquals(2, timers.size());
+        assertEquals("ai.alphacompute.native.clock", timers.get(0).applicationId());
+        assertEquals("ai.alphacompute.clock", timers.get(1).applicationId());
+
+        List<AlphaSuitePolicy.AppRule> mail = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "mail");
+        assertEquals(2, mail.size());
+        assertEquals("ai.alphacompute.native.inbox", mail.get(0).applicationId());
+        assertEquals("ai.alphacompute.inbox", mail.get(1).applicationId());
     }
 
     @Test public void preservesExactPackageIdsThinOnlyViewsAndRejectsUnknown() {
