@@ -86,38 +86,13 @@ class SystemUpdatesControllerTest {
     }
 
     @Test
-    fun manifestParserValidatesHttpsDigestsAndSelectsHighestLauncherVersion() {
-        val indexManifest = """
-            {
-              "schema": "alpha-update/index-v1",
-              "releases": [
-                {
-                  "schema": "alpha-update/v1",
-                  "versionCode": 210,
-                  "versionName": "1.2.0",
-                  "notes": "Older release",
-                  "variant": "launcher",
-                  "signerSha256": "$validSigner",
-                  "apkUrl": "https://updates.alphaphone.dev/alpha-210.apk",
-                  "sha256": "$validSha",
-                  "sizeBytes": 41943040
-                },
-                {
-                  "schema": "alpha-update/v1",
-                  "versionCode": 225,
-                  "versionName": "1.3.0",
-                  "notes": "Security and OLED updates",
-                  "variant": "launcher",
-                  "signerSha256": "$validSigner",
-                  "apkUrl": "https://updates.alphaphone.dev/alpha-225.apk",
-                  "sha256": "$validSha",
-                  "sizeBytes": 52428800
-                }
-              ]
-            }
-        """.trimIndent()
-
-        val offer = UpdateManifestParser.parseBestOffer(indexManifest, validManifestSha)
+    fun manifestParserValidatesTheSelectedCoreOfferAndItsChannelDigest() {
+        fun parse(json: String, channelDigest: String? = validManifestSha) =
+            UpdateManifestParser.parseCoreOffer(requireNotNull(SettingsJson.parseObject(json)), channelDigest)
+        val row = """{"schema":"alpha-update/v1","versionCode":225,"versionName":"1.3.0","notes":"Security and OLED updates","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-225.apk","sha256":"$validSha","sizeBytes":52428800}"""
+        assertNull(parse(row.replace("\"core\"", "\"launcher\"")))
+        assertNull(parse(row, null))
+        val offer = parse(row)
         assertNotNull(offer)
         assertEquals(225L, offer?.versionCode)
         assertEquals("1.3.0", offer?.versionName)
@@ -125,25 +100,28 @@ class SystemUpdatesControllerTest {
         assertEquals(validManifestSha, offer?.manifestSha256)
 
         val insecureHttp = """
-            {"schema":"alpha-update/v1","versionCode":300,"variant":"launcher","signerSha256":"$validSigner","apkUrl":"http://updates.alphaphone.dev/a.apk","sha256":"$validSha","sizeBytes":1000}
+            {"schema":"alpha-update/v1","versionCode":300,"variant":"core","signerSha256":"$validSigner","apkUrl":"http://updates.alphaphone.dev/a.apk","sha256":"$validSha","sizeBytes":1000}
         """.trimIndent()
-        assertNull(UpdateManifestParser.parseBestOffer(insecureHttp, validManifestSha))
+        assertNull(parse(insecureHttp))
 
         val credentialUrl = """
-            {"schema":"alpha-update/v1","versionCode":300,"variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://user:pass@updates.alphaphone.dev/a.apk","sha256":"$validSha","sizeBytes":1000}
+            {"schema":"alpha-update/v1","versionCode":300,"variant":"core","signerSha256":"$validSigner","apkUrl":"https://user:pass@updates.alphaphone.dev/a.apk","sha256":"$validSha","sizeBytes":1000}
         """.trimIndent()
-        assertNull(UpdateManifestParser.parseBestOffer(credentialUrl, validManifestSha))
+        assertNull(parse(credentialUrl))
 
         val badDigest = """
-            {"schema":"alpha-update/v1","versionCode":300,"variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/a.apk","sha256":"not-hex","sizeBytes":1000}
+            {"schema":"alpha-update/v1","versionCode":300,"variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/a.apk","sha256":"not-hex","sizeBytes":1000}
         """.trimIndent()
-        assertNull(UpdateManifestParser.parseBestOffer(badDigest, validManifestSha))
+        assertNull(parse(badDigest))
     }
 
     @Test
     fun checkInstallPermissionAndRebootFlowTalkToCoreUpdateCoordinator() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val releaseManifest = """{"schema":"alpha-update/v1","versionCode":240,"versionName":"1.4.0","notes":"Faster local inference","variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-240.apk","sha256":"$validSha","sizeBytes":62914560}"""
+        val releaseManifest = """{"schema":"alpha-update/v1","versionCode":240,"versionName":"1.4.0","notes":"Faster local inference","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-240.apk","sha256":"$validSha","sizeBytes":62914560}"""
+        val launcherOffer = releaseManifest.replace("core", "launcher").replace("240", "999")
+        val mixedManifest = """{"schema":"alpha-update/index-v1","releases":[$launcherOffer,$releaseManifest]}"""
+        var compatible = false
         var installResponse = """{"status":"permission-required"}"""
         var updateState = """{"bridgeId":"headless","pending":false,"idle":true,"outcome":"installed"}"""
 
@@ -173,7 +151,8 @@ class SystemUpdatesControllerTest {
                             ok = true,
                             result = SettingsJson.parseObject(
                                 SettingsJson.obj(
-                                    "manifest" to SettingsJson.quote(releaseManifest),
+                                    "selectedOffer" to releaseManifest.takeIf { compatible },
+                                    "manifest" to SettingsJson.quote(mixedManifest),
                                     "manifestSha256" to SettingsJson.quote(validManifestSha),
                                 ),
                             ),
@@ -204,6 +183,14 @@ class SystemUpdatesControllerTest {
         assertEquals(220L, controller.state.value.installedCoreVersionCode)
         assertTrue(controller.state.value.rebootRecommended)
 
+        controller.checkForUpdates()
+        advanceUntilIdle()
+        assertEquals(UpdateCheckStatus.NO_OFFER_FOR_VARIANT, controller.state.value.checkStatus)
+        assertNull(controller.state.value.availableOffer)
+        controller.installAvailableUpdate()
+        advanceUntilIdle()
+        assertFalse(bridge.calls.any { it.second == "installUpdate" })
+        compatible = true
         controller.checkForUpdates()
         advanceUntilIdle()
         assertEquals(UpdateCheckStatus.UPDATE_AVAILABLE, controller.state.value.checkStatus)
@@ -315,7 +302,7 @@ class SystemUpdatesControllerTest {
     @Test
     fun checkReportsUpToDateWhenOfferVersionMatchesInstalledBuild() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
-        val sameBuildManifest = """{"schema":"alpha-update/v1","versionCode":220,"versionName":"1.3.0","variant":"launcher","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-220.apk","sha256":"$validSha","sizeBytes":62914560}"""
+        val sameBuildManifest = """{"schema":"alpha-update/v1","versionCode":220,"versionName":"1.3.0","variant":"core","signerSha256":"$validSigner","apkUrl":"https://updates.alphaphone.dev/alpha-220.apk","sha256":"$validSha","sizeBytes":62914560}"""
         val bridge = FakeUpdatesBridge().apply {
             pluginHandler = { _, method, _ ->
                 when (method) {
@@ -331,7 +318,7 @@ class SystemUpdatesControllerTest {
                         ok = true,
                         result = SettingsJson.parseObject(
                             SettingsJson.obj(
-                                "manifest" to SettingsJson.quote(sameBuildManifest),
+                                "selectedOffer" to sameBuildManifest,
                                 "manifestSha256" to SettingsJson.quote(validManifestSha),
                             ),
                         ),

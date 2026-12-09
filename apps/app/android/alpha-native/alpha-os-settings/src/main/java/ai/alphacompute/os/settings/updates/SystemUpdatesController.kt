@@ -103,6 +103,7 @@ enum class UpdateCheckStatus {
     UP_TO_DATE,
     UPDATE_AVAILABLE,
     WITHDRAWN,
+    NO_OFFER_FOR_VARIANT,
     FAILED,
 }
 
@@ -245,33 +246,8 @@ data class SystemUpdatesUiState(
 object UpdateManifestParser {
     private val HEX_64 = Regex("^[0-9a-f]{64}$")
 
-    fun parseBestOffer(
-        manifestText: String?,
-        manifestSha256: String?,
-    ): UpdateChannelOffer? {
-        val root = SettingsJson.parseObject(manifestText) ?: return null
-        val schema = root.str("schema") ?: return null
-        val rows: List<SettingsJsonValue.Obj> = when (schema) {
-            "alpha-update/v1" -> listOf(root)
-            "alpha-update/index-v1" -> root.arr("releases")?.objects().orEmpty()
-            else -> return null
-        }
-        val validDigest = manifestSha256?.trim()?.lowercase(Locale.ROOT)
-            ?.takeIf { HEX_64.matches(it) }
-            .orEmpty()
-        val parsed = rows.mapNotNull { row -> parseRow(row, validDigest) }
-        if (parsed.isEmpty()) return null
-        val launcherMatches = parsed.filter {
-            it.variant.equals("launcher", ignoreCase = true) || it.variant.equals("core", ignoreCase = true)
-        }
-        val pool = if (launcherMatches.isNotEmpty()) launcherMatches else parsed
-        return pool.maxByOrNull { it.versionCode }
-    }
-
-    private fun parseRow(
-        row: SettingsJsonValue.Obj,
-        manifestSha256: String,
-    ): UpdateChannelOffer? {
+    fun parseCoreOffer(row: SettingsJsonValue.Obj, manifestSha256: String?): UpdateChannelOffer? {
+        if (manifestSha256 == null || !HEX_64.matches(manifestSha256)) return null
         if (row.str("schema") != "alpha-update/v1") return null
         val versionCode = row.long("versionCode") ?: return null
         val sizeBytes = row.long("sizeBytes") ?: return null
@@ -280,7 +256,7 @@ object UpdateManifestParser {
         val signer = row.str("signerSha256")?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val sha256 = row.str("sha256")?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val apkUrl = row.str("apkUrl")?.trim().orEmpty()
-        if (!HEX_64.matches(signer) || !HEX_64.matches(sha256)) return null
+        if (variant != "core" || !HEX_64.matches(signer) || !HEX_64.matches(sha256)) return null
         if (!isSafeHttpsUrl(apkUrl)) return null
         val rawName = row.str("versionName")?.trim().orEmpty()
         val safeName = if (rawName.length in 1..64 && rawName.none { it.code <= 0x1F || it.code == 0x7F }) {
@@ -465,6 +441,7 @@ class SystemUpdatesController(
                         brokerConnected = !checkReply.disconnected,
                         coordinatorState = updatedCoord,
                         checkStatus = UpdateCheckStatus.FAILED,
+                        availableOffer = null,
                         lastCheckedAtMs = now,
                         errorMessage = if (checkReply.disconnected) {
                             "Alpha Core is disconnected. Start Alpha Core to check the signed OTA manifest."
@@ -476,29 +453,33 @@ class SystemUpdatesController(
                 return@launch
             }
 
-            val manifestText = checkReply.result?.str("manifest")
+            val selectedOffer = checkReply.result?.obj("selectedOffer")
             val manifestSha256 = checkReply.result?.str("manifestSha256")
-            if (manifestText.isNullOrBlank()) {
+            if (selectedOffer == null) {
+                val incompatible = checkReply.result?.str("status") == "no-compatible-offer" ||
+                    checkReply.result?.str("manifest") != null
                 _state.update { current ->
                     current.copy(
                         brokerConnected = true,
                         coordinatorState = updatedCoord,
-                        checkStatus = UpdateCheckStatus.WITHDRAWN,
+                        checkStatus = if (incompatible) UpdateCheckStatus.NO_OFFER_FOR_VARIANT else UpdateCheckStatus.WITHDRAWN,
                         availableOffer = null,
                         lastCheckedAtMs = now,
-                        statusMessage = "No active update offer on this channel. Your installation is up to date.",
+                        statusMessage = if (incompatible) "No compatible Alpha Core update is available on this channel."
+                            else "The channel has withdrawn its update offer.",
                     )
                 }
                 return@launch
             }
 
-            val offer = UpdateManifestParser.parseBestOffer(manifestText, manifestSha256)
+            val offer = UpdateManifestParser.parseCoreOffer(selectedOffer, manifestSha256)
             if (offer == null) {
                 _state.update { current ->
                     current.copy(
                         brokerConnected = true,
                         coordinatorState = updatedCoord,
                         checkStatus = UpdateCheckStatus.FAILED,
+                        availableOffer = null,
                         lastCheckedAtMs = now,
                         errorMessage = "Update manifest failed schema or HTTPS/SHA-256 verification.",
                     )
