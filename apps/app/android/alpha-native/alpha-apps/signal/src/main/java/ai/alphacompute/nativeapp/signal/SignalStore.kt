@@ -584,10 +584,6 @@ object SignalAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
-        if (!store.uiState.value.isLinked) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-            return false
-        }
         val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
         val chatId = when {
             firstLower == "chat" || firstLower == "chats" -> target.secondSegment()
@@ -595,16 +591,24 @@ object SignalAgentOpenHandler {
         }
         val draft = target.queryOrPayload("draft", "text", "body")
         if (!chatId.isNullOrBlank()) {
+            if (!store.uiState.value.isLinked) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             store.openChat(chatId, prefillDraft = draft)
             verified.reply(true, """{"view":"signal","chat":"${BinderJsonCodec.escape(chatId)}"}""", null)
             return true
         }
         val search = target.queryOrPayload("search", "q", "query")
         if (!search.isNullOrBlank()) {
+            if (!store.uiState.value.isLinked) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             store.closeChat()
             store.updateSearchQuery(search)
             store.runSearch()
-        } else if (firstLower == "list" || firstLower == "inbox") {
+        } else if (store.uiState.value.isLinked && (firstLower == "list" || firstLower == "inbox")) {
             store.closeChat()
         }
         verified.reply(true, """{"view":"signal"}""", null)

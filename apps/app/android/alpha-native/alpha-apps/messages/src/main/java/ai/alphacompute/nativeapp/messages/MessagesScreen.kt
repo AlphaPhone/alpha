@@ -42,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledIconButton
@@ -102,6 +104,8 @@ internal fun MessagesScreen(
     onCloseThread: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
+    onRequestReplyDraft: () -> Unit = {},
+    onDismissReplyDraftStatus: () -> Unit = {},
     onDismissSendError: () -> Unit = {},
     onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
@@ -129,9 +133,13 @@ internal fun MessagesScreen(
             mounts = mounts,
             hasSendSmsPermission = uiState.permissions.sendSms,
             lastSendError = uiState.lastSendError,
+            isDraftingReply = uiState.isDraftingReply,
+            replyDraftStatus = uiState.replyDraftStatus,
             onBack = onCloseThread,
             onComposerChange = onComposerChange,
             onSendMessage = onSendMessage,
+            onRequestReplyDraft = onRequestReplyDraft,
+            onDismissReplyDraftStatus = onDismissReplyDraftStatus,
             onDismissSendError = onDismissSendError,
             onAttachSheetChange = onAttachSheetChange,
             onRequestPermissions = onRequestPermissions,
@@ -412,9 +420,13 @@ private fun ConversationThreadScreen(
     mounts: MessagesScreenMounts,
     hasSendSmsPermission: Boolean,
     lastSendError: String?,
+    isDraftingReply: Boolean,
+    replyDraftStatus: String?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
+    onRequestReplyDraft: () -> Unit,
+    onDismissReplyDraftStatus: () -> Unit,
     onDismissSendError: () -> Unit,
     onAttachSheetChange: (Boolean) -> Unit,
     onRequestPermissions: () -> Unit,
@@ -525,6 +537,38 @@ private fun ConversationThreadScreen(
                             }
                         }
                     }
+                } else if (replyDraftStatus != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = replyDraftStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = onDismissReplyDraftStatus,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss draft notice",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
                 } else if (!hasSendSmsPermission && thread.transport == MessageTransportKind.SMS) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -555,8 +599,11 @@ private fun ConversationThreadScreen(
                     value = composerText,
                     attachModifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
                     transport = thread.transport,
+                    canDraftReply = composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
+                    isDraftingReply = isDraftingReply,
                     onValueChange = onComposerChange,
                     onAttachClick = { onAttachSheetChange(true) },
+                    onRequestReplyDraft = onRequestReplyDraft,
                     onSend = onSendMessage,
                 )
             }
@@ -774,8 +821,11 @@ private fun MessageComposerBar(
     value: String,
     attachModifier: Modifier,
     transport: MessageTransportKind,
+    canDraftReply: Boolean = false,
+    isDraftingReply: Boolean = false,
     onValueChange: (String) -> Unit,
     onAttachClick: () -> Unit,
+    onRequestReplyDraft: () -> Unit = {},
     onSend: () -> Unit,
 ) {
     Surface(
@@ -847,6 +897,28 @@ private fun MessageComposerBar(
                             ),
                             modifier = Modifier.fillMaxWidth().semantics { contentDescription = transport.composerLabel },
                         )
+                    }
+
+                    if (canDraftReply) {
+                        IconButton(
+                            onClick = onRequestReplyDraft,
+                            enabled = !isDraftingReply,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            if (isDraftingReply) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = "Draft reply with Alpha",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
                     }
 
                     FilledIconButton(

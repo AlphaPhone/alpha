@@ -2,9 +2,10 @@ package ai.alphacompute.nativeapp.messages
 
 import ai.alphacompute.ipc.ForegroundAppBar
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -21,6 +22,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private val foregroundAppBar by lazy(LazyThreadSafetyMode.NONE) { ForegroundAppBar(this) }
@@ -41,9 +44,13 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         super.onCreate(savedInstanceState)
         enableAlphaEdgeToEdge()
 
-        transport = AlphaAgentTransportFactory.create(applicationContext)
+        val brokerProbe = AndroidBinderBrokerProbe(applicationContext)
+        transport = ResilientAlphaAgentTransport(probe = brokerProbe)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "messages")
-        store = MessagesStore(smsProvider = AndroidSmsSystemProvider(applicationContext))
+        store = MessagesStore(
+            smsProvider = AndroidSmsSystemProvider(applicationContext),
+            replyDraftClient = BinderMessagesReplyDraftClient(probe = brokerProbe),
+        )
         store.refreshFromSystemTelephony()
         handleIntent(intent)
 
@@ -74,6 +81,8 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                     onCloseThread = store::closeThread,
                     onComposerChange = store::updateComposer,
                     onSendMessage = { store.sendMessage(userInitiatedTap = true) },
+                    onRequestReplyDraft = { lifecycleScope.launch { store.generateAiReplyDraft() } },
+                    onDismissReplyDraftStatus = store::dismissReplyDraftStatus,
                     onDismissSendError = store::dismissSendError,
                     onDismissDigest = store::dismissDigest,
                     onNewChatDialogChange = store::setNewChatDialogOpen,

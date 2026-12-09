@@ -699,10 +699,6 @@ object TelegramAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
-        if (!store.uiState.value.isSignedIn) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-            return false
-        }
         val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
         val chatId = when {
             firstLower == "chat" || firstLower == "chats" -> target.secondSegment()
@@ -710,12 +706,20 @@ object TelegramAgentOpenHandler {
         }
         val draft = target.queryOrPayload("draft", "text", "body")
         if (!chatId.isNullOrBlank()) {
+            if (!store.uiState.value.isSignedIn) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             store.openChat(chatId, prefillDraft = draft)
             verified.reply(true, """{"view":"telegram","chat":"${BinderJsonCodec.escape(chatId)}"}""", null)
             return true
         }
         val username = target.queryOrPayload("username", "user")
         if (!username.isNullOrBlank()) {
+            if (!store.uiState.value.isSignedIn) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             val opened = store.resolveAndOpenUsername(username, prefillDraft = draft)
             if (!opened) {
                 verified.reply(false, null, "NotFound")
@@ -726,10 +730,14 @@ object TelegramAgentOpenHandler {
         }
         val search = target.queryOrPayload("search", "q", "query")
         if (!search.isNullOrBlank()) {
+            if (!store.uiState.value.isSignedIn) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             store.closeChat()
             store.updateSearchQuery(search)
             store.runSearch()
-        } else if (firstLower == "list" || firstLower == "inbox") {
+        } else if (store.uiState.value.isSignedIn && (firstLower == "list" || firstLower == "inbox")) {
             store.closeChat()
         }
         verified.reply(true, """{"view":"telegram"}""", null)
