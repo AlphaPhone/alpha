@@ -250,7 +250,7 @@ function parseTtsPayload(rawBody: unknown): {
   const outputFormat = asRecord(body.output_format);
   return {
     transcript: asString(body.transcript) ?? "",
-    modelId: asString(body.model_id) ?? "sonic-3.5",
+    modelId: asString(body.model_id) ?? "sonic-3.6",
     voiceId: asString(voiceRec?.id) ?? DEFAULT_CARTESIA_VOICE_ID,
     container: asString(outputFormat?.container) ?? "wav",
     sampleRate: asNumber(outputFormat?.sample_rate),

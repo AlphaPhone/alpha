@@ -567,9 +567,9 @@ class LocalFirstAgentBackend(
 
 /**
  * Transport coordinator that attempts a live Binder connection to `IAlphaAgentBroker`
- * and executes real Binder `request(...)` calls (`POST /api/chat`, `GET /api/alpha/control/state`,
- * `GET /api/alpha/notifications/status`, `POST /api/notes/ask`), seamlessly falling back to
- * [LocalFirstAgentBackend] when the resident agent daemon is unavailable.
+ * and executes real Binder `request(...)` calls (`POST /api/conversations/{id}/messages`,
+ * `POST /api/chat`, `GET /api/alpha/control/state`, `POST /api/notes/ask`), seamlessly
+ * falling back to [LocalFirstAgentBackend] when the resident agent daemon is unavailable.
  */
 class ResilientAlphaAgentTransport(
     private val probe: BinderBrokerProbe,
@@ -638,13 +638,6 @@ class ResilientAlphaAgentTransport(
                 path = AlphaBinderContract.PATH_CONTROL_STATE,
             ),
         )
-        val notifResp = probe.request(
-            BrokerRequestFrame(
-                callId = nextCallId("notif"),
-                method = "GET",
-                path = AlphaBinderContract.PATH_NOTIFICATIONS_STATUS,
-            ),
-        )
 
         val controlSummary = if (controlResp?.isSuccess == true) {
             BinderJsonCodec.extractStringField(controlResp.bodyJson, "mode", "state", "status")
@@ -653,16 +646,8 @@ class ResilientAlphaAgentTransport(
             _connectionState.value.controlBridgeStatus
         }
 
-        val notifSummary = if (notifResp?.isSuccess == true) {
-            BinderJsonCodec.extractStringField(notifResp.bodyJson, "mode", "status", "summary")
-                ?: "Active"
-        } else {
-            _connectionState.value.notificationsStatus
-        }
-
         _connectionState.value = _connectionState.value.copy(
             controlBridgeStatus = controlSummary,
-            notificationsStatus = notifSummary,
         )
     }
 

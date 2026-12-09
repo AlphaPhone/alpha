@@ -60,7 +60,7 @@ public final class AlphaCoreSignInHost {
     private final Set<EventListener> listeners = new CopyOnWriteArraySet<>();
     private final AtomicReference<String> pendingBrowserCaller = new AtomicReference<>();
 
-    private AlphaCoreSignInHost(Context context) {
+    AlphaCoreSignInHost(Context context) {
         this.appContext = context.getApplicationContext();
         this.methods = indexPluginMethods(ElizaSignInPlugin.class);
     }
@@ -215,18 +215,8 @@ public final class AlphaCoreSignInHost {
         }
     }
 
-    private void restoreCallerPackage(String packageName) {
-        try {
-            Intent launch = appContext.getPackageManager().getLaunchIntentForPackage(packageName);
-            if (launch == null) {
-                launch = new Intent(Intent.ACTION_MAIN)
-                    .addCategory(Intent.CATEGORY_LAUNCHER)
-                    .setPackage(packageName);
-            }
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
-            appContext.startActivity(launch);
-        } catch (RuntimeException ignored) {
-        }
+    void restoreCallerPackage(String packageName) {
+        AlphaBillingReturnActivity.bringPackageToFront(appContext, packageName);
     }
 
     private void openSignInSurface(String callingPackage, Consumer<JSONObject> resolve, BiConsumer<String, String> reject) {

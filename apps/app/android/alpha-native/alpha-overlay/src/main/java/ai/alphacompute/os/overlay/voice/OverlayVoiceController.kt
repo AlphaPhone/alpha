@@ -172,11 +172,18 @@ class OverlayVoiceController(
     private val onStateChanged: (VoiceCaptureState) -> Unit,
     private val onPartialTranscript: (String) -> Unit,
     private val onFinalTranscript: (String) -> Unit,
+    private val onBargeIn: () -> Unit = {},
 ) {
     private val appContext: Context = context.applicationContext
     private val noiseFloorGuard = VoiceNoiseFloorGuard()
     private var recognizer: SpeechRecognizer? = null
     private var currentState: VoiceCaptureState = VoiceCaptureState()
+    @Volatile
+    private var alphaSpeaking: Boolean = false
+
+    fun setAlphaSpeaking(speaking: Boolean) {
+        alphaSpeaking = speaking
+    }
 
     fun hasRecordAudioPermission(): Boolean =
         ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
@@ -307,10 +314,13 @@ class OverlayVoiceController(
             val decision = noiseFloorGuard.onRmsSample(
                 rmsdB = rmsdB,
                 timestampMs = SystemClock.elapsedRealtime(),
-                alphaSpeaking = false,
+                alphaSpeaking = alphaSpeaking,
             )
             currentState = VoiceCaptureReducer.onNormalizedVoiceLevel(currentState, decision.adjustedLevel)
             onStateChanged(currentState)
+            if (alphaSpeaking && decision.shouldBargeIn) {
+                onBargeIn()
+            }
         }
 
         override fun onBufferReceived(buffer: ByteArray?) = Unit
@@ -333,8 +343,9 @@ class OverlayVoiceController(
                 .orEmpty()
             currentState = VoiceCaptureReducer.onFinalTranscript(currentState, transcript)
             onStateChanged(currentState)
-            if (transcript.isNotEmpty()) {
-                onFinalTranscript(transcript)
+            val delivered = currentState.lastCompletedTranscript
+            if (delivered.isNotEmpty()) {
+                onFinalTranscript(delivered)
             }
         }
 

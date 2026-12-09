@@ -2714,6 +2714,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/launcher-features/product.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
     expect(readFileSync(join(output, "themes/themes.mk"), "utf8")).toContain("AlphaThemeInkDarkFramework");
+    expect(readFileSync(join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"), "utf8"))
+      .toContain('<string name="config_cameraGesturePackage" translatable="false">ai.alphacompute.camera</string>');
     expect(existsSync(join(output, "preferred-apps/alpha-home.xml"))).toBe(false);
     expect(existsSync(join(output, "default-permissions"))).toBe(false);
     expect(bp).not.toContain("prebuilt_priv_app_native {");
@@ -2968,6 +2970,12 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(existsSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"))).toBe(false);
     expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
     expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    const stagedSecureCamera = readFileSync(
+      join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"),
+      "utf8",
+    );
+    expect(stagedSecureCamera).toContain('<string name="config_cameraGesturePackage" translatable="false">ai.alphacompute.native.camera</string>');
+    expect(stagedSecureCamera).not.toContain(">ai.alphacompute.camera<");
     expect(manifestJson.nativeApps).toHaveLength(21);
     expect(manifestJson.nativeApps.every((row) => row.matchesCoreSigner && !row.matchesReleaseSigner && row.certificateSha256 === sharedSigner)).toBe(true);
     expect(manifestJson.apps).toHaveLength(1);

@@ -40,6 +40,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -140,6 +141,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val _seeScreenEnabled = MutableStateFlow(
         AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs),
     )
+    private val choicesStore = ProviderChoicesDocumentStore(appContext)
+    private val _askBeforeActingEnabled = MutableStateFlow(true)
     private val _linuxClipboardFeedback = MutableStateFlow<String?>(null)
     private var copySetupJob: Job? = null
 
@@ -150,6 +153,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     val providerKeysState: StateFlow<ProviderKeysUiState> = providerKeysController.state
     val oobeState: StateFlow<OobeUiState> = oobeController.state
     val seeScreenEnabled: StateFlow<Boolean> = _seeScreenEnabled.asStateFlow()
+    val askBeforeActingEnabled: StateFlow<Boolean> = _askBeforeActingEnabled.asStateFlow()
     val linuxClipboardFeedback: StateFlow<String?> = _linuxClipboardFeedback.asStateFlow()
 
     init {
@@ -198,6 +202,13 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
             enabled = enabled,
             onChanged = { AlphaThemeProvider.notifySettingsChanged(appContext) },
         )
+    }
+
+    fun setAskBeforeActingEnabled(enabled: Boolean) {
+        _askBeforeActingEnabled.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            _askBeforeActingEnabled.value = AlphaAskFirstChoice.persist(choicesStore, enabled)
+        }
     }
 
     fun previewProfile(profileId: String, onlyWhenClosed: Boolean) = client.previewProfile(profileId, onlyWhenClosed)
@@ -290,6 +301,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun onSettingsResumed() {
         _seeScreenEnabled.value = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs)
+        viewModelScope.launch(Dispatchers.IO) {
+            _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
+        }
         accountController.onActivityResumed()
     }
 
@@ -461,7 +475,29 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         client.selectThemeMode(mode)
     }
 
-    fun refreshOobePermissions() = oobeController.refreshPermissions()
+    fun refreshOobePermissions() {
+        oobeController.refreshPermissions()
+        viewModelScope.launch {
+            val rawFacts = runCatching { platformBridge.diagnosticsFactsJson() }.getOrNull()
+            if (!rawFacts.isNullOrBlank()) {
+                oobeController.applyCorePermissionFacts(
+                    OobeController.parseCorePermissionFacts(rawFacts),
+                )
+            }
+        }
+    }
+
+    fun openOobeMicPermissionSettings(): Boolean = oobeController.openMicPermissionSettings()
+
+    fun openAndroidSettings(): Boolean = oobeSystemAdapter.openAndroidSettings()
+
+    fun refreshOobeDeviceBasics() = oobeController.refreshDeviceBasics()
+
+    fun openOobeLanguageSettings() = oobeController.openLanguageSettings()
+
+    fun openOobeDateTimeSettings() = oobeController.openDateTimeSettings()
+
+    fun openOobeWifiSettings() = oobeController.openWifiSettings()
 
     fun openOobeOverlaySettings() = oobeController.openOverlayPermissionSettings()
 

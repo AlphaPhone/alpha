@@ -108,9 +108,20 @@ public class AlphaAgentNoticeMountTest {
 
  @Test public void onlySlackTelegramAndChatNoticesReachTheShade() {
   for (String shown : List.of("/slack/conversations/T1/C1", "/slack/conversations/T1/C1/1700000002.000100",
-    "/slack/drafts/slack-draft-00000000-0000-4000-8000-000000000001", "/telegram/chats/user:2", "/telegram/proposals/2", "/chat"))
+    "/slack/drafts/slack-draft-00000000-0000-4000-8000-000000000001", "/telegram/chats/user:2", "/telegram/proposals/2", "/chat")) {
    assertTrue(shown, AlphaAgentNoticeMount.shows(shown));
-  for (String hidden : List.of("", "/chat/1", "/automations", "/reminders", "/tasks", "/clock", "/workflows/runs/1", "eliza://workflows/runs/1", "/slack", "/telegram/chats/user:0"))
+   assertTrue(shown, AlphaAgentNoticeMount.shows(shown, false));
+   assertTrue(shown, AlphaAgentNoticeMount.shows(shown, true));
+  }
+  for (String headlessOnly : List.of("/reminders", "/calendar")) {
+   assertEquals(headlessOnly, BuildConfig.ALPHA_CORE_HEADLESS, AlphaAgentNoticeMount.shows(headlessOnly));
+   assertFalse(headlessOnly, AlphaAgentNoticeMount.shows(headlessOnly, false));
+   assertTrue(headlessOnly, AlphaAgentNoticeMount.shows(headlessOnly, true));
+  }
+  for (String hidden : List.of("", "/chat/1", "/automations", "/tasks", "/clock", "/workflows/runs/1", "eliza://workflows/runs/1", "/slack", "/telegram/chats/user:0")) {
    assertFalse(hidden, AlphaAgentNoticeMount.shows(hidden));
+   assertFalse(hidden, AlphaAgentNoticeMount.shows(hidden, false));
+   assertFalse(hidden, AlphaAgentNoticeMount.shows(hidden, true));
+  }
  }
 }

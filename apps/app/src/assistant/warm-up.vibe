@@ -28,6 +28,10 @@ effect function warmUp(trigger: WarmTrigger): void!!(Agent | MediaReview | Conve
 effect function asked(trigger: WarmTrigger): void!!(Agent | MediaReview | Conversation | Locating) {
   fork.detached ignore(timeout(warmUp(trigger), bound))
   if (!(try (try Conversation).get()).context.sensitive) fork.detached ignore(timeout(warmed(), bound))
+  if (trigger === "Raised") {
+    const bridge = Option.getOrUndefined(try Effect.serviceOption(VoiceBridge))
+    bridge?.warmSocket?.()
+  }
 }
 
 /** Each moment the owner may be about to talk: Ask Alpha loaded at launch, Alpha back in the foreground, the phone's sign-in settled, Ask Alpha raised from its bar. The only warm-up of the agent and the locator; Talk's warms speech alone. */

@@ -487,4 +487,47 @@ class ClockLogicTest {
             ClockIntentParser.resolveTabFromUri("alpha://clock?view=clock"),
         )
     }
+
+    @Test
+    fun agentOpenClockStopwatchExecutesStartLapStopAndResetActions() {
+        var monoMs = 1_000L
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            monotonicClockMs = { monoMs },
+            zoneProvider = { ZoneId.of("UTC") },
+        )
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+
+        fun open(uri: String, claim: String, ticket: Int, payload: String? = null): Boolean {
+            val verified = VerifiedAgentOpen(
+                uri = uri,
+                claimId = claim,
+                ticket = ticket,
+                nonce = "n-$claim",
+                payload = payload,
+                replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+            )
+            return ClockAgentOpenHandler.apply(store, verified)
+        }
+
+        assertTrue(open("alpha://clock/stopwatch?action=start", "sw-1", 1))
+        assertEquals(ClockTab.STOPWATCH, store.uiState.value.selectedTab)
+        assertTrue(store.uiState.value.stopwatch.isRunning)
+        assertEquals(true to null, replies.last())
+
+        monoMs += 2_250L
+        assertTrue(open("alpha://clock/stopwatch?action=lap", "sw-2", 2))
+        assertEquals(1, store.uiState.value.stopwatch.laps.size)
+        assertEquals(2_250L, store.uiState.value.stopwatch.laps.single().totalElapsedMs)
+
+        monoMs += 1_750L
+        assertTrue(open("alpha://clock/stopwatch", "sw-3", 3, payload = """{"op":"stop"}"""))
+        assertFalse(store.uiState.value.stopwatch.isRunning)
+        assertEquals(4_000L, store.uiState.value.stopwatch.currentElapsedMs)
+
+        assertTrue(open("alpha://clock/stopwatch?action=reset", "sw-4", 4))
+        assertFalse(store.uiState.value.stopwatch.isRunning)
+        assertEquals(0L, store.uiState.value.stopwatch.currentElapsedMs)
+        assertTrue(store.uiState.value.stopwatch.laps.isEmpty())
+    }
 }

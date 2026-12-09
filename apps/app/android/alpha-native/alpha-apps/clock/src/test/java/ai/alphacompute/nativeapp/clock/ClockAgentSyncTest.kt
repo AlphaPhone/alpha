@@ -352,4 +352,190 @@ class ClockAgentSyncTest {
         assertTrue(pushedTimer.revision > 3)
         assertEquals("paused", pushedTimer.status)
     }
+
+    @Test
+    fun syncPullsAgentStopwatchAndPushesLocalStartLapPauseResetViaPut() = runTest {
+        var nowMs = 1_765_240_000_000L
+        var monoMs = 50_000L
+        var remoteStopwatchJson =
+            """{"status":"running","startedAtMs":${nowMs - 4_000L},"accumulatedMs":1000,"laps":[{"number":1,"totalMs":2500,"splitMs":2500}],"revision":2,"updatedAtMs":${nowMs - 4_000L}}"""
+        val putBodies = mutableListOf<String>()
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            when {
+                frame.method == "GET" && frame.path == ClockApiRoutes.BASE -> {
+                    val body = """{"version":6,"updatedAtMs":$nowMs,"alarms":[],"timers":[],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[],"stopwatch":$remoteStopwatchJson}"""
+                    BrokerResponseFrame(frame.callId, 200, body)
+                }
+                frame.method == "PUT" && frame.path == ClockApiRoutes.BASE -> {
+                    val raw = frame.bodyJson.orEmpty()
+                    putBodies += raw
+                    val parsed = requireNotNull(ClockJsonCodec.parseSnapshot(raw))
+                    val sw = requireNotNull(parsed.stopwatch)
+                    remoteStopwatchJson = ClockJsonCodec.encodeStopwatch(sw)
+                    val body = """{"version":${parsed.version + 1},"updatedAtMs":$nowMs,"alarms":[],"timers":[],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[],"stopwatch":$remoteStopwatchJson}"""
+                    BrokerResponseFrame(frame.callId, 200, body)
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            monotonicClockMs = { monoMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+            onSyncEvent = { events += it },
+        )
+
+        assertTrue(store.syncWithAgent())
+        val pulled = store.uiState.value.stopwatch
+        assertTrue(pulled.isRunning)
+        assertEquals(5_000L, pulled.currentElapsedMs)
+        assertEquals(1, pulled.laps.size)
+        assertEquals(2_500L, pulled.laps.single().totalElapsedMs)
+
+        nowMs += 3_000L
+        monoMs += 3_000L
+        val lap2 = requireNotNull(store.recordStopwatchLap())
+        assertEquals(2, lap2.number)
+        assertEquals(8_000L, lap2.totalElapsedMs)
+        assertEquals(5_500L, lap2.lapDurationMs)
+        assertEquals(ClockSyncEvent.SyncStopwatch, events.last())
+        assertTrue(store.pushSyncEvent(events.last()))
+
+        val pushedLap = requireNotNull(ClockJsonCodec.parseSnapshot(putBodies.last())?.stopwatch)
+        assertEquals("running", pushedLap.status)
+        assertEquals(listOf(1, 2), pushedLap.laps.map { it.number })
+        assertEquals(listOf(2_500L, 8_000L), pushedLap.laps.map { it.totalMs })
+        assertEquals(listOf(2_500L, 5_500L), pushedLap.laps.map { it.splitMs })
+        assertEquals(3, pushedLap.revision)
+
+        nowMs += 2_000L
+        monoMs += 2_000L
+        store.pauseStopwatch()
+        assertTrue(store.pushSyncEvent(events.last()))
+        val pushedPaused = requireNotNull(ClockJsonCodec.parseSnapshot(putBodies.last())?.stopwatch)
+        assertEquals("paused", pushedPaused.status)
+        assertEquals(null, pushedPaused.startedAtMs)
+        assertEquals(10_000L, pushedPaused.accumulatedMs)
+        assertEquals(4, pushedPaused.revision)
+
+        nowMs += 1_000L
+        store.resetStopwatch()
+        assertTrue(store.pushSyncEvent(events.last()))
+        val pushedReset = requireNotNull(ClockJsonCodec.parseSnapshot(putBodies.last())?.stopwatch)
+        assertEquals("reset", pushedReset.status)
+        assertEquals(null, pushedReset.startedAtMs)
+        assertEquals(0L, pushedReset.accumulatedMs)
+        assertTrue(pushedReset.laps.isEmpty())
+        assertEquals(5, pushedReset.revision)
+    }
+
+    @Test
+    fun offlineStopwatchChangeSurvivesRelaunchAndBumpsRevisionAboveRemoteOnSync() = runTest {
+        var nowMs = 1_765_240_000_000L
+        var monoMs = 20_000L
+        var putPayload: String? = null
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            when {
+                frame.method == "GET" && frame.path == ClockApiRoutes.BASE -> {
+                    val body = """{"version":3,"updatedAtMs":$nowMs,"alarms":[],"timers":[],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[],"stopwatch":{"status":"reset","startedAtMs":null,"accumulatedMs":0,"laps":[],"revision":5,"updatedAtMs":$nowMs}}"""
+                    BrokerResponseFrame(frame.callId, 200, body)
+                }
+                frame.method == "PUT" && frame.path == ClockApiRoutes.BASE -> {
+                    putPayload = frame.bodyJson
+                    BrokerResponseFrame(frame.callId, 200, frame.bodyJson.orEmpty())
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            monotonicClockMs = { monoMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+        assertTrue(store.syncWithAgent())
+
+        probe.connected = false
+        store.startStopwatch()
+        nowMs += 4_500L
+        monoMs += 4_500L
+        store.pauseStopwatch()
+
+        val relaunched = ClockStore(
+            persistence = persistence,
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            monotonicClockMs = { monoMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+        assertEquals(4_500L, relaunched.uiState.value.stopwatch.currentElapsedMs)
+        probe.connected = true
+        assertTrue(relaunched.syncWithAgent())
+
+        val pushed = requireNotNull(ClockJsonCodec.parseSnapshot(putPayload)?.stopwatch)
+        assertEquals("paused", pushed.status)
+        assertEquals(4_500L, pushed.accumulatedMs)
+        assertTrue(pushed.revision > 5)
+    }
+
+    @Test
+    fun stopwatchCodecRejectsMalformedRecordsAndPushRetriesHigherRemoteRevision() = runTest {
+        val nowMs = 1_765_240_000_000L
+        assertEquals(
+            null,
+            ClockJsonCodec.parseStopwatch("""{"status":"reset","startedAtMs":null,"accumulatedMs":500,"laps":[],"revision":1,"updatedAtMs":$nowMs}"""),
+        )
+        assertEquals(
+            null,
+            ClockJsonCodec.parseStopwatch("""{"status":"running","startedAtMs":null,"accumulatedMs":0,"laps":[],"revision":1,"updatedAtMs":$nowMs}"""),
+        )
+        assertEquals(
+            null,
+            ClockJsonCodec.parseStopwatch("""{"status":"paused","startedAtMs":null,"accumulatedMs":1000,"laps":[{"number":1,"totalMs":2000,"splitMs":2000}],"revision":1,"updatedAtMs":$nowMs}"""),
+        )
+
+        var remoteRev = 4
+        var remoteStatus = "paused"
+        val putRevs = mutableListOf<Int>()
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            if (frame.method == "PUT" && frame.path == ClockApiRoutes.BASE) {
+                val parsed = requireNotNull(ClockJsonCodec.parseSnapshot(frame.bodyJson))
+                val incoming = requireNotNull(parsed.stopwatch)
+                putRevs += incoming.revision
+                if (incoming.revision > remoteRev) {
+                    remoteRev = incoming.revision
+                    remoteStatus = incoming.status
+                }
+                val startedField = if (remoteStatus == "running") nowMs.toString() else "null"
+                val body = """{"version":${parsed.version + 1},"updatedAtMs":$nowMs,"alarms":[],"timers":[],"world":[],"deletedAlarmIds":[],"deletedTimerIds":[],"stopwatch":{"status":"$remoteStatus","startedAtMs":$startedField,"accumulatedMs":0,"laps":[],"revision":$remoteRev,"updatedAtMs":$nowMs}}"""
+                BrokerResponseFrame(frame.callId, 200, body)
+            } else {
+                BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val events = mutableListOf<ClockSyncEvent>()
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            scheduler = TrackingScheduler(),
+            wallClockMs = { nowMs },
+            monotonicClockMs = { 10_000L },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+            onSyncEvent = { events += it },
+        )
+
+        store.startStopwatch()
+        assertTrue(store.pushSyncEvent(events.last()))
+        assertEquals(listOf(1, 5), putRevs)
+        assertEquals("running", remoteStatus)
+        assertTrue(store.uiState.value.stopwatch.isRunning)
+    }
 }

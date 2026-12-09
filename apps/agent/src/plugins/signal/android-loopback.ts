@@ -3,6 +3,8 @@ import http from "node:http";
 import { asRecord, readBoolean, readNumber, readString } from "../types.ts";
 import {
   SIGNAL_MAX_READ_LIMIT,
+  type SignalAttachment,
+  type SignalAttachmentData,
   type SignalBackend,
   type SignalChat,
   type SignalConnectionState,
@@ -14,15 +16,19 @@ import {
   type SignalLinkStartResult,
   type SignalMessage,
   type SignalMessagesOptions,
+  type SignalOutboundAttachment,
   type SignalSearchResult,
   type SignalSendResult,
   type SignalStatus,
   clampLimit,
+  requireAttachmentId,
+  requireMediaSendInputs,
   requireSendInputs,
 } from "./types.ts";
 
 const DEFAULT_TIMEOUT_MS = 15_000;
-const MAX_RESPONSE_BYTES = 4 * 1024 * 1024;
+const MEDIA_TIMEOUT_MS = 30_000;
+const MAX_RESPONSE_BYTES = 12 * 1024 * 1024;
 const VALID_STATES = new Set<SignalConnectionState>(["disconnected", "linking", "connected", "error"]);
 
 /** Configuration for the Android Headless Core loopback Signal bridge client. */
@@ -101,6 +107,24 @@ function decodeChat(raw: unknown): SignalChat | undefined {
   };
 }
 
+function decodeAttachment(raw: unknown): SignalAttachment | undefined {
+  const record = asRecord(raw);
+  const id = readString(record, "id");
+  const contentType = readString(record, "contentType");
+  if (id === undefined || contentType === undefined) return undefined;
+  return {
+    id,
+    contentType,
+    fileName: readNullableString(record, "fileName"),
+    size: Math.max(0, Math.trunc(readNumber(record, "size") ?? 0)),
+    width: Math.max(0, Math.trunc(readNumber(record, "width") ?? 0)),
+    height: Math.max(0, Math.trunc(readNumber(record, "height") ?? 0)),
+    caption: readNullableString(record, "caption"),
+    cdnNumber: Math.max(0, Math.trunc(readNumber(record, "cdnNumber") ?? 0)),
+    cached: readBoolean(record, "cached") === true,
+  };
+}
+
 function decodeMessage(raw: unknown): SignalMessage | undefined {
   const record = asRecord(raw);
   const id = readString(record, "id");
@@ -112,6 +136,12 @@ function decodeMessage(raw: unknown): SignalMessage | undefined {
     return undefined;
   }
   const direction = readString(record, "direction") === "outbound" ? "outbound" : "inbound";
+  const rawAttachments = Array.isArray(record.attachments) ? record.attachments : [];
+  const attachments: SignalAttachment[] = [];
+  for (const entry of rawAttachments) {
+    const parsed = decodeAttachment(entry);
+    if (parsed !== undefined) attachments.push(parsed);
+  }
   return {
     id,
     chatId,
@@ -121,6 +151,7 @@ function decodeMessage(raw: unknown): SignalMessage | undefined {
     text,
     timestamp: Math.trunc(timestamp),
     read: readBoolean(record, "read") === true,
+    ...(attachments.length === 0 ? {} : { attachments }),
   };
 }
 
@@ -352,6 +383,48 @@ export class AndroidLoopbackSignalBackend implements SignalBackend {
       throw new SignalError(502, "BRIDGE_MALFORMED_RESPONSE", "Signal bridge send response is incomplete.");
     }
     return { sent: true, message };
+  }
+
+  async sendMediaMessage(
+    chatId: string,
+    text: string,
+    attachments: readonly SignalOutboundAttachment[],
+    signal?: AbortSignal,
+  ): Promise<SignalSendResult> {
+    const validated = requireMediaSendInputs(chatId, text, attachments);
+    const body = await this.requestJson(
+      "POST",
+      "/send-media",
+      {
+        chatId: validated.chatId,
+        text: validated.text,
+        attachments: validated.attachments,
+      },
+      signal,
+      Math.max(this.timeoutMs, MEDIA_TIMEOUT_MS),
+    );
+    const message = decodeMessage(body.message);
+    if (body.sent !== true || message === undefined) {
+      throw new SignalError(502, "BRIDGE_MALFORMED_RESPONSE", "Signal bridge media send response is incomplete.");
+    }
+    return { sent: true, message };
+  }
+
+  async getAttachment(attachmentId: string, signal?: AbortSignal): Promise<SignalAttachmentData> {
+    const safeId = requireAttachmentId(attachmentId);
+    const body = await this.requestJson(
+      "GET",
+      `/attachments/${encodeURIComponent(safeId)}`,
+      undefined,
+      signal,
+      Math.max(this.timeoutMs, MEDIA_TIMEOUT_MS),
+    );
+    const attachment = decodeAttachment(body.attachment);
+    const dataBase64 = readString(body, "dataBase64");
+    if (attachment === undefined || dataBase64 === undefined) {
+      throw new SignalError(502, "BRIDGE_MALFORMED_RESPONSE", "Signal bridge attachment response is incomplete.");
+    }
+    return { attachment, dataBase64 };
   }
 
   async disconnect(options?: SignalDisconnectOptions, signal?: AbortSignal): Promise<SignalDisconnectResult> {

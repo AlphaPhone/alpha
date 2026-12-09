@@ -6,8 +6,10 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.List;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
@@ -76,8 +78,38 @@ public final class SignalProtoWire {
         String destinationServiceId
     ) {}
 
-    /** Parsed Signal {@code DataMessage} text payload. */
-    public record DataMessage(String body, long timestamp, byte[] groupMasterKey) {}
+    /** Parsed Signal {@code AttachmentPointer} protobuf inside a {@code DataMessage}. */
+    public record AttachmentPointer(
+        long cdnId,
+        String cdnKey,
+        int cdnNumber,
+        String contentType,
+        byte[] key,
+        int size,
+        byte[] digest,
+        String fileName,
+        int flags,
+        int width,
+        int height,
+        String caption,
+        long uploadTimestamp
+    ) {}
+
+    /** Parsed Signal {@code DataMessage} text and attachment payload. */
+    public record DataMessage(
+        String body,
+        long timestamp,
+        byte[] groupMasterKey,
+        List<AttachmentPointer> attachments
+    ) {
+        public DataMessage {
+            attachments = attachments == null ? List.of() : List.copyOf(attachments);
+        }
+
+        public DataMessage(String body, long timestamp, byte[] groupMasterKey) {
+            this(body, timestamp, groupMasterKey, List.of());
+        }
+    }
 
     /** Parsed Signal {@code SyncMessage.Sent} payload mirrored from a linked primary device. */
     public record SyncSentMessage(String destinationServiceId, String destinationE164, long timestamp, DataMessage message) {}
@@ -323,7 +355,12 @@ public final class SignalProtoWire {
 
     /** Encodes a Signal {@code Content} protobuf containing a text {@code DataMessage}. */
     public static byte[] encodeTextDataContent(String body, long timestamp) {
-        byte[] dataMsg = encodeDataMessage(body, timestamp);
+        return encodeDataContent(body, timestamp, List.of());
+    }
+
+    /** Encodes a Signal {@code Content} protobuf containing a {@code DataMessage} with optional text and attachments. */
+    public static byte[] encodeDataContent(String body, long timestamp, List<AttachmentPointer> attachments) {
+        byte[] dataMsg = encodeDataMessage(body, timestamp, attachments);
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         writeBytesField(out, 1, dataMsg);
         return out.toByteArray();
@@ -331,7 +368,18 @@ public final class SignalProtoWire {
 
     /** Encodes a Signal {@code Content} protobuf containing a {@code SyncMessage.Sent} copy for linked sibling devices. */
     public static byte[] encodeSyncSentContent(String destinationServiceId, String destinationE164, String body, long timestamp) {
-        byte[] dataMsg = encodeDataMessage(body, timestamp);
+        return encodeSyncSentContent(destinationServiceId, destinationE164, body, timestamp, List.of());
+    }
+
+    /** Encodes a Signal {@code Content} protobuf containing a {@code SyncMessage.Sent} copy with optional attachments. */
+    public static byte[] encodeSyncSentContent(
+        String destinationServiceId,
+        String destinationE164,
+        String body,
+        long timestamp,
+        List<AttachmentPointer> attachments
+    ) {
+        byte[] dataMsg = encodeDataMessage(body, timestamp, attachments);
         ByteArrayOutputStream sent = new ByteArrayOutputStream();
         if (destinationE164 != null && !destinationE164.isEmpty()) {
             writeStringField(sent, 1, destinationE164);
@@ -368,10 +416,17 @@ public final class SignalProtoWire {
         return new DecodedContent(dataMessage, syncSentMessage);
     }
 
-    private static byte[] encodeDataMessage(String body, long timestamp) {
+    private static byte[] encodeDataMessage(String body, long timestamp, List<AttachmentPointer> attachments) {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         if (body != null) {
             writeStringField(out, 1, body);
+        }
+        if (attachments != null) {
+            for (AttachmentPointer pointer : attachments) {
+                if (pointer != null) {
+                    writeBytesField(out, 2, encodeAttachmentPointer(pointer));
+                }
+            }
         }
         if (timestamp > 0L) {
             writeVarintField(out, 7, timestamp);
@@ -379,10 +434,118 @@ public final class SignalProtoWire {
         return out.toByteArray();
     }
 
+    /** Encodes a Signal {@code AttachmentPointer} protobuf. */
+    public static byte[] encodeAttachmentPointer(AttachmentPointer pointer) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        if (pointer.cdnKey() != null && !pointer.cdnKey().isEmpty()) {
+            writeStringField(out, 15, pointer.cdnKey());
+        } else if (pointer.cdnId() > 0L) {
+            writeFixed64Field(out, 1, pointer.cdnId());
+        }
+        if (pointer.contentType() != null && !pointer.contentType().isEmpty()) {
+            writeStringField(out, 2, pointer.contentType());
+        }
+        if (pointer.key() != null && pointer.key().length > 0) {
+            writeBytesField(out, 3, pointer.key());
+        }
+        if (pointer.size() > 0) {
+            writeVarintField(out, 4, pointer.size());
+        }
+        if (pointer.digest() != null && pointer.digest().length > 0) {
+            writeBytesField(out, 6, pointer.digest());
+        }
+        if (pointer.fileName() != null && !pointer.fileName().isEmpty()) {
+            writeStringField(out, 7, pointer.fileName());
+        }
+        if (pointer.flags() != 0) {
+            writeVarintField(out, 8, pointer.flags() & 0xffff_ffffL);
+        }
+        if (pointer.width() > 0) {
+            writeVarintField(out, 9, pointer.width());
+        }
+        if (pointer.height() > 0) {
+            writeVarintField(out, 10, pointer.height());
+        }
+        if (pointer.caption() != null && !pointer.caption().isEmpty()) {
+            writeStringField(out, 11, pointer.caption());
+        }
+        if (pointer.uploadTimestamp() > 0L) {
+            writeVarintField(out, 13, pointer.uploadTimestamp());
+        }
+        if (pointer.cdnNumber() > 0) {
+            writeVarintField(out, 14, pointer.cdnNumber());
+        }
+        return out.toByteArray();
+    }
+
+    /** Decodes a Signal {@code AttachmentPointer} protobuf. */
+    public static AttachmentPointer decodeAttachmentPointer(byte[] bytes) throws IOException {
+        long cdnId = 0L;
+        String cdnKey = null;
+        int cdnNumber = 0;
+        String contentType = null;
+        byte[] key = null;
+        int size = 0;
+        byte[] digest = null;
+        String fileName = null;
+        int flags = 0;
+        int width = 0;
+        int height = 0;
+        String caption = null;
+        long uploadTimestamp = 0L;
+
+        ProtoReader reader = new ProtoReader(bytes);
+        while (reader.hasNext()) {
+            int tag = (int) reader.readVarint();
+            int field = tag >>> 3;
+            int wire = tag & 0x07;
+            switch (field) {
+                case 1 -> {
+                    if (wire == WIRE_FIXED64) {
+                        cdnId = reader.readFixed64();
+                    } else if (wire == WIRE_VARINT) {
+                        cdnId = reader.readVarint();
+                    } else {
+                        reader.skip(wire);
+                    }
+                }
+                case 2 -> contentType = readStringOrSkip(reader, wire);
+                case 3 -> key = readBytesOrSkip(reader, wire);
+                case 4 -> size = (int) readVarintOrSkip(reader, wire);
+                case 6 -> digest = readBytesOrSkip(reader, wire);
+                case 7 -> fileName = readStringOrSkip(reader, wire);
+                case 8 -> flags = (int) readVarintOrSkip(reader, wire);
+                case 9 -> width = (int) readVarintOrSkip(reader, wire);
+                case 10 -> height = (int) readVarintOrSkip(reader, wire);
+                case 11 -> caption = readStringOrSkip(reader, wire);
+                case 13 -> uploadTimestamp = readVarintOrSkip(reader, wire);
+                case 14 -> cdnNumber = (int) readVarintOrSkip(reader, wire);
+                case 15 -> cdnKey = readStringOrSkip(reader, wire);
+                default -> reader.skip(wire);
+            }
+        }
+        return new AttachmentPointer(
+            cdnId,
+            cdnKey,
+            cdnNumber,
+            contentType,
+            key,
+            size,
+            digest,
+            fileName,
+            flags,
+            width,
+            height,
+            caption,
+            uploadTimestamp
+        );
+    }
+
     private static DataMessage decodeDataMessage(byte[] bytes) throws IOException {
         String body = null;
         long timestamp = 0L;
         byte[] groupMasterKey = null;
+        List<AttachmentPointer> attachments = new ArrayList<>();
         ProtoReader reader = new ProtoReader(bytes);
         while (reader.hasNext()) {
             int tag = (int) reader.readVarint();
@@ -390,6 +553,8 @@ public final class SignalProtoWire {
             int wire = tag & 0x07;
             if (field == 1 && wire == WIRE_LENGTH_DELIMITED) {
                 body = reader.readString();
+            } else if (field == 2 && wire == WIRE_LENGTH_DELIMITED) {
+                attachments.add(decodeAttachmentPointer(reader.readBytes()));
             } else if (field == 7 && wire == WIRE_VARINT) {
                 timestamp = reader.readVarint();
             } else if (field == 15 && wire == WIRE_LENGTH_DELIMITED) {
@@ -398,7 +563,7 @@ public final class SignalProtoWire {
                 reader.skip(wire);
             }
         }
-        return new DataMessage(body, timestamp, groupMasterKey);
+        return new DataMessage(body, timestamp, groupMasterKey, attachments);
     }
 
     private static byte[] decodeGroupV2MasterKey(byte[] groupContextBytes) throws IOException {
@@ -457,6 +622,13 @@ public final class SignalProtoWire {
     private static void writeVarintField(ByteArrayOutputStream out, int fieldNumber, long value) {
         writeRawVarint(out, ((long) fieldNumber << 3) | WIRE_VARINT);
         writeRawVarint(out, value);
+    }
+
+    private static void writeFixed64Field(ByteArrayOutputStream out, int fieldNumber, long value) {
+        writeRawVarint(out, ((long) fieldNumber << 3) | WIRE_FIXED64);
+        for (int i = 0; i < 8; i++) {
+            out.write((int) ((value >>> (i * 8)) & 0xffL));
+        }
     }
 
     private static void writeStringField(ByteArrayOutputStream out, int fieldNumber, String value) {
@@ -551,6 +723,17 @@ public final class SignalProtoWire {
                 case WIRE_FIXED32 -> advance(4);
                 default -> throw new IOException("Unsupported protobuf wire type: " + wire);
             }
+        }
+
+        long readFixed64() throws IOException {
+            if (pos + 8 > buf.length) {
+                throw new IOException("Truncated protobuf fixed64 field");
+            }
+            long result = 0L;
+            for (int i = 0; i < 8; i++) {
+                result |= ((long) (buf[pos++] & 0xff)) << (i * 8);
+            }
+            return result;
         }
 
         private void advance(int count) throws IOException {

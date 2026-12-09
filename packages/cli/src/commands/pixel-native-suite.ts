@@ -13,6 +13,15 @@ export const ALPHA_NEXT_WALLPAPER_SOURCE = "apps/app/aosp/wallpaper/alpha-next-w
 /** Staged AlphaFrameworkOverlay drawable path providing Android's boot default_wallpaper. */
 export const FRAMEWORK_DEFAULT_WALLPAPER_REL = "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png";
 
+/** Staged SystemUI overlay path configuring the double-tap power camera gesture target. */
+export const SYSTEMUI_SECURE_CAMERA_OVERLAY_REL = "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml";
+
+/** Native camera package substituted into SystemUI secure-camera overlay for native-UI Pixel builds. */
+export const NATIVE_CAMERA_PACKAGE = "ai.alphacompute.native.camera";
+
+/** Alpha OS platform modules staged alongside Launcher3 and the native app suite on Pixel 10a. */
+export const PIXEL_NATIVE_PLATFORM_MODULES = ["control-bridge", "sandboxed-play", "themes"] as const;
+
 /** Pure-native Alpha NEXT APK descriptor for production Pixel 10a suite staging. */
 export interface NativeSuiteEntry {
   readonly moduleName: string;
@@ -444,6 +453,15 @@ export function rewritePartnerLayoutForNative(xml: string): string {
   return rendered;
 }
 
+/** Rewrites SystemUI's staged alpha-secure-camera.xml gesture package to the pure-native Alpha Camera. */
+export function renderNativeSecureCameraOverlay(xml: string): string {
+  const pattern = /(<string\s+name="config_cameraGesturePackage"[^>]*>)[^<]+(<\/string>)/;
+  if (!pattern.test(xml)) {
+    throw new Error("alpha-secure-camera.xml is missing config_cameraGesturePackage");
+  }
+  return xml.replace(pattern, `$1${NATIVE_CAMERA_PACKAGE}$2`);
+}
+
 /** Validates the canonical Alpha OLED wallpaper PNG and stages it as AlphaFrameworkOverlay's default_wallpaper drawable. */
 export function stageDefaultWallpaper(repoRoot: string, suiteOut: string): StagedDefaultWallpaper {
   const sourcePath = path.join(repoRoot, ALPHA_NEXT_WALLPAPER_SOURCE);
@@ -762,6 +780,9 @@ function writeSuiteMakefile(suiteOut: string, thinApps: readonly ThinSuiteApp[],
     "$(call inherit-product, $(alpha_next_suite_dir)/branding/branding.mk)",
     "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(alpha_next_suite_dir)/branding/launcher-policy",
     "$(call inherit-product, $(alpha_next_suite_dir)/launcher3/launcher3.mk)",
+    "$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)",
+    "$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)",
+    "$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/native-suite/native-suite.mk)",
     "",
   ];
@@ -821,6 +842,114 @@ export function applyVerifiedSourcePatch(
   return "applied";
 }
 
+/** Platform modules whose sources are checked before they are staged into an image. */
+export type CheckedPlatformModule = "control-bridge" | "sandboxed-play";
+
+const PLATFORM_MODULE_FILES: Readonly<Record<CheckedPlatformModule, readonly string[]>> = {
+  "control-bridge": [
+    "Android.bp",
+    "control-bridge.mk",
+    "AndroidManifest.xml",
+    "privapp-permissions-alpha-control.xml",
+    "aidl/ai/alphacompute/control/IAlphaControlBridge.aidl",
+    "src/ai/alphacompute/control/AlphaControlBridgeService.java",
+    "sepolicy/alpha_control_bridge.te",
+    "sepolicy/seapp_contexts",
+  ],
+  "sandboxed-play": [
+    "Android.bp",
+    "sandboxed-play.mk",
+    "privapp-permissions-alpha-play.xml",
+    "gmscompat-pin.json",
+    "manifests/AlphaWebViewConfigOverlay.xml",
+    "overlay/frameworks/base/core/res/res/xml/config_webview_packages.xml",
+    "installer/AndroidManifest.xml",
+    "installer/src/ai/alphacompute/playinstaller/PlayPackageVerifier.java",
+    "installer/src/ai/alphacompute/playinstaller/AlphaPlayInstallerService.java",
+  ],
+};
+
+const FORBIDDEN_BINARY_EXTENSIONS = [".apk", ".apex", ".jar", ".dex", ".so", ".vdex", ".odex"] as const;
+const PLACEHOLDER = /^(unset|todo|tbd)$|placeholder/i;
+const HEX_40 = /^[0-9a-f]{40}$/;
+
+const isRecord = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+function placeholderCount(value: unknown): number {
+  if (typeof value === "string") return PLACEHOLDER.test(value.trim()) ? 1 : 0;
+  if (Array.isArray(value)) return value.reduce((total: number, item: unknown) => total + placeholderCount(item), 0);
+  if (isRecord(value)) return Object.entries(value).reduce((total, [key, item]) => total + (key === "description" ? 0 : placeholderCount(item)), 0);
+  return 0;
+}
+
+function signerBytesInSource(source: string, expectedHex: string): boolean {
+  const bytes = [...source.matchAll(/\(byte\)\s*0x([0-9a-fA-F]{2})/g)].map((match) => (match[1] ?? "").toLowerCase());
+  return bytes.length === 32 && bytes.join("") === expectedHex.toLowerCase();
+}
+
+function controlBridgeProblems(moduleDir: string, signerSha256: string): string[] {
+  const read = (relative: string) => readFileSync(path.join(moduleDir, relative), "utf8");
+  const problems: string[] = [];
+  if (read("AndroidManifest.xml").includes("android.permission.INTERNET")) problems.push("control-bridge manifest must not request INTERNET");
+  const sepolicy = read("sepolicy/alpha_control_bridge.te");
+  if (!sepolicy.includes("neverallow alpha_control_bridge") || sepolicy.includes("net_domain(")) {
+    problems.push("control-bridge sepolicy must deny network sockets via neverallow");
+  }
+  const service = read("src/ai/alphacompute/control/AlphaControlBridgeService.java");
+  if (!service.includes("CAPTURE_SECURE_LAYERS = false")) problems.push("control-bridge must hardcode CAPTURE_SECURE_LAYERS = false");
+  if (!signerBytesInSource(service, signerSha256)) problems.push("control-bridge ALPHA_SIGNER_SHA256 does not match release-signer.json");
+  return problems;
+}
+
+function gmscompatPinProblems(pin: unknown): string[] {
+  const problems = placeholderCount(pin) > 0 ? ["gmscompat-pin.json contains placeholder values"] : [];
+  if (!isRecord(pin) || pin.schemaVersion !== 1 || pin.failClosed !== true || pin.proprietaryBinariesInRepo !== false) {
+    return [...problems, "gmscompat-pin.json must declare schemaVersion 1, failClosed true, proprietaryBinariesInRepo false"];
+  }
+  if (!isRecord(pin.repositories)) return [...problems, "gmscompat-pin.json must declare repositories"];
+  for (const key of ["GmsCompat", "GmsCompatConfig", "frameworksBaseGmsCompat"]) {
+    const entry = pin.repositories[key];
+    if (!isRecord(entry) || typeof entry.commit !== "string" || !HEX_40.test(entry.commit) || !Array.isArray(entry.verifiedFiles) || entry.verifiedFiles.length === 0) {
+      problems.push(`gmscompat-pin.json repository ${key} must pin a 40-char commit and verifiedFiles`);
+      continue;
+    }
+    for (const verified of entry.verifiedFiles as readonly unknown[]) {
+      if (!isRecord(verified) || typeof verified.sha256 !== "string" || !SHA256_RE.test(verified.sha256)) {
+        problems.push(`gmscompat-pin.json repository ${key} has invalid verifiedFiles sha256`);
+      }
+    }
+  }
+  return problems;
+}
+
+function sandboxedPlayProblems(moduleDir: string): string[] {
+  const privapp = readFileSync(path.join(moduleDir, "privapp-permissions-alpha-play.xml"), "utf8");
+  return [
+    ...(privapp.includes("com.google.android") || privapp.includes("com.android.vending")
+      ? ["sandboxed-play privapp-permissions must never grant privileges to Google packages"]
+      : []),
+    ...gmscompatPinProblems(JSON.parse(readFileSync(path.join(moduleDir, "gmscompat-pin.json"), "utf8")) as unknown),
+  ];
+}
+
+/** Checks a control-bridge or sandboxed-play source directory: its files are all there, and it keeps the image's network, signer and Google-privilege refusals. */
+export function checkPlatformModule(
+  module: CheckedPlatformModule,
+  moduleDir: string,
+  signerSha256: string,
+): { readonly present: boolean; readonly problems: readonly string[] } {
+  const missing = PLATFORM_MODULE_FILES[module].filter((relative) => !existsSync(path.join(moduleDir, relative)));
+  const binaries = module === "sandboxed-play" && existsSync(moduleDir)
+    ? readdirSync(moduleDir, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile() && FORBIDDEN_BINARY_EXTENSIONS.some((suffix) => entry.name.toLowerCase().endsWith(suffix)))
+      .map((entry) => `sandboxed-play must not contain binary artifact ${path.join(entry.parentPath, entry.name)}`)
+    : [];
+  const present = missing.length === 0;
+  const content = !present ? [] : module === "control-bridge" ? controlBridgeProblems(moduleDir, signerSha256) : sandboxedPlayProblems(moduleDir);
+  return { present, problems: [...missing.map((relative) => `${module} missing ${relative}`), ...binaries, ...content] };
+}
+
 /** Stages verified Headless Core, Launcher3, all 21 pure-native APKs, and SystemUI branding onto Pixel 10a. */
 export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): PixelNativeSuiteStageResult {
   const signerFile = path.join(options.repoRoot, "apps/app/aosp/signing/release-signer.json");
@@ -829,6 +958,9 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     throw new Error("Invalid signerSha256 in release-signer.json");
   }
   const signerSha256 = expectedSigner.toLowerCase();
+  const moduleProblems = (["control-bridge", "sandboxed-play"] as const)
+    .flatMap((module) => checkPlatformModule(module, path.join(options.repoRoot, "apps/app/aosp", module), signerSha256).problems);
+  if (moduleProblems.length > 0) throw new Error(`Refusing Pixel platform modules: ${moduleProblems.join("; ")}`);
   const { active: thinApps, skippedIds } = readThinSuiteApps(options.repoRoot);
 
   const headlessCoreApk = path.join(options.suiteApksDir, HEADLESS_CORE_APK_NAME);
@@ -871,11 +1003,25 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   rmSync(suiteOut, { recursive: true, force: true });
   mkdirSync(suiteOut, { recursive: true });
   copyTreeClean(path.join(options.repoRoot, "apps/app/aosp/branding"), path.join(suiteOut, "branding"));
+  const secureCameraOverlay = path.join(suiteOut, SYSTEMUI_SECURE_CAMERA_OVERLAY_REL);
+  if (!existsSync(secureCameraOverlay)) {
+    throw new Error(`Missing staged secure-camera overlay: ${secureCameraOverlay}`);
+  }
+  writeFileSync(secureCameraOverlay, renderNativeSecureCameraOverlay(readFileSync(secureCameraOverlay, "utf8")));
   const wallpaper = stageDefaultWallpaper(options.repoRoot, suiteOut);
   copyTreeClean(path.join(options.repoRoot, "apps/app/aosp/launcher3"), path.join(suiteOut, "launcher3"));
   const partnerLayout = path.join(suiteOut, "launcher3/partner/res/xml/partner_default_layout.xml");
   if (existsSync(partnerLayout)) {
     writeFileSync(partnerLayout, rewritePartnerLayoutForNative(readFileSync(partnerLayout, "utf8")));
+  }
+  for (const platformModule of PIXEL_NATIVE_PLATFORM_MODULES) {
+    const srcModuleDir = path.join(options.repoRoot, "apps/app/aosp", platformModule);
+    const bpFile = path.join(srcModuleDir, "Android.bp");
+    const mkFile = path.join(srcModuleDir, `${platformModule}.mk`);
+    if (!existsSync(bpFile) || !existsSync(mkFile)) {
+      throw new Error(`Missing required AOSP platform module files in ${srcModuleDir}`);
+    }
+    copyTreeClean(srcModuleDir, path.join(suiteOut, platformModule));
   }
 
   const nativeOut = path.join(suiteOut, "native-suite");
@@ -922,6 +1068,8 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
       height: wallpaper.height,
     },
     headlessCore: { filename: HEADLESS_CORE_APK_NAME, sha256: headlessCoreSha256 },
+    cameraGesturePackage: NATIVE_CAMERA_PACKAGE,
+    platformModules: [...PIXEL_NATIVE_PLATFORM_MODULES],
     nativeApks: nativeSources.map(({ entry, filename }) => ({
       moduleName: entry.moduleName,
       apkName: entry.apkName,

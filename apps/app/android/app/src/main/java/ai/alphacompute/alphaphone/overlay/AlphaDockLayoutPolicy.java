@@ -7,11 +7,12 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Deterministic per-app dock placement and user drag-reposition persistence policy.
- * Keeps the iconic centered OG dock bar on Home and scroll-content screens while morphing cleanly
- * to a top-right starburst bubble in Camera (clearing the shutter) and an edge-tucked compact pill
- * above bottom navigation bars in Clock, Photos, Browser, Phone, and Messages. Stowed, Ask Alpha is a small white pill
- * centred above the bottom edge, lifted clear of an app's own bottom bar or bottom controls so they stay usable.
+ * User-owned dock placement and drag-reposition persistence policy.
+ * Keeps the Ask Alpha dock horizontally centered at the bottom across Home and apps without
+ * automatic app-switch shifting, tucking, or right-edge shoving. Only transitions between the wide
+ * bar, centered 3-icon compact pill, or custom user-dragged edge when the user explicitly swipes
+ * or drags it (or during active voice/control sessions). Swiped down, Ask Alpha is stowed as a small white pill,
+ * lifted clear of an app's own bottom bar or bottom controls so they stay usable.
  */
 final class AlphaDockLayoutPolicy {
     static final String PREFS_NAME = "alpha_overlay_dock_position";
@@ -23,8 +24,10 @@ final class AlphaDockLayoutPolicy {
     static final int EDGE_MARGIN_DP = 12;
     static final int CAMERA_TOP_MARGIN_DP = 76;
     static final int DEFAULT_BOTTOM_MARGIN_DP = 8;
-    static final int SWIPE_UP_THRESHOLD_DP = 36;
-    static final int SWIPE_DOWN_STOW_THRESHOLD_DP = 28;
+    static final int SWIPE_UP_THRESHOLD_DP = 32;
+    static final int SWIPE_DOWN_STOW_THRESHOLD_DP = 24;
+    static final float SWIPE_UP_FLICK_DP_PER_SEC = 520f;
+    static final float SWIPE_DOWN_FLICK_DP_PER_SEC = 480f;
     static final int DRAG_SLOP_DP = 10;
     static final int BUTTON_DRAG_SLOP_DP = 16;
 
@@ -154,13 +157,11 @@ final class AlphaDockLayoutPolicy {
         boolean bottomInteractiveControls
     ) {
         if (stowed && appMode != AlphaFloatingOverlayController.AppMode.CAMERA) {
-            String stowedPkg = packageName == null ? "" : packageName.trim();
-            boolean aboveAppBar = hasBottomNavBar(stowedPkg) || bottomInteractiveControls;
             return new ResolvedPlacement(
                 DockPlacement.STOWED_PILL,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
                 0,
-                aboveAppBar ? BOTTOM_NAV_CLEARANCE_DP : DEFAULT_BOTTOM_MARGIN_DP,
+                bottomInteractiveControls ? BOTTOM_NAV_CLEARANCE_DP : DEFAULT_BOTTOM_MARGIN_DP,
                 false,
                 true,
                 false
@@ -177,17 +178,6 @@ final class AlphaDockLayoutPolicy {
                 false
             );
         }
-        if (appMode == AlphaFloatingOverlayController.AppMode.CAMERA) {
-            return new ResolvedPlacement(
-                DockPlacement.TOP_RIGHT_CAMERA_BUBBLE,
-                Gravity.TOP | Gravity.END,
-                EDGE_MARGIN_DP,
-                CAMERA_TOP_MARGIN_DP,
-                false,
-                true,
-                true
-            );
-        }
         if (customPosition != null && customPosition.hasCustom() && customPosition.edge() != SnappedEdge.BOTTOM_CENTER) {
             int horizontalGravity = customPosition.edge() == SnappedEdge.START ? Gravity.START : Gravity.END;
             int clampedY = Math.max(DEFAULT_BOTTOM_MARGIN_DP, Math.min(customPosition.yOffsetDp(), 520));
@@ -196,40 +186,6 @@ final class AlphaDockLayoutPolicy {
                 Gravity.BOTTOM | horizontalGravity,
                 EDGE_MARGIN_DP,
                 clampedY,
-                false,
-                true,
-                false
-            );
-        }
-        String cleanPkg = packageName == null ? "" : packageName.trim();
-        if (isHomeOrBrowserPackage(cleanPkg)) {
-            return new ResolvedPlacement(
-                DockPlacement.BOTTOM_WIDE_BAR,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
-                0,
-                DEFAULT_BOTTOM_MARGIN_DP,
-                true,
-                false,
-                false
-            );
-        }
-        if (hasBottomNavBar(cleanPkg) || bottomInteractiveControls) {
-            return new ResolvedPlacement(
-                DockPlacement.BOTTOM_NAV_EDGE_PILL,
-                Gravity.BOTTOM | Gravity.END,
-                EDGE_MARGIN_DP,
-                BOTTOM_NAV_CLEARANCE_DP,
-                false,
-                true,
-                false
-            );
-        }
-        if (!cleanPkg.isEmpty() || (appMode != null && appMode.compactPill())) {
-            return new ResolvedPlacement(
-                DockPlacement.COMPACT_CENTER_PILL,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
-                0,
-                DEFAULT_BOTTOM_MARGIN_DP,
                 false,
                 true,
                 false
@@ -249,18 +205,18 @@ final class AlphaDockLayoutPolicy {
     static SnappedEdge resolveSnappedEdge(float centerX, int screenWidthPx, int yFromBottomDp) {
         if (screenWidthPx <= 0) return SnappedEdge.BOTTOM_CENTER;
         float ratio = centerX / (float) screenWidthPx;
-        if (yFromBottomDp <= 48 && ratio >= 0.32f && ratio <= 0.68f) {
+        if (yFromBottomDp <= 64 && ratio >= 0.28f && ratio <= 0.72f) {
             return SnappedEdge.BOTTOM_CENTER;
         }
         return ratio < 0.5f ? SnappedEdge.START : SnappedEdge.END;
     }
 
     static boolean isSwipeUpToOpenSheet(float deltaX, float deltaY, float thresholdPx) {
-        return deltaY <= -thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.35f;
+        return deltaY <= -thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.15f;
     }
 
     static boolean isSwipeDownToStow(float deltaX, float deltaY, float thresholdPx) {
-        return deltaY >= thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.2f;
+        return deltaY >= thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.15f;
     }
 
     static PersistedPosition load(Context context) {

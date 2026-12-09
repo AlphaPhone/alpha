@@ -63,6 +63,21 @@ data class ClockRemoteWorldCity(
     val order: Int,
 )
 
+data class ClockRemoteStopwatchLap(
+    val number: Int,
+    val totalMs: Long,
+    val splitMs: Long,
+)
+
+data class ClockRemoteStopwatch(
+    val status: String,
+    val startedAtMs: Long?,
+    val accumulatedMs: Long,
+    val laps: List<ClockRemoteStopwatchLap>,
+    val revision: Int,
+    val updatedAtMs: Long,
+)
+
 data class ClockRemoteSnapshot(
     val version: Int,
     val updatedAtMs: Long,
@@ -71,6 +86,7 @@ data class ClockRemoteSnapshot(
     val world: List<ClockRemoteWorldCity>,
     val deletedAlarmIds: List<String>,
     val deletedTimerIds: List<String>,
+    val stopwatch: ClockRemoteStopwatch? = null,
 )
 
 internal sealed interface CJsonValue {
@@ -239,10 +255,17 @@ private fun CJsonValue.Obj.arr(key: String): List<CJsonValue> = (entries[key] as
 private fun CJsonValue.Obj.obj(key: String): CJsonValue.Obj? = entries[key] as? CJsonValue.Obj
 
 object ClockJsonCodec {
+    const val MAX_STOPWATCH_LAPS = 200
+
     fun parseSnapshot(json: String?): ClockRemoteSnapshot? {
         val root = ClockJsonParser.parse(json) as? CJsonValue.Obj ?: return null
         val target = root.obj("snapshot") ?: root
-        if ("alarms" !in target.entries && "timers" !in target.entries && "world" !in target.entries) {
+        if (
+            "alarms" !in target.entries &&
+            "timers" !in target.entries &&
+            "world" !in target.entries &&
+            "stopwatch" !in target.entries
+        ) {
             return null
         }
         val alarms = target.arr("alarms").mapNotNull { parseAlarm(it as? CJsonValue.Obj) }
@@ -254,6 +277,7 @@ object ClockJsonCodec {
             .mapNotNull { (it as? CJsonValue.Str)?.value?.takeIf(String::isNotBlank) }
         val deletedTimers = target.arr("deletedTimerIds")
             .mapNotNull { (it as? CJsonValue.Str)?.value?.takeIf(String::isNotBlank) }
+        val stopwatch = parseStopwatchObj(target.obj("stopwatch"))
         return ClockRemoteSnapshot(
             version = target.int("version") ?: 0,
             updatedAtMs = target.long("updatedAtMs") ?: 0L,
@@ -262,8 +286,54 @@ object ClockJsonCodec {
             world = world,
             deletedAlarmIds = deletedAlarms,
             deletedTimerIds = deletedTimers,
+            stopwatch = stopwatch,
         )
     }
+
+    fun parseStopwatch(json: String?): ClockRemoteStopwatch? =
+        parseStopwatchObj(ClockJsonParser.parse(json) as? CJsonValue.Obj)
+
+    fun encodeStopwatch(stopwatch: ClockRemoteStopwatch): String {
+        val rev = stopwatch.revision.coerceAtLeast(0)
+        val updated = stopwatch.updatedAtMs.coerceAtLeast(0L)
+        val normalizedStatus = stopwatch.status.lowercase(Locale.ROOT)
+        if (normalizedStatus == "reset") {
+            return """{"status":"reset","startedAtMs":null,"accumulatedMs":0,"laps":[],"revision":$rev,"updatedAtMs":$updated}"""
+        }
+        val normalizedLaps = normalizeWireLaps(stopwatch.laps)
+        val lastLapTotal = normalizedLaps.lastOrNull()?.totalMs ?: 0L
+        val status = if (normalizedStatus == "running") "running" else "paused"
+        val startedAt = if (status == "running") {
+            (stopwatch.startedAtMs ?: updated).coerceAtLeast(0L).toString()
+        } else {
+            "null"
+        }
+        val accumulated = if (status == "paused") {
+            maxOf(stopwatch.accumulatedMs.coerceAtLeast(0L), lastLapTotal)
+        } else {
+            stopwatch.accumulatedMs.coerceAtLeast(0L)
+        }
+        return buildString {
+            append('{')
+            append(""""status":"$status"""")
+            append(""","startedAtMs":$startedAt""")
+            append(""","accumulatedMs":$accumulated""")
+            append(""","laps":[""")
+            normalizedLaps.forEachIndexed { idx, lap ->
+                if (idx > 0) append(',')
+                append("""{"number":${lap.number},"totalMs":${lap.totalMs},"splitMs":${lap.splitMs}}""")
+            }
+            append(']')
+            append(""","revision":$rev""")
+            append(""","updatedAtMs":$updated""")
+            append('}')
+        }
+    }
+
+    fun encodeStopwatchSyncBody(
+        version: Int,
+        stopwatch: ClockRemoteStopwatch,
+    ): String = """{"version":$version,"stopwatch":${encodeStopwatch(stopwatch)}}"""
 
     fun encodeStringSet(values: Set<String>): String {
         if (values.isEmpty()) return "[]"
@@ -339,6 +409,7 @@ object ClockJsonCodec {
         alarmRevisions: Map<String, Int>,
         timerRevisions: Map<String, Int>,
         nowMs: Long,
+        stopwatch: ClockRemoteStopwatch? = null,
     ): String = buildString {
         append('{')
         append(""""version":$version""")
@@ -416,6 +487,9 @@ object ClockJsonCodec {
         append("]")
         append(""","deletedAlarmIds":${encodeStringSet(deletedAlarmIds.toSet())}""")
         append(""","deletedTimerIds":${encodeStringSet(deletedTimerIds.toSet())}""")
+        if (stopwatch != null) {
+            append(""","stopwatch":${encodeStopwatch(stopwatch)}""")
+        }
         append('}')
     }
 
@@ -474,6 +548,62 @@ object ClockJsonCodec {
             order = obj.int("order") ?: fallbackOrder,
         )
     }
+
+    private fun parseStopwatchObj(obj: CJsonValue.Obj?): ClockRemoteStopwatch? {
+        if (obj == null) return null
+        val status = obj.str("status")?.lowercase(Locale.ROOT) ?: return null
+        if (status != "reset" && status != "running" && status != "paused") return null
+        val accumulatedMs = obj.long("accumulatedMs") ?: return null
+        val revision = obj.int("revision") ?: return null
+        val updatedAtMs = obj.long("updatedAtMs") ?: return null
+        if (accumulatedMs < 0L || revision < 0 || updatedAtMs < 0L) return null
+        val startedRaw = obj.entries["startedAtMs"]
+        val startedAtMs = when (startedRaw) {
+            null, CJsonValue.Null -> null
+            is CJsonValue.Num -> startedRaw.asLong()?.takeIf { it >= 0L } ?: return null
+            else -> return null
+        }
+        if (status == "running" && startedAtMs == null) return null
+        if (status != "running" && startedAtMs != null) return null
+        val lapsArr = obj.entries["laps"] as? CJsonValue.Arr ?: return null
+        if (lapsArr.items.size > MAX_STOPWATCH_LAPS) return null
+        val parsedLaps = ArrayList<ClockRemoteStopwatchLap>(lapsArr.items.size)
+        var prevTotal = 0L
+        for ((idx, elem) in lapsArr.items.withIndex()) {
+            val lapObj = elem as? CJsonValue.Obj ?: return null
+            val number = lapObj.int("number") ?: return null
+            val totalMs = lapObj.long("totalMs") ?: return null
+            val splitMs = lapObj.long("splitMs") ?: return null
+            if (number != idx + 1 || totalMs < prevTotal || splitMs < 0L || splitMs != totalMs - prevTotal) {
+                return null
+            }
+            parsedLaps += ClockRemoteStopwatchLap(number = number, totalMs = totalMs, splitMs = splitMs)
+            prevTotal = totalMs
+        }
+        if (status == "reset" && (accumulatedMs != 0L || parsedLaps.isNotEmpty())) return null
+        if (status == "paused" && (parsedLaps.lastOrNull()?.totalMs ?: 0L) > accumulatedMs) return null
+        return ClockRemoteStopwatch(
+            status = status,
+            startedAtMs = startedAtMs,
+            accumulatedMs = accumulatedMs,
+            laps = parsedLaps,
+            revision = revision,
+            updatedAtMs = updatedAtMs,
+        )
+    }
+
+    private fun normalizeWireLaps(raw: List<ClockRemoteStopwatchLap>): List<ClockRemoteStopwatchLap> {
+        val sorted = raw.sortedBy { it.number }.take(MAX_STOPWATCH_LAPS)
+        val out = ArrayList<ClockRemoteStopwatchLap>(sorted.size)
+        var prevTotal = 0L
+        sorted.forEachIndexed { idx, lap ->
+            val total = maxOf(lap.totalMs.coerceAtLeast(0L), prevTotal)
+            val split = (total - prevTotal).coerceAtLeast(0L)
+            out += ClockRemoteStopwatchLap(number = idx + 1, totalMs = total, splitMs = split)
+            prevTotal = total
+        }
+        return out
+    }
 }
 
 class ClockAgentClient(
@@ -508,6 +638,11 @@ class ClockAgentClient(
         if (!resp.isSuccess) return null
         return ClockJsonCodec.parseSnapshot(resp.bodyJson)
     }
+
+    suspend fun syncStopwatch(
+        version: Int,
+        stopwatch: ClockRemoteStopwatch,
+    ): ClockRemoteSnapshot? = syncSnapshot(ClockJsonCodec.encodeStopwatchSyncBody(version, stopwatch))
 
     suspend fun createAlarm(alarm: AlarmRecord): ClockRemoteSnapshot? {
         if (!probe.isConnected) return null

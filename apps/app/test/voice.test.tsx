@@ -3514,7 +3514,6 @@ describe("Talk from Ask Alpha's composer (spec/app/voice/index.md, \"Story: Hold
       captureId: world.voice.activeMicSession,
       partial: "Halfway",
     });
-    await untilCondition(runtime, () => true);
     speakUtterance(world, "Take your time");
     await until(runtime, Voice.Machine, (s) => s.phase === "Thinking");
     await untilCondition(runtime, () => world.ask.turns.size === 1, () => world.ask.turns.size);
@@ -3934,5 +3933,88 @@ describe('Voice follows in-app sign-out immediately (spec/app/voice/index.md, "S
     await sendSession({ type: "signedOut", ticket: 1, removed: true });
 
     await until(runtime, Voice.Machine, (s) => s.route.account === "SignedOut" && s.route.key === 0);
+  });
+});
+
+describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence")', () => {
+  async function startUnifiedComposer(options: { readonly holdOpen?: Promise<void>; readonly mounts?: Mount[] } = {}) {
+    const world = { ...scene(), phone: true, signedIn: true };
+    world.voice.unifiedCloud = true;
+    if (options.holdOpen !== undefined) world.voice.unifiedStartGate = () => options.holdOpen!;
+    const { alpha, area } = await onComposer(world, ...(options.mounts ?? []));
+    await drawnUntil(alpha, area, Conversation, (s) => s.ready);
+    await drawnUntil(alpha, area, Composer, (s) => s.slot === "Open" && s.binding.owner > 0);
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.route.account === "CloudAccount" && s.route.consent && s.warmed);
+    await press("Talk");
+    return { world, alpha, area };
+  }
+
+  async function waitArmedTurn(world: Scene, area: VoiceRuntime) {
+    const sessionId = world.voice.activeMicSession!;
+    await untilCondition(area, () => world.voice.unifiedContexts.length === 1, () => world.voice.unifiedContexts);
+    return { sessionId, armedTurnId: world.voice.unifiedContexts[0].turnId! };
+  }
+
+  // spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
+  it("refuses sendTurn while mic is Opening and keeps mic On across direct duplex Cloud turnEnded", async () => {
+    const openGate = Promise.withResolvers<void>();
+    const { world, alpha, area } = await startUnifiedComposer({ holdOpen: openGate.promise });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Starting" && s.mic === "Opening");
+    expect(Voice.canSendTurn(await getVoice(area))).toBe(false);
+
+    openGate.resolve();
+    world.voice.unifiedStartGate = undefined;
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+    const liveListening = await getVoice(area);
+    expect(Voice.canSendTurn(liveListening)).toBe(true);
+    expect(Voice.canSendTurn({ ...liveListening, mic: "Opening" })).toBe(false);
+
+    const phases: Array<readonly [string, string]> = [];
+    const watch = area.runFork(Stream.runForEach(
+      (await area.runPromise(Voice.Machine)).changes,
+      (s) => Effect.sync(() => { phases.push([s.phase, s.mic]); }),
+    ));
+    const { sessionId, armedTurnId } = await waitArmedTurn(world, area);
+
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: armedTurnId, text: "Tell me a quick joke", endOfTurn: true, autoCommitted: true });
+    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: armedTurnId, delta: "Why did the clock laugh?" });
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: armedTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId: armedTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: armedTurnId, transcript: "Tell me a quick joke", text: "Why did the clock laugh?" });
+
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    await area.runPromise(Fiber.interrupt(watch));
+    expect(phases.some(([phase]) => phase === "Transcribing")).toBe(false);
+    expect(world.voice.unifiedCommits).toEqual([]);
+    expect(world.voice.unifiedMutes).toEqual([]);
+  });
+
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
+  it("cancels a 0-RTT auto-committed turn for resident-agent actions, commits audio-only endpoint turns, and ends quietly on idle insufficient_credits", async () => {
+    const { world, alpha, area } = await startUnifiedComposer({ mounts: only("notice") });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);
+    const { sessionId, armedTurnId } = await waitArmedTurn(world, area);
+
+    expect(needsResidentAgent("Check my calendar tomorrow")).toBe(true);
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: armedTurnId, text: "Check my calendar tomorrow", endOfTurn: true, autoCommitted: true });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 1 && s.turn === 2);
+    expect(world.ask.said).toContain("Check my calendar tomorrow");
+    expect(world.voice.unifiedCancels.some((entry) => entry.turnId === armedTurnId)).toBe(true);
+
+    world.voice.emitUnified?.({ sessionId, type: "level", peak: 0.35 });
+    world.voice.emitUnified?.({ sessionId, type: "endpoint" });
+    await untilCondition(area, () => world.voice.unifiedCommits.length === 1, () => world.voice.unifiedCommits);
+    const endpointTurnId = world.voice.unifiedCommits[0].turnId!;
+    world.voice.emitUnified?.({ sessionId, type: "sttFinal", turnId: endpointTurnId, text: "What is two plus two?", endOfTurn: true });
+    world.voice.emitUnified?.({ sessionId, type: "llmDelta", turnId: endpointTurnId, delta: "Four." });
+    world.voice.emitUnified?.({ sessionId, type: "audioStart", turnId: endpointTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "audioEnd", turnId: endpointTurnId });
+    world.voice.emitUnified?.({ sessionId, type: "turnDone", turnId: endpointTurnId, transcript: "What is two plus two?", text: "Four." });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.sent === 2 && s.turn === 3);
+
+    world.voice.emitUnified?.({ sessionId, type: "error", code: "insufficient_credits", message: "Account credits exhausted" });
+    await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Idle" && s.mic === "Off");
+    const after = await getVoice(area);
+    expect([after.failure, after.retries, fundingRows()]).toEqual(["NoFailure", 0, 1]);
   });
 });

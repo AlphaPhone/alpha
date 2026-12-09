@@ -1457,6 +1457,54 @@ class OverlayStateTest {
     }
 
     @Test
+    fun chatFailureFormatting_surfacesActionableNoAiEngineMessage() {
+        assertEquals(
+            AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+                200,
+                """{"text":"","failureKind":"provider_issue","planAction":"retry"}""",
+            ),
+        )
+        assertEquals(
+            AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+                200,
+                """{"text":"","failureKind":"credential_invalid","planAction":"sign-in"}""",
+            ),
+        )
+        assertEquals(
+            AlphaOverlayBrokerProtocol.EMPTY_RESPONSE_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(200, """{"text":""}"""),
+        )
+        assertEquals(
+            AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(401, """{"error":"Unauthorized"}"""),
+        )
+        assertEquals(
+            AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+                503,
+                """{"error":"Native libelizainference text stream is unavailable"}""",
+            ),
+        )
+        assertEquals(
+            AlphaOverlayBrokerProtocol.INSUFFICIENT_CREDITS_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+                200,
+                """{"text":"","failureKind":"insufficient_credits","planAction":"funding"}""",
+            ),
+        )
+        assertEquals(
+            "AI provider is rate limited right now. Try again shortly.",
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(429, """{}"""),
+        )
+        assertEquals(
+            "Alpha Core is starting up. Try again in a moment.",
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(503, """{}"""),
+        )
+    }
+
+    @Test
     fun assistSheetLaunchRequest_parsesPromptAliasesAndStartVoiceFlags() {
         val primaryPrompt = AlphaAssistSheetActivity.parseLaunchRequest(
             promptExtra = "  Check my meetings  ",

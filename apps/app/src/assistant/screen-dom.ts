@@ -157,10 +157,17 @@ function inViewport(element: Element, complete = false): boolean {
   const box = element.getBoundingClientRect();
   if (view === null || (box.width === 0 && box.height === 0)) return !complete;
   const scroll = element.closest("[data-screen-scrollport]")?.getBoundingClientRect();
-  if (complete) return box.width > 0 && box.height > 0
-    && box.top >= Math.max(0, scroll?.top ?? 0) && box.left >= Math.max(0, scroll?.left ?? 0)
-    && box.bottom <= Math.min(view.innerHeight, scroll?.bottom ?? view.innerHeight)
-    && box.right <= Math.min(view.innerWidth, scroll?.right ?? view.innerWidth);
+  if (complete) {
+    const viewport = view.visualViewport;
+    const left = viewport?.offsetLeft ?? 0;
+    const top = viewport?.offsetTop ?? 0;
+    const right = left + (viewport?.width ?? view.innerWidth);
+    const bottom = top + (viewport?.height ?? view.innerHeight);
+    return box.width > 0 && box.height > 0
+      && box.top >= Math.max(top, scroll?.top ?? top) && box.left >= Math.max(left, scroll?.left ?? left)
+      && box.bottom <= Math.min(bottom, scroll?.bottom ?? bottom)
+      && box.right <= Math.min(right, scroll?.right ?? right);
+  }
   if (scroll !== undefined && (box.bottom <= scroll.top || box.top >= scroll.bottom || box.right <= scroll.left || box.left >= scroll.right)) return false;
   return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
 }
@@ -374,7 +381,8 @@ function controlOf(element: Element, surface: VisibleSurface, asks = false): See
   const value = valueOf(element, role, surface);
   const consequence = consequenceOf(element, role, label);
   const near = inViewport(element);
-  if (!near && element.hasAttribute("data-screen-viewport-only")) return undefined;
+  if ((!near && element.hasAttribute("data-screen-viewport-only"))
+    || (element.hasAttribute("data-screen-fully-visible") && !screenFullyVisible(element))) return undefined;
   return {
     element, near,
     control: {
@@ -549,8 +557,8 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const overlay = Array.from(doc.querySelectorAll(layers))
     .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
-  const mediaPreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
-  const front = overlay ?? (mediaPreview !== null && mediaPreview.closest(away) === null && rendered(mediaPreview) ? mediaPreview : undefined);
+  const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-image-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
+  const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview) ? filePreview : undefined);
   if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;
@@ -669,7 +677,7 @@ export function pressElement(element: HTMLElement): void {
   element.click();
 }
 
-type ScreenPressReceipt = false | (() => boolean) | { readonly destination: "photos"; readonly confirmed: () => boolean };
+type ScreenPressReceipt = false | (() => boolean) | { readonly destination: "photos" | "same-view"; readonly confirmed: () => boolean };
 type PressReceiptSlot = { result?: Promise<ScreenPressReceipt> };
 const pressReceipts = new WeakMap<HTMLElement, PressReceiptSlot>();
 const controlVisits = new WeakMap<HTMLElement, { readonly visit: object | false }>();
@@ -723,6 +731,7 @@ export interface OwnedScreenFill {
   readonly confirmed: () => boolean;
   readonly waitForReadback?: true;
   readonly retainedField?: true;
+  readonly destinationLayer?: string;
   readonly acceptsTab?: true;
 }
 

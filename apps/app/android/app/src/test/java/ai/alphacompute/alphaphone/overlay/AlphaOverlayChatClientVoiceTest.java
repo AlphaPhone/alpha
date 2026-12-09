@@ -12,6 +12,8 @@ import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.control.AlphaAccessibilityService;
+import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaContextRegistry;
@@ -59,11 +61,16 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import org.json.JSONException;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -93,6 +100,8 @@ import org.robolectric.shadows.ShadowSystemClock;
 public final class AlphaOverlayChatClientVoiceTest {
     private Application app;
 
+    private record AskedLease(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {}
+
     private static final class RecordingListener implements AlphaOverlayChatClient.Listener {
         final List<Boolean> listeningStates = new ArrayList<>();
         final List<Boolean> playbackStates = new ArrayList<>();
@@ -100,10 +109,21 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> transcripts = new ArrayList<>();
 
         final List<String> assistantUpdates = new ArrayList<>();
+        final List<String> progressLabels = new ArrayList<>();
+        final List<List<AlphaOverlayChatClient.StepSummary>> progressSteps = new ArrayList<>();
         final List<String> assistantReplies = new ArrayList<>();
         final List<String> assistantErrors = new ArrayList<>();
+        final List<AskedLease> leaseRequests = new CopyOnWriteArrayList<>();
+        final List<AlphaOverlayChatClient.ControlStopOutcome> controlStops = new CopyOnWriteArrayList<>();
+        final List<Boolean> controlStates = new CopyOnWriteArrayList<>();
         final CountDownLatch assistantSettled = new CountDownLatch(1);
+        final CountDownLatch controlStopSettled = new CountDownLatch(1);
+        final CountDownLatch controlStateRead = new CountDownLatch(1);
         @Override public void onAssistantDelta(String accumulatedText) { assistantUpdates.add(accumulatedText); }
+        @Override public void onAssistantProgress(String label, List<AlphaOverlayChatClient.StepSummary> steps) {
+            progressLabels.add(label);
+            progressSteps.add(steps);
+        }
         @Override public void onAssistantDone(String finalText, boolean spoken) {
             assistantReplies.add(finalText);
             assistantSettled.countDown();
@@ -119,8 +139,17 @@ public final class AlphaOverlayChatClientVoiceTest {
         @Override public void onVoicePlaybackState(boolean speaking) {
             playbackStates.add(speaking);
         }
-        @Override public void onLeaseRequested(String packageName, String appLabel) {}
-        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+        @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
+            leaseRequests.add(new AskedLease(consent, appLabel));
+        }
+        @Override public void onControlStop(AlphaOverlayChatClient.ControlStopOutcome outcome) {
+            controlStops.add(outcome);
+            controlStopSettled.countDown();
+        }
+        @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
+            controlStates.add(active);
+            controlStateRead.countDown();
+        }
     }
 
     @Before
@@ -155,6 +184,7 @@ public final class AlphaOverlayChatClientVoiceTest {
             client.consumeEventObject(steps("done", "not_done", "proposed", "proposed", "done", "running"), reply, null, false);
             client.consumeEventObject(new JSONObject().put("type", "token").put("text", "draft").put("provisional", true), reply, null, false);
             assertEquals("", reply.words.toString());
+            assertTrue(listener.assistantUpdates.isEmpty());
             client.consumeEventObject(new JSONObject().put("type", "token").put("text", "Ready."), reply, null, false);
             assertEquals("Ready.", reply.words.toString());
             client.consumeEventObject(new JSONObject().put("type", "done").put("fullText", ""), reply, null, false);
@@ -162,9 +192,21 @@ public final class AlphaOverlayChatClientVoiceTest {
             AlphaOverlayChatClient.StreamedReply quiet = new AlphaOverlayChatClient.StreamedReply("Check Maps without commentary");
             client.consumeEventObject(cue, quiet, null, false);
             client.consumeEventObject(failed, quiet, null, false);
-            assertEquals(List.of("Sure.", "That step didn’t finish. Next I’ll open Maps.",
-                "The view is ready to open. Next I’ll work in Notes.", "I’ve prepared that action. Next I’ll work in Notes.",
-                "I’ve finished that step. Next I’ll work in Notes.", "Ready.", ""), listener.assistantUpdates);
+            assertEquals(List.of("Ready.", ""), listener.assistantUpdates);
+            assertEquals(
+                List.of("Sure.", "Using Notes", "Using Notes", "Using Maps", "Using Notes", "Using Notes", "Using Notes"),
+                listener.progressLabels
+            );
+            assertEquals(7, listener.progressSteps.size());
+            assertTrue(listener.progressSteps.get(0).isEmpty());
+            assertEquals(
+                List.of(
+                    new AlphaOverlayChatClient.StepSummary("Using Notes", "done"),
+                    new AlphaOverlayChatClient.StepSummary("Using Notes", "not_done"),
+                    new AlphaOverlayChatClient.StepSummary("Using Maps", "running")
+                ),
+                listener.progressSteps.get(3)
+            );
             assertEquals("", reply.words.toString());
         }
     }
@@ -382,6 +424,16 @@ public final class AlphaOverlayChatClientVoiceTest {
         reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
         reply.putString(ThinNotesObservation.REVIEW_TITLE, "A different alarm action");
         assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        String saveTitle = "Save alarm changes?";
+        String saveDetail = "Save this alarm's edited time. It will stay off.";
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, saveTitle);
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, saveDetail);
+        assertEquals(new AlphaNativeScreen.ReviewPreview(nonce, saveTitle, saveDetail),
+            AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Save"));
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Cancel"));
+        reply.putString(ThinNotesObservation.REVIEW_TITLE, title);
+        reply.putString(ThinNotesObservation.REVIEW_DETAIL, detail);
+        assertNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, editor, "Save"));
         reply.putString(ThinNotesObservation.REVIEW_TITLE, "Remove World Clock city");
         reply.putString(ThinNotesObservation.REVIEW_DETAIL, "Remove Rome from World Clock.");
         assertNotNull(AlphaNativeScreen.ReviewPreview.parse(reply, clock, "clock-city-options", "Remove"));
@@ -488,7 +540,7 @@ public final class AlphaOverlayChatClientVoiceTest {
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
-    public void describingAnUnavailableScreenSettlesLocallyEvenWithoutAnAgent() throws Exception {
+    public void describingTheScreenUsesOnlyCurrentEvidenceEvenWithoutAnAgent() throws Exception {
         var hidden = new AlphaOverlayChatClient.ScreenSnapshot(
             "ai.alphacompute.inbox", "Inbox", null, false, true, "", 0);
         var visible = new AlphaOverlayChatClient.ScreenSnapshot(
@@ -501,6 +553,26 @@ public final class AlphaOverlayChatClientVoiceTest {
             "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
         assertScreenReadReply("What controls are on this screen?", visible, false,
             "Turn on See screen to describe the active app screen.");
+
+        assertScreenReadReply("Describe the screen", visible, true,
+            "I couldn’t see the active app screen. Reopen Ask Alpha and try again.");
+
+        var browser = new AlphaOverlayChatClient.ScreenSnapshot("ai.alphacompute.browser", "Browser", null, false, true, "", 0);
+        for (boolean currentOffer : new boolean[]{true, false}) {
+            RecordingListener listener = new RecordingListener();
+            try (var client = new AlphaOverlayChatClient(app, listener)) {
+                var screenAccess = new AlphaOverlayChatClient.CoreScreenAccess(() -> true, () -> true, () -> false,
+                    turn -> { throw new AssertionError("A description cannot start a screen action"); }, () -> null);
+                client.sendPrompt("Describe the screen", browser, true, false,
+                    (current, reply) -> reply.accept(new AlphaNativeScreen.Description(new JSONObject(),
+                        "Find in page is open in Browser.", () -> current.getAsBoolean() && currentOffer)),
+                    screenAccess, () -> false, null);
+                assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(currentOffer ? "Find in page is open in Browser."
+                    : "I couldn’t see the active app screen. Reopen Ask Alpha and try again."), listener.assistantReplies);
+                assertTrue(listener.assistantErrors.isEmpty());
+            }
+        }
 
         try (var client = new AlphaOverlayChatClient(app, new RecordingListener())) {
             var unobserved = new AlphaOverlayChatClient.ScreenSnapshot(
@@ -517,7 +589,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         String expected) throws Exception {
         RecordingListener listener = new RecordingListener();
         try (var client = new AlphaOverlayChatClient(app, listener)) {
-            client.sendPrompt(prompt, screen, seeScreen, false, null, null);
+            client.sendPrompt(prompt, screen, seeScreen, false, null, null, () -> false, null);
             assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
             assertEquals(List.of(expected), listener.assistantReplies);
             assertTrue(listener.assistantErrors.isEmpty());
@@ -573,7 +645,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         RecordingListener listener = new RecordingListener();
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
             byte[] request = "{\"text\":\"Hello\"}".getBytes(StandardCharsets.UTF_8);
-            client.streamTurn(channel, "fixture", request, null, false, new AlphaOverlayChatClient.StreamedReply("Hello"), 1_000);
+            client.streamTurn(channel, "fixture", request, null, false, new AlphaOverlayChatClient.StreamedReply("Hello"), 1_000, () -> false);
 
             assertEquals(0, peerReading.getCount());
             assertEquals(0, peerClosed.getCount());
@@ -584,6 +656,434 @@ public final class AlphaOverlayChatClientVoiceTest {
             String failure = "Alpha could not complete that turn.";
             assertEquals(List.of(partial.isEmpty() ? failure : partial + "\n\n" + failure), listener.assistantErrors);
             assertTrue(listener.assistantReplies.isEmpty());
+        }
+    }
+
+    // spec/app/control/overlay.md, "The agent is told to stop only when the owner taps Stop, and asked for a lease only when the owner approves its asking"
+    @Test
+    public void phoneUseApprovalPostsOnlyTheCurrentResidentRequestWithTheFixedBounds() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient.ScreenSnapshot captured = new AlphaOverlayChatClient.ScreenSnapshot(
+            "com.example.captured", "Captured screen", null, false, false, "Captured controls", 1);
+        String operation = "app_open_url";
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            long firstAt = Math.max(1, System.currentTimeMillis() - 1_000);
+            JSONObject first = phoneUseRequest(firstAt, operation);
+            peer.liveRequest(first);
+            peer.stream(client, captured, phoneUseFrame("done", false, first));
+            assertEquals(1, listener.leaseRequests.size());
+            AskedLease firstCard = listener.leaseRequests.get(0);
+            assertEquals(new AlphaOverlayChatClient.LeaseRequest(PhoneUsePeer.TARGET, firstAt, operation), firstCard.consent().request());
+            assertEquals(captured, firstCard.consent().source());
+            assertEquals("Firefox", firstCard.appLabel());
+            assertTrue(peer.leasePosts.isEmpty());
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.REFUSED,
+                client.approveControlLease(peer.channel, firstCard.consent(), () -> false));
+            assertTrue(peer.leasePosts.isEmpty());
+
+            long currentAt = firstAt + 1;
+            JSONObject replacement = phoneUseRequest(currentAt, operation);
+            peer.liveRequest(replacement);
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.REFUSED,
+                client.approveControlLease(peer.channel, firstCard.consent(), () -> true));
+            assertTrue(peer.leasePosts.isEmpty());
+
+            peer.stream(client, captured, phoneUseFrame("done", false, replacement));
+            assertEquals(2, listener.leaseRequests.size());
+            var current = listener.leaseRequests.get(1).consent();
+            assertEquals(new AlphaOverlayChatClient.LeaseRequest(PhoneUsePeer.TARGET, currentAt, operation), current.request());
+            assertTrue(peer.leasePosts.isEmpty());
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.GRANTED,
+                client.approveControlLease(peer.channel, current, () -> true));
+
+            assertEquals(1, peer.leasePosts.size());
+            JSONObject approval = peer.leasePosts.get(0);
+            assertEquals(4, approval.length());
+            assertEquals(PhoneUsePeer.TARGET, approval.getString("packageName"));
+            assertTrue(approval.get("requestedAt") instanceof Number);
+            assertEquals(currentAt, approval.getLong("requestedAt"));
+            assertEquals(6, approval.get("maxOps"));
+            assertEquals(60_000, approval.get("durationMs"));
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.REFUSED,
+                client.approveControlLease(peer.channel, current, () -> true));
+            assertEquals(1, peer.leasePosts.size());
+        }
+    }
+
+    // spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
+    @Test
+    public void phoneUseConsentRequiresAnExactCurrentRequestInTheTerminalActionResult() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        AlphaOverlayChatClient.ScreenSnapshot captured = new AlphaOverlayChatClient.ScreenSnapshot(
+            PhoneUsePeer.TARGET, "Firefox", null, false, false, "Captured before the request", 1);
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            long requestedAt = Math.max(1, System.currentTimeMillis() - 1_000);
+            JSONObject requested = phoneUseRequest(requestedAt, "ui_click");
+            peer.liveRequest(requested);
+            JSONObject malformed = phoneUseRequest(requestedAt, "ui_click").put("requestedAt", Long.toString(requestedAt));
+            for (JSONObject invalid : List.of(
+                phoneUseFrame("reply_ready", false, requested).put("code", "LEASE_REQUIRED"),
+                phoneUseFrame("done", true, requested),
+                phoneUseFrame("done", false, malformed))) {
+                peer.stream(client, captured, invalid);
+                assertTrue(listener.leaseRequests.isEmpty());
+                assertTrue(peer.leasePosts.isEmpty());
+            }
+
+            peer.liveRequest(phoneUseRequest(requestedAt + 1, "ui_click"));
+            peer.stream(client, captured, phoneUseFrame("done", false, requested));
+            assertTrue(listener.leaseRequests.isEmpty());
+            assertTrue(peer.leasePosts.isEmpty());
+        }
+    }
+
+    // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
+    @Test
+    public void namedPhoneUseApprovalLeavesTheFieldUntouchedUntilTheNextOwnerRequest() throws Exception {
+        var captured = namedPhoneUseScreen();
+        var named = AlphaOverlayChatClient.namedPhoneUse("Fill Search with a  synthetic draft");
+        assertNotNull(named);
+        assertNull(AlphaOverlayChatClient.namedPhoneUse("Please fill me in with today’s news"));
+        var listener = new RecordingListener();
+        var expanded = new AtomicBoolean(true);
+        var observation = new AtomicReference<>(namedPhoneUseObservation(captured.packageName, 42));
+        List<Boolean> published = new ArrayList<>();
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            JSONObject request = phoneUseRequest(System.currentTimeMillis(), "ui_set_text");
+            peer.liveRequest(request);
+            peer.namedProbe = new JSONObject().put("status", "approval-required").put("request", request);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
+                published.add(current.live().getAsBoolean());
+                return CompletableFuture.completedFuture(12);
+            }, null);
+            assertEquals(List.of("Allow Phone Use, then repeat your request."), listener.assistantReplies);
+            assertEquals(1, listener.leaseRequests.size());
+            assertEquals(1, peer.namedPosts.size());
+            JSONObject probe = peer.namedPosts.get(0);
+            assertEquals(5, probe.length());
+            assertEquals("probe", probe.getString("phase"));
+            assertEquals(12, probe.getInt("snapshotId"));
+            assertEquals("Search", probe.getString("label"));
+            assertFalse(probe.has("text"));
+
+            var consent = listener.leaseRequests.get(0).consent();
+            assertEquals(AlphaOverlayChatClient.LeaseOutcome.GRANTED, client.approveControlLease(peer.channel, consent, () -> true));
+            assertEquals(1, peer.namedPosts.size());
+
+            peer.namedProbe = namedReady();
+            peer.afterNamedAct = () -> {
+                expanded.set(false);
+                observation.set(namedPhoneUseObservation(captured.packageName, 42));
+            };
+            peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 13).put("textVerified", true);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, expanded::get, observation::get, current -> {
+                published.add(current.live().getAsBoolean());
+                return CompletableFuture.completedFuture(12);
+            }, null);
+            assertEquals(List.of("Allow Phone Use, then repeat your request.", "Filled the field."), listener.assistantReplies);
+            assertEquals(3, peer.namedPosts.size());
+            assertFalse(peer.namedPosts.get(1).has("text"));
+            JSONObject act = peer.namedPosts.get(2);
+            assertEquals("act", act.getString("phase"));
+            assertEquals("a  synthetic draft", act.getString("text"));
+            assertEquals("w42_n5", act.getString("nodeId"));
+            assertEquals(12, act.getLong("snapshotId"));
+            assertEquals(1, act.getLong("leaseId"));
+            assertEquals(List.of(true, true), published);
+        }
+    }
+
+    // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
+    @Test
+    public void namedPhoneUseRequiresTheLiveSourceAndAnAttestedActionReceipt() throws Exception {
+        var captured = namedPhoneUseScreen();
+        var named = AlphaOverlayChatClient.namedPhoneUse("Press Search tabs");
+        assertNotNull(named);
+        var listener = new RecordingListener();
+        var observationsPublished = new AtomicInteger();
+        var assigned = new AtomicInteger(12);
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            peer.liveRequest(JSONObject.NULL);
+            peer.namedProbe = namedReady();
+            var observation = new AtomicReference<>(namedPhoneUseObservation(captured.packageName, 42));
+            Function<AlphaOverlayChatClient.NamedPublication, CompletableFuture<Integer>> publish = current -> {
+                assertTrue(current.live().getAsBoolean());
+                observationsPublished.incrementAndGet();
+                return CompletableFuture.completedFuture(assigned.get());
+            };
+            client.runNamedPhoneUse(peer.channel, named, captured, false, false, () -> true, () -> true, observation::get, publish, null);
+            assertTrue(peer.namedPosts.isEmpty());
+            assertEquals(0, observationsPublished.get());
+
+            assigned.set(11);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            assertEquals(1, peer.namedPosts.size());
+            assertEquals(11, peer.namedPosts.get(0).getInt("snapshotId"));
+            assigned.set(12);
+
+            peer.afterNamedProbe = () -> observation.set(namedPhoneUseObservation(captured.packageName, 43));
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            assertEquals(2, peer.namedPosts.size());
+            assertEquals("probe", peer.namedPosts.get(1).getString("phase"));
+
+            observation.set(namedPhoneUseObservation(captured.packageName, 42));
+            peer.afterNamedProbe = () -> {};
+            peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 12).put("pressAccepted", true);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            assertEquals("I couldn’t confirm that action. Check the app before trying again.", listener.assistantReplies.get(3));
+            assertEquals(4, peer.namedPosts.size());
+            assertFalse(peer.namedPosts.get(3).has("text"));
+
+            peer.namedReceipt.put("postSnapshotId", 13);
+            peer.afterNamedAct = () -> observation.set(namedPhoneUseObservation(captured.packageName, 43));
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get, publish, null);
+            assertEquals("Android accepted the button press.", listener.assistantReplies.get(4));
+
+            observation.set(namedPhoneUseObservation(captured.packageName, 42));
+            var active = new AtomicBoolean(true);
+            peer.afterNamedAct = () -> active.set(false);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, active::get, () -> true, observation::get, publish, null);
+            assertEquals(5, listener.assistantReplies.size());
+            assertEquals(8, peer.namedPosts.size());
+            assertEquals(5, observationsPublished.get());
+        }
+    }
+
+    private static AlphaOverlayChatClient.ScreenSnapshot namedPhoneUseScreen() {
+        return new AlphaOverlayChatClient.ScreenSnapshot(PhoneUsePeer.TARGET, "Firefox", null, false, false, "", 1, 42);
+    }
+
+    private static AlphaAccessibilityService.CapturedObservation namedPhoneUseObservation(String packageName, int windowId) {
+        return new AlphaAccessibilityService.CapturedObservation(0, packageName, "FixtureActivity", null,
+            AlphaControlPolicy.ScreenProtection.ScreenClear, 1, windowId, List.of());
+    }
+
+    private static JSONObject namedReady() throws JSONException {
+        return new JSONObject().put("status", "ready").put("snapshotId", 12).put("leaseId", 1).put("nodeId", "w42_n5");
+    }
+
+    private static JSONObject phoneUseRequest(long requestedAt, String operation) throws JSONException {
+        return new JSONObject().put("packageName", PhoneUsePeer.TARGET)
+            .put("requestedAt", requestedAt).put("requestedOp", operation);
+    }
+
+    private static JSONObject phoneUseFrame(String type, boolean provisional, JSONObject request) throws JSONException {
+        var data = new JSONObject().put("code", "LEASE_REQUIRED").put("leaseRequest", request);
+        var result = new JSONObject().put("action", "DEVICE_CONTROL").put("success", false).put("data", data);
+        return new JSONObject().put("type", type).put("provisional", provisional)
+            .put("fullText", "I need permission to use the phone.").put("actionResults", new JSONArray().put(result));
+    }
+
+    @Test
+    public void phoneUseStopReachesBothAuthoritiesWhileChatIsBlocked() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        try (var peer = new PhoneUsePeer(PhoneUsePeer.TARGET); var client = new AlphaOverlayChatClient(app, listener)) {
+            peer.blockChat = true;
+            peer.stopReplyCodes(200, 200);
+            var workerField = AlphaOverlayChatClient.class.getDeclaredField("worker");
+            workerField.setAccessible(true);
+            var worker = (ExecutorService) workerField.get(client);
+            var releaseWorker = new CountDownLatch(1);
+            var prompt = worker.submit(() -> {
+                try {
+                    peer.stream(client, null);
+                } finally {
+                    assertTrue(releaseWorker.await(5, TimeUnit.SECONDS));
+                }
+                return null;
+            });
+            try {
+                assertTrue(peer.chatOpened.await(5, TimeUnit.SECONDS));
+                client.cancelControl(peer.channel);
+                assertTrue(peer.stopRequests.await(5, TimeUnit.SECONDS));
+                assertTrue(peer.chatClosed.await(5, TimeUnit.SECONDS));
+                assertFalse(prompt.isDone());
+                client.cancelControl(peer.channel);
+                assertTrue(listener.controlStates.isEmpty());
+                assertTrue(listener.controlStops.isEmpty());
+                peer.releaseStop.countDown();
+                assertTrue(listener.controlStopSettled.await(5, TimeUnit.SECONDS));
+                assertTrue(listener.controlStateRead.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(AlphaOverlayChatClient.ControlStopOutcome.STOPPED), listener.controlStops);
+                assertEquals(List.of(false), listener.controlStates);
+                assertEquals(2, peer.stopPosts.size());
+                assertTrue(peer.stopPosts.stream().allMatch(body -> "kill_switch".equals(body.opt("reason")) && body.length() == 1));
+            } finally {
+                peer.releaseStop.countDown();
+                peer.releaseChat.countDown();
+                releaseWorker.countDown();
+            }
+            prompt.get(5, TimeUnit.SECONDS);
+        }
+    }
+
+    @Test
+    public void phoneUseStopRefusalOrPartialAcknowledgmentNeverReportsInactive() throws Exception {
+        for (var expected : List.of(AlphaOverlayChatClient.ControlStopOutcome.REFUSED, AlphaOverlayChatClient.ControlStopOutcome.UNKNOWN)) {
+            RecordingListener listener = new RecordingListener();
+            try (var peer = new PhoneUsePeer(PhoneUsePeer.TARGET); var client = new AlphaOverlayChatClient(app, listener)) {
+                boolean refused = expected == AlphaOverlayChatClient.ControlStopOutcome.REFUSED;
+                peer.stopReplyCodes(refused ? 403 : 200, refused ? 403 : 503);
+                peer.releaseStop.countDown();
+                client.cancelControl(peer.channel);
+                assertTrue(listener.controlStopSettled.await(5, TimeUnit.SECONDS));
+                assertEquals(List.of(expected), listener.controlStops);
+                assertEquals(2, peer.stopPosts.size());
+                assertTrue(listener.controlStates.isEmpty());
+            }
+        }
+    }
+
+    private static final class PhoneUsePeer implements AutoCloseable {
+        private static final String TARGET = "org.mozilla.firefox";
+        private static final String STREAM = "/api/conversations/fixture/messages/stream";
+        private static final String STATE = "/api/alpha/control/state";
+        private static final String LEASE = "/api/alpha/control/lease";
+        private static final String STOP = "/api/alpha/control/stop";
+        private static final String INTERRUPT = "/api/alpha-control/interrupt";
+        private static final String NAMED = "/api/alpha-control/named";
+        private final List<JSONObject> leasePosts = new CopyOnWriteArrayList<>();
+        private final List<JSONObject> stopPosts = new CopyOnWriteArrayList<>();
+        private final List<JSONObject> namedPosts = new CopyOnWriteArrayList<>();
+        private final CountDownLatch chatOpened = new CountDownLatch(1);
+        private final CountDownLatch chatClosed = new CountDownLatch(1);
+        private final CountDownLatch releaseChat = new CountDownLatch(1);
+        private final CountDownLatch stopRequests = new CountDownLatch(2);
+        private final CountDownLatch releaseStop = new CountDownLatch(1);
+        private final AgentChannel channel;
+        private final String foregroundPackage;
+        private volatile String state;
+        private volatile String events;
+        private volatile boolean blockChat;
+        private volatile int stopCode;
+        private volatile int interruptCode;
+        private volatile JSONObject namedProbe;
+        private volatile JSONObject namedReceipt;
+        private volatile Runnable afterNamedProbe = () -> {};
+        private volatile Runnable afterNamedAct = () -> {};
+
+        PhoneUsePeer(String foregroundPackage) {
+            this.foregroundPackage = foregroundPackage;
+            ChannelPolicy policy = new ChannelPolicy();
+            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.RENDERER, """
+                [
+                  {"method":"POST","path":"/api/conversations/fixture/messages/stream","stream":true},
+                  {"method":"GET","path":"/api/alpha/control/state"},
+                  {"method":"POST","path":"/api/alpha/control/lease"},
+                  {"method":"POST","path":"/api/alpha/control/stop"}
+                ]
+                """));
+            assertTrue(policy.loadRouteTable(ChannelPolicy.CallerKind.NATIVE, """
+                [
+                  {"method":"POST","path":"/api/alpha-control/interrupt"},
+                  {"method":"POST","path":"/api/alpha-control/named","maxBodyBytes":32768}
+                ]
+                """));
+            AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
+                private final ByteArrayOutputStream written = new ByteArrayOutputStream();
+                private volatile boolean blockedChat;
+                @Override public OutputStream output() { return written; }
+                @Override public InputStream input() throws IOException {
+                    try {
+                        var request = new JSONObject(written.toString(StandardCharsets.UTF_8));
+                        if (blockChat && STREAM.equals(request.getJSONObject("payload").getString("path"))) {
+                            blockedChat = true;
+                            chatOpened.countDown();
+                            awaitFixture(releaseChat);
+                        }
+                        return new ByteArrayInputStream(respond(request).getBytes(StandardCharsets.UTF_8));
+                    } catch (JSONException malformed) {
+                        throw new IOException(malformed);
+                    }
+                }
+                @Override public void close() { if (blockedChat) chatClosed.countDown(); }
+            }, System::nanoTime);
+            channel = new AgentChannel(policy, socket);
+            assertTrue(channel.open(1, "fixture-token", Path.of("/tmp/phone-use-fixture.sock")));
+        }
+
+        void liveRequest(Object request) throws JSONException {
+            var foreground = new JSONObject().put("packageName", foregroundPackage).put("activityName", "FixtureActivity")
+                .put("protection", "ScreenClear").put("targetKind", "AllowedApp");
+            state = new JSONObject().put("tier", "TierAccessibility").put("foreground", foreground)
+                .put("lease", new JSONObject().put("status", "LeaseInactive")).put("leaseRequest", request)
+                .put("needsReconcile", false).put("takeover", "TakeoverNone").put("pending", JSONObject.NULL)
+                .put("killed", false).toString();
+        }
+
+        void stopReplyCodes(int stop, int interrupt) {
+            stopCode = stop;
+            interruptCode = interrupt;
+        }
+
+        void stream(AlphaOverlayChatClient client, AlphaOverlayChatClient.ScreenSnapshot captured, JSONObject... frames) throws Exception {
+            StringBuilder text = new StringBuilder();
+            for (JSONObject frame : frames) text.append("data: ").append(frame).append("\n\n");
+            events = Base64.getEncoder().encodeToString(text.toString().getBytes(StandardCharsets.UTF_8));
+            String prompt = "Use Firefox for this action";
+            byte[] body = new JSONObject().put("text", prompt).toString().getBytes(StandardCharsets.UTF_8);
+            client.streamTurn(channel, "fixture", body, captured, false, new AlphaOverlayChatClient.StreamedReply(prompt), 5_000, () -> true);
+        }
+
+        private String respond(JSONObject request) throws JSONException, IOException {
+            String id = request.getString("id");
+            JSONObject payload = request.getJSONObject("payload");
+            String path = payload.getString("path");
+            String method = payload.getString("method");
+            if (STREAM.equals(path) && "POST".equals(method)) {
+                return new JSONObject().put("id", id).put("stream", "response").put("status", 200)
+                    .put("headers", new JSONObject().put("content-type", "text/event-stream")) + "\n"
+                    + new JSONObject().put("id", id).put("stream", "chunk").put("dataBase64", events) + "\n"
+                    + new JSONObject().put("id", id).put("stream", "complete") + "\n";
+            }
+            String body;
+            int status = 200;
+            if (STATE.equals(path) && "GET".equals(method)) {
+                body = state;
+            } else if (LEASE.equals(path) && "POST".equals(method)) {
+                byte[] approval = Base64.getDecoder().decode(payload.getString("bodyBase64"));
+                leasePosts.add(new JSONObject(new String(approval, StandardCharsets.UTF_8)));
+                var lease = new JSONObject().put("status", "LeaseActive").put("packageName", TARGET)
+                    .put("mode", "ModeForeground").put("displayId", 0).put("leaseId", 1).put("maxOps", 6)
+                    .put("usedOps", 0).put("expiresAtMs", System.currentTimeMillis() + 60_000);
+                body = new JSONObject().put("lease", lease).toString();
+                state = new JSONObject(state).put("lease", lease).put("leaseRequest", JSONObject.NULL).toString();
+            } else if (NAMED.equals(path) && "POST".equals(method)) {
+                var named = new JSONObject(new String(Base64.getDecoder().decode(payload.getString("bodyBase64")), StandardCharsets.UTF_8));
+                namedPosts.add(named);
+                boolean probe = "probe".equals(named.getString("phase"));
+                JSONObject result = probe ? namedProbe : namedReceipt;
+                if (result == null) throw new IOException("Unexpected named Phone Use phase");
+                (probe ? afterNamedProbe : afterNamedAct).run();
+                body = result.toString();
+            } else if ((STOP.equals(path) || INTERRUPT.equals(path)) && "POST".equals(method)) {
+                byte[] intent = Base64.getDecoder().decode(payload.getString("bodyBase64"));
+                stopPosts.add(new JSONObject(new String(intent, StandardCharsets.UTF_8)));
+                stopRequests.countDown();
+                awaitFixture(releaseStop);
+                status = STOP.equals(path) ? stopCode : interruptCode;
+                var revoked = new JSONObject().put("status", "LeaseRevoked").put("packageName", TARGET)
+                    .put("mode", "ModeForeground").put("displayId", 0);
+                var stopped = new JSONObject().put("killed", true).put("lease", revoked)
+                    .put("pending", JSONObject.NULL).put("leaseRequest", JSONObject.NULL);
+                body = status == 200 ? stopped.toString() : "{\"error\":\"STOP_UNAVAILABLE\"}";
+                if (status == 200) state = body;
+            } else {
+                throw new IOException("Unexpected Phone Use fixture route");
+            }
+            var result = new JSONObject().put("status", status).put("headers", new JSONObject()).put("body", body);
+            return new JSONObject().put("id", id).put("ok", true).put("result", result) + "\n";
+        }
+
+        @Override public void close() { channel.retire(1); }
+
+        private static void awaitFixture(CountDownLatch release) throws IOException {
+            try {
+                if (!release.await(5, TimeUnit.SECONDS)) throw new IOException("Phone Use fixture timed out");
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IOException("Phone Use fixture interrupted", interrupted);
+            }
         }
     }
 
@@ -1454,6 +1954,46 @@ public final class AlphaOverlayChatClientVoiceTest {
             drainOverlayFrame();
             ShadowSettings.setCanDrawOverlays(false);
             ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void handleSpeechEventRelaysLiveCaptureFramesTranscriptsAndBargeIn() throws Exception {
+        List<Float> levels = new ArrayList<>();
+        List<String> partials = new ArrayList<>();
+        List<String> finals = new ArrayList<>();
+        List<String> speechCalls = new ArrayList<>();
+        AlphaOverlayChatClient.Listener listener = new AlphaOverlayChatClient.Listener() {
+            @Override public void onAssistantDelta(String accumulatedText) {}
+            @Override public void onAssistantDone(String finalText, boolean spoken) {}
+            @Override public void onAssistantError(String message) {}
+            @Override public void onVoiceState(boolean listening, String statusText) {}
+            @Override public void onVoicePartialTranscript(String partial) { partials.add(partial); }
+            @Override public void onVoiceTranscript(String transcript) { finals.add(transcript); }
+            @Override public void onVoiceLevelChanged(float normalizedLevel) { levels.add(normalizedLevel); }
+            @Override public void onLeaseRequested(String packageName, String appLabel) {}
+            @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
+        };
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
+            speechCalls.add(plugin + "." + method);
+            return true;
+        })) {
+            client.handleSpeechEvent("liveCaptureFrames", new JSONObject().put("peak", 0.42d), 100L);
+            client.handleSpeechEvent(
+                "liveCaptureTranscript",
+                new JSONObject()
+                    .put("soFar", new JSONObject().put("text", "open cal"))
+                    .put("final", new JSONObject().put("text", "open calendar")),
+                120L
+            );
+            assertEquals(1, levels.size());
+            assertEquals(List.of("open cal"), partials);
+            assertEquals(List.of("open calendar"), finals);
+
+            client.speakText("Reading a long answer.");
+            client.handleSpeechEvent("liveCaptureBargeIn", new JSONObject().put("reason", "voiceOnset"), 200L);
+            assertTrue(speechCalls.contains("AlphaVoiceCloud.stopPlayback"));
+            assertTrue(speechCalls.contains("AlphaVoiceCloud.startRecording"));
         }
     }
 

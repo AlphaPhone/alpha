@@ -61,8 +61,9 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  private volatile long localPlaybackStartedAtMs;
  private volatile boolean localPlaybackBargeLatched;
  private final Object localBargeInLock = new Object();
- private float localPeakFloor = 0.12f;
- private final AlphaVoiceVad localBargeInVad = new AlphaVoiceVad();
+ private static final float DEFAULT_LOCAL_PEAK_FLOOR = 0.12f;
+ private float localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
+ private final AlphaVoiceVad localBargeInVad = BuildConfig.DEBUG ? new AlphaVoiceVad() : null;
  private final AtomicInteger consecutiveLocalSpeechEvents = new AtomicInteger();
  private final AlphaDebugAudioFeed.InjectionListener debugInjectionListener = this::handleDebugLocalInjection;
 
@@ -95,9 +96,12 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   pendingLocalCaptureId = null;
   pendingLocalEchoCancel = false;
   consecutiveLocalSpeechEvents.set(0);
+  synchronized (localBargeInLock) {
+   localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
+  }
   if (captureId != null && !captureId.isBlank()) {
    activeLocalCaptureId = captureId;
-   localBargeInVad.reset();
+   if (localBargeInVad != null) localBargeInVad.reset();
   }
   if (getPermissionState("microphone") != PermissionState.GRANTED) {
    pendingLocalCaptureId = captureId;
@@ -141,7 +145,10 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
    pendingLocalCaptureId = null;
    pendingLocalEchoCancel = false;
    activeLocalEchoCancelled = false;
-   localBargeInVad.reset();
+   if (localBargeInVad != null) localBargeInVad.reset();
+   synchronized (localBargeInLock) {
+    localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
+   }
    consecutiveLocalSpeechEvents.set(0);
   }
   super.stopLiveCapture(call);
@@ -155,13 +162,19 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
     pendingLocalCaptureId = null;
     pendingLocalEchoCancel = false;
     activeLocalEchoCancelled = false;
+    synchronized (localBargeInLock) {
+     localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
+    }
     consecutiveLocalSpeechEvents.set(0);
    }
   } else if ("playbackSegmentStarted".equals(eventName)) {
    localPlaybackActive = true;
    localPlaybackStartedAtMs = SystemClock.elapsedRealtime();
    localPlaybackBargeLatched = false;
-   localBargeInVad.onPlaybackStarted();
+   synchronized (localBargeInLock) {
+    localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
+   }
+   if (localBargeInVad != null) localBargeInVad.onPlaybackStarted();
    consecutiveLocalSpeechEvents.set(0);
   } else if ("playbackEnded".equals(eventName) || "playbackStopped".equals(eventName) || "playbackFailed".equals(eventName)) {
    localPlaybackActive = false;
@@ -178,6 +191,10 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
     inspectLocalBargeIn(data);
    }
   }
+  deliverPluginEvent(eventName, data, retainUntilConsumed);
+ }
+
+ protected void deliverPluginEvent(String eventName, JSObject data, boolean retainUntilConsumed) {
   super.notifyListeners(eventName, data, retainUntilConsumed);
  }
 
@@ -225,6 +242,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  }
 
  private void triggerLocalBargeIn(String captureId, float peak) {
+  localPlaybackActive = false;
   PluginCall stopCall = new PluginCall(null, "AlphaVoiceCloud", "barge-in-" + UUID.randomUUID(), "stopPlayback", new JSObject()) {
    @Override public void resolve(JSObject result) {}
    @Override public void resolve() {}
@@ -236,11 +254,11 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
    .put("reason", "voiceOnset")
    .put("level", (double) peak)
    .put("atMs", System.currentTimeMillis());
-  super.notifyListeners("liveCaptureBargeIn", bargeEvent, false);
+  deliverPluginEvent("liveCaptureBargeIn", bargeEvent, false);
  }
 
  private void handleDebugLocalInjection(byte[] pcm16, String transcript) {
-  if (!BuildConfig.DEBUG || destroyed()) return;
+  if (!BuildConfig.DEBUG || destroyed() || localBargeInVad == null) return;
   String captureId = activeLocalCaptureId;
   if (captureId == null || captureId.isBlank()) return;
   boolean speakingNow = localPlaybackActive || speakerBusy();
@@ -261,7 +279,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
     vadEdges.put(new JSONObject().put("type", "speech-start").put("timestampMs", System.currentTimeMillis()));
    } catch (Exception ignored) {
    }
-   super.notifyListeners("liveCaptureFrames", new JSObject()
+   deliverPluginEvent("liveCaptureFrames", new JSObject()
     .put("captureId", captureId)
     .put("vad", vadEdges)
     .put("peak", (double) peak), false);
@@ -275,7 +293,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
      .put("text", transcript.trim())
      .put("heardMs", 320)
      .put("levelDbfs", -18.0d);
-    super.notifyListeners("liveCaptureTranscript", new JSObject()
+    deliverPluginEvent("liveCaptureTranscript", new JSObject()
      .put("captureId", captureId)
      .put("soFar", soFar), false);
     JSObject finalObj = new JSObject()
@@ -283,7 +301,7 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
      .put("text", transcript.trim())
      .put("mode", "debug-injected")
      .put("levelDbfs", -18.0d);
-    super.notifyListeners("liveCaptureTranscript", new JSObject()
+    deliverPluginEvent("liveCaptureTranscript", new JSObject()
      .put("captureId", captureId)
      .put("final", finalObj), false);
    }
@@ -501,6 +519,9 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   activeLocalEchoCancelled = false;
   localPlaybackActive = false;
   localPlaybackBargeLatched = false;
+  synchronized (localBargeInLock) {
+   localPeakFloor = DEFAULT_LOCAL_PEAK_FLOOR;
+  }
   consecutiveLocalSpeechEvents.set(0);
   if (speechOwner != null) speechOwner.close();
   stopVoicemailRead();

@@ -234,4 +234,40 @@ class AlphaOverlayAgentClientTest {
         assertEquals("TOO_LARGE", errResp.errorCode)
         assertEquals("", errResp.bodyUtf8)
     }
+
+    @Test
+    fun emptyProviderFailureSurfacesActionableNoAiEngineMessage() = runBlocking {
+        val broker = FakeBinder(alive = true)
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, frame, onResponse ->
+                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"conversations":[{"id":"conv-empty"}]}""",
+                        ),
+                    )
+                } else {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}""",
+                        ),
+                    )
+                }
+                true
+            },
+        )
+
+        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
+        assertTrue(client.bind())
+        val outcome = client.sendChat(prompt = "Manage my alarms", timeoutMs = 1_000L)
+        assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
+        val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertEquals(AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE, failed.message)
+    }
 }

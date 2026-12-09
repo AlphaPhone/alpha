@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.common.ipc
 
 import android.content.Context
 import android.net.Uri
+import android.os.Bundle
 
 /** The owner's saved sharing choices, read from AlphaCore's signature-protected preferences provider. */
 object AlphaShareChoices {
@@ -11,14 +12,25 @@ object AlphaShareChoices {
     private const val KEY_CHOICES = "alpha.preferences"
     private const val KEY_PREVIOUS_CHOICES = "alpha.browser.device.v1"
     private val SHARES = Regex(""""shares"\s*:\s*\[([^\]]*)]""")
+    private val IMAGES = Regex(""""images"\s*:\s*(true|false)""")
     private val PREVIOUS_BROWSER_PAGE = Regex(""""agentBrowserPageEnabled"\s*:\s*(true|false)""")
+
+    /** Whether the phone read that the owner turned on Load images in Settings; an unanswered read loads none. */
+    fun readImagesAllowed(context: Context): Boolean {
+        val snapshot = readSnapshot(context) ?: return false
+        return imagesAllowed(snapshot.getString(KEY_CHOICES))
+    }
+
+    /** Decodes Load images as Settings does: a new phone loads them, an unreadable document loads none. */
+    fun imagesAllowed(choices: String?): Boolean {
+        if (choices == null) return true
+        if (!choices.trimStart().startsWith("{")) return false
+        return IMAGES.find(choices)?.groupValues?.get(1) == "true"
+    }
 
     /** Whether the phone read that the owner allows the open Browser page with a chat turn; an unanswered read allows nothing. */
     fun readBrowserPageAllowed(context: Context): Boolean {
-        val snapshot = runCatching {
-            context.contentResolver.call(Uri.parse(PREFERENCES_URI), METHOD_SNAPSHOT, null, null)
-                ?.getBundle(RESULT_SNAPSHOT)
-        }.getOrNull() ?: return false
+        val snapshot = readSnapshot(context) ?: return false
         return browserPageAllowed(snapshot.getString(KEY_CHOICES), snapshot.getString(KEY_PREVIOUS_CHOICES))
     }
 
@@ -32,4 +44,9 @@ object AlphaShareChoices {
         if (!previousChoices.trimStart().startsWith("{")) return false
         return PREVIOUS_BROWSER_PAGE.find(previousChoices)?.groupValues?.get(1) != "false"
     }
+
+    private fun readSnapshot(context: Context): Bundle? = runCatching {
+        context.contentResolver.call(Uri.parse(PREFERENCES_URI), METHOD_SNAPSHOT, null, null)
+            ?.getBundle(RESULT_SNAPSHOT)
+    }.getOrNull()
 }

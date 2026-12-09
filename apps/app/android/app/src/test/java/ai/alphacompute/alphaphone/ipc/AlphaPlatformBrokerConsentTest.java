@@ -11,6 +11,7 @@ import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
 import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import android.Manifest;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
@@ -22,7 +23,9 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowSettings;
 
 /**
  * Verifies {@link AlphaPlatformBrokerService#keepGoogleConsent(boolean, boolean)} delegates to
@@ -138,5 +141,23 @@ public final class AlphaPlatformBrokerConsentTest {
         assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope(null, "GET"));
         assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", ""));
         assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", null));
+    }
+
+    @Test
+    public void diagnosticsFactsJsonReportsCoreOverlayAndMicPermissionStates() throws Exception {
+        ShadowSettings.setCanDrawOverlays(false);
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO);
+        AlphaPlatformBrokerService broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+
+        JSONObject denied = new JSONObject(broker.buildDiagnosticsFactsJson());
+        assertFalse(denied.getBoolean("overlayPermissionGranted"));
+        assertFalse(denied.getBoolean("recordAudioPermissionGranted"));
+
+        ShadowSettings.setCanDrawOverlays(true);
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO);
+
+        JSONObject granted = new JSONObject(broker.buildDiagnosticsFactsJson());
+        assertTrue(granted.getBoolean("overlayPermissionGranted"));
+        assertTrue(granted.getBoolean("recordAudioPermissionGranted"));
     }
 }
