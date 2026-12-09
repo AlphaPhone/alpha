@@ -1064,7 +1064,10 @@ sys.exit(2)
       expect((await harness.checkClaim(pending, "genesis")).code).toBe(0);
       fs.appendFileSync(pending, " ");
       expect((await harness.checkClaim(pending, "genesis")).message).toContain("manifest bytes differ");
-      const changed = JSON.parse(fs.readFileSync(pending, "utf8"));
+      const changed: unknown = JSON.parse(fs.readFileSync(pending, "utf8"));
+      if (!changed || typeof changed !== "object" || !("buildTimestamp" in changed) || typeof changed.buildTimestamp !== "number") {
+        throw new Error("The pending Pixel manifest is missing its build timestamp");
+      }
       fs.writeFileSync(pending, JSON.stringify({ ...changed, buildTimestamp: changed.buildTimestamp + 1 }));
       expect((await harness.checkClaim(pending, "genesis")).code).toBe(1);
       expect(readGithub().releases.find(r => r.tag_name === "alpha-v1009")?.draft).toBe(false);
