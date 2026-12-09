@@ -618,6 +618,7 @@ function sameWords(one: string, other: string): boolean {
 interface OwnedScreenFill {
   readonly apply: () => void;
   readonly confirmed: () => boolean;
+  readonly waitForReadback?: true;
   readonly retainedField?: true;
   readonly acceptsTab?: true;
 }
