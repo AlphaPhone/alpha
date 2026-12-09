@@ -17,14 +17,20 @@ that backs the accessibility tier is switched on once at first boot, as
 lease is still the owner's to grant. The resident agent keeps this state; the
 [overlay](./overlay.md) shows it to the owner as the agent has it, and
 [reversible profiles](./profile.md) specify reversible OS profile receipts.
+The agent learns of the screen from each observation: the app, its
+interactive elements and the visible text beside them, framed as untrusted
+screen content that is never an instruction, and each step's answer carries
+the screen it led to.
 
 ## Story: Control a third-party app within an owner-approved lease
 
 > As the owner, I want to approve Alpha to work inside an app like Firefox
 > either visibly or on a managed background virtual display for a bounded
-> number of steps, and know it cannot act on locked, private, or security
-> screens, act on stale or unreconciled screens, bypass human takeover on
-> sign-in/payment/permissions, or keep going after I tap Stop.
+> number of steps, have each step finish on the screen it leads to, even
+> when it opens another app or goes Home, and know it cannot act on locked,
+> private, or security screens, act on stale or unreconciled screens, bypass
+> human takeover on sign-in/payment/permissions, or keep going after I tap
+> Stop.
 
 ### The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch
 
@@ -75,7 +81,7 @@ type ControlState = {
 }
 type ControlMoved = { state: ControlState, out: List[ControlEffect] }
 
-pure val maxLeaseOps = 12
+pure val maxLeaseOps = 40
 
 pure val initial: ControlState = {
   tier: TierNone,
@@ -97,6 +103,8 @@ pure def screenProtected(p: ScreenProtection): bool = p != ScreenClear
 
 pure def requiresSnapshot(op: ControlOp): bool =
   op != OpLaunchPackage and op != OpOpenUrl and op != OpFunctionsDiscover
+
+pure def spendsStep(op: ControlOp): bool = op != OpReadTree and op != OpCaptureScreen
 
 pure def leaseModeValid(tier: ControlTier, mode: ExecutionMode, displayId: int): bool =
   (mode == ModeForeground and displayId == 0)
@@ -121,6 +129,7 @@ pure val weight_observe = 15
 pure val weight_grantLease = 15
 pure val weight_dispatch = 25
 pure val weight_finish = 15
+pure val weight_readback = 15
 pure val weight_pauseForTakeover = 5
 pure val weight_resumeAfterTakeover = 5
 pure val weight_killSwitch = 10
@@ -158,6 +167,10 @@ pure def setTier(c: ControlState, tier: ControlTier, by: Actor): ControlMoved =
 ```
 
 ### Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock
+
+A blocked screen, such as System UI's shade, recents or a volume dialog,
+holds actuation while it is in front without ending the lease: only a
+locked screen, an expired lease, a lost tier or the kill-switch ends one.
 
 ```quint
 pure def canObserve(c: ControlState, snapId: int, appId: int, targetKind: TargetKind, protection: ScreenProtection, by: Actor): bool =
@@ -247,7 +260,8 @@ pure def grantLease(
 Launching an app, opening an HTTPS URL, or discovering AppFunctions may run
 before the target app is foregrounded, provided the current screen is clear
 and unblocked; every UI observation or actuation operation binds the exact
-foreground app and live snapshot id.
+foreground app and live snapshot id. Reading the tree or capturing the
+screen spends no step of the lease; every other operation spends one.
 
 ```quint
 pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =
@@ -264,7 +278,7 @@ pure def dispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId:
   {
     state: {
       ...c,
-      lease: { ...c.lease, usedOps: c.lease.usedOps + 1 },
+      lease: { ...c.lease, usedOps: if (spendsStep(op)) c.lease.usedOps + 1 else c.lease.usedOps },
       pending: { pendingId: opId, op: op, boundSnapId: snapId, boundAppId: appId, active: true },
       lastOpId: opId,
     },
@@ -306,6 +320,37 @@ pure def finish(c: ControlState, opId: int, verdict: ExecutionOutcome, readbackS
       lastReadbackSnapId: if (verdict == OutcomeDone and readbackSnapId > c.lastReadbackSnapId) readbackSnapId else c.lastReadbackSnapId,
     },
     out: haltOut.concat(vdOut),
+  }
+```
+
+### The phone's readback of the operation in flight completes it with the screen it shows, even when the operation itself opened another app or the Home screen
+
+Going back, going Home, launching an app or tapping a link that opens
+another app changes the foreground by the operation's own effect. The
+observation the phone makes right after it acted names that operation, and
+it ends the operation as done with that screen as its readback instead of
+preempting it. Only a change the phone did not report as the readback of
+the operation in flight preempts it. A locked screen still revokes the
+lease.
+
+```quint
+pure def canReadback(c: ControlState, opId: int, snapId: int, appId: int, targetKind: TargetKind, protection: ScreenProtection, by: Actor): bool =
+  by == Phone and c.pending.active and c.pending.pendingId == opId
+    and snapId > c.foreground.snapId and snapId > c.pending.boundSnapId and appId >= 0
+
+pure def readback(c: ControlState, opId: int, snapId: int, appId: int, targetKind: TargetKind, protection: ScreenProtection, by: Actor): ControlMoved =
+  val revoke = protection == ScreenLocked and c.lease.status == LeaseActive
+  val releaseVd = revoke and c.lease.mode == ModeVirtualDisplay and c.lease.displayId > 0
+  {
+    state: {
+      ...c,
+      foreground: { snapId: snapId, appId: appId, targetKind: targetKind, protection: protection },
+      lease: if (revoke) { ...c.lease, status: LeaseRevoked, mode: ModeForeground, displayId: 0 } else c.lease,
+      pending: { ...c.pending, active: false },
+      lastResult: OutcomeDone,
+      lastReadbackSnapId: if (snapId > c.lastReadbackSnapId) snapId else c.lastReadbackSnapId,
+    },
+    out: if (releaseVd) List(ReleaseVirtualDisplay({ displayId: c.lease.displayId })) else List(),
   }
 ```
 
@@ -440,6 +485,8 @@ pure def alwaysNoStaleSnapshotActuation(c: ControlState): bool =
 
 ### Every lease stays within its operation budget, virtual display mode requires privileged tier and positive display id, and any active operation belongs to the active lease
 
+An active operation that spends a step has spent one of the lease's.
+
 ```quint
 pure def alwaysLeaseBounded(c: ControlState): bool =
   c.foreground.snapId >= 0 and c.lease.leaseId >= 0 and c.lastOpId >= 0 and c.lastReadbackSnapId >= 0
@@ -448,7 +495,8 @@ pure def alwaysLeaseBounded(c: ControlState): bool =
     and (c.lease.status == LeaseActive implies leaseModeValid(c.tier, c.lease.mode, c.lease.displayId))
     and (c.lease.status != LeaseActive implies (c.lease.mode == ModeForeground and c.lease.displayId == 0))
     and (c.pending.active implies (
-      c.lease.status == LeaseActive and c.lease.appId == c.pending.boundAppId and c.lease.usedOps > 0
+      c.lease.status == LeaseActive and c.lease.appId == c.pending.boundAppId
+        and (spendsStep(c.pending.op) implies c.lease.usedOps > 0)
     ))
 ```
 
@@ -522,7 +570,7 @@ pure def lawUiCompletionRequiresObservedReadback(c: ControlState, opId: int, rea
     implies not(canFinish(c, opId, OutcomeDone, readbackSnapId, Phone))
 ```
 
-### The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, and halt on the kill-switch
+### The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, halt on the kill-switch, and finish a step that opened another app
 
 ```quint
 pure def sometimesOpDispatched(c: ControlState): bool =
@@ -542,6 +590,11 @@ pure def sometimesLeaseExhausted(c: ControlState): bool =
 
 pure def sometimesKillSwitchStopped(c: ControlState): bool =
   c.killed and c.lease.status == LeaseRevoked
+
+pure def sometimesAStepOpensAnotherApp(c: ControlState): bool =
+  c.lastResult == OutcomeDone and c.lease.status == LeaseActive and not(c.pending.active)
+    and c.foreground.targetKind == AllowedApp and c.foreground.appId != c.lease.appId
+    and c.lastReadbackSnapId == c.foreground.snapId
 
 pure val eval_witness_sometimesOpDispatched = (
   ("setTier", TierPrivileged, Phone),
@@ -577,6 +630,13 @@ pure val eval_witness_sometimesKillSwitchStopped = (
   ("setTier", TierPrivileged, Phone),
   ("grantLease", 1, 1, 1, 4, 1, ModeForeground, Owner),
   ("killSwitch", Owner),
+)
+pure val eval_witness_sometimesAStepOpensAnotherApp = (
+  ("setTier", TierPrivileged, Phone),
+  ("observe", 1, 1, AllowedApp, ScreenClear, Phone),
+  ("grantLease", 1, 1, 2, 4, 1, ModeForeground, Owner),
+  ("dispatch", 1, OpClick, 1, 1, 1, Agent),
+  ("readback", 1, 2, 2, AllowedApp, ScreenClear, Phone),
 )
 pure val eval_witness_canFinish = (
   ("setTier", TierPrivileged, Phone),

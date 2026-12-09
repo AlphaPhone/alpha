@@ -301,7 +301,7 @@ public final class AlphaControlPolicyTest {
                 new AlphaUiControlExecutor.TransportResponse(200, "{\"op\":null}".getBytes(StandardCharsets.UTF_8))
             ),
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
-            (includeNonInteractive, maxNodes, shot) -> {
+            (includeNonInteractive, maxNodes, shot, readback) -> {
                 startupObserved.countDown();
                 return 1;
             },
@@ -316,6 +316,7 @@ public final class AlphaControlPolicyTest {
         }
 
         List<JSONObject> postSnapReceipts = new ArrayList<>();
+        List<AlphaUiControlExecutor.Readback> readbacks = new ArrayList<>();
         AtomicInteger pushCount = new AtomicInteger(0);
         AtomicInteger nextSnap = new AtomicInteger(10);
         AlphaUiControlExecutor.NativeAgentTransport clickTransport = (method, path, body) -> {
@@ -336,8 +337,9 @@ public final class AlphaControlPolicyTest {
             null,
             clickTransport,
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("done", null, null),
-            (includeNonInteractive, maxNodes, shot) -> {
+            (includeNonInteractive, maxNodes, shot, readback) -> {
                 pushCount.incrementAndGet();
+                readbacks.add(readback);
                 return nextSnap.incrementAndGet();
             },
             () -> true,
@@ -345,8 +347,9 @@ public final class AlphaControlPolicyTest {
         );
         postSnapExecutor.pollOnce();
         check(pushCount.get() == 1, "completed ui_click must trigger one post-actuation observation");
-        check(postSnapReceipts.size() == 1, "completed ui_click must post receipt");
-        check(postSnapReceipts.get(0).getInt("postSnapshotId") == 11, "receipt must include refreshed postSnapshotId");
+        check(readbacks.size() == 1 && readbacks.get(0) != null && readbacks.get(0).opId() == 201,
+            "the post-actuation observation reads back op 201, so the agent completes it on that screen even in another app");
+        check(postSnapReceipts.isEmpty(), "an operation completed by its readback posts no second receipt");
 
         List<JSONObject> refusedReceipts = new ArrayList<>();
         AtomicInteger refusedPushCount = new AtomicInteger(0);
@@ -367,7 +370,7 @@ public final class AlphaControlPolicyTest {
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             (op, snapId, expectedPkg) -> new AlphaUiControlExecutor.StepOutcome("refused", "NODE_CLICK_FAILED", null),
-            (includeNonInteractive, maxNodes, shot) -> {
+            (includeNonInteractive, maxNodes, shot, readback) -> {
                 refusedPushCount.incrementAndGet();
                 return 99;
             },
@@ -401,7 +404,7 @@ public final class AlphaControlPolicyTest {
                 return CompletableFuture.completedFuture(new AlphaUiControlExecutor.TransportResponse(200, "{}".getBytes(StandardCharsets.UTF_8)));
             },
             null,
-            (includeNonInteractive, maxNodes, shot) -> 0,
+            (includeNonInteractive, maxNodes, shot, readback) -> 0,
             () -> true,
             0L
         );
@@ -439,7 +442,7 @@ public final class AlphaControlPolicyTest {
                 );
             },
             null,
-            (includeNonInteractive, maxNodes, shot) -> {
+            (includeNonInteractive, maxNodes, shot, readback) -> {
                 connectedPush.countDown();
                 return 1;
             },
@@ -455,6 +458,10 @@ public final class AlphaControlPolicyTest {
             executor.onServiceStateChanged(true);
             check(connectedPush.await(2, TimeUnit.SECONDS), "connecting service must push an observation");
             check(connectedPoll.await(2, TimeUnit.SECONDS), "connecting service must wake polling");
+
+            executor.onForegroundChanged("com.android.systemui", "com.android.systemui.recents.RecentsActivity");
+            check(!disableInterrupt.await(300, TimeUnit.MILLISECONDS),
+                "System UI in front holds actuation through its observation and never interrupts or ends the lease");
 
             live.set(false);
             executor.onServiceStateChanged(false);

@@ -316,6 +316,23 @@ export const driver: Driver<ObservedControlView> = {
         entry.out = moved.effects.map(specEffectOf);
         return "accepted";
       }
+      case "readback": {
+        const current = coordinator.readState();
+        if (by !== "Phone" || event.appId < 0 || current.pending?.opId !== event.opId || event.snapId <= current.pending.boundSnapId) return "refused";
+        const moved = coordinator.observe({
+          tier: current.tier,
+          snapshotId: event.snapId,
+          packageName: packageFor(event.appId, event.targetKind),
+          activityName: "",
+          protection: event.protection,
+          windowCount: 1,
+          nodes: [],
+          readbackOpId: event.opId,
+        }, 0);
+        if (!moved.ok) return "refused";
+        entry.out = moved.effects.map(specEffectOf);
+        return "accepted";
+      }
       case "grantLease": {
         if (by !== "Owner" || event.appId <= 0) return "refused";
         const durationMs = (event.expiresAt - event.now) * TIME_SCALE_MS;
