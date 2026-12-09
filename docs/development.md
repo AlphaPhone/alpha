@@ -44,6 +44,18 @@ pnpm no-bun                          # Enforce zero Bun usage across tracked fil
 pnpm verify                          # Full CI gate (no-bun, build, typecheck, test, browser, check, lint, analyze, selftest)
 ```
 
+The Android foundation workflow can build a signed debug Core APK for a
+device lab from the selected branch.
+
+```sh
+gh workflow run android.yml --ref codex/alpha-screen-integration -f flavor=core
+```
+
+The run records the checked-out commit and uploads `core-debug.apk` and its
+build and audit evidence. It runs the Core, Android control and IPC JVM
+tests. Installing the APK with the lab signer and replaying the live
+Android controls are separate checks.
+
 ### Browser test runs
 
 Run `pnpm test:browser` locally before finalising a PR. Production flag-off bundle checks run via:

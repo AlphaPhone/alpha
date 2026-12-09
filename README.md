@@ -1284,12 +1284,15 @@ labeled control. Account linking, Android permission prompts, passwords and
 payment surfaces retain their existing owner controls.
 
 Phone Use can complement these controls with a separate owner-approved
-lease for a foreground Android app. A named press uses the exact visible,
-enabled accessibility node from the observed window. Ask Alpha confirms
-that Android accepted the press and that it observed the resulting screen.
-Text entry requires Android's **Set text** action and a local readback of
-the exact value in the same field. An unconfirmed result needs a fresh
-observation. Pressing a submit button is a separate action.
+lease for a foreground Android app. With **See screen** already on, open
+Core's Ask Alpha over the app and enter **Describe the screen**, **Press**
+followed by a visible label, or **Fill** followed by the field label and
+`with` plus the value. **Allow** grants the displayed lease. Repeat the
+command to use it. Ask Alpha confirms a press after Android accepts the
+action and the resulting screen is observed. Text entry requires Android's
+**Set text** action and a local readback in the same field. An unconfirmed
+result needs a fresh observation. Pressing a submit button is a separate
+action.
 
 Android AppFunctions runs functions that apps explicitly publish. Cross-app
 execution needs Android 16 and an eligible permission grant. The app still
