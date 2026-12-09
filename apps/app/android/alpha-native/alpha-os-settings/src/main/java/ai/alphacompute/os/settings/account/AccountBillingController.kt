@@ -162,6 +162,7 @@ data class AccountBillingUiState(
     val agentGmailChangesAllowed: Boolean = false,
     val agentCalendarEditsAllowed: Boolean = false,
     val cloudPolicyNotice: String? = null,
+    val billingManagementNotice: String? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
     val emailSignIn: EmailSignInFlowState = EmailSignInFlowState(),
@@ -246,7 +247,13 @@ class AccountBillingController(
     }
 
     fun clearFeedback() {
-        _state.update { it.copy(statusMessage = null, errorMessage = null) }
+        _state.update {
+            it.copy(
+                billingManagementNotice = null,
+                statusMessage = null,
+                errorMessage = null,
+            )
+        }
     }
 
     fun refresh(force: Boolean = false, triggerAgentRehandshake: Boolean = false) {
@@ -644,6 +651,7 @@ class AccountBillingController(
                         awaitingSignInReturn = false,
                         googleLeaseUpgradeNeeded = false,
                         cloudPolicyNotice = null,
+                        billingManagementNotice = null,
                         emailSignIn = EmailSignInFlowState(),
                         statusMessage = "Signed out of Alpha Cloud. Session tokens cleared.",
                         errorMessage = null,
@@ -735,12 +743,40 @@ class AccountBillingController(
                 expectedCredentialId = _state.value.signIn.credentialId,
             )
             if (!reply.isSuccess) {
+                if (isFreshSessionBillingRefusal(reply)) {
+                    val latestInvoiceUrl = _state.value.invoices.firstNotNullOfOrNull {
+                        parseStripeBillingUrl(it.hostedInvoiceUrl)
+                    }
+                    if (latestInvoiceUrl != null && openVerifiedUrl(latestInvoiceUrl)) {
+                        _state.update {
+                            it.copy(
+                                statusMessage = "Opened your latest Stripe invoice.",
+                                billingManagementNotice = BILLING_PORTAL_INVOICE_FALLBACK_NOTICE,
+                                errorMessage = null,
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                statusMessage = null,
+                                billingManagementNotice = BILLING_PORTAL_UNAVAILABLE_NOTICE,
+                                errorMessage = null,
+                            )
+                        }
+                    }
+                    return@launchAction
+                }
                 reportCloudFailure(reply, "Could not open billing portal.")
                 return@launchAction
             }
             val url = SettingsJson.parseObject(reply.body)?.str("url")
             if (!url.isNullOrBlank() && openVerifiedUrl(url)) {
-                _state.update { it.copy(statusMessage = "Opened billing portal.") }
+                _state.update {
+                    it.copy(
+                        billingManagementNotice = null,
+                        statusMessage = "Opened billing portal.",
+                    )
+                }
             } else {
                 _state.update { it.copy(errorMessage = "Billing portal link is unavailable.") }
             }
@@ -778,10 +814,25 @@ class AccountBillingController(
                 expectedCredentialId = _state.value.signIn.credentialId,
             )
             if (!reply.isSuccess) {
+                if (isFreshSessionBillingRefusal(reply)) {
+                    _state.update {
+                        it.copy(
+                            statusMessage = null,
+                            billingManagementNotice = BILLING_CANCEL_UNAVAILABLE_NOTICE,
+                            errorMessage = null,
+                        )
+                    }
+                    return@launchAction
+                }
                 reportCloudFailure(reply, "Could not cancel subscription.")
                 return@launchAction
             }
-            _state.update { it.copy(statusMessage = "Subscription will end at the close of the current period.") }
+            _state.update {
+                it.copy(
+                    billingManagementNotice = null,
+                    statusMessage = "Subscription will end at the close of the current period.",
+                )
+            }
             refresh()
         }
     }
@@ -800,6 +851,16 @@ class AccountBillingController(
                 expectedCredentialId = _state.value.signIn.credentialId,
             )
             if (!reviewReply.isSuccess) {
+                if (isFreshSessionBillingRefusal(reviewReply)) {
+                    _state.update {
+                        it.copy(
+                            statusMessage = null,
+                            billingManagementNotice = BILLING_KEEP_UNAVAILABLE_NOTICE,
+                            errorMessage = null,
+                        )
+                    }
+                    return@launchAction
+                }
                 reportCloudFailure(reviewReply, "Could not confirm renewal details.")
                 return@launchAction
             }
@@ -822,10 +883,25 @@ class AccountBillingController(
                 expectedCredentialId = _state.value.signIn.credentialId,
             )
             if (!reply.isSuccess) {
+                if (isFreshSessionBillingRefusal(reply)) {
+                    _state.update {
+                        it.copy(
+                            statusMessage = null,
+                            billingManagementNotice = BILLING_KEEP_UNAVAILABLE_NOTICE,
+                            errorMessage = null,
+                        )
+                    }
+                    return@launchAction
+                }
                 reportCloudFailure(reply, "Could not keep subscription active.")
                 return@launchAction
             }
-            _state.update { it.copy(statusMessage = "Subscription renewal restored.") }
+            _state.update {
+                it.copy(
+                    billingManagementNotice = null,
+                    statusMessage = "Subscription renewal restored.",
+                )
+            }
             refresh()
         }
     }
@@ -1035,7 +1111,14 @@ class AccountBillingController(
 
     private fun launchAction(actionName: String, block: suspend () -> Unit) {
         if (actionJob?.isActive == true) return
-        _state.update { it.copy(busyAction = actionName, errorMessage = null, statusMessage = null) }
+        _state.update {
+            it.copy(
+                busyAction = actionName,
+                billingManagementNotice = null,
+                errorMessage = null,
+                statusMessage = null,
+            )
+        }
         actionJob = scope.launch {
             try {
                 block()
@@ -1116,8 +1199,22 @@ class AccountBillingController(
         const val PATH_GOOGLE_DISCONNECT = "/api/v1/eliza/google/disconnect"
 
         private const val PRODUCTION_ENV_JSON = """{"environment":"production"}"""
+        const val BILLING_SUPPORT_EMAIL = "developer@elizalabs.ai"
         private const val CLOUD_POLICY_NOTICE =
             "Alpha Core suite policy has not enabled Alpha Cloud proxy routes for Alpha OS Settings yet."
+        private const val BILLING_PORTAL_INVOICE_FALLBACK_NOTICE =
+            "Opened your latest Stripe invoice. For payment method updates or plan changes, contact $BILLING_SUPPORT_EMAIL."
+        private const val BILLING_PORTAL_UNAVAILABLE_NOTICE =
+            "Direct billing portal management requires step-up verification not yet enabled on this device. For payment updates or billing changes, contact $BILLING_SUPPORT_EMAIL."
+        private const val BILLING_CANCEL_UNAVAILABLE_NOTICE =
+            "In-app plan cancellation requires step-up verification not yet enabled on this device. To cancel before your next renewal, contact $BILLING_SUPPORT_EMAIL."
+        private const val BILLING_KEEP_UNAVAILABLE_NOTICE =
+            "In-app subscription renewal changes require step-up verification not yet enabled on this device. To keep your plan active, contact $BILLING_SUPPORT_EMAIL."
+        private val STRIPE_BILLING_HOSTS = setOf(
+            "checkout.stripe.com",
+            "billing.stripe.com",
+            "invoice.stripe.com",
+        )
 
         val DEFAULT_GOOGLE_CAPABILITIES: List<String> = listOf(
             "google.basic_identity",
@@ -1301,6 +1398,31 @@ class AccountBillingController(
             if (uri.path != "/o/oauth2/v2/auth") return null
             if (uri.rawUserInfo != null || uri.rawAuthority.orEmpty().contains('@')) return null
             return trimmed
+        }
+
+        fun parseStripeBillingUrl(raw: String?): String? {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return null
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            if (!"https".equals(uri.scheme, ignoreCase = true)) return null
+            val host = uri.host?.lowercase(Locale.ROOT) ?: return null
+            if (host !in STRIPE_BILLING_HOSTS) return null
+            if (uri.port != -1 && uri.port != 443) return null
+            if (uri.rawUserInfo != null || uri.rawAuthority.orEmpty().contains('@')) return null
+            return trimmed
+        }
+
+        fun isFreshSessionBillingRefusal(reply: SettingsBrokerReply): Boolean {
+            if (reply.isPolicyDenied) return true
+            val code = reply.errorCode?.lowercase(Locale.ROOT).orEmpty()
+            return code == "not-listed" ||
+                code == "not_listed" ||
+                code == "cloud-not-listed" ||
+                code.contains("reauth") ||
+                code.contains("fresh-session") ||
+                code.contains("fresh_session") ||
+                code.contains("step-up") ||
+                code.contains("step_up")
         }
 
         fun parseGoogleAccounts(raw: String?): List<GoogleAccountLink> {
