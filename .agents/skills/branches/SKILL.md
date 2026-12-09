@@ -111,7 +111,7 @@ turn it back on.
 | After a pull request merges | `git fetch --prune`, delete the merged local/remote branch, then `vibestack clean` and `vibestack clean --apply` |
 | Easy/obvious change or CI fix | Merge directly into the integration branch (`develop` where the repo uses one, else `main`) instead of opening a PR |
 | After opening a PR with no other queued work | Wait for CI and merge it into `develop` (or `main`), or merge immediately when a trivial change will obviously pass CI |
-| At the end of a session | Ensure every pushed branch is merged or has a PR, prune finished branches, review stale agent branches (`fix/*`, `fix-*`, `claude/*`, `codex/*`, etc.), run `vibestack clean`, and say in your report what it can reclaim |
+| At the end of a session | Ensure every pushed branch is merged or has a PR, prune finished branches, review stale agent branches (`fix/*`, `fix-*`, `claude/*`, `codex/*`, etc.), run `vibestack clean`, and report what it can reclaim. Explain each new, changed or removed story, rule or contract and its signoff status. |
 | The disk is filling up | `vibestack clean --idle --orphans --machine`; read every line before adding `--apply` |
 
 ## Classes
