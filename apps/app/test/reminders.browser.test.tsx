@@ -363,7 +363,10 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   const savedRows = resultsArea.filter({ has: heading });
   await expect.element(heading).toBeVisible();
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
-  await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
+  const openConversation = dock.getByRole("button", { name: "Open conversation", exact: true });
+  const minimize = dock.getByRole("button", { name: "Minimize chat", exact: true });
+  const smartLists = resultsArea.getByRole("region", { name: "Smart lists", exact: true });
+  await openConversation.click();
   const send = async (label: string, next: () => readonly unknown[]) => {
     Object.assign(world.ask, { nextReplyChunks: ["Working on the visible reminder."], nextActions: next });
     await dock.getByRole("textbox", { name: "Message Alpha" }).fill(`Press ${label}`);
@@ -384,12 +387,16 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await expect.element(savedRows.getByText(second.title, { exact: true })).toBeVisible();
   expect(JSON.stringify(world.ask.metadata)).not.toMatch(/Private first errand|Private first notes|Private second errand|Private second notes/u);
 
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByRole("region", { name: "Smart lists", exact: true }).getByRole("button", { name: /^\d+ All$/u }).click();
-  await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
+  await minimize.click();
+  await savedRows.getByRole("button", { name: "Back", exact: true }).click();
+  await expect.element(smartLists).toBeVisible();
+  await smartLists.getByRole("button", { name: /^\d+ All$/u }).click();
+  const allHeading = resultsArea.getByRole("heading", { name: "All", exact: true });
+  await expect.element(allHeading).toBeVisible();
   await expect.element(heading).toBeVisible();
   await expect.element(savedRows.getByText(defaultItem.title, { exact: true })).toBeVisible();
   const groupedTurns = world.ask.metadata.length;
+  await openConversation.click();
   await send(opening.label, proposeDirect(world, review, "open-first-in-second-group", opening));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-first-in-second-group", outcome: "applied" }));
   const groupedScreen = JSON.stringify(world.ask.metadata.at(-1));
@@ -398,19 +405,22 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(first.notes);
   await send("Back", proposeDirect(world, review, "back-to-smart-all", { type: "screen_press", label: "Back" }));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "back-to-smart-all", outcome: "applied" }));
-  await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
+  await expect.element(allHeading).toBeVisible();
   await expect.element(heading).toBeVisible();
   const shared = JSON.stringify(world.ask.metadata.slice(groupedTurns));
   for (const privateValue of [list.name, first.title, first.notes, first.dueDate, second.title, second.notes, defaultItem.title]) {
     expect(shared).not.toContain(privateValue);
   }
-  await resultsArea.filter({ has: heading }).getByRole("button", { name: "Back", exact: true }).click();
+  await minimize.click();
+  await resultsArea.filter({ has: allHeading }).getByRole("button", { name: "Back", exact: true }).click();
+  await expect.element(smartLists).toBeVisible();
   const search = resultsArea.getByRole("searchbox", { name: "Search reminders", exact: true });
   const query = "second notes";
   await search.fill(query);
   await expect.element(resultsArea.getByText(second.title, { exact: true })).toBeVisible();
   const searchTurns = world.ask.metadata.length;
   const openingSearchResult = { type: "screen_press", label: "Open reminder in position 1" } as const;
+  await openConversation.click();
   await send(openingSearchResult.label, proposeDirect(world, review, "open-first-search-reminder", openingSearchResult));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-first-search-reminder", outcome: "applied" }));
   await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(second.title);
