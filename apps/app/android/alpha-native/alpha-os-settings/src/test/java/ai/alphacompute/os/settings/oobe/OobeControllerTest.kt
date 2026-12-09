@@ -11,6 +11,8 @@ import ai.alphacompute.os.settings.selectRecommendedLocalModel
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -45,9 +47,22 @@ class OobeControllerTest {
         var userSetupComplete: Boolean = true,
         var micGranted: Boolean = false,
         var overlayGranted: Boolean = false,
+        var deviceBasics: OobeDeviceBasics = OobeDeviceBasics(
+            languageLabel = "English (United States)",
+            timeZoneLabel = "America/Los_Angeles",
+            wifiStatusLabel = "Not connected",
+            wifiConnected = false,
+            networkConnected = false,
+        ),
+        var languageSettingsAvailable: Boolean = true,
+        var dateTimeSettingsAvailable: Boolean = true,
+        var wifiSettingsAvailable: Boolean = true,
     ) : OobeSystemAdapter {
         var receiverDisabledCount = 0
         var overlaySettingsOpenedCount = 0
+        var languageSettingsOpenedCount = 0
+        var dateTimeSettingsOpenedCount = 0
+        var wifiSettingsOpenedCount = 0
         var homeLaunchedCount = 0
 
         override fun isUserUnlocked(): Boolean = userUnlocked
@@ -67,6 +82,23 @@ class OobeControllerTest {
         override fun launchHome(): Boolean {
             homeLaunchedCount += 1
             return true
+        }
+
+        override fun readDeviceBasics(): OobeDeviceBasics = deviceBasics
+
+        override fun openLanguageSettings(): Boolean {
+            languageSettingsOpenedCount += 1
+            return languageSettingsAvailable
+        }
+
+        override fun openDateTimeSettings(): Boolean {
+            dateTimeSettingsOpenedCount += 1
+            return dateTimeSettingsAvailable
+        }
+
+        override fun openWifiSettings(): Boolean {
+            wifiSettingsOpenedCount += 1
+            return wifiSettingsAvailable
         }
     }
 
@@ -286,5 +318,147 @@ class OobeControllerTest {
         assertTrue(AlphaOobeStatusProvider.matchesStatusPath("status"))
         assertFalse(AlphaOobeStatusProvider.matchesStatusPath("/secret"))
         assertFalse(AlphaOobeStatusProvider.matchesStatusPath(null))
+    }
+
+    @Test
+    fun deviceBasicsRefreshAndSettingsActionsUpdateStateAndGuardUnavailableIntents() {
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter()
+        val controller = OobeController(preferences = prefs, systemAdapter = system)
+        controller.start(AlphaThemeMode.InkDark)
+
+        assertEquals("English (United States)", controller.state.value.deviceBasics.languageLabel)
+        assertEquals("America/Los_Angeles", controller.state.value.deviceBasics.timeZoneLabel)
+        assertEquals("Not connected", controller.state.value.deviceBasics.wifiStatusLabel)
+        assertFalse(controller.state.value.deviceBasics.wifiConnected)
+        assertFalse(controller.state.value.deviceBasics.networkConnected)
+
+        assertTrue(controller.openLanguageSettings())
+        assertTrue(controller.openDateTimeSettings())
+        assertTrue(controller.openWifiSettings())
+        assertEquals(1, system.languageSettingsOpenedCount)
+        assertEquals(1, system.dateTimeSettingsOpenedCount)
+        assertEquals(1, system.wifiSettingsOpenedCount)
+        assertNull(controller.state.value.errorMessage)
+
+        system.languageSettingsAvailable = false
+        assertFalse(controller.openLanguageSettings())
+        assertNotNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.errorMessage!!.contains("language"))
+
+        system.dateTimeSettingsAvailable = false
+        assertFalse(controller.openDateTimeSettings())
+        assertNotNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.errorMessage!!.contains("date and time"))
+
+        system.wifiSettingsAvailable = false
+        assertFalse(controller.openWifiSettings())
+        assertNotNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.errorMessage!!.contains("Wi-Fi"))
+
+        system.wifiSettingsAvailable = true
+        assertTrue(controller.openWifiSettings())
+        assertNull(controller.state.value.errorMessage)
+
+        system.deviceBasics = OobeDeviceBasics(
+            languageLabel = "Japanese (Japan)",
+            timeZoneLabel = "Asia/Tokyo",
+            wifiStatusLabel = "Connected (AlphaLab)",
+            wifiConnected = true,
+            networkConnected = true,
+        )
+        controller.refreshDeviceBasics()
+        assertEquals("Japanese (Japan)", controller.state.value.deviceBasics.languageLabel)
+        assertEquals("Asia/Tokyo", controller.state.value.deviceBasics.timeZoneLabel)
+        assertEquals("Connected (AlphaLab)", controller.state.value.deviceBasics.wifiStatusLabel)
+        assertTrue(controller.state.value.deviceBasics.wifiConnected)
+        assertTrue(controller.state.value.deviceBasics.networkConnected)
+    }
+
+    @Test
+    fun deviceBasicsFormatterNormalizesLocaleTimeZoneAndWifiStates() {
+        assertEquals("System default", OobeDeviceBasicsFormatter.formatLanguageLabel(null))
+        assertEquals("System default", OobeDeviceBasicsFormatter.formatLanguageLabel("   "))
+        assertEquals("English (United States)", OobeDeviceBasicsFormatter.formatLanguageLabel("english (United States)"))
+        assertEquals("Deutsch (Deutschland)", OobeDeviceBasicsFormatter.formatLanguageLabel("Deutsch (Deutschland)"))
+
+        assertEquals("System time", OobeDeviceBasicsFormatter.formatTimeZoneLabel(null))
+        assertEquals("System time", OobeDeviceBasicsFormatter.formatTimeZoneLabel(" "))
+        assertEquals("America/New_York", OobeDeviceBasicsFormatter.formatTimeZoneLabel(" America/New_York "))
+
+        assertEquals("AlphaLab", OobeDeviceBasicsFormatter.sanitizeWifiSsid("\"AlphaLab\""))
+        assertNull(OobeDeviceBasicsFormatter.sanitizeWifiSsid("<unknown ssid>"))
+        assertNull(OobeDeviceBasicsFormatter.sanitizeWifiSsid("\"<unknown ssid>\""))
+        assertNull(OobeDeviceBasicsFormatter.sanitizeWifiSsid("0x"))
+        assertNull(OobeDeviceBasicsFormatter.sanitizeWifiSsid("   "))
+
+        val wifiNamed = OobeDeviceBasicsFormatter.formatWifiStatus(
+            wifiConnected = true,
+            hasInternet = true,
+            wifiSsid = "\"AlphaLab\"",
+            cellularConnected = false,
+            ethernetConnected = false,
+        )
+        assertEquals("Connected (AlphaLab)", wifiNamed.statusLabel)
+        assertTrue(wifiNamed.wifiConnected)
+        assertTrue(wifiNamed.networkConnected)
+        assertFalse(wifiNamed.wifiLimited)
+
+        val wifiRedacted = OobeDeviceBasicsFormatter.formatWifiStatus(
+            wifiConnected = true,
+            hasInternet = true,
+            wifiSsid = "<unknown ssid>",
+            cellularConnected = false,
+            ethernetConnected = false,
+        )
+        assertEquals("Connected via Wi-Fi", wifiRedacted.statusLabel)
+        assertTrue(wifiRedacted.wifiConnected)
+        assertTrue(wifiRedacted.networkConnected)
+        assertFalse(wifiRedacted.wifiLimited)
+
+        val wifiLimited = OobeDeviceBasicsFormatter.formatWifiStatus(
+            wifiConnected = true,
+            hasInternet = false,
+            wifiSsid = null,
+            cellularConnected = false,
+            ethernetConnected = false,
+        )
+        assertEquals("Wi-Fi connected (limited)", wifiLimited.statusLabel)
+        assertTrue(wifiLimited.wifiConnected)
+        assertFalse(wifiLimited.networkConnected)
+        assertTrue(wifiLimited.wifiLimited)
+
+        val cellular = OobeDeviceBasicsFormatter.formatWifiStatus(
+            wifiConnected = false,
+            hasInternet = true,
+            wifiSsid = null,
+            cellularConnected = true,
+            ethernetConnected = false,
+        )
+        assertEquals("Connected via cellular", cellular.statusLabel)
+        assertFalse(cellular.wifiConnected)
+        assertTrue(cellular.networkConnected)
+
+        val ethernet = OobeDeviceBasicsFormatter.formatWifiStatus(
+            wifiConnected = false,
+            hasInternet = true,
+            wifiSsid = null,
+            cellularConnected = false,
+            ethernetConnected = true,
+        )
+        assertEquals("Connected via Ethernet", ethernet.statusLabel)
+        assertFalse(ethernet.wifiConnected)
+        assertTrue(ethernet.networkConnected)
+
+        val offline = OobeDeviceBasicsFormatter.formatWifiStatus(
+            wifiConnected = false,
+            hasInternet = false,
+            wifiSsid = null,
+            cellularConnected = false,
+            ethernetConnected = false,
+        )
+        assertEquals("Not connected", offline.statusLabel)
+        assertFalse(offline.wifiConnected)
+        assertFalse(offline.networkConnected)
     }
 }

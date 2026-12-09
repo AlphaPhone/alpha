@@ -463,6 +463,14 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshOobePermissions() = oobeController.refreshPermissions()
 
+    fun refreshOobeDeviceBasics() = oobeController.refreshDeviceBasics()
+
+    fun openOobeLanguageSettings() = oobeController.openLanguageSettings()
+
+    fun openOobeDateTimeSettings() = oobeController.openDateTimeSettings()
+
+    fun openOobeWifiSettings() = oobeController.openWifiSettings()
+
     fun openOobeOverlaySettings() = oobeController.openOverlayPermissionSettings()
 
     fun completeOobeAndGoHome(): Boolean {

@@ -13,6 +13,7 @@ import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import ai.alphacompute.os.settings.oobe.OobeAiOption
+import ai.alphacompute.os.settings.oobe.OobeDeviceBasics
 import ai.alphacompute.os.settings.oobe.OobeStep
 import ai.alphacompute.os.settings.oobe.OobeUiState
 import ai.alphacompute.os.settings.screens.ByokLlmKeyEditorContent
@@ -55,10 +56,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.Memory
@@ -66,7 +69,9 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Redeem
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.VerifiedUser
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -165,6 +170,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     providerKeysState = providerKeysState,
                     localAiState = osState.localAi,
                     onBeginSetup = viewModel::beginOobeSetup,
+                    onOpenLanguageSettings = { viewModel.openOobeLanguageSettings() },
+                    onOpenDateTimeSettings = { viewModel.openOobeDateTimeSettings() },
+                    onOpenWifiSettings = { viewModel.openOobeWifiSettings() },
                     onNextStep = viewModel::nextOobeStep,
                     onPreviousStep = viewModel::previousOobeStep,
                     onGoToStep = viewModel::goToOobeStep,
@@ -237,6 +245,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshOobePermissions()
+        viewModel.refreshOobeDeviceBasics()
         viewModel.refreshAccountBilling()
     }
 }
@@ -248,6 +257,9 @@ private fun AlphaWelcomeWizardScreen(
     providerKeysState: ProviderKeysUiState,
     localAiState: LocalAiState,
     onBeginSetup: () -> Unit,
+    onOpenLanguageSettings: () -> Unit,
+    onOpenDateTimeSettings: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
     onNextStep: () -> Unit,
     onPreviousStep: () -> Unit,
     onGoToStep: (OobeStep) -> Unit,
@@ -307,10 +319,16 @@ private fun AlphaWelcomeWizardScreen(
             Box(modifier = Modifier.weight(1f)) {
                 when (oobeState.step) {
                     OobeStep.WELCOME -> WelcomeStepContent(
+                        oobeState = oobeState,
+                        onOpenLanguageSettings = onOpenLanguageSettings,
+                        onOpenDateTimeSettings = onOpenDateTimeSettings,
+                        onOpenWifiSettings = onOpenWifiSettings,
                         onGetStarted = onBeginSetup,
                     )
                     OobeStep.SIGN_IN -> SignInStepContent(
+                        oobeState = oobeState,
                         accountState = accountState,
+                        onOpenWifiSettings = onOpenWifiSettings,
                         onStartGoogleSignIn = onStartGoogleSignIn,
                         onSendEmailCode = onSendEmailCode,
                         onVerifyEmailCode = onVerifyEmailCode,
@@ -424,54 +442,80 @@ private fun WizardTopProgressBar(
 
 @Composable
 private fun WelcomeStepContent(
+    oobeState: OobeUiState,
+    onOpenLanguageSettings: () -> Unit,
+    onOpenDateTimeSettings: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
     onGetStarted: () -> Unit,
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 28.dp, vertical = 32.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Spacer(modifier = Modifier.height(24.dp))
-
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 24.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Box(
-                modifier = Modifier
-                    .size(132.dp)
-                    .clip(CircleShape)
-                    .background(ObsidianSurface)
-                    .border(1.dp, HairlineBorder, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Image(
-                    painter = painterResource(id = ai.alphacompute.nativeui.R.drawable.ic_alpha_splash_starburst),
-                    contentDescription = "Alpha Compute Starburst",
-                    modifier = Modifier.size(112.dp),
+            item {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(108.dp)
+                            .clip(CircleShape)
+                            .background(ObsidianSurface)
+                            .border(1.dp, HairlineBorder, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = painterResource(id = ai.alphacompute.nativeui.R.drawable.ic_alpha_splash_starburst),
+                            contentDescription = "Alpha Compute Starburst",
+                            modifier = Modifier.size(92.dp),
+                        )
+                    }
+
+                    Text(
+                        text = "Welcome to Alpha",
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = ComposeColor.White,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center,
+                    )
+
+                    Text(
+                        text = "Your private, agentic phone. Power Alpha with Alpha Cloud, your own API keys, or free on-device AI.",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MutedText,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+            }
+
+            item {
+                DeviceBasicsCard(
+                    basics = oobeState.deviceBasics,
+                    onOpenLanguageSettings = onOpenLanguageSettings,
+                    onOpenDateTimeSettings = onOpenDateTimeSettings,
+                    onOpenWifiSettings = onOpenWifiSettings,
                 )
             }
 
-            Text(
-                text = "Welcome to Alpha",
-                style = MaterialTheme.typography.headlineLarge,
-                color = ComposeColor.White,
-                fontWeight = FontWeight.SemiBold,
-                textAlign = TextAlign.Center,
-            )
-
-            Text(
-                text = "Your private, agentic phone. Power Alpha with Alpha Cloud, your own API keys, or free on-device AI.",
-                style = MaterialTheme.typography.bodyLarge,
-                color = MutedText,
-                textAlign = TextAlign.Center,
-            )
+            if (!oobeState.errorMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = oobeState.errorMessage.orEmpty(), isError = true)
+                }
+            }
         }
 
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(OledBlack)
+                .padding(horizontal = 24.dp, vertical = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
@@ -502,8 +546,123 @@ private fun WelcomeStepContent(
 }
 
 @Composable
+private fun DeviceBasicsCard(
+    basics: OobeDeviceBasics,
+    onOpenLanguageSettings: () -> Unit,
+    onOpenDateTimeSettings: () -> Unit,
+    onOpenWifiSettings: () -> Unit,
+) {
+    val wifiBadgeLabel = when {
+        basics.wifiConnected && !basics.wifiLimited -> "Connected"
+        basics.wifiConnected -> "Limited"
+        basics.networkConnected -> "Online"
+        else -> "Set up"
+    }
+    val wifiBadgeTone = when {
+        basics.wifiConnected && !basics.wifiLimited -> StatusTone.Ok
+        basics.networkConnected -> StatusTone.Ok
+        else -> StatusTone.Warn
+    }
+
+    ObsidianCardContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = "DEVICE BASICS",
+                style = MaterialTheme.typography.labelMedium,
+                color = AlphaAccent,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(bottom = 8.dp),
+            )
+
+            DeviceBasicsQuickRow(
+                icon = Icons.Rounded.Language,
+                title = "Language",
+                value = basics.languageLabel.ifBlank { "System default" },
+                onClick = onOpenLanguageSettings,
+            )
+            HorizontalDivider(color = HairlineBorder)
+            DeviceBasicsQuickRow(
+                icon = Icons.Rounded.Schedule,
+                title = "Date & Time",
+                value = basics.timeZoneLabel.ifBlank { "System time" },
+                onClick = onOpenDateTimeSettings,
+            )
+            HorizontalDivider(color = HairlineBorder)
+            DeviceBasicsQuickRow(
+                icon = Icons.Rounded.Wifi,
+                title = "Wi-Fi",
+                value = basics.wifiStatusLabel.ifBlank { "Not connected" },
+                badgeLabel = wifiBadgeLabel,
+                badgeTone = wifiBadgeTone,
+                onClick = onOpenWifiSettings,
+            )
+        }
+    }
+}
+
+@Composable
+private fun DeviceBasicsQuickRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    badgeLabel: String? = null,
+    badgeTone: StatusTone = StatusTone.Neutral,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(ObsidianSurface)
+                .border(1.dp, HairlineBorder, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = AlphaAccent,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                color = ComposeColor.White,
+                fontWeight = FontWeight.Medium,
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodySmall,
+                color = MutedText,
+            )
+        }
+        if (badgeLabel != null) {
+            StatusPill(label = badgeLabel, tone = badgeTone)
+        }
+        Icon(
+            imageVector = Icons.Rounded.ChevronRight,
+            contentDescription = null,
+            tint = MutedText,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+}
+
+@Composable
 private fun SignInStepContent(
+    oobeState: OobeUiState,
     accountState: AccountBillingUiState,
+    onOpenWifiSettings: () -> Unit,
     onStartGoogleSignIn: () -> Unit,
     onSendEmailCode: (String) -> Unit,
     onVerifyEmailCode: (String) -> Unit,
@@ -535,6 +694,60 @@ private fun SignInStepContent(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedText,
                     )
+                }
+            }
+
+            if (!oobeState.errorMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = oobeState.errorMessage.orEmpty(), isError = true)
+                }
+            }
+
+            if (!accountState.isSignedIn && !oobeState.deviceBasics.networkConnected) {
+                item {
+                    ObsidianCardContainer(onClick = onOpenWifiSettings) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(ObsidianSurface)
+                                    .border(1.dp, HairlineBorder, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Wifi,
+                                    contentDescription = null,
+                                    tint = AlphaAccent,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Connect to Wi-Fi",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = ComposeColor.White,
+                                    fontWeight = FontWeight.Medium,
+                                )
+                                Text(
+                                    text = oobeState.deviceBasics.wifiStatusLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                )
+                            }
+                            StatusPill(label = "Set up", tone = StatusTone.Warn)
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MutedText,
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                    }
                 }
             }
 

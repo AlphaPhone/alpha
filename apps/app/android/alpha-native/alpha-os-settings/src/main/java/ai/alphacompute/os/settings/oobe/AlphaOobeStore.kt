@@ -5,10 +5,15 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
+import android.net.wifi.WifiInfo
 import android.os.UserManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import java.util.Locale
+import java.util.TimeZone
 
 object AlphaOobeContract {
     const val ACTION_WELCOME_SETUP = "ai.alphacompute.os.settings.ACTION_WELCOME_SETUP"
@@ -75,6 +80,10 @@ interface OobeSystemAdapter {
     fun canDrawOverlays(): Boolean
     fun openOverlayPermissionSettings(): Boolean
     fun launchHome(): Boolean
+    fun readDeviceBasics(): OobeDeviceBasics = OobeDeviceBasics()
+    fun openLanguageSettings(): Boolean = false
+    fun openDateTimeSettings(): Boolean = false
+    fun openWifiSettings(): Boolean = false
 }
 
 class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
@@ -136,6 +145,74 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
             appContext.startActivity(home)
             true
         }.getOrDefault(false)
+    }
+
+    override fun readDeviceBasics(): OobeDeviceBasics {
+        val locale = Locale.getDefault()
+        val languageLabel = OobeDeviceBasicsFormatter.formatLanguageLabel(locale.getDisplayName(locale))
+        val timeZoneLabel = OobeDeviceBasicsFormatter.formatTimeZoneLabel(TimeZone.getDefault().id)
+        val wifiSnapshot = readConnectivitySnapshot()
+        return OobeDeviceBasics(
+            languageLabel = languageLabel,
+            timeZoneLabel = timeZoneLabel,
+            wifiStatusLabel = wifiSnapshot.statusLabel,
+            wifiConnected = wifiSnapshot.wifiConnected,
+            networkConnected = wifiSnapshot.networkConnected,
+            wifiLimited = wifiSnapshot.wifiLimited,
+        )
+    }
+
+    override fun openLanguageSettings(): Boolean =
+        launchSystemSettingsIntent(Settings.ACTION_LOCALE_SETTINGS)
+
+    override fun openDateTimeSettings(): Boolean =
+        launchSystemSettingsIntent(Settings.ACTION_DATE_SETTINGS)
+
+    override fun openWifiSettings(): Boolean =
+        launchSystemSettingsIntent(Settings.ACTION_WIFI_SETTINGS)
+
+    private fun launchSystemSettingsIntent(action: String): Boolean {
+        val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val resolved = runCatching { intent.resolveActivity(appContext.packageManager) }.getOrNull()
+        if (resolved == null) return false
+        return runCatching {
+            appContext.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
+    private fun readConnectivitySnapshot(): OobeWifiSnapshot = runCatching {
+        val cm = appContext.getSystemService(ConnectivityManager::class.java)
+            ?: return OobeDeviceBasicsFormatter.formatWifiStatus(
+                wifiConnected = false,
+                hasInternet = false,
+                wifiSsid = null,
+                cellularConnected = false,
+                ethernetConnected = false,
+            )
+        val activeNetwork = cm.activeNetwork
+        val capabilities = activeNetwork?.let { cm.getNetworkCapabilities(it) }
+        val wifiConnected = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+        val cellularConnected = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+        val ethernetConnected = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) == true
+        val hasInternet = capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true &&
+            capabilities?.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL) != true
+        val rawSsid = (capabilities?.transportInfo as? WifiInfo)?.ssid
+        OobeDeviceBasicsFormatter.formatWifiStatus(
+            wifiConnected = wifiConnected,
+            hasInternet = hasInternet,
+            wifiSsid = rawSsid,
+            cellularConnected = cellularConnected,
+            ethernetConnected = ethernetConnected,
+        )
+    }.getOrElse {
+        OobeDeviceBasicsFormatter.formatWifiStatus(
+            wifiConnected = false,
+            hasInternet = false,
+            wifiSsid = null,
+            cellularConnected = false,
+            ethernetConnected = false,
+        )
     }
 
     private fun isPackageInstalled(packageName: String): Boolean = runCatching {
