@@ -682,10 +682,6 @@ object SlackAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
-        if (!store.uiState.value.isConnected) {
-            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-            return false
-        }
         val firstLower = target.firstSegment()?.lowercase(Locale.ROOT)
         val channelId = when {
             firstLower == "channel" || firstLower == "conversations" -> target.secondSegment()
@@ -693,6 +689,10 @@ object SlackAgentOpenHandler {
         }
         val draft = target.queryOrPayload("draft", "text", "body")
         if (!channelId.isNullOrBlank()) {
+            if (!store.uiState.value.isConnected) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             store.openConversation(channelId, prefillDraft = draft)
             val threadTs = target.queryOrPayload("thread", "threadTs")
             if (!threadTs.isNullOrBlank()) {
@@ -703,10 +703,14 @@ object SlackAgentOpenHandler {
         }
         val search = target.queryOrPayload("search", "q", "query")
         if (!search.isNullOrBlank()) {
+            if (!store.uiState.value.isConnected) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             store.closeConversation()
             store.updateSearchQuery(search)
             store.runSearch()
-        } else if (firstLower == "list" || firstLower == "inbox") {
+        } else if (store.uiState.value.isConnected && (firstLower == "list" || firstLower == "inbox")) {
             store.closeConversation()
         }
         verified.reply(true, """{"view":"slack"}""", null)

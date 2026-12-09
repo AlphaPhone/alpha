@@ -9,8 +9,12 @@ import java.util.function.Consumer;
 
 /** Brings the shade to the agent's notices of one account: what another account left comes down first, and a step that failed is tried again at the next settle. */
 final class AlphaAgentNoticeMount {
- /** The apps here that open what a tap on the agent's notice is about: Slack, Telegram and Ask Alpha's chat. */
- static final Set<String> APPS = Set.of("slack", "telegram", "chat");
+ /** The apps that open agent notices on the legacy WebView launcher. */
+ static final Set<String> LAUNCHER_APPS = Set.of("slack", "telegram", "chat");
+ /** The native Alpha apps that open agent notices end-to-end on Headless Core. */
+ static final Set<String> HEADLESS_APPS = Set.of("slack", "telegram", "chat", "reminders", "calendar");
+ /** The apps here that open what a tap on the agent's notice is about. */
+ static final Set<String> APPS = BuildConfig.ALPHA_CORE_HEADLESS ? HEADLESS_APPS : LAUNCHER_APPS;
 
  interface Mounted {
   void resume() throws Exception;
@@ -36,10 +40,16 @@ final class AlphaAgentNoticeMount {
 
  /** Whether the shade shows a notice with this link: only one that names a view of an app here. */
  static boolean shows(String deepLink) {
+  return shows(deepLink, BuildConfig.ALPHA_CORE_HEADLESS);
+ }
+
+ /** Pure overload checking whether the shade shows a notice in launcher or Headless Core mode. */
+ static boolean shows(String deepLink, boolean headless) {
   String view = NativeNotificationRoute.view(deepLink);
   if (view == null) return false;
   int app = view.indexOf('/');
-  return app != 0 && APPS.contains(app < 0 ? view : view.substring(0, app));
+  Set<String> allowed = headless ? HEADLESS_APPS : LAUNCHER_APPS;
+  return app != 0 && allowed.contains(app < 0 ? view : view.substring(0, app));
  }
 
  /** Shows `wanted`'s notices, or none for null, once every other account's are down; called from one thread at a time. */

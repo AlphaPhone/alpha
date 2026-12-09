@@ -291,6 +291,9 @@ object WorkflowsJsonCodec {
     fun encodeRunBody(submissionId: String, expectedVersionId: String): String =
         """{"submissionId":"${BinderJsonCodec.escape(submissionId)}","expectedVersionId":"${BinderJsonCodec.escape(expectedVersionId)}"}"""
 
+    fun encodeCancelBody(workflowId: String): String =
+        """{"workflowId":"${BinderJsonCodec.escape(workflowId)}"}"""
+
     fun encodeVersionBody(expectedVersionId: String): String =
         """{"expectedVersionId":"${BinderJsonCodec.escape(expectedVersionId)}"}"""
 

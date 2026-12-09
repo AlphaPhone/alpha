@@ -363,4 +363,106 @@ class CalendarLogicTest {
         assertEquals(LocalDate.of(2026, 12, 8), agenda[0].first)
         assertEquals(LocalDate.of(2026, 12, 10), agenda[1].first)
     }
+
+    @Test
+    fun lifeOpsGoogleAndAgentEditAndDeleteSendExpectedProviderVersionNotesAndCancellationMode() = runTest {
+        val requests = mutableListOf<BrokerRequestFrame>()
+        var failNextDelete = false
+        val agentProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+
+            override fun unbind() = Unit
+
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                requests += frame
+                return when {
+                    frame.method == "GET" && frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_FEED) -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"state":"complete","events":[{"id":"g-ev-1","calendarId":"primary","calendarSummary":"Primary Google","provider":"google","grantId":"grant-42","title":"Product Sync","location":"Conf A","description":"Initial notes","startAt":"2026-12-08T15:00:00Z","endAt":"2026-12-08T16:00:00Z","isAllDay":false,"updatedAt":"2026-12-08T10:00:00Z","metadata":{"etag":"etag-g-1"},"organizer":{"self":true}},{"id":"g-inv-2","calendarId":"primary","calendarSummary":"Primary Google","provider":"google","grantId":"grant-42","title":"Vendor Demo","location":"","description":"","startAt":"2026-12-08T17:00:00Z","endAt":"2026-12-08T18:00:00Z","isAllDay":false,"updatedAt":"2026-12-08T11:00:00Z","metadata":{},"organizer":{"email":"host@vendor.example","self":false}}]}""",
+                    )
+                    frame.method == "GET" && frame.path.startsWith(CalendarRemoteRoutes.AGENT_CALENDAR_LIST) -> BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"calendars":[{"id":"primary","summary":"Primary Google","provider":"google","grantId":"grant-42","primary":true}]}""",
+                    )
+                    frame.method == "PATCH" && frame.path == "${CalendarRemoteRoutes.AGENT_CALENDAR_EVENTS}/g-ev-1" -> {
+                        val body = frame.bodyJson.orEmpty()
+                        assertTrue(body.contains("\"expectedProviderVersion\":\"etag-g-1\""))
+                        assertTrue(body.contains("\"notes\":\"Updated agenda notes\""))
+                        assertFalse(body.contains("\"description\":"))
+                        assertTrue(body.contains("\"idempotencyKey\":\""))
+                        assertTrue(body.contains("\"grantId\":\"grant-42\""))
+                        assertTrue(body.contains("\"calendarId\":\"primary\""))
+                        BrokerResponseFrame(
+                            callId = frame.callId,
+                            status = 200,
+                            bodyJson = """{"event":{"id":"g-ev-1","calendarId":"primary","calendarSummary":"Primary Google","provider":"google","grantId":"grant-42","title":"Product Sync v2","location":"Conf A","description":"Updated agenda notes","startAt":"2026-12-08T15:00:00Z","endAt":"2026-12-08T16:00:00Z","isAllDay":false,"updatedAt":"2026-12-08T12:00:00Z","metadata":{"etag":"etag-g-2"}}}""",
+                        )
+                    }
+                    frame.method == "DELETE" && frame.path.startsWith("${CalendarRemoteRoutes.AGENT_CALENDAR_EVENTS}/") -> {
+                        if (failNextDelete) {
+                            BrokerResponseFrame(frame.callId, 409, """{"code":"CALENDAR_TARGET_CHANGED"}""")
+                        } else {
+                            BrokerResponseFrame(frame.callId, 200, """{"deleted":true}""")
+                        }
+                    }
+                    else -> BrokerResponseFrame(frame.callId, 404, "{}")
+                }
+            }
+        }
+
+        val syncClient = BinderCalendarRemoteSyncClient(agentProbe, NoOpCloudBrokerProbe)
+        syncClient.connect()
+        val store = CalendarStore(
+            systemProvider = FakeCalendarSystemProvider(),
+            remoteSyncClient = syncClient,
+            zoneProvider = { utc },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+        store.syncRemoteSources()
+
+        val googleEvent = store.uiState.value.events.single { it.eventId == "g-ev-1" }
+        assertEquals(CalendarSource.GOOGLE_CLOUD, googleEvent.source)
+        assertTrue(googleEvent.editable)
+        assertTrue(googleEvent.backedByLifeOps)
+        assertEquals("etag-g-1", googleEvent.providerVersion)
+        assertEquals("grant-42", googleEvent.grantId)
+        assertEquals(CalendarEvent.DEFAULT_CANCELLATION_MODE, googleEvent.cancellationMode)
+
+        val invitedEvent = store.uiState.value.events.single { it.eventId == "g-inv-2" }
+        assertEquals("2026-12-08T11:00:00Z", invitedEvent.providerVersion)
+        assertEquals(CalendarEvent.DECLINE_CANCELLATION_MODE, invitedEvent.cancellationMode)
+
+        val editVisit = requireNotNull(store.openEditEventDraft(googleEvent.id))
+        assertTrue(store.updateDraftField(editVisit, CalendarDraftField.TITLE, "Product Sync v2"))
+        assertTrue(store.updateDraftField(editVisit, CalendarDraftField.NOTES, "Updated agenda notes"))
+        val updated = requireNotNull(store.saveDraft(editVisit))
+        assertEquals("etag-g-2", updated.providerVersion)
+        assertEquals("Product Sync v2", updated.title)
+
+        failNextDelete = true
+        assertFalse(store.confirmDeleteEvent(updated.id))
+        assertTrue(store.uiState.value.events.any { it.id == updated.id })
+
+        failNextDelete = false
+        assertTrue(store.confirmDeleteEvent(updated.id))
+        assertFalse(store.uiState.value.events.any { it.id == updated.id })
+        val deleteOwnReq = requests.last { it.method == "DELETE" }
+        assertTrue(deleteOwnReq.path.contains("expectedProviderVersion=etag-g-2"))
+        assertTrue(deleteOwnReq.path.contains("cancellationMode=organizer_cancel"))
+        assertTrue(deleteOwnReq.path.contains("idempotencyKey="))
+        assertTrue(deleteOwnReq.path.contains("calendarId=primary"))
+        assertTrue(deleteOwnReq.path.contains("grantId=grant-42"))
+
+        assertTrue(store.confirmDeleteEvent(invitedEvent.id))
+        val deleteInviteReq = requests.last { it.method == "DELETE" }
+        assertTrue(deleteInviteReq.path.contains("expectedProviderVersion=2026-12-08T11%3A00%3A00Z"))
+        assertTrue(deleteInviteReq.path.contains("cancellationMode=decline_invitation"))
+    }
 }

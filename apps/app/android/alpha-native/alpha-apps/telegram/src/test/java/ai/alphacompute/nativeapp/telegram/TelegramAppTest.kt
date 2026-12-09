@@ -447,4 +447,50 @@ class TelegramAppTest {
         assertEquals(25L, parsedChat.readOutboxMaxId)
         assertEquals(true, parsedChat.lastMessage?.read)
     }
+
+    @Test
+    fun bareAgentOpenSucceedsWhenSignedOutWhileChatUsernameAndSearchRequireAuth() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "NeedsPhone" }
+        val client = BinderResidentAgentClient(probe, "tg-signed-out")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isSignedIn)
+
+        val bareReplies = mutableListOf<Pair<Boolean, String?>>()
+        val bareOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/",
+            claimId = "tg-bare",
+            ticket = 1,
+            nonce = "n-bare",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> bareReplies.add(switched to err) },
+        )
+        assertTrue(TelegramAgentOpenHandler.apply(store, bareOpen))
+        assertEquals(true to null, bareReplies.single())
+
+        val chatReplies = mutableListOf<Pair<Boolean, String?>>()
+        val chatOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/chats/user:2",
+            claimId = "tg-chat",
+            ticket = 2,
+            nonce = "n-chat",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> chatReplies.add(switched to err) },
+        )
+        assertFalse(TelegramAgentOpenHandler.apply(store, chatOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, chatReplies.single())
+
+        val userReplies = mutableListOf<Pair<Boolean, String?>>()
+        val userOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/?username=sam_alpha",
+            claimId = "tg-user",
+            ticket = 3,
+            nonce = "n-user",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> userReplies.add(switched to err) },
+        )
+        assertFalse(TelegramAgentOpenHandler.apply(store, userOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, userReplies.single())
+    }
 }

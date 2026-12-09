@@ -12,6 +12,7 @@ import ai.eliza.plugins.signin.CredentialPolicy.Custody;
 import ai.eliza.plugins.signin.CredentialPolicy.Notice;
 import ai.eliza.plugins.signin.CredentialReader;
 import ai.eliza.plugins.signin.DeviceCredentialStore;
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -58,17 +59,34 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
    || notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice)) follow(context, store);
  }
 
+ /** Returns the notification tap activity for the active flavor (headless trampoline vs WebView launcher). */
+ static Class<? extends Activity> tapActivityClass() {
+  return tapActivityClass(BuildConfig.ALPHA_CORE_HEADLESS);
+ }
+
+ static Class<? extends Activity> tapActivityClass(boolean headless) {
+  return headless ? AlphaHeadlessNoticeActivity.class : MainActivity.class;
+ }
+
  /** Turns a verified tap on one of the agent's notices into the newest tap waiting, before anything else reads the intent. */
  static void opened(Context context, Intent intent) {
+  openedVerifiedLink(context, intent);
+ }
+
+ /** Verifies a notification tap against the current signed-in owner and returns the verified deep-link URI, if any. */
+ static Uri openedVerifiedLink(Context context, Intent intent) {
   String current;
   synchronized (LOCK) { current = owner; }
-  if (!NativeNotificationProjector.onOpened(context, MainActivity.class, intent, current)) return;
+  if (!NativeNotificationProjector.onOpened(context, tapActivityClass(), intent, current)) return null;
   Uri link = intent.getData();
-  if (link == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || !AlphaAgentNoticeMount.APPS.contains(link.getHost())) return;
+  if (link == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || !AlphaAgentNoticeMount.APPS.contains(link.getHost())) {
+   return null;
+  }
   synchronized (LOCK) {
    if (Objects.equals(owner, current)) tapped = new Tap(UUID.randomUUID().toString(), link.toString());
   }
   intent.setData(null).setAction(Intent.ACTION_MAIN);
+  return link;
  }
 
  static Tap waiting() {
@@ -120,7 +138,7 @@ public final class AlphaAgentNoticesPlugin extends Plugin {
      synchronized (LOCK) {
       if (!owner.equals(AlphaAgentNoticesPlugin.owner)) throw new SecurityException("Notice presentation owner changed");
       feed.check();
-      boolean posted = NativeNotificationProjector.post(app, MainActivity.class, owner, notification);
+      boolean posted = NativeNotificationProjector.post(app, tapActivityClass(), owner, notification);
       if (posted && !feed.account().equals(signedIn(store))) {
        NativeNotificationProjector.withdraw(app, owner, notification.getString("id"));
        throw new SecurityException("Notice presentation owner changed");
