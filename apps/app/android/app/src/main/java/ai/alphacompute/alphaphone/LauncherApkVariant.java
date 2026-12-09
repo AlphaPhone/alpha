@@ -1,18 +1,29 @@
 package ai.alphacompute.alphaphone;
 
+import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 
 enum LauncherApkVariant {
- LAUNCHER("launcher"), CORE("core");
+ LAUNCHER("launcher", "/intent"), CORE("core", "/intent/core");
 
  static final int PACKAGE_FLAGS = PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES
   | PackageManager.MATCH_DISABLED_COMPONENTS;
  final String wireName;
 
- LauncherApkVariant(String wireName) { this.wireName = wireName; }
+ final String sessionIntent;
+
+ LauncherApkVariant(String wireName, String sessionIntent) {
+  this.wireName = wireName;
+  this.sessionIntent = sessionIntent;
+ }
+
+ static LauncherApkVariant installed(Context context) throws PackageManager.NameNotFoundException {
+  return fromPackage(context.getPackageManager().getPackageInfo(context.getPackageName(), PACKAGE_FLAGS));
+ }
+
 
  static LauncherApkVariant fromPackage(PackageInfo info) {
   if (info == null || info.activities == null || info.services == null) return null;

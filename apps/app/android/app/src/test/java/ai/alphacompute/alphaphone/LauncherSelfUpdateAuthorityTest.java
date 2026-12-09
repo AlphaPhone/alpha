@@ -12,10 +12,13 @@ import android.Manifest;
 import android.app.Application;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
+import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
+import android.net.Uri;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -26,6 +29,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35, manifest = Config.NONE)
@@ -83,6 +87,36 @@ public final class LauncherSelfUpdateAuthorityTest {
     Files.deleteIfExists(staged);
    }
   }
+ }
+
+ @Test public void replacementCoreDiscardsAnInheritedLauncherSessionAndPreservesItsUncertainJournal() throws Exception {
+  Application app = RuntimeEnvironment.getApplication();
+  var packages = shadowOf(app.getPackageManager());
+  LauncherUpdateCoordinator.configureOnBoot(app);
+  packages.installPackage(variantPackage(app, LauncherApkVariant.LAUNCHER, 2));
+  var installer = app.getPackageManager().getPackageInstaller();
+  var params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+  params.setAppPackageName(app.getPackageName());
+  int sessionId = installer.createSession(params);
+  var session = installer.getSessionInfo(sessionId);
+  String signer = LauncherUpdateCoordinator.appSigner(app);
+  var record = new RuntimeUpdatePause.Record("e115e240-34e4-4d3b-be7b-f634c9b80271", sessionId, 4,
+   1, "1".repeat(64), 3, "3".repeat(64), signer, true);
+  String legacy = "alpha-update://" + app.getPackageName() + "/3/" + record.targetDigest + "/" + signer + "/4/intent";
+  ReflectionHelpers.setField(session, "installerPackageName", app.getPackageName());
+  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(legacy));
+  assertTrue(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
+  packages.installPackage(variantPackage(app, LauncherApkVariant.CORE, 2));
+  assertFalse(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
+  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(legacy + "/core/automatic"));
+  assertTrue(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
+  assertTrue(LauncherUpdatePolicy.UPDATE_BINDING.matcher(legacy + "/core/automatic").matches());
+  ReflectionHelpers.setField(session, "referrerUri", Uri.parse(legacy + "/automatic"));
+  assertFalse(LauncherUpdateCoordinator.UpdatePause.binds(record, session));
+  LauncherUpdateCoordinator.UpdatePause.store().acquire(record);
+  assertNull(LauncherUpdateCoordinator.UpdatePause.reconcile());
+  assertNull(installer.getSessionInfo(sessionId));
+  assertEquals(record.id, LauncherUpdateCoordinator.UpdatePause.store().read().id);
  }
 
  private static LauncherUpdateCoordinator.ParsedOffer offer(JSONObject manifest, LauncherApkVariant variant, String signer) throws Exception {

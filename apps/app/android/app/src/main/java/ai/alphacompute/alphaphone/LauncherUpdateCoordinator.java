@@ -266,9 +266,19 @@ final class LauncherUpdateCoordinator {
   static void committing(String id) throws Exception { store().committing(id); }
 
   static boolean binds(RuntimeUpdatePause.Record record, PackageInstaller.SessionInfo session) {
+   if (session == null) return false;
+   try {
+    LauncherApkVariant installed = LauncherApkVariant.installed(context);
+    return installed != null && binds(record, session, installed);
+   } catch (PackageManager.NameNotFoundException unavailable) {
+    return false;
+   }
+  }
+
+  private static boolean binds(RuntimeUpdatePause.Record record, PackageInstaller.SessionInfo session, LauncherApkVariant variant) {
    String expected = "alpha-update://" + context.getPackageName() + "/" + record.targetCode
-    + "/" + record.targetDigest + "/" + record.signer + "/" + record.boot + "/intent";
-   return session != null && (expected.equals(String.valueOf(session.getReferrerUri()))
+    + "/" + record.targetDigest + "/" + record.signer + "/" + record.boot + variant.sessionIntent;
+   return session.getSessionId() == record.session && (expected.equals(String.valueOf(session.getReferrerUri()))
     || (expected + "/automatic").equals(String.valueOf(session.getReferrerUri())));
   }
 
@@ -281,8 +291,14 @@ final class LauncherUpdateCoordinator {
    var observation = RuntimeUpdatePause.Session.PENDING;
    if (session == null) observation = RuntimeUpdatePause.Session.ABSENT;
    else {
+    LauncherApkVariant installed = LauncherApkVariant.installed(context);
+    if (installed == LauncherApkVariant.CORE && binds(record, session, LauncherApkVariant.LAUNCHER)
+      && context.getPackageName().equals(session.getInstallerPackageName()) && record.signer.equals(appSigner(context))) {
+     installer.abandonSession(record.session);
+     return null;
+    }
     int boot = Settings.Global.getInt(context.getContentResolver(), Settings.Global.BOOT_COUNT);
-    boolean uncommitted = binds(record, session) && !session.isSealed()
+    boolean uncommitted = installed != null && binds(record, session, installed) && !session.isSealed()
      && (!record.committing || record.boot != boot
       || "REL".equals(Build.VERSION.CODENAME)
        && (Build.VERSION.SDK_INT <= 30 || Build.VERSION.SDK_INT >= 33 && Build.VERSION.SDK_INT <= 37)
@@ -861,8 +877,7 @@ final class LauncherUpdateCoordinator {
  }
 
  private LauncherApkVariant installedVariant() throws Exception {
-  var installed = context.getPackageManager().getPackageInfo(context.getPackageName(), LauncherApkVariant.PACKAGE_FLAGS);
-  LauncherApkVariant variant = LauncherApkVariant.fromPackage(installed);
+  LauncherApkVariant variant = LauncherApkVariant.installed(context);
   if (variant == null) throw new IOException("Installed Alpha package flavor is unrecognized");
   return variant;
  }
@@ -886,7 +901,7 @@ final class LauncherUpdateCoordinator {
 
  private String sessionBinding(long versionCode, String sha256, String signer, boolean automatic) throws Exception {
   return "alpha-update://" + context.getPackageName() + "/" + versionCode + "/" + sha256
-   + "/" + signer + "/" + updateBoot() + "/intent" + (automatic ? "/automatic" : "");
+   + "/" + signer + "/" + updateBoot() + installedVariant().sessionIntent + (automatic ? "/automatic" : "");
  }
 
  private PackageInstaller.SessionInfo findPendingSession(PackageInstaller installer) throws Exception {
@@ -907,8 +922,10 @@ final class LauncherUpdateCoordinator {
 
  private Matcher updateBinding(PackageInstaller.SessionInfo session) throws Exception {
   Matcher binding = LauncherUpdatePolicy.UPDATE_BINDING.matcher(String.valueOf(session.getReferrerUri()));
-  return binding.matches() && context.getPackageName().equals(binding.group(1))
-   && binding.group(3).equals(appSigner(context)) ? binding : null;
+  if (!binding.matches() || !context.getPackageName().equals(binding.group(1)) || !binding.group(3).equals(appSigner(context))) return null;
+  LauncherApkVariant variant = installedVariant();
+  String intent = binding.group(5);
+  return variant.sessionIntent.equals(intent) || intent == null && variant == LauncherApkVariant.LAUNCHER ? binding : null;
  }
 
  private int updateBoot() throws Settings.SettingNotFoundException {
