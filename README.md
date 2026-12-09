@@ -509,6 +509,10 @@ At `7f49a77f98`, all 18 companion debug APKs again matched their build
 records for package ID, version, byte length, SHA-256 and signing
 certificate. All 18 lab-signed copies reached their own foreground activity
 on Android 35 with the installed APK digests verified.
+At `c8a4b9577e`, all 18 companion debug APKs passed package ID, byte length,
+SHA-256 and signing certificate verification against their build manifest.
+The unfiltered Reminders and shared Launcher-control Chromium files passed
+all 65 tests at that revision.
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
