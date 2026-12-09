@@ -655,6 +655,7 @@ public final class AlphaFloatingOverlayController implements
     private Consumer<Boolean> pendingScreenReview;
     private String pendingReviewId;
     private boolean pendingScreenReviewRequiresCoreVisit;
+    private ReviewRequest presentedReview;
     private final ArrayDeque<ReviewRequest> queuedReviews = new ArrayDeque<>();
     private Object screenFocusYield;
     private Mode mode = Mode.HIDDEN;
@@ -1998,10 +1999,16 @@ public final class AlphaFloatingOverlayController implements
                     }
                     queuedReviews.removeIf(queued -> reviewId.equals(queued.reviewId()));
                 }
-                queuedReviews.add(request);
-                return;
+                if (!requireCoreVisit || pendingScreenReviewRequiresCoreVisit) {
+                    queuedReviews.add(request);
+                    return;
+                }
+                ReviewRequest proposal = presentedReview;
+                clearReviewCard();
+                queuedReviews.addFirst(proposal);
             }
             presentReviewCard(request);
+            presentNextQueuedReview();
         });
     }
 
@@ -2030,6 +2037,7 @@ public final class AlphaFloatingOverlayController implements
             request.choose().accept(request.undecided());
             return;
         }
+        presentedReview = request;
         pendingScreenReview = request.choose();
         pendingReviewId = request.reviewId();
         pendingScreenReviewRequiresCoreVisit = request.requireCoreVisit();
@@ -2144,6 +2152,7 @@ public final class AlphaFloatingOverlayController implements
 
     private Consumer<Boolean> clearReviewCard() {
         Consumer<Boolean> choose = pendingScreenReview;
+        presentedReview = null;
         pendingScreenReview = null;
         pendingReviewId = null;
         if (screenReviewRow != null && messagesList != null) messagesList.removeView(screenReviewRow);

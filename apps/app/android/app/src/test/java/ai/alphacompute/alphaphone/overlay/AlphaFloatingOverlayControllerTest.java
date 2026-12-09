@@ -272,6 +272,42 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", drawer, "field", "New")), 1));
     }
 
+    @Test public void presentsACoreScreenReviewAheadOfAVisibleProposal() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
+            host.setContentView(root);
+            setField(overlay, "rootView", root);
+            var session = new AlphaVoiceInteractionSession(host, new AlphaVoiceInteractionSessionService.WarmOverlayWebViewPool(host));
+            setField(overlay, "coreAssistVisit", session.new CoreAssistVisit());
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            overlay.setSeeScreenEnabledForTest(true);
+            LinearLayout messages = getField(overlay, "messagesList");
+            var proposalChoices = new ArrayList<Boolean>();
+            var screenChoices = new ArrayList<Boolean>();
+
+            overlay.onTrackedProposalReview("slack-1", "slack", "Send to Slack?", "Synthetic", "Send", "Cancel", proposalChoices::add);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("Send to Slack?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
+
+            overlay.onScreenReview("Press Done?", "Synthetic", screenChoices::add);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals("Press Done?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
+            assertTrue(Boolean.TRUE.equals(getField(overlay, "pendingScreenReviewRequiresCoreVisit")));
+            assertTrue(proposalChoices.isEmpty());
+
+            callInstanceMethod(overlay, "finishScreenReview", from(boolean.class, true));
+            assertEquals(List.of(true), screenChoices);
+            assertEquals("Send to Slack?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
+            assertEquals("slack-1", getField(overlay, "pendingReviewId"));
+            assertTrue(proposalChoices.isEmpty());
+
+            callInstanceMethod(overlay, "finishScreenReview", from(boolean.class, false));
+            assertEquals(List.of(false), proposalChoices);
+        }
+    }
+
     @Test public void keepsAnExplicitAssistantDraftLocalWhenTheAppIsUnavailable() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();
