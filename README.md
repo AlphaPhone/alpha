@@ -1009,8 +1009,7 @@ Ask Alpha described **Open media in position 2** and confirmed opening the
 exact synthetic video. The decoder opened the expected clip and stayed at
 the beginning without playback. **Back from photo** returned to the same
 Videos grid and both rows. An additional **Back to albums** reached Albums
-and returned an unconfirmed reply. The model's descriptions omitted the
-file names. The lab restored the media grants and removed both fixtures.
+and returned an unconfirmed reply. The descriptions omitted the file names. The lab restored the media grants and removed both fixtures.
 
 In launcher Chromium at `65e9b1306e`, Ask Alpha pressed **Open last photo**
 and **Open last video** after a Camera capture. Each confirmation waited

@@ -282,7 +282,7 @@ public final class AlphaFloatingOverlayController implements
 
     enum AssistSource { PILL, QUICK_SETTINGS }
 
-    record AssistEntry(String token, AssistSource source, PillAction action, long expires) {}
+    record AssistEntry(String token, AssistSource source, PillAction action, long expires, AlphaOverlayChatClient.ScreenSnapshot openingScreen) {}
 
     private record ComposerVisit(Object presentation, AlphaVoiceInteractionSession.CoreAssistVisit assist,
                                  LinearLayout sheet, EditText field) {}
@@ -322,7 +322,8 @@ public final class AlphaFloatingOverlayController implements
     private record PendingExpand(
         String initialQuery,
         PillAction action,
-        AlphaVoiceInteractionSession.CoreAssistVisit visit
+        AlphaVoiceInteractionSession.CoreAssistVisit visit,
+        AlphaOverlayChatClient.ScreenSnapshot openingScreen
     ) {}
 
     private AlphaAccessibilityService accessibilityHost;
@@ -499,21 +500,31 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void requestAssistEntry(AssistSource source, PillAction action, long expires) {
-        AssistEntry opening = new AssistEntry(UUID.randomUUID().toString(), source, action, expires);
+        var openingScreen = source == AssistSource.PILL ? prepareExternalScreen() : null;
+        AssistEntry opening = new AssistEntry(UUID.randomUUID().toString(), source, action, expires, openingScreen);
         assistEntry = opening;
         if (AlphaVoiceInteractionService.showScreenEntry(appContext, opening.token())) {
             mainHandler.postAtTime(() -> {
                 if (assistEntry != opening) return;
                 cancelAssistEntry();
-                if (source == AssistSource.PILL && pillVisible()) expandFromAssist(null, action, null);
+                if (source == AssistSource.PILL && pillVisible()) expandFromAssist(null, action, null, opening.openingScreen());
             }, opening.expires());
         } else {
             cancelAssistEntry();
-            if (source == AssistSource.PILL) expandFromAssist(null, action, null);
+            if (source == AssistSource.PILL) expandFromAssist(null, action, null, opening.openingScreen());
         }
     }
 
+    AlphaOverlayChatClient.ScreenSnapshot prepareExternalScreen() {
+        return seeScreenEnabled && mode != Mode.SHEET && !isDeviceLocked() ? chatClient.captureUnderlyingScreen(true) : null;
+    }
+
     void expandFromAssist(String initialQuery, PillAction action, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        expandFromAssist(initialQuery, action, visit, null);
+    }
+
+    void expandFromAssist(String initialQuery, PillAction action, AlphaVoiceInteractionSession.CoreAssistVisit visit,
+        AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
         mainHandler.post(() -> {
             if (visit != null && !visit.open()) return;
             clearPendingExpand();
@@ -539,14 +550,14 @@ public final class AlphaFloatingOverlayController implements
                     return;
                 }
                 coreAssistVisit = null;
-                queuePendingExpand(new PendingExpand(initialQuery, action, visit));
+                queuePendingExpand(new PendingExpand(initialQuery, action, visit, openingScreen));
                 if (serviceComing && !AlphaFloatingOverlayService.start(appContext)
                     && AlphaAccessibilityService.live() == null) {
                     clearPendingExpand();
                 }
                 return;
             }
-            expandSheet(initialQuery, action);
+            expandSheet(initialQuery, action, openingScreen);
         });
     }
 
@@ -590,7 +601,7 @@ public final class AlphaFloatingOverlayController implements
         sensitiveHidden = false;
         endAssist();
         coreAssistVisit = queued.visit();
-        expandSheet(queued.initialQuery(), queued.action());
+        expandSheet(queued.initialQuery(), queued.action(), queued.openingScreen());
     }
 
     private void clearPendingExpand() {
@@ -976,7 +987,7 @@ public final class AlphaFloatingOverlayController implements
     private void deliverAmbientVoice(String transcript) {
         if (sensitiveHidden || isDeviceLocked() || turnInFlight || pendingScreenReview != null
             || transcript == null || transcript.isBlank() || inputField == null || inputField.length() != 0) return;
-        if (mode != Mode.SHEET) expandSheet(null, PillAction.OPEN);
+        if (mode != Mode.SHEET) expandSheet(null, PillAction.OPEN, null);
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         if (!currentComposer(visit)) return;
         visit.field().setText(transcript);
@@ -1587,10 +1598,11 @@ public final class AlphaFloatingOverlayController implements
         return scrim;
     }
 
-    private void expandSheet(String initialQuery, PillAction action) {
+    private void expandSheet(String initialQuery, PillAction action, AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
         if (rootView == null) return;
         refreshThemePalette();
-        capturedScreen = chatClient.captureUnderlyingScreen(seeScreenEnabled);
+        capturedScreen = seeScreenEnabled && openingScreen != null && openingScreen.heldWindowCurrent()
+            ? openingScreen : chatClient.captureUnderlyingScreen(seeScreenEnabled);
         setMode(Mode.SHEET, action == PillAction.TYPE);
         updateSeeScreenChip();
         chatClient.onSheetVisible();

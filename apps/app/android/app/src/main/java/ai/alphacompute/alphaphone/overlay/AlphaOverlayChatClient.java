@@ -192,6 +192,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return !protectedScreen && !blockedTarget && !packageName.isEmpty();
         }
 
+        boolean heldWindowCurrent() {
+            return prepared != null && prepared.isCurrent();
+        }
+
         ScreenSnapshot withoutContent() {
             return new ScreenSnapshot(packageName, appLabel, null, protectedScreen, blockedTarget, "", 0);
         }
@@ -659,8 +663,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             if (readingScreen && screen != null && screen.canShare()
                 && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())) {
-                String observed = leaseSourceCurrent.getAsBoolean() && screen.prepared != null && screen.prepared.isCurrent()
-                    ? observedScreenReply(screen, peekNamedWindow()) : SCREEN_UNAVAILABLE;
+                boolean current = leaseSourceCurrent.getAsBoolean();
+                String observed = current ? observedScreenReply(screen, null) : SCREEN_UNAVAILABLE;
+                String status = !current ? "retired" : screen.prepared == null ? "no_window"
+                    : screen.readableNodes == 0 ? "no_visible_text" : SCREEN_UNAVAILABLE.equals(observed) ? "window_changed" : "available";
+                Log.d(TAG, "event=external_screen_read status=" + status);
                 if (turnCurrent.getAsBoolean()) finishLocal(observed, speakReply);
                 return;
             }
@@ -763,7 +770,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     static String observedScreenReply(ScreenSnapshot source, AlphaAccessibilityService.CapturedObservation current) {
-        return currentNamedWindow(source, current, true) && source.readableNodes > 0 ? source.summary : SCREEN_UNAVAILABLE;
+        if (source == null || source.readableNodes == 0) return SCREEN_UNAVAILABLE;
+        boolean currentWindow = source.prepared == null ? currentNamedWindow(source, current, true) : source.heldWindowCurrent();
+        return currentWindow ? source.summary : SCREEN_UNAVAILABLE;
     }
 
     void runNamedPhoneUse(AgentChannel channel, NamedPhoneUse named, ScreenSnapshot source, boolean seeScreen, boolean speakReply,
@@ -787,7 +796,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return;
         }
         BooleanSupplier current = () -> turn.getAsBoolean() && sheetCurrent.getAsBoolean()
-            && currentNamedWindow(source, observation.get(), true);
+            && (source.prepared == null ? currentNamedWindow(source, observation.get(), true) : source.heldWindowCurrent());
         String reply = epoch > 0 ? namedPhoneUseReply(channel, named, source, epoch, turn, current, observation, publish)
             : "Phone Use is unavailable right now.";
         if (turn.getAsBoolean()) {

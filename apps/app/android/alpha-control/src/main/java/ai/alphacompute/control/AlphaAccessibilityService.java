@@ -406,23 +406,33 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         List<AccessibilityWindowInfo> windows = getWindows();
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
         if (primary == null || primary.getId() <= 0 || (!primary.isActive() && !primary.isFocused())
-            || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY) return null;
+            || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY) {
+            return ownerObservationUnavailable("no_primary_window");
+        }
         AccessibilityNodeInfo root = primary.getRoot();
         String pkg = root == null ? null : nodeText(root.getPackageName());
-        if (pkg == null || !AlphaControlPolicy.isValidPackageName(pkg) || pkg.startsWith("ai.alphacompute.") || !root.isVisibleToUser()
-            || root.getWindowId() != primary.getId() || isProtectedOrBlocked(windows, primary, root)) return null;
+        if (pkg == null || !AlphaControlPolicy.isValidPackageName(pkg) || pkg.startsWith("ai.alphacompute.")
+            || root.getWindowId() != primary.getId() || isProtectedOrBlocked(windows, primary, root)) {
+            return ownerObservationUnavailable("blocked_or_unavailable_root");
+        }
         List<SerializedNode> visible = new ArrayList<>();
         Map<String, CachedNode> nodes = new HashMap<>();
         Rect bounds = new Rect();
         primary.getBoundsInScreen(bounds);
-        if (bounds.isEmpty()) return null;
+        if (bounds.isEmpty()) return ownerObservationUnavailable("empty_window");
         collectNodes(root, primary.getId(), false, Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES),
             visible, nodes, pkg, bounds);
-        if (visible.isEmpty() || LIVE.get() != this) return null;
+        if (visible.isEmpty() || LIVE.get() != this) return ownerObservationUnavailable("no_visible_nodes");
         String activity = pkg.equals(activePackage) ? activeActivity : "";
         var observation = new CapturedObservation(0, pkg, activity, null, AlphaControlPolicy.ScreenProtection.ScreenClear,
             windows.size(), primary.getId(), List.copyOf(visible));
+        Log.d(TAG_SERVICE, "event=owner_screen_capture status=available");
         return new PreparedObservation(this, observation, root, nodes);
+    }
+
+    private static PreparedObservation ownerObservationUnavailable(String status) {
+        Log.d(TAG_SERVICE, "event=owner_screen_capture status=" + status);
+        return null;
     }
 
     boolean preparedOwnerCurrent(PreparedObservation prepared) {

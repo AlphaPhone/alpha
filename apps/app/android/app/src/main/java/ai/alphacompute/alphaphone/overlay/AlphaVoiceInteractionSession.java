@@ -108,6 +108,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
     private FrameLayout container;
     private WebView attachedWebView;
+    private AlphaOverlayChatClient.ScreenSnapshot preparedExternalScreen;
     private OnBackInvokedCallback backInvokedCallback;
     private volatile InsetsSnapshot lastInsets;
     private volatile boolean overlayFocusable;
@@ -171,6 +172,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
 
     @Override public void onPrepareShow(Bundle args, int showFlags) {
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            preparedExternalScreen = null;
             setUiEnabled(false);
             if (args != null && args.containsKey(CAMERA_RETARGET)) {
                 super.onPrepareShow(args, showFlags);
@@ -178,8 +180,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             }
             String token = AlphaVoiceInteractionService.screenEntry(args);
             AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(getContext());
-            if (token == null) controller.cancelAssistEntry();
-            else if (!controller.hasAssistEntry(token)) {
+            if (token == null) {
+                controller.cancelAssistEntry();
+                preparedExternalScreen = controller.prepareExternalScreen();
+            } else if (!controller.hasAssistEntry(token)) {
                 super.onPrepareShow(args, showFlags);
                 return;
             }
@@ -200,6 +204,8 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(getContext());
             String token = AlphaVoiceInteractionService.screenEntry(args);
             AlphaFloatingOverlayController.AssistEntry entry = token == null ? null : controller.takeAssistEntry(token);
+            var openingScreen = entry == null ? preparedExternalScreen : entry.openingScreen();
+            preparedExternalScreen = null;
             if (token != null && entry == null) return;
             String query = entry != null || args == null ? null : args.getString(AlphaVoiceInteractionService.EXTRA_INITIAL_QUERY);
             AlphaFloatingOverlayController.PillAction action = entry != null ? entry.action()
@@ -213,9 +219,9 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                 }
                 nativeScreen.show(showFlags);
                 coreAssistVisit = new CoreAssistVisit();
-                controller.expandFromAssist(query, action, coreAssistVisit);
+                controller.expandFromAssist(query, action, coreAssistVisit, openingScreen);
             } else {
-                controller.expandFromAssist(query, action, null);
+                controller.expandFromAssist(query, action, null, openingScreen);
                 hide();
             }
             return;
@@ -263,6 +269,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     @Override public void onHide() {
+        preparedExternalScreen = null;
         endCoreAssistVisit();
         nativeScreen.close();
         if (BuildConfig.ALPHA_CORE_HEADLESS) {
@@ -280,6 +287,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
     }
 
     @Override public void onDestroy() {
+        preparedExternalScreen = null;
         endCoreAssistVisit();
         nativeScreen.close();
         webViewPool.onSessionHide(this);
