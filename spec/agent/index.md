@@ -353,9 +353,12 @@ shows it for the owner to open, as the old phone did. The
 policy names `alpha-apps` as its product plugin, loads exactly the pack's
 plugins and the agent's modules in the order the plugin rule above lists
 them, and allows each action by name, so an action a later pin adds is
-refused until it is reviewed here. Core's `REPLY`, `IGNORE` and `NONE` are
-always allowed. Every other registered action is named in the policy's
-refused list, which is checked by name. The policy also writes beside each
+refused until it is reviewed here. The owner's to-do action is
+`OWNER_TODOS`. Inbox uses `INBOX_READ` and `INBOX_COMPOSE_EMAIL` for its
+bounded reads and reviewed drafts. The other Inbox actions stay refused
+so changes continue through the owner's review. Core's `REPLY`, `IGNORE`
+and `NONE` are always allowed. Every other registered action is named in
+the policy's refused list, which is checked by name. The policy also writes beside each
 name why the phone does not run it, which the check does not read: `CALCULATE` because the old agent had no
 calculator, and `MEMORY_GRAPH` and `SAFARI_COPILOT` because the phone has no
 Safari.
@@ -366,7 +369,7 @@ pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
 pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
-  "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
+  "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
   "CALENDAR",
   "INBOX_READ", "INBOX_COMPOSE_EMAIL",
   "WORKFLOW",

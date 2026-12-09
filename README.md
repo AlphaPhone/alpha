@@ -36,9 +36,12 @@ Inbox parameter routes with `:id`. The resident accepts `{id}` in route
 segments. Eliza candidate `9b9b860e25c3` fixes those routes. With that
 candidate, Alpha compatibility checkout `8da14b7c529d` built and booted
 the production agent, registered Inbox and Alpha's app routes, and served
-the route inventory. The shipping pin remains `32593d70b1b8` while the
-fix is outside Eliza's released `develop` ancestry.
-[Eliza Inbox repair](https://github.com/elizaOS/eliza/commit/9b9b860e25c3be9ac8fb5b9a1af77c9c414e54bc)
+the route inventory. Alpha now pins Eliza's official `develop` revision
+`898363a6fe5f`, which includes the Inbox route fix and the native Browser
+match-step interface. The production agent build passed with the renamed
+owner to-do action, `OWNER_TODOS`, and Alpha's existing review policy for
+Inbox.
+[Eliza Inbox repair](https://github.com/elizaOS/eliza/pull/41775)
 
 ## Setup and checks
 
@@ -376,8 +379,9 @@ and back to **1 of 2**. **Close find in page** closed the bar and kept the
 same public page open. The Browser APK uses the lab Eliza build from
 `68bdd807b6`. Its parent `e0819d84b9` already has the native match steps.
 The lab revision repairs the Inbox route declarations so the resident can
-start. At Alpha's production pin `32593d70b1`, Ask Alpha offers the Find
-field and Close. The arrows become available with a compatible Eliza pin.
+start. At the former pin `32593d70b1`, Ask Alpha offered the Find field
+and Close. The current pin `898363a6fe5f` provides the native match-step
+interface used for both arrows.
 [Eliza Inbox route fix](https://github.com/elizaOS/eliza/pull/41775) ·
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 

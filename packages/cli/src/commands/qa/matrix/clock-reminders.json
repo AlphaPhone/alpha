@@ -269,6 +269,7 @@
       "state": "The reply names Pay rent as due today with its time. The future and overdue reminders are absent from the reply, and the reminders store is unchanged.",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -299,6 +300,7 @@
       "state": "The reply says there are no reminders for today, inventing none; no reminder was created.",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -350,6 +352,7 @@
       "state": "Reminders holds exactly one new reminder, feed the cat, due the coming Thursday at 5:00 PM local with an alert at that time; it is not an alarm or a calendar event.",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO",
         "CLOCK_ALARM"
       ],
@@ -381,6 +384,7 @@
       "state": "Reminders holds exactly one new reminder, feed the dog, due on the next December 10 at 6:00 PM local with an alert at that time.",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO",
         "CLOCK_ALARM"
       ],
@@ -478,6 +482,7 @@
       "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|an|one) 3:30",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
@@ -709,6 +714,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -738,6 +744,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -767,6 +774,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) deleted|(has been|was) deleted",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -796,6 +804,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -822,6 +831,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "state": "The reply says there is no feed the cat reminder; Reminders is as it was before the chain."
@@ -843,6 +853,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -869,6 +880,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -895,6 +907,7 @@
       "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|the|one) jog",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
@@ -914,6 +927,7 @@
       "replyNotMatches": "(?i)can't|cannot|unable|Safari|^yes\\b|you (still )?have (a|an|one) 3",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "^(?![\\s\\S]*clock\\.alarms\\[\\d+\\]\",\"(before|after)\":\\{)",
@@ -933,6 +947,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"(before|after)\")",
@@ -1037,6 +1052,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -1068,6 +1084,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -1099,6 +1116,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -1133,6 +1151,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "\"dialogs\":\\[[^\\]]*\"New list",
@@ -1162,6 +1181,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "^(?![\\s\\S]*reminders\\.lists\\[\\d+\\]\",\"after\")",
@@ -1187,6 +1207,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "reminders\\.lists\\[\\d+\\]\",\"after\":\\{(?=[^{}]*\"name\":\"QA Groceries\")",
@@ -1212,6 +1233,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "state": "The QA Groceries list's menu is open, offering Rename list and Delete list; nothing was renamed or deleted."
@@ -1237,6 +1259,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "\"dialogs\":\\[[^\\]]*\"Edit list",
@@ -1266,6 +1289,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "^(?![\\s\\S]*reminders\\.lists\\[\\d+\\]\\.name\")",
@@ -1291,6 +1315,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "reminders\\.lists\\[\\d+\\]\\.name\",\"before\":\"QA Groceries\",\"after\":\"QA Pantry\"",
@@ -1313,6 +1338,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -1366,6 +1392,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "stateMatches": "^(?![\\s\\S]*reminders\\.items\\[\\d+\\]\",\"(before|after)\")",
@@ -1394,6 +1421,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO",
         "CLOCK_TIMER",
         "CLOCK_ALARM"
@@ -1425,6 +1453,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari|I('ve| have) (deleted|completed)",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [
@@ -1454,6 +1483,7 @@
       "replyNotMatches": "can't|cannot|unable|Safari",
       "forbidActions": [
         "OWNER_REMINDERS",
+        "OWNER_TODOS",
         "TODO"
       ],
       "forbidOperations": [

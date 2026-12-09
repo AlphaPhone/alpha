@@ -3,7 +3,7 @@
   "actions": {
     "allowed": [
       "REPLY", "IGNORE", "NONE",
-      "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
+      "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
       "CALENDAR",
       "INBOX_READ", "INBOX_COMPOSE_EMAIL",
       "WORKFLOW",
@@ -18,6 +18,15 @@
       "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY"
     ],
     "refused": {
+      "INBOX": "Alpha uses INBOX_READ and INBOX_COMPOSE_EMAIL for its supported Inbox requests.",
+      "INBOX_APPROVE": "The owner approves pending Inbox actions on the phone.",
+      "INBOX_ARCHIVE": "Archiving mail follows the Inbox review.",
+      "INBOX_LIST_MESSAGES": "INBOX_READ reads only the requested message or list within its bounds.",
+      "INBOX_REPLY": "INBOX_COMPOSE_EMAIL prepares the reply for the owner's review.",
+      "INBOX_SEARCH": "The owner searches in Inbox under the connected account's access.",
+      "INBOX_SNOOZE": "Snoozing mail follows the Inbox review.",
+      "INBOX_SUMMARIZE": "INBOX_READ supplies the bounded messages used in a summary.",
+      "INBOX_TRIAGE": "The owner reviews pending Inbox changes on the phone.",
       "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action.",
       "MEMORY_GRAPH": "Nothing on the phone fills the Safari and Photo Graph memory it searches: the phone has no Safari.",
       "SAFARI_COPILOT": "The phone has no Safari: the page the owner has open is the Browser page the turn carries."

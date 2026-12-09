@@ -26,12 +26,15 @@ directly; land shared changes upstream and advance the pin with `pnpm cli eliza-
 the third-party notices, which name the pinned commit; commit the lock and `apps/app/public/licenses/`
 together. Nothing fails on stale notices: every APK build regenerates the ones it ships.
 
-The Pixel signing SDK pin `32593d70b1b8` is reachable from Eliza `develop`
-through [the signing SDK merge](https://github.com/elizaOS/eliza/pull/41636).
-At `0215152740a3`, `pnpm --filter @repo/agent build` refused the Inbox
-route list, and `pnpm check --frozen` reported a missing `stepFind` method
-in the browser test bridge. Keep the earlier pin until Alpha can verify
-those interfaces against a newer revision.
+The former Pixel signing SDK pin `32593d70b1b8` is reachable from Eliza
+`develop` through the signing SDK merge. At `0215152740a3`, the production
+agent build refused the Inbox route list, and `pnpm check --frozen`
+reported a missing `stepFind` method in the Browser test bridge. Alpha
+now pins `898363a6fe5f` after the upstream Inbox route repair. The app
+typecheck and production agent build pass with the native Find interface,
+`OWNER_TODOS`, and the existing Inbox action restrictions.
+[Signing SDK merge](https://github.com/elizaOS/eliza/pull/41636) ·
+[Inbox route repair](https://github.com/elizaOS/eliza/pull/41775)
 
 ### Core verification commands
 
