@@ -30,6 +30,7 @@ class SignalAppTest {
         var proposalPending = false
         var proposalApproved = false
         var wipedOnSignOut = false
+        val recordedTimeouts = mutableListOf<Pair<String, Long>>()
 
         override val isConnected: Boolean = true
 
@@ -68,6 +69,7 @@ class SignalAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            recordedTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             return when (path) {
                 "/api/signal/account/status" -> BrokerResponseFrame(frame.callId, 200, statusJson())
@@ -432,5 +434,38 @@ class SignalAppTest {
         )
         assertFalse(SignalAgentOpenHandler.apply(store, searchOpen))
         assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, searchReplies.single())
+    }
+
+    @Test
+    fun startQrLinkUsesExtendedTimeoutForPrimaryAndLegacyRoutes() = runTest {
+        val primaryProbe = FakeSignalProbe()
+        val primaryClient = BinderResidentAgentClient(primaryProbe, "signal-timeout-primary")
+        primaryClient.connect()
+        val primaryApi = SignalApiClient(primaryClient)
+
+        assertTrue(primaryApi.getStatus() is SignalApiResult.Ok)
+        assertTrue(primaryApi.startQrLink("Alpha Phone") is SignalApiResult.Ok)
+        assertEquals(
+            SignalApiClient.LINK_START_TIMEOUT_MS,
+            primaryProbe.recordedTimeouts.single { it.first == "/api/signal/account/sign-in/qr" }.second,
+        )
+        assertTrue(
+            primaryProbe.recordedTimeouts.single { it.first == "/api/signal/account/status" }.second < SignalApiClient.LINK_START_TIMEOUT_MS,
+        )
+
+        val fallbackProbe = FakeSignalProbe().apply { useLegacyLinkStartRoute = true }
+        val fallbackClient = BinderResidentAgentClient(fallbackProbe, "signal-timeout-fallback")
+        fallbackClient.connect()
+        val fallbackApi = SignalApiClient(fallbackClient)
+
+        assertTrue(fallbackApi.startQrLink("Alpha Phone") is SignalApiResult.Ok)
+        assertEquals(
+            SignalApiClient.LINK_START_TIMEOUT_MS,
+            fallbackProbe.recordedTimeouts.single { it.first == "/api/signal/account/sign-in/qr" }.second,
+        )
+        assertEquals(
+            SignalApiClient.LINK_START_TIMEOUT_MS,
+            fallbackProbe.recordedTimeouts.single { it.first == "/api/signal/account/link/start" }.second,
+        )
     }
 }
