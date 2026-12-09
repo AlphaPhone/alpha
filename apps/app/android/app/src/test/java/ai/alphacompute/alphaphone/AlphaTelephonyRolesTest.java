@@ -4,7 +4,6 @@ package ai.alphacompute.alphaphone;
 import static org.junit.Assert.assertEquals;
 import static org.robolectric.Shadows.shadowOf;
 
-import ai.eliza.plugins.messages.ImageCapability;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -33,11 +32,12 @@ public final class AlphaTelephonyRolesTest {
     private static final List<Class<?>> COMPONENTS = Arrays.asList(AlphaInCallService.class, AlphaCallActivity.class,
         AlphaDialPadActivity.class, AlphaSmsDeliverReceiver.class, AlphaMmsWapPushReceiver.class, AlphaMmsResultReceiver.class,
         AlphaRespondViaMessageService.class, AlphaSmsComposeActivity.class, ai.eliza.plugins.messages.MmsFileProvider.class);
-    private static final ImageCapability RELEASE = new ImageCapability(true, false, false, R.bool.alpha_aosp_image_capability);
+    private final AlphaImageCapabilities release = new AlphaImageCapabilities(false);
 
     @After
     public void reset() {
         InstalledImage.overlayApplied = false;
+        InstalledImage.provisioningFeature = false;
     }
 
     @Test
@@ -45,10 +45,15 @@ public final class AlphaTelephonyRolesTest {
         Application app = RuntimeEnvironment.getApplication();
         app.getApplicationInfo().flags |= ApplicationInfo.FLAG_SYSTEM;
 
-        AlphaTelephonyRoles.follow(app, RELEASE);
+        AlphaTelephonyRoles.follow(app, release);
         assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
 
         InstalledImage.overlayApplied = true;
+        overlayChanged(app);
+        assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_ENABLED), states(app));
+
+        InstalledImage.provisioningFeature = true;
+        InstalledImage.overlayApplied = false;
         overlayChanged(app);
         assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_ENABLED), states(app));
 
@@ -75,11 +80,13 @@ public final class AlphaTelephonyRolesTest {
     @Implements(className = "android.app.ApplicationPackageManager", isInAndroidSdk = false)
     public static final class InstalledImage extends ShadowApplicationPackageManager {
         static boolean overlayApplied;
+        static boolean provisioningFeature;
 
         @Implementation
         @Override
         protected boolean hasSystemFeature(String name, int version) {
-            return name.equals(RuntimeEnvironment.getApplication().getPackageName() + ".aosp_image") && version <= 1;
+            String target = RuntimeEnvironment.getApplication().getPackageName();
+            return version <= 1 && (name.equals(target + ".aosp_image") || provisioningFeature && name.equals(target + ".image_provisioning"));
         }
 
         @Implementation
