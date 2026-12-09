@@ -103,8 +103,8 @@ fun AccountBillingScreen(
     var emailInput by remember { mutableStateOf(state.emailSignIn.email) }
     var otpInput by remember { mutableStateOf("") }
 
-    LaunchedEffect(state.emailSignIn.active, state.emailSignIn.awaitingCode) {
-        if (!state.emailSignIn.awaitingCode) {
+    LaunchedEffect(state.emailSignIn.active, state.emailSignIn.awaitingCode, state.emailSignIn.awaitingSecondFactor) {
+        if (!state.emailSignIn.awaitingCode || state.emailSignIn.awaitingSecondFactor) {
             otpInput = ""
         }
         if (!state.emailSignIn.active && state.emailSignIn.email.isBlank()) {
@@ -356,7 +356,15 @@ fun AccountBillingScreen(
                                         OutlinedTextField(
                                             value = otpInput,
                                             onValueChange = { otpInput = it },
-                                            label = { Text("6-digit verification code") },
+                                            label = {
+                                                Text(
+                                                    if (state.emailSignIn.awaitingSecondFactor) {
+                                                        "Second-factor code"
+                                                    } else {
+                                                        "6-digit verification code"
+                                                    },
+                                                )
+                                            },
                                             singleLine = true,
                                             enabled = !state.emailSignIn.busy,
                                             modifier = Modifier.fillMaxWidth(),
@@ -381,10 +389,10 @@ fun AccountBillingScreen(
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
                                         Text(
-                                            if (state.emailSignIn.awaitingCode) {
-                                                "Verify code"
-                                            } else {
-                                                "Send sign-in code"
+                                            when {
+                                                state.emailSignIn.awaitingSecondFactor -> "Confirm second factor"
+                                                state.emailSignIn.awaitingCode -> "Verify code"
+                                                else -> "Send sign-in code"
                                             },
                                         )
                                     }
@@ -675,6 +683,15 @@ fun AccountBillingScreen(
                             }
                         }
                     }
+                }
+            }
+
+            if (!state.billingManagementNotice.isNullOrBlank()) {
+                item(key = "billing_management_notice") {
+                    SettingsInfoBanner(
+                        icon = Icons.Rounded.CreditCard,
+                        text = state.billingManagementNotice,
+                    )
                 }
             }
 

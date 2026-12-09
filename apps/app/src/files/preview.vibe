@@ -11,7 +11,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Browser from "../../gen/app__files.effect.vibe"
 import * as Shown from "../../gen/app__files__preview.effect.vibe"
 import * as Recent from "../../gen/app__files__recent.effect.vibe"
-import type { Item } from "../../gen/app__files__shared.effect.vibe"
+import type { Item, Kind } from "../../gen/app__files__shared.effect.vibe"
 import { kindOf as storageKind, loadFilesClient, parentPath } from "./entries.vibe"
 import { type MediaHandoff, attachToAlpha } from "../assistant/handoff.vibe"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
@@ -262,30 +262,37 @@ export effect function view(item: Item, siblings: ReadonlyArray<string>, owner: 
   try ignore(viewStored(item, siblings, owner ? "owner" : "known"))
 }
 
-type StoredView = "owner" | "known" | { readonly kind: "screen-pdf"; readonly current: boolean!!; readonly viewers: number }
+type StoredView = "owner" | "known" | { readonly kind: "screen"; readonly current: boolean!!; readonly viewers: number }
 
-/** Opens the PDF row admitted by the owner's listing rule, while the same row and unopened preview still stand. */
-export effect function viewListedPdf(item: Item, current: boolean!!): (number | undefined)!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
+export type ListedPreviewKind = Extract<Kind, "Pdf" | "Image" | "Audio" | "Video">
+
+/** Whether this storage kind can open an exact on-device preview from a listed row. */
+export function isListedPreviewKind(kind: Kind): kind is ListedPreviewKind {
+  return kind === "Pdf" || kind === "Image" || kind === "Audio" || kind === "Video"
+}
+
+/** Opens a listed PDF, image, audio or video while the exact owner row and unopened preview still stand. */
+export effect function viewListedPreview(item: Item, current: boolean!!): (number | undefined)!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
   const before = try (try Browser.Machine).get()
   const shown = try (try Shown.Machine).get()
-  if (item.kind !== "Pdf" || shown.viewer !== 0 || !Browser.canView(before, item, "Owner") || !(try current)) return undefined
+  if (!isListedPreviewKind(item.kind) || shown.viewer !== 0 || !Browser.canView(before, item, "Owner") || !(try current)) return undefined
   const planned = Browser.view(before, item, "Owner").out[0]
   if (planned?.tag !== "Show") return undefined
-  return try viewStored(item, planned.siblings, { kind: "screen-pdf", current, viewers: shown.viewers })
+  return try viewStored(item, planned.siblings, { kind: "screen", current, viewers: shown.viewers })
 }
 
 effect function viewStored(item: Item, siblings: ReadonlyArray<string>, origin: StoredView): (number | undefined)!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
   return effect {
     const owner = origin !== "known"
     const throughAndroid = origin === "owner"
-    const pdf = typeof origin === "object" ? origin : undefined
+    const screen = typeof origin === "object" ? origin : undefined
     const browser = try Browser.Machine
     const preview = try Shown.Machine
     const before = try browser.get()
     if (!before.open || !Browser.allowed(before) || (owner && !Browser.canView(before, item, "Owner"))) return undefined
     const where = Browser.where(before)
     const current = effect {
-      if (pdf !== undefined && (!(try pdf.current) || (try preview.get()).viewers !== pdf.viewers)) return false
+      if (screen !== undefined && (!(try screen.current) || (try preview.get()).viewers !== screen.viewers)) return false
       const now = try browser.get()
       if (!now.open || !Browser.allowed(now)) return false
       if (!owner) return true
@@ -303,7 +310,7 @@ effect function viewStored(item: Item, siblings: ReadonlyArray<string>, origin: 
       if (throughAndroid) try openStored(spot, current)
       return undefined
     }
-    if (pdf !== undefined && !(try current)) return undefined
+    if (screen !== undefined && !(try current)) return undefined
     let retained = false
     let released = true
     let openedViewer: number | undefined
@@ -313,7 +320,7 @@ effect function viewStored(item: Item, siblings: ReadonlyArray<string>, origin: 
     const outside = try Effect.acquireUseRelease(select, effect (selected) => {
       if (selected?.status !== "selected" || !("selectionId" in selected)) return throughAndroid
       if (!(try current)) return false
-      if (pdf !== undefined && (selected.mimeType !== "application/pdf" || selected.name !== item.name)) return false
+      if (screen !== undefined && (selected.name !== item.name || storageKind({ directory: false, mimeType: selected.mimeType }) !== item.kind)) return false
       if (throughAndroid && !previews(selected.mimeType)) return true
       const recent = try Recent.Machine
       uninterruptible {

@@ -75,7 +75,7 @@ const withdrawnBecause = { ReviewWithdrawn: "the screen changed. Ask again from 
 const DeviceReview = memo(function DeviceReview({ runtime, card, withdrawn }: { runtime: AssistantProps["runtime"]; card: MediaCard; withdrawn?: keyof typeof withdrawnBecause }) {
   if (withdrawn !== undefined) return <AssistantCard settled card={{ kind: "decision", variant: "proposal", title: card.title, detail: `${card.detail.replace(/\.$/u, "")}. Withdrawn because ${withdrawnBecause[withdrawn]}.` }} />;
   const decide = (approve: boolean, confirmation?: "Tap", contactCreateMode?: "save" | "edit") =>
-    void runtime.runPromise(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation, contactCreateMode)));
+    void runtime.runPromiseExit(Effect.flatMap(MediaReview, (review) => review.decide(card, approve, confirmation, contactCreateMode)));
   const deciding = card.decision === "Deciding";
   const unavailable = card.decision === "Unconfirmed";
   const text = card.operation.type === "sms_send" ? { body: card.operation.body, recipients: card.operation.recipients }

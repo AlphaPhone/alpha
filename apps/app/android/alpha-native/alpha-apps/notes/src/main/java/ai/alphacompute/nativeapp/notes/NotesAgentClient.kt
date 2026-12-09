@@ -24,6 +24,7 @@ data class NotesRemoteSnapshot(
     val notes: List<NoteEntry>,
     val revision: Int,
     val trash: List<TrashedNoteEntry> = emptyList(),
+    val discoveredFolders: Map<String, String> = emptyMap(),
 )
 
 data class NotesInteractOutcome(
@@ -315,8 +316,16 @@ object NotesJsonCodec {
 
     private fun parseSnapshotObj(obj: NJsonValue.Obj, nowEpochSec: Long): NotesRemoteSnapshot? {
         if ("notes" !in obj.entries) return null
+        val discoveredFolders = LinkedHashMap<String, String>()
+        obj.arr("folders").forEach { entry ->
+            val folderObj = entry as? NJsonValue.Obj ?: return@forEach
+            val folderId = NotesDbSchema.normalizeStoredFolderId(folderObj.str("id")) ?: return@forEach
+            val folderName = NoteFolderRules.normalizeName(folderObj.str("name")) ?: return@forEach
+            discoveredFolders[folderId] = folderName
+        }
         val notes = obj.arr("notes").mapNotNull { entry ->
-            (entry as? NJsonValue.Obj)?.let { parseStickyNote(it, nowEpochSec) }
+            val noteObj = entry as? NJsonValue.Obj ?: return@mapNotNull null
+            parseStickyNote(noteObj, nowEpochSec, discoveredFolders)
         }
         val trash = obj.arr("trash").mapNotNull { entry ->
             val trashObj = entry as? NJsonValue.Obj ?: return@mapNotNull null
@@ -326,10 +335,19 @@ object NotesJsonCodec {
             TrashedNoteEntry(note = note, deletedAtIso = deletedAt)
         }
         val revision = obj.int("revision") ?: 0
-        return NotesRemoteSnapshot(notes = notes, revision = revision, trash = trash)
+        return NotesRemoteSnapshot(
+            notes = notes,
+            revision = revision,
+            trash = trash,
+            discoveredFolders = discoveredFolders,
+        )
     }
 
-    private fun parseStickyNote(obj: NJsonValue.Obj, nowEpochSec: Long): NoteEntry? {
+    private fun parseStickyNote(
+        obj: NJsonValue.Obj,
+        nowEpochSec: Long,
+        discoveredFolders: MutableMap<String, String>? = null,
+    ): NoteEntry? {
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
         val title = obj.str("title").orEmpty()
         val rawBody = obj.str("body").orEmpty()
@@ -341,6 +359,17 @@ object NotesJsonCodec {
         val isPinned = formatData?.bool("pinned") ?: false
         val tint = formatData?.str("tint")?.let(NotesDbSchema::parseTint)
             ?: stickyColorToTint(obj.str("color"))
+        val folderId = NotesDbSchema.normalizeStoredFolderId(
+            formatData?.str("folderId") ?: obj.str("folderId"),
+        )
+        if (folderId != null && discoveredFolders != null && folderId !in discoveredFolders) {
+            val remoteName = NoteFolderRules.normalizeName(
+                formatData?.str("folderName") ?: obj.str("folderName"),
+            )
+            if (remoteName != null) {
+                discoveredFolders[folderId] = remoteName
+            }
+        }
 
         val checklist = if (formatKind == "list") {
             formatData?.arr("items").orEmpty().mapIndexedNotNull { index, elem ->
@@ -373,6 +402,7 @@ object NotesJsonCodec {
             tint = tint,
             updatedEpochSec = updatedEpochSec,
             editedLabel = editedLabel,
+            folderId = folderId,
         )
     }
 
@@ -437,6 +467,10 @@ object NotesJsonCodec {
     private fun encodeNoteFormat(note: NoteEntry): String = buildString {
         val kind = if (note.checklist.isNotEmpty()) "list" else "text"
         append("""{"kind":"$kind","data":{"pinned":${note.isPinned},"tint":"${note.tint.name}"""")
+        val normalizedFolderId = NotesDbSchema.normalizeStoredFolderId(note.folderId)
+        if (normalizedFolderId != null) {
+            append(""","folderId":"${BinderJsonCodec.escape(normalizedFolderId)}"""")
+        }
         if (note.checklist.isNotEmpty()) {
             append(""","items":[""")
             note.checklist.forEachIndexed { index, item ->

@@ -8,7 +8,7 @@ final class AlphaOverlaySheetPhysics {
     static final float SHEET_MIN_HEIGHT_DP = 200f;
     static final float SHEET_TOP_MARGIN_DP = 72f;
     static final float CHAT_SNAP_ZONE_DP = 120f;
-    static final float CHAT_FLICK_VELOCITY_DP_PER_MS = 1.0f;
+    static final float CHAT_FLICK_VELOCITY_DP_PER_MS = 0.55f;
     static final float FALLBACK_FLOOR_DP = 90f;
     static final float RADIUS_MORPH_BAND_DP = 48f;
     static final float DEFAULT_HALF_SHARE = 0.60f;
@@ -98,20 +98,23 @@ final class AlphaOverlaySheetPhysics {
             return new Landing(SheetDetent.FULL, bounds.fullPx(), 0f);
         }
         if (safeVelocity >= flickThresholdPxPerSec) {
-            if (startDetent == SheetDetent.FULL && currentHeightPx > bounds.halfPx() + snapZonePx / 2) {
+            if (startDetent == SheetDetent.FULL
+                && safeVelocity < flickThresholdPxPerSec * 2.4f
+                && currentHeightPx > Math.max(bounds.minPx(), bounds.halfPx() - snapZonePx / 2)) {
                 return new Landing(SheetDetent.HALF, bounds.halfPx(), 0f);
             }
             return new Landing(SheetDetent.COLLAPSED, 0, 0f);
         }
 
-        if (currentHeightPx <= safeFloor + snapZonePx) {
+        if (currentHeightPx <= Math.max(safeFloor + snapZonePx, bounds.minPx() + snapZonePx / 2)) {
             return new Landing(SheetDetent.COLLAPSED, 0, 0f);
         }
-        if (currentHeightPx >= bounds.fullPx() - snapZonePx) {
+        int fullSnapFloor = Math.min(bounds.fullPx() - snapZonePx, (bounds.halfPx() + bounds.fullPx()) / 2);
+        if (currentHeightPx >= fullSnapFloor) {
             return new Landing(SheetDetent.FULL, bounds.fullPx(), 0f);
         }
 
-        int clampedHalf = Math.max(bounds.minPx(), Math.min(bounds.fullPx() - snapZonePx, currentHeightPx));
+        int clampedHalf = Math.max(bounds.minPx(), Math.min(fullSnapFloor - 1, currentHeightPx));
         float share = bounds.fullPx() > 0 ? clampedHalf / (float) bounds.fullPx() : DEFAULT_HALF_SHARE;
         return new Landing(SheetDetent.HALF, clampedHalf, share);
     }

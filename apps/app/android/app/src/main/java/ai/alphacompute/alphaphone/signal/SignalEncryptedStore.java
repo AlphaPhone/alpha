@@ -117,6 +117,75 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    /** Persisted encrypted Signal attachment metadata (key and digest stay inside {@code store.enc}). */
+    public record AttachmentRecord(
+        String id,
+        String contentType,
+        String fileName,
+        int size,
+        int width,
+        int height,
+        String caption,
+        int cdnNumber,
+        String cdnKey,
+        long cdnId,
+        String keyBase64,
+        String digestBase64,
+        long uploadTimestamp
+    ) {
+        /** Public JSON exposed across bridge and agent APIs; never exposes raw E2EE key or CDN secrets. */
+        public JSONObject toPublicJson(boolean cached) throws JSONException {
+            return new JSONObject()
+                .put("id", id)
+                .put("contentType", contentType == null || contentType.isBlank() ? "application/octet-stream" : contentType)
+                .put("fileName", fileName == null ? JSONObject.NULL : fileName)
+                .put("size", Math.max(0, size))
+                .put("width", Math.max(0, width))
+                .put("height", Math.max(0, height))
+                .put("caption", caption == null ? JSONObject.NULL : caption)
+                .put("cdnNumber", cdnNumber)
+                .put("cached", cached);
+        }
+
+        JSONObject toStorageJson() throws JSONException {
+            return new JSONObject()
+                .put("id", id)
+                .put("contentType", contentType == null ? "application/octet-stream" : contentType)
+                .put("fileName", fileName == null ? JSONObject.NULL : fileName)
+                .put("size", Math.max(0, size))
+                .put("width", Math.max(0, width))
+                .put("height", Math.max(0, height))
+                .put("caption", caption == null ? JSONObject.NULL : caption)
+                .put("cdnNumber", cdnNumber)
+                .put("cdnKey", cdnKey == null ? JSONObject.NULL : cdnKey)
+                .put("cdnId", cdnId)
+                .put("keyBase64", keyBase64 == null ? JSONObject.NULL : keyBase64)
+                .put("digestBase64", digestBase64 == null ? JSONObject.NULL : digestBase64)
+                .put("uploadTimestamp", uploadTimestamp);
+        }
+
+        static AttachmentRecord fromStorageJson(JSONObject obj) {
+            if (obj == null) return null;
+            String id = obj.optString("id", "").trim();
+            if (!SignalAttachmentCrypto.isValidAttachmentId(id)) return null;
+            return new AttachmentRecord(
+                id,
+                obj.optString("contentType", "application/octet-stream"),
+                optNullableString(obj, "fileName"),
+                Math.max(0, obj.optInt("size", 0)),
+                Math.max(0, obj.optInt("width", 0)),
+                Math.max(0, obj.optInt("height", 0)),
+                optNullableString(obj, "caption"),
+                obj.optInt("cdnNumber", 0),
+                optNullableString(obj, "cdnKey"),
+                obj.optLong("cdnId", 0L),
+                optNullableString(obj, "keyBase64"),
+                optNullableString(obj, "digestBase64"),
+                obj.optLong("uploadTimestamp", 0L)
+            );
+        }
+    }
+
     /** Persisted decrypted Signal message entry. */
     public record MessageRecord(
         String id,
@@ -126,10 +195,32 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         String direction,
         String text,
         long timestamp,
-        boolean read
+        boolean read,
+        List<AttachmentRecord> attachments
     ) {
+        public MessageRecord {
+            attachments = attachments == null ? List.of() : List.copyOf(attachments);
+        }
+
+        public MessageRecord(
+            String id,
+            String chatId,
+            String senderId,
+            String senderName,
+            String direction,
+            String text,
+            long timestamp,
+            boolean read
+        ) {
+            this(id, chatId, senderId, senderName, direction, text, timestamp, read, List.of());
+        }
+
         public JSONObject toJson() throws JSONException {
-            return new JSONObject()
+            return toPublicJson(null);
+        }
+
+        JSONObject toPublicJson(SignalEncryptedStore ownerStore) throws JSONException {
+            JSONObject obj = new JSONObject()
                 .put("id", id)
                 .put("chatId", chatId)
                 .put("senderId", senderId)
@@ -138,6 +229,35 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 .put("text", text)
                 .put("timestamp", timestamp)
                 .put("read", read);
+            if (!attachments.isEmpty()) {
+                JSONArray arr = new JSONArray();
+                for (AttachmentRecord att : attachments) {
+                    boolean cached = ownerStore != null && ownerStore.hasAttachmentBlob(att.id());
+                    arr.put(att.toPublicJson(cached));
+                }
+                obj.put("attachments", arr);
+            }
+            return obj;
+        }
+
+        JSONObject toStorageJson() throws JSONException {
+            JSONObject obj = new JSONObject()
+                .put("id", id)
+                .put("chatId", chatId)
+                .put("senderId", senderId)
+                .put("senderName", senderName)
+                .put("direction", direction)
+                .put("text", text)
+                .put("timestamp", timestamp)
+                .put("read", read);
+            if (!attachments.isEmpty()) {
+                JSONArray arr = new JSONArray();
+                for (AttachmentRecord att : attachments) {
+                    arr.put(att.toStorageJson());
+                }
+                obj.put("attachments", arr);
+            }
+            return obj;
         }
     }
 
@@ -156,6 +276,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private final Map<String, String> senderKeys = new LinkedHashMap<>();
     private final Map<String, ChatRecord> chats = new LinkedHashMap<>();
     private final Map<String, List<MessageRecord>> messagesByChat = new LinkedHashMap<>();
+    private final Map<String, AttachmentRecord> attachmentsById = new LinkedHashMap<>();
 
     /** Opens or creates the Keystore-encrypted Signal store under {@code noBackupFilesDir/signal/store.enc}. */
     public static SignalEncryptedStore open(Context context) {
@@ -298,6 +419,39 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         long timestamp,
         boolean read
     ) {
+        return recordMessage(
+            chatId,
+            chatType,
+            chatTitle,
+            chatNumber,
+            chatAci,
+            messageId,
+            senderId,
+            senderName,
+            direction,
+            text,
+            timestamp,
+            read,
+            List.of()
+        );
+    }
+
+    /** Records an inbound or outbound message with optional encrypted attachment metadata. */
+    public MessageRecord recordMessage(
+        String chatId,
+        String chatType,
+        String chatTitle,
+        String chatNumber,
+        String chatAci,
+        String messageId,
+        String senderId,
+        String senderName,
+        String direction,
+        String text,
+        long timestamp,
+        boolean read,
+        List<AttachmentRecord> attachments
+    ) {
         synchronized (lock) {
             String resolvedChatId = chatId.trim();
             String resolvedMsgId = (messageId == null || messageId.isBlank())
@@ -310,6 +464,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     return existing;
                 }
             }
+            List<AttachmentRecord> safeAttachments = attachments == null ? List.of() : List.copyOf(attachments);
             MessageRecord record = new MessageRecord(
                 resolvedMsgId,
                 resolvedChatId,
@@ -318,12 +473,23 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 direction,
                 text == null ? "" : text,
                 resolvedTs,
-                read
+                read,
+                safeAttachments
             );
             list.add(record);
+            for (AttachmentRecord att : safeAttachments) {
+                attachmentsById.put(att.id(), att);
+            }
             list.sort(Comparator.comparingLong(MessageRecord::timestamp));
             if (list.size() > MAX_MESSAGES_PER_CHAT) {
+                List<MessageRecord> evicted = new ArrayList<>(list.subList(0, list.size() - MAX_MESSAGES_PER_CHAT));
                 list.subList(0, list.size() - MAX_MESSAGES_PER_CHAT).clear();
+                for (MessageRecord oldMsg : evicted) {
+                    for (AttachmentRecord oldAtt : oldMsg.attachments()) {
+                        attachmentsById.remove(oldAtt.id());
+                        deleteAttachmentBlobQuietly(oldAtt.id());
+                    }
+                }
             }
 
             ChatRecord prior = chats.get(resolvedChatId);
@@ -344,7 +510,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 ? chatType
                 : (prior != null ? prior.type() : "direct");
             long lastTs = prior == null ? resolvedTs : Math.max(prior.lastMessageAt(), resolvedTs);
-            String lastText = (prior == null || resolvedTs >= prior.lastMessageAt()) ? record.text() : prior.lastMessage();
+            String previewText = formatMessagePreview(record);
+            String lastText = (prior == null || resolvedTs >= prior.lastMessageAt()) ? previewText : prior.lastMessage();
 
             chats.put(
                 resolvedChatId,
@@ -353,6 +520,94 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             persistLocked();
             return record;
         }
+    }
+
+    /** Formats a public JSON representation of {@code msg} with live attachment cache status. */
+    public JSONObject toPublicMessageJson(MessageRecord msg) throws JSONException {
+        return msg.toPublicJson(this);
+    }
+
+    /** Looks up stored attachment metadata by its validated attachment identifier, or null when absent. */
+    public AttachmentRecord findAttachment(String attachmentId) {
+        if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return null;
+        synchronized (lock) {
+            return attachmentsById.get(attachmentId.trim());
+        }
+    }
+
+    /** Encrypts and persists decrypted attachment bytes at rest under {@code attachments/<id>.enc}. */
+    public void putAttachmentBlob(String attachmentId, byte[] plaintextBytes) {
+        String safeId = SignalAttachmentCrypto.requireValidAttachmentId(attachmentId);
+        if (plaintextBytes == null || plaintextBytes.length == 0) {
+            throw new IllegalArgumentException("Attachment bytes must not be empty");
+        }
+        synchronized (lock) {
+            try {
+                CipherEngine activeCipher = ensureCipherLocked();
+                byte[] encrypted = activeCipher.encrypt(plaintextBytes);
+                writePrivateBytes(attachmentBlobPath(safeId), encrypted);
+            } catch (GeneralSecurityException | IOException failed) {
+                throw new IllegalStateException("Failed to persist encrypted Signal attachment blob", failed);
+            }
+        }
+    }
+
+    /** Reads and decrypts a locally cached attachment blob, or returns null when not cached. */
+    public byte[] getAttachmentBlob(String attachmentId) {
+        if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return null;
+        String safeId = attachmentId.trim();
+        synchronized (lock) {
+            Path blobPath = attachmentBlobPath(safeId);
+            if (!Files.isRegularFile(blobPath)) return null;
+            try {
+                byte[] encrypted = Files.readAllBytes(blobPath);
+                if (encrypted.length == 0) return null;
+                return ensureCipherLocked().decrypt(encrypted);
+            } catch (GeneralSecurityException | IOException failed) {
+                return null;
+            }
+        }
+    }
+
+    /** Returns true when an encrypted local cache file exists for {@code attachmentId}. */
+    public boolean hasAttachmentBlob(String attachmentId) {
+        if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return false;
+        return Files.isRegularFile(attachmentBlobPath(attachmentId.trim()));
+    }
+
+    private Path attachmentsDir() {
+        Path parent = storeFile.getParent();
+        return parent == null ? Path.of("attachments") : parent.resolve("attachments");
+    }
+
+    private Path attachmentBlobPath(String safeAttachmentId) {
+        return attachmentsDir().resolve(safeAttachmentId + ".enc");
+    }
+
+    private void deleteAttachmentBlobQuietly(String attachmentId) {
+        if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) return;
+        try {
+            Files.deleteIfExists(attachmentBlobPath(attachmentId.trim()));
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static String formatMessagePreview(MessageRecord record) {
+        if (record.text() != null && !record.text().isBlank()) {
+            return record.text();
+        }
+        if (record.attachments().isEmpty()) {
+            return "";
+        }
+        AttachmentRecord first = record.attachments().get(0);
+        String ct = first.contentType() == null ? "" : first.contentType().toLowerCase(Locale.ROOT);
+        if (ct.startsWith("image/")) {
+            return record.attachments().size() > 1 ? "[Photos]" : "[Photo]";
+        }
+        if (first.fileName() != null && !first.fileName().isBlank()) {
+            return "[File: " + first.fileName() + "]";
+        }
+        return "[File]";
     }
 
     /** Returns chats sorted by most recent message descending, capped at {@code limit}. */
@@ -415,8 +670,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 String title = chat != null ? chat.title() : entry.getKey();
                 titles.put(entry.getKey(), title);
                 for (MessageRecord msg : entry.getValue()) {
-                    if (msg.text().toLowerCase(Locale.ROOT).contains(needle)
-                        || msg.senderName().toLowerCase(Locale.ROOT).contains(needle)) {
+                    if (matchesSearchQuery(msg, needle)) {
                         hits.add(msg);
                     }
                 }
@@ -434,11 +688,27 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                     .put("messageId", hit.id())
                     .put("senderId", hit.senderId())
                     .put("senderName", hit.senderName())
-                    .put("text", hit.text())
+                    .put("text", formatMessagePreview(hit))
                     .put("timestamp", hit.timestamp())
             );
         }
         return results;
+    }
+
+    private static boolean matchesSearchQuery(MessageRecord msg, String needle) {
+        if (msg.text().toLowerCase(Locale.ROOT).contains(needle)
+            || msg.senderName().toLowerCase(Locale.ROOT).contains(needle)) {
+            return true;
+        }
+        for (AttachmentRecord att : msg.attachments()) {
+            if (att.fileName() != null && att.fileName().toLowerCase(Locale.ROOT).contains(needle)) {
+                return true;
+            }
+            if (att.caption() != null && att.caption().toLowerCase(Locale.ROOT).contains(needle)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Returns the number of stored conversations. */
@@ -488,6 +758,19 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             senderKeys.clear();
             chats.clear();
             messagesByChat.clear();
+            attachmentsById.clear();
+            Path blobsDir = attachmentsDir();
+            if (Files.isDirectory(blobsDir)) {
+                try (var stream = Files.walk(blobsDir)) {
+                    stream.sorted(Comparator.reverseOrder()).forEach(path -> {
+                        try {
+                            Files.deleteIfExists(path);
+                        } catch (IOException ignored) {
+                        }
+                    });
+                } catch (IOException ignored) {
+                }
+            }
             try {
                 Files.deleteIfExists(storeFile);
             } catch (IOException ignored) {
@@ -850,7 +1133,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             for (Map.Entry<String, List<MessageRecord>> entry : messagesByChat.entrySet()) {
                 JSONArray arr = new JSONArray();
                 for (MessageRecord msg : entry.getValue()) {
-                    arr.put(msg.toJson());
+                    arr.put(msg.toStorageJson());
                 }
                 msgRoot.put(entry.getKey(), arr);
             }
@@ -969,6 +1252,17 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject item = arr.optJSONObject(i);
                 if (item == null) continue;
+                List<AttachmentRecord> attachments = new ArrayList<>();
+                JSONArray attArr = item.optJSONArray("attachments");
+                if (attArr != null) {
+                    for (int j = 0; j < attArr.length(); j++) {
+                        AttachmentRecord parsedAtt = AttachmentRecord.fromStorageJson(attArr.optJSONObject(j));
+                        if (parsedAtt != null) {
+                            attachments.add(parsedAtt);
+                            attachmentsById.put(parsedAtt.id(), parsedAtt);
+                        }
+                    }
+                }
                 list.add(
                     new MessageRecord(
                         item.optString("id", ""),
@@ -978,7 +1272,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                         item.optString("direction", "inbound"),
                         item.optString("text", ""),
                         item.optLong("timestamp", 0L),
-                        item.optBoolean("read", false)
+                        item.optBoolean("read", false),
+                        attachments
                     )
                 );
             }

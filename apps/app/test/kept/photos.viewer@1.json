@@ -4,26 +4,23 @@
   "shape": "e519b745b47a6d7e",
   "sealed": {
     "shape": "e519b745b47a6d7e",
-    "state": "74ebfdcdc50f39b6"
+    "state": "e918e412b519098d"
   },
   "state": {
     "visible": true,
-    "secure": true,
-    "scope": [
-      81,
-      82
-    ],
-    "open": 0,
+    "secure": false,
+    "scope": [],
+    "open": 83,
     "openedBy": "Owner",
-    "origin": "LibraryItem",
-    "listed": false,
+    "origin": "BorrowedCameraCapture",
+    "listed": true,
     "read": {
-      "status": "Idle",
-      "ticket": 0
+      "status": "Loaded",
+      "ticket": 1
     },
     "kind": "Still",
     "duration": 0,
-    "revision": 0,
+    "revision": 1,
     "favourite": false,
     "gone": false,
     "zoom": 1,
@@ -126,6 +123,81 @@
         "found": false,
         "restored": false
       }
+    },
+    {
+      "from": "173bd6f26b",
+      "until": "70789aac51",
+      "state": {
+        "visible": true,
+        "secure": true,
+        "scope": [
+          81,
+          82
+        ],
+        "open": 0,
+        "openedBy": "Owner",
+        "origin": "LibraryItem",
+        "listed": false,
+        "read": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "kind": "Still",
+        "duration": 0,
+        "revision": 0,
+        "favourite": false,
+        "gone": false,
+        "zoom": 1,
+        "pan": {
+          "x": 0,
+          "y": 0
+        },
+        "chrome": true,
+        "muted": false,
+        "playing": false,
+        "position": 0,
+        "info": false,
+        "editing": false,
+        "cropping": false,
+        "edit": {
+          "turns": 0,
+          "cropped": false,
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 10000,
+            "height": 10000
+          },
+          "look": "Original",
+          "start": 0,
+          "end": 0
+        },
+        "preview": {
+          "showing": false,
+          "revision": 0,
+          "shown": 0
+        },
+        "unavailable": false,
+        "refusal": "NoRefusal",
+        "replace": false,
+        "save": {
+          "id": 0,
+          "outcome": "Planned"
+        },
+        "attempts": 0,
+        "lookup": {
+          "status": "Idle",
+          "ticket": 0
+        },
+        "found": false,
+        "restored": false
+      }
     }
+  ],
+  "kept": [
+    "save",
+    "attempts",
+    "lookup",
+    "found"
   ]
 }

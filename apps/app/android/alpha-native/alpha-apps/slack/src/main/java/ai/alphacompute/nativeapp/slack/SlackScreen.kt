@@ -29,7 +29,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -93,6 +95,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -557,7 +560,9 @@ private fun SlackChannelsListScreen(
                 containerColor = AlphaInkTokens.AccentElectric,
                 contentColor = AlphaInkTokens.InkPrimary,
                 shape = CircleShape,
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = 84.dp),
             ) {
                 Icon(Icons.Outlined.AddComment, contentDescription = SLACK_NEW_DM_LABEL)
             }
@@ -568,7 +573,7 @@ private fun SlackChannelsListScreen(
                 .fillMaxSize()
                 .background(AlphaInkTokens.CanvasBlack)
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 96.dp),
+            contentPadding = PaddingValues(bottom = 168.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
                 item(key = "slack-err") {
@@ -1533,12 +1538,15 @@ private fun SlackComposerBar(
     isSending: Boolean,
 ) {
     val sendEnabled = value.isNotBlank() && !isSending
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Surface(
         color = AlphaInkTokens.SurfaceObsidian,
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .imePadding(),
+            .imePadding()
+            .padding(bottom = if (imeVisible) 0.dp else 84.dp),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)

@@ -26,12 +26,16 @@ directly; land shared changes upstream and advance the pin with `pnpm cli eliza-
 the third-party notices, which name the pinned commit; commit the lock and `apps/app/public/licenses/`
 together. Nothing fails on stale notices: every APK build regenerates the ones it ships.
 
-The Pixel signing SDK pin `32593d70b1b8` is reachable from Eliza `develop`
-through [the signing SDK merge](https://github.com/elizaOS/eliza/pull/41636).
-At `0215152740a3`, `pnpm --filter @repo/agent build` refused the Inbox
-route list, and `pnpm check --frozen` reported a missing `stepFind` method
-in the browser test bridge. Keep the earlier pin until Alpha can verify
-those interfaces against a newer revision.
+The former Pixel signing SDK pin `32593d70b1b8` is reachable from Eliza
+`develop` through the signing SDK merge. At `0215152740a3`, the production
+agent build refused the Inbox route list, and `pnpm check --frozen`
+reported a missing `stepFind` method in the Browser test bridge. Alpha
+now pins `5d83ada8add` after the upstream Inbox route repair and Eliza-Pi
+Hybrid integration. The app typecheck and production agent build pass with
+the native Find interface, `OWNER_TODOS`, and the existing Inbox action
+restrictions.
+[Signing SDK merge](https://github.com/elizaOS/eliza/pull/41636) ·
+[Inbox route repair](https://github.com/elizaOS/eliza/pull/41775)
 
 ### Core verification commands
 
@@ -43,6 +47,29 @@ pnpm lint                            # ESLint (--max-warnings 0) and Stylelint
 pnpm no-bun                          # Enforce zero Bun usage across tracked files
 pnpm verify                          # Full CI gate (no-bun, build, typecheck, test, browser, check, lint, analyze, selftest)
 ```
+
+The Android foundation workflow can build a signed debug Core APK for a
+device lab from the selected branch.
+
+```sh
+gh workflow run android.yml --ref codex/alpha-screen-integration -f flavor=core
+```
+
+The run records the checked-out commit and uploads `core-debug.apk` and its
+build and audit evidence. It runs the Core, Android control and IPC JVM
+tests. Installing the APK with the lab signer and replaying the live
+Android controls are separate checks.
+
+For stock-app Phone Use, use a disposable device with Core elected as
+Assistant and its accessibility service enabled. Observe the foreground
+app, open Ask Alpha, then submit the named command. Confirm that **Allow**
+shows zero used steps before repeating the command. Check the new screen
+or exact field on the device and stop the lease when finished. Use passive
+screenshots or an in-process `UiAutomation` session with
+`FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES`. Android 15's shell
+`uiautomator dump` can stop the accessibility service during the check.
+[Android UiAutomation flag](https://developer.android.com/reference/android/app/UiAutomation#FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES) ·
+[Android 15 shell implementation](https://android.googlesource.com/platform/frameworks/base/+/android-15.0.0_r1/cmds/uiautomator/library/testrunner-src/com/android/uiautomator/core/UiAutomationShellWrapper.java)
 
 ### Browser test runs
 

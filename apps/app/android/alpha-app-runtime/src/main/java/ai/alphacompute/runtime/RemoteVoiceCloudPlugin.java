@@ -27,6 +27,7 @@ public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
     private static final String WRAPPED_SPEECH_EVENT = "speechEvent";
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final Object observerLock = new Object();
     private final AtomicReference<String> savedNote = new AtomicReference<>();
     private final AtomicReference<IBinder> registeredBrokerBinder = new AtomicReference<>();
     private volatile boolean destroyed;
@@ -53,11 +54,15 @@ public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
     @Override protected void handleOnDestroy() {
         destroyed = true;
         mainHandler.removeCallbacksAndMessages(null);
-        if (registeredBrokerBinder.getAndSet(null) != null) {
+        IBinder previous;
+        synchronized (observerLock) {
+            previous = registeredBrokerBinder.getAndSet(null);
+        }
+        if (previous != null) {
             IAlphaPlatformBroker broker = peekBroker();
             if (broker != null) {
                 try {
-                    broker.unregisterSignInObserver(speechObserver);
+                    broker.unregisterSpeechObserver(speechObserver);
                 } catch (RemoteException | SecurityException ignored) {
                 }
             }
@@ -126,25 +131,29 @@ public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
         });
     }
 
-    private void ensureObserverRegistered(IAlphaPlatformBroker broker) {
-        if (destroyed || broker == null) return;
+    private boolean ensureObserverRegistered(IAlphaPlatformBroker broker) {
+        if (destroyed || broker == null) return false;
         IBinder remote = broker.asBinder();
-        if (remote == null) return;
-        IBinder previous = registeredBrokerBinder.get();
-        if (previous == remote) return;
-        if (!registeredBrokerBinder.compareAndSet(previous, remote)) return;
-        try {
-            broker.registerSignInObserver(speechObserver);
-            if (destroyed) {
-                registeredBrokerBinder.compareAndSet(remote, null);
-                try {
-                    broker.unregisterSignInObserver(speechObserver);
-                } catch (RemoteException | SecurityException ignored) {
+        if (remote == null) return false;
+        synchronized (observerLock) {
+            if (destroyed) return false;
+            if (registeredBrokerBinder.get() == remote) return true;
+            try {
+                broker.registerSpeechObserver(speechObserver);
+                if (destroyed) {
+                    try {
+                        broker.unregisterSpeechObserver(speechObserver);
+                    } catch (RemoteException | SecurityException ignored) {
+                    }
+                    return false;
                 }
+                registeredBrokerBinder.set(remote);
+                return true;
+            } catch (RemoteException | SecurityException failed) {
+                registeredBrokerBinder.compareAndSet(remote, null);
+                if (failed instanceof DeadObjectException) invalidateBroker(broker);
+                return false;
             }
-        } catch (RemoteException | SecurityException failed) {
-            registeredBrokerBinder.compareAndSet(remote, null);
-            if (failed instanceof DeadObjectException) invalidateBroker(broker);
         }
     }
 
@@ -156,8 +165,7 @@ public final class RemoteVoiceCloudPlugin extends CorePluginProxy {
                 call.reject("AlphaCoreUnavailable", "AlphaCoreUnavailable");
                 return;
             }
-            ensureObserverRegistered(broker);
-            boolean liveObserverActive = registeredBrokerBinder.get() == broker.asBinder();
+            boolean liveObserverActive = ensureObserverRegistered(broker);
             try {
                 String raw = broker.corePluginCall(corePluginName(), method, argsJson);
                 if (!liveObserverActive) {

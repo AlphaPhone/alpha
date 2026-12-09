@@ -80,7 +80,7 @@ public final class AlphaUnifiedVoiceTest {
   int warmupTriggers = 0;
   for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= warmupTransient.length; i++) {
    int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
-   AlphaVoiceVad.Decision d = vad.processPcm16(warmupTransient, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, i * 32L);
+   AlphaVoiceVad.Decision d = vad.processPcm16(warmupTransient, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, (long) i * AlphaUnifiedVoiceWire.PCM_FRAME_MS);
    if (d.bargeInTriggered) warmupTriggers++;
   }
   assertEquals(0, warmupTriggers);
@@ -89,7 +89,7 @@ public final class AlphaUnifiedVoiceTest {
   int echoTriggers = 0;
   for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= speakerEcho.length; i++) {
    int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
-   AlphaVoiceVad.Decision d = vad.processPcm16(speakerEcho, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, 200L + i * 32L);
+   AlphaVoiceVad.Decision d = vad.processPcm16(speakerEcho, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, 200L + (long) i * AlphaUnifiedVoiceWire.PCM_FRAME_MS);
    if (d.bargeInTriggered) echoTriggers++;
   }
   assertEquals(0, echoTriggers);
@@ -99,7 +99,7 @@ public final class AlphaUnifiedVoiceTest {
   int humanTriggers = 0;
   for (int i = 0; i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= humanVoice.length; i++) {
    int offset = i * AlphaUnifiedVoiceWire.PCM_FRAME_BYTES;
-   AlphaVoiceVad.Decision d = vad.processPcm16(humanVoice, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, 900L + i * 32L);
+   AlphaVoiceVad.Decision d = vad.processPcm16(humanVoice, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, true, 0.25f, 900L + (long) i * AlphaUnifiedVoiceWire.PCM_FRAME_MS);
    if (d.bargeInTriggered) humanTriggers++;
   }
   assertEquals(1, humanTriggers);
@@ -145,6 +145,10 @@ public final class AlphaUnifiedVoiceTest {
 
  @Test public void unifiedWireEncodesAndDecodesFramesAndValidatesOrigins() throws Exception {
   assertTrue(AlphaUnifiedVoiceWire.isAllowedOrigin("https://api.eliza.app", false));
+  assertEquals(20, AlphaUnifiedVoiceWire.PCM_FRAME_MS);
+  assertEquals(640, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES);
+  assertEquals(8_192, AlphaUnifiedVoiceWire.BURST_FLUSH_FRAME_BYTES);
+  assertEquals(35, AlphaVoiceVad.SILENCE_ENDPOINT_FRAMES);
   assertFalse(AlphaUnifiedVoiceWire.isAllowedOrigin("http://127.0.0.1:8787", false));
   assertTrue(AlphaUnifiedVoiceWire.isAllowedOrigin("http://10.0.2.2:8787", true));
   assertFalse(AlphaUnifiedVoiceWire.isAllowedOrigin("http://evil.example", true));

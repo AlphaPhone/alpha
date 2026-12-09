@@ -173,12 +173,12 @@ class BrowserWebViewPool(
     private val onPageFinished: (tabId: String, url: String, title: String?, canGoBack: Boolean, canGoForward: Boolean) -> Unit,
     private val onNavigationError: (tabId: String, description: String) -> Unit,
     private val onFindMatches: (activeOrdinal: Int, totalMatches: Int) -> Unit,
-    private val onExternalScheme: (uri: Uri) -> Unit,
+    private val onExternalScheme: (uri: Uri) -> Boolean,
     private val onPageTextExtracted: (tabId: String, url: String, text: String, truncated: Boolean, sensitiveWithheld: Boolean) -> Unit = { _, _, _, _, _ -> },
 ) {
     private data class ManagedWebView(
         val webView: WebView,
-        val defaultUserAgent: String,
+        val mobileUserAgent: String,
         val isPrivate: Boolean,
         var isDesktopMode: Boolean = false,
         var lastExecutedCommandSeq: Long = 0L,
@@ -322,8 +322,10 @@ class BrowserWebViewPool(
                     return when (BrowserUrlEngine.classifyNavigationUrl(rawUrl)) {
                         WebNavigationPolicy.ALLOW_IN_WEBVIEW -> false
                         WebNavigationPolicy.EXTERNAL_HANDOFF -> {
-                            request?.url?.let(onExternalScheme)
-                            true
+                            val uri = request?.url ?: return true
+                            if (request.isForMainFrame == false) return true
+                            val launched = onExternalScheme(uri)
+                            if (BrowserUrlEngine.isAlphaAppLinkCallback(rawUrl)) launched else true
                         }
                         WebNavigationPolicy.BLOCK -> {
                             onNavigationError(tab.id, "Blocked unsafe navigation target.")
@@ -384,10 +386,10 @@ class BrowserWebViewPool(
             }
         }
 
-        val defaultUa = webView.settings.userAgentString.orEmpty()
+        val mobileUa = BrowserUrlEngine.sanitizeMobileUserAgent(webView.settings.userAgentString)
         return ManagedWebView(
             webView = webView,
-            defaultUserAgent = defaultUa,
+            mobileUserAgent = mobileUa,
             isPrivate = tab.isPrivate,
             isDesktopMode = tab.isDesktopMode,
         ).also { managed ->
@@ -402,15 +404,16 @@ class BrowserWebViewPool(
     }
 
     private fun applyDesktopMode(managed: ManagedWebView, desktop: Boolean) {
-        if (managed.isDesktopMode == desktop && managed.webView.settings.userAgentString.isNotEmpty()) {
+        val targetUa = if (desktop) {
+            BrowserUrlEngine.DESKTOP_USER_AGENT
+        } else {
+            managed.mobileUserAgent
+        }
+        if (managed.isDesktopMode == desktop && managed.webView.settings.userAgentString == targetUa) {
             return
         }
         managed.isDesktopMode = desktop
-        managed.webView.settings.userAgentString = if (desktop) {
-            BrowserUrlEngine.DESKTOP_USER_AGENT
-        } else {
-            managed.defaultUserAgent
-        }
+        managed.webView.settings.userAgentString = targetUa
     }
 
     private fun executeCommand(webView: WebView, action: BrowserNavAction) {
@@ -495,11 +498,26 @@ class BrowserWebViewPool(
     }
 
     companion object {
-        fun launchSafeExternalScheme(context: Context, uri: Uri) {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        fun launchSafeExternalScheme(context: Context, uri: Uri): Boolean {
+            val rawUrl = uri.toString()
+            if (BrowserUrlEngine.classifyNavigationUrl(rawUrl) != WebNavigationPolicy.EXTERNAL_HANDOFF) {
+                return false
             }
-            runCatching { context.startActivity(intent) }
+            val targetPackage = BrowserUrlEngine.targetPackageForExternalHandoff(rawUrl)
+            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                if (targetPackage != null) {
+                    setPackage(targetPackage)
+                }
+            }
+            if (targetPackage != null && intent.resolveActivity(context.packageManager) == null) {
+                return false
+            }
+            return runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
         }
     }
 }

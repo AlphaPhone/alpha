@@ -9,6 +9,7 @@ import android.content.Context;
 import android.net.Uri;
 import android.util.Log;
 import java.util.concurrent.CompletableFuture;
+import java.util.function.BooleanSupplier;
 
 /** Connects {@link AlphaUiControlExecutor} to {@link AlphaAgentService} and relays {@code AssistContent.webUri} into {@link AlphaAccessibilityService}. */
 public final class AlphaControlRuntimeBridge {
@@ -68,6 +69,15 @@ public final class AlphaControlRuntimeBridge {
     public static void forwardAssistWebUri(String packageName, Uri webUri) {
         if (packageName == null || packageName.isBlank()) return;
         AlphaAccessibilityService.updateAssistWebUri(packageName, webUri == null ? null : webUri.toString());
+    }
+
+    static CompletableFuture<Integer> publishNamedObservation(AlphaAccessibilityService.PreparedObservation prepared, BooleanSupplier current) {
+        AlphaUiControlExecutor active;
+        synchronized (LOCK) {
+            active = executor;
+        }
+        return active == null || prepared == null ? CompletableFuture.completedFuture(0)
+            : active.pushPreparedObservation(prepared, current);
     }
 
     private static void startIfAttached(AlphaUiControlExecutor target) {

@@ -1,0 +1,1140 @@
+(() => {
+const P = (window.AlphaProto = window.AlphaProto || {});
+
+/** Exact 19 canonical Alpha built-in views from apps/app/src/shell/order.ts */
+const VIEW_ORDER = [
+  "Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal",
+  "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos",
+  "Maps", "Notes", "Contacts", "Files", "Workflows", "Wallet", "Settings",
+];
+
+/** Exact 17 default Home tiles from spec/app/home/tiles.md (no Contacts, no Wallet by default) */
+const DEFAULT_HOME_TILES = [
+  "view:Phone", "view:Messages", "view:Inbox", "view:Telegram", "view:Slack", "view:Signal",
+  "view:Calendar", "view:Clock", "view:Reminders", "view:Browser", "view:Camera", "view:Photos",
+  "view:Maps", "view:Notes", "view:Files", "view:Workflows", "view:Settings",
+];
+
+/** All 18 views Home can hold (spec/app/home/tiles.md homeOrder; Contacts is never a Home tile) */
+const HOME_ORDER = [
+  "Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal",
+  "Calendar", "Clock", "Reminders", "Browser", "Camera", "Photos",
+  "Maps", "Notes", "Files", "Workflows", "Wallet", "Settings",
+];
+
+/** Only these 6 views carry a Home wait-dot badge, never while editing (spec/app/home/tiles.md) */
+const BADGE_VIEWS = new Set(["Phone", "Messages", "Inbox", "Telegram", "Slack", "Signal"]);
+
+/** Comms views sharing the phone/stage bar substitution (apps/app/src/shell/views.tsx) */
+const COMMS_VIEWS = new Set(["Phone", "Messages", "Contacts"]);
+
+/** Views whose first page on the launcher draws no Back button (spec/app/shell/index.md) */
+const NO_LAUNCHER_BACK = new Set([
+  "Settings", "Workflows", "Inbox", "Calendar", "Notes",
+  "Files", "Photos", "Phone", "Messages", "Contacts",
+]);
+
+const VIEWS = {
+  Phone: { id: "Phone", label: "Phone", icon: "phone", comms: true },
+  Messages: { id: "Messages", label: "Messages", icon: "messages", comms: true },
+  Inbox: { id: "Inbox", label: "Inbox", icon: "inbox" },
+  Telegram: { id: "Telegram", label: "Telegram", icon: "telegram" },
+  Slack: { id: "Slack", label: "Slack", icon: "slack" },
+  Signal: { id: "Signal", label: "Signal", icon: "signal" },
+  Calendar: { id: "Calendar", label: "Calendar", icon: "calendar" },
+  Clock: { id: "Clock", label: "Clock", icon: "clock" },
+  Reminders: { id: "Reminders", label: "Reminders", icon: "reminders" },
+  Browser: { id: "Browser", label: "Browser", icon: "browser" },
+  Camera: { id: "Camera", label: "Camera", icon: "camera" },
+  Photos: { id: "Photos", label: "Photos", icon: "photos" },
+  Maps: { id: "Maps", label: "Maps", icon: "maps" },
+  Notes: { id: "Notes", label: "Notes", icon: "notes" },
+  Contacts: { id: "Contacts", label: "Contacts", icon: "contacts", comms: true },
+  Files: { id: "Files", label: "Files", icon: "files" },
+  Workflows: { id: "Workflows", label: "Workflows", icon: "workflows" },
+  Wallet: { id: "Wallet", label: "Wallet", icon: "wallet" },
+  Settings: { id: "Settings", label: "Settings", icon: "settings" },
+};
+
+const INSTALLED_APPS = [
+  { id: "app:firefox", label: "Firefox", packageName: "org.mozilla.firefox", icon: "browser" },
+  { id: "app:spotify", label: "Spotify", packageName: "com.spotify.music", icon: "volume" },
+  { id: "app:protonpass", label: "Proton Pass", packageName: "proton.android.pass", icon: "key" },
+  { id: "app:obsidian", label: "Obsidian", packageName: "md.obsidian", icon: "notes", profile: "Work" },
+  { id: "app:authenticator", label: "Authenticator", packageName: "com.auth.totp", icon: "shieldCheck" },
+];
+
+const THEME_PACKS = [
+  { id: "crisp-light", label: "Crisp Light", dark: false },
+  { id: "ink-dark", label: "Ink Dark", dark: true },
+  { id: "tokyo-night", label: "Tokyo Night", dark: true },
+  { id: "gruvbox", label: "Gruvbox", dark: true },
+  { id: "catppuccin", label: "Catppuccin", dark: true },
+  { id: "everforest", label: "Everforest", dark: true },
+];
+
+const TEXT_SIZES = [
+  { label: "75%", scale: 0.75 },
+  { label: "100%", scale: 1 },
+  { label: "115%", scale: 1.15 },
+  { label: "130%", scale: 1.3 },
+  { label: "150%", scale: 1.5 },
+];
+
+const PAGES = [
+  ["index.html", "Home"],
+  ["assistant.html", "Ask Alpha"],
+  ["inbox.html", "Inbox"],
+  ["approvals.html", "Approvals"],
+  ["account.html", "Account"],
+  ["apps.html", "Apps"],
+];
+
+const SCENARIOS = [
+  ["happy", "Happy"],
+  ["empty", "Empty"],
+  ["loading", "Loading"],
+  ["offline", "Offline / Error"],
+  ["signed-out", "Signed Out"],
+  ["approval", "Pending Approval"],
+  ["emergency", "Emergency Refusal"],
+  ["control-lease", "Control Lease"],
+  ["incoming-call", "Incoming Call"],
+  ["ringing", "Ringing Alarm"],
+  ["reminder-alert", "Due Reminder"],
+  ["edit-home", "Edit Home"],
+  ["voice", "Voice Session"],
+  ["dictation", "Voice Dictation"],
+  ["startup", "Startup Access"],
+  ["startup-failure", "Startup Failure"],
+  ["update", "System Update"],
+  ["passwords", "Passwords Vault"],
+  ["wallet-off", "Wallet Off"],
+  ["wallet-unavailable", "Wallet Keys Locked"],
+  ["availability", "Availability Check"],
+  ["contact-request", "Contact Request"],
+  ["deletions-undo", "Undo Notice"],
+  ["shade", "Notification Shade"],
+];
+
+const ROUTE_MAP = {
+  home: { view: "Home" },
+  assistant: { view: "Home", detent: "Sheet" },
+  inbox: { view: "Inbox" },
+  approvals: { view: "Home", scenario: "approval" },
+  account: { view: "Settings", settingsPage: "Account" },
+  apps: { view: "Home", drawerOpen: true },
+  startup: { view: "Home", scenario: "startup" },
+  passwords: { view: "Home", scenario: "passwords" },
+  phone: { view: "Phone" },
+  messages: { view: "Messages" },
+  telegram: { view: "Telegram" },
+  slack: { view: "Slack" },
+  signal: { view: "Signal" },
+  calendar: { view: "Calendar" },
+  clock: { view: "Clock" },
+  reminders: { view: "Reminders" },
+  browser: { view: "Browser" },
+  camera: { view: "Camera" },
+  photos: { view: "Photos" },
+  maps: { view: "Maps" },
+  notes: { view: "Notes" },
+  contacts: { view: "Contacts" },
+  files: { view: "Files" },
+  workflows: { view: "Workflows" },
+  wallet: { view: "Wallet" },
+  settings: { view: "Settings", settingsPage: "Top" },
+};
+
+const MAX_TRAIL = 6;
+
+/* ============================================================================
+   Domain Registry
+   ============================================================================ */
+const domains = [];
+
+/**
+ * Register a prototype domain module on window.AlphaProto.
+ * @param {string} id Unique domain identifier
+ * @param {object} spec Domain definition: { state?, views?, actions?, inputs?, changes?, scenarios?, overlays?, slots?, reply?, tick?, onBack?, onNavigate? }
+ */
+function registerDomain(id, spec) {
+  const existing = domains.findIndex((d) => d.id === id);
+  const entry = { id, ...spec };
+  if (existing >= 0) domains[existing] = entry;
+  else domains.push(entry);
+}
+
+/* ============================================================================
+   Shared Formatting & @repo/ui HTML Helpers (P.ui)
+   ============================================================================ */
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[c]));
+
+function fmtTime(sec) {
+  const n = Math.max(0, Math.floor(Number(sec) || 0));
+  const h = Math.floor(n / 3600);
+  const m = Math.floor((n % 3600) / 60);
+  const s = n % 60;
+  return h > 0
+    ? `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`
+    : `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function fmtStopwatch(ms) {
+  const totalSec = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
+  const m = Math.floor(totalSec / 60);
+  const s = totalSec % 60;
+  const cs = Math.floor(((Number(ms) || 0) % 1000) / 10);
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}.${String(cs).padStart(2, "0")}`;
+}
+
+function attrStr(attrs) {
+  if (!attrs) return "";
+  return Object.entries(attrs)
+    .filter(([, v]) => v !== undefined && v !== null && v !== false)
+    .map(([k, v]) => (v === true ? ` ${k}` : ` ${k}="${esc(v)}"`))
+    .join("");
+}
+
+function drawsAppBack(view, isDetail = false) {
+  if (isDetail) return true;
+  if (!view || view === "Home") return false;
+  return !NO_LAUNCHER_BACK.has(view);
+}
+
+function askAlphaDrawn(S) {
+  if (!S) return true;
+  if (S.startupFailure || S.startupSignInOpen || S.startupAccessOpen || S.updateHolding) return false;
+  if (S.assistantDetent === "Bar" && COMMS_VIEWS.has(S.view)) return false;
+  return true;
+}
+
+const ui = {
+  esc,
+  fmtTime,
+  fmtStopwatch,
+  icon: (name, cls = "ico") => (P.icon ? P.icon(name, cls) : ""),
+  alphaMark: (cls = "") => (P.alphaMark ? P.alphaMark(cls) : ""),
+
+  header({ title, detail = false, back, backAct = "back", backLabel = "Back", leading = "", titleControl = "", actions = "", view, id }) {
+    const showBack = back !== undefined ? back : drawsAppBack(view, detail);
+    const leadHtml = leading || (showBack
+      ? `<button type="button" class="icon-btn" data-act="${esc(backAct)}" aria-label="${esc(backLabel)}"${id ? ` data-proto-id="${esc(id)}-back"` : ""}>${ui.icon("chevronLeft")}</button>`
+      : "");
+    const firstNoBack = !detail && !leadHtml && !titleControl;
+    return `<header class="app-header${detail ? " detail" : ""}${firstNoBack ? " first-no-back" : ""}${titleControl ? " has-title-control" : ""}"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      ${leadHtml}
+      ${titleControl
+        ? `<h1 class="sr-only">${esc(title)}</h1><div class="app-header-title-control">${titleControl}</div>`
+        : `<h1>${esc(title)}</h1>`}
+      ${actions}
+    </header>`;
+  },
+
+  button({ label, variant = "primary", size = "md", icon = "", act, attrs, disabled = false, full = false, id, ariaLabel, cls = "" }) {
+    const sizeCls = size === "sm" ? " btn-sm" : size === "lg" ? " btn-lg" : "";
+    return `<button type="button" class="btn btn-${esc(variant)}${sizeCls}${full ? " btn-full" : ""}${cls ? ` ${esc(cls)}` : ""}"${act ? ` data-act="${esc(act)}"` : ""}${ariaLabel ? ` aria-label="${esc(ariaLabel)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${disabled ? " disabled" : ""}${attrStr(attrs)}>${icon ? ui.icon(icon, size === "sm" ? "ico-sm" : "ico") : ""}${esc(label)}</button>`;
+  },
+
+  iconBtn({ icon, ariaLabel, act, variant = "", iconCls = "ico", attrs, disabled = false, id, cls = "" }) {
+    return `<button type="button" class="icon-btn${variant ? ` ${esc(variant)}` : ""}${cls ? ` ${esc(cls)}` : ""}"${act ? ` data-act="${esc(act)}"` : ""} aria-label="${esc(ariaLabel)}"${id ? ` data-proto-id="${esc(id)}"` : ""}${disabled ? " disabled" : ""}${attrStr(attrs)}>${ui.icon(icon, iconCls)}</button>`;
+  },
+
+  card({ title = "", body = "", footer = "", quiet = false, id, cls = "" }) {
+    return `<div class="${quiet ? "card-quiet" : "card"}${cls ? ` ${esc(cls)}` : ""}"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      ${title ? `<h3 class="card-title">${esc(title)}</h3>` : ""}
+      ${body}
+      ${footer ? `<div style="display:flex;justify-content:flex-end;gap:0.5rem">${footer}</div>` : ""}
+    </div>`;
+  },
+
+  /** Canonical @repo/ui HomeCard primitive (packages/ui/src/components/home/HomeCard.tsx) */
+  homeCard({ variant = "row", iconLabel, iconHtml, count = 0, countMore = false, body = "", act = "", attrs, id, cls = "" }) {
+    const badge = count > 0 ? (count > 99 ? "99+" : `${count}${countMore ? "+" : ""}`) : "";
+    const variantCls = variant === "agenda" ? " agenda" : "";
+    return `<button type="button" class="home-card${variantCls}${cls ? ` ${esc(cls)}` : ""}" data-home-card="${esc(variant)}"${act ? ` data-act="${esc(act)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${attrStr(attrs)}>
+      <span role="img" aria-label="${esc(iconLabel)}" class="home-card-icon">
+        ${iconHtml}
+        ${badge ? `<span class="home-card-count">${esc(badge)}</span>` : ""}
+      </span>
+      ${body}
+    </button>`;
+  },
+
+  homeCardLines({ lines = [], meta = null }) {
+    return lines.map((line, index) => {
+      const m = index === 0 && meta && meta.text
+        ? `<span class="home-card-meta ${esc(meta.tone || "quiet")}">${esc(meta.text)}</span>`
+        : "";
+      return `<span class="home-card-text home-card-line-row">
+        <span class="home-card-line-top">
+          <span class="home-card-line-title">${esc(line.title)}</span>
+          ${m}
+        </span>
+        ${line.detail ? `<span class="home-card-line-detail">${esc(line.detail)}</span>` : ""}
+      </span>`;
+    }).join("");
+  },
+
+  homeCardFoot(text) {
+    if (!text) return "";
+    return `<span class="home-card-text"><span class="home-card-foot">${esc(text)}</span></span>`;
+  },
+
+  /** Canonical Progress shape="ring" inside HomeClockCard icon (packages/ui/src/components/Progress.tsx) */
+  homeClockRing(progress, iconHtml) {
+    const p = Math.max(0, Math.min(1, Number(progress) || 0));
+    return `<span class="home-clock-ring" role="progressbar" aria-label="Time used" aria-valuenow="${Math.round(p * 100)}" aria-valuemin="0" aria-valuemax="100">
+      <svg aria-hidden="true" viewBox="0 0 36 36" class="home-clock-ring-svg">
+        <circle cx="18" cy="18" r="16.5" stroke-width="3" class="home-clock-ring-track" />
+        <circle cx="18" cy="18" r="16.5" stroke-width="3" pathLength="1" stroke-dasharray="${p.toFixed(4)} 1" stroke-linecap="round" class="home-clock-ring-fill" />
+      </svg>
+      ${iconHtml}
+    </span>`;
+  },
+
+  listGroup({ heading = "", rows = "", plain = false, id, cls = "" }) {
+    const content = Array.isArray(rows) ? rows.join("") : rows;
+    return `<section class="list-section${cls ? ` ${esc(cls)}` : ""}"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      ${heading ? `<h2 class="list-heading">${esc(heading)}</h2>` : ""}
+      <div class="list-group${plain ? " plain" : ""}">${content}</div>
+    </section>`;
+  },
+
+  listRow({ title, detail = "", leading = "", trailing = "", act, attrs, selected = false, disabled = false, id, cls = "" }) {
+    const tag = act ? "button" : "div";
+    const typeAttr = act ? ' type="button"' : "";
+    return `<${tag}${typeAttr} class="list-row${selected ? " selected" : ""}${cls ? ` ${esc(cls)}` : ""}"${act ? ` data-act="${esc(act)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${disabled ? " disabled" : ""}${attrStr(attrs)}>
+      ${leading ? `<span class="list-row-leading" aria-hidden="true">${leading}</span>` : ""}
+      <span class="list-row-body">
+        <span class="list-row-title">${title}</span>
+        ${detail ? `<span class="list-row-sub">${detail}</span>` : ""}
+      </span>
+      ${trailing ? `<span class="list-row-end">${trailing}</span>` : ""}
+    </${tag}>`;
+  },
+
+  tabs({ items, active, act, attrKey = "tab", ariaLabel = "Sections", id }) {
+    return `<div class="tabs-list" role="tablist" aria-label="${esc(ariaLabel)}"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      ${items.map((item) => {
+        const val = Array.isArray(item) ? item[0] : item.value;
+        const label = Array.isArray(item) ? item[1] : item.label;
+        const ico = Array.isArray(item) ? item[2] : item.icon;
+        const isActive = val === active;
+        return `<button type="button" class="tab-trigger${isActive ? " active" : ""}" role="tab" aria-selected="${isActive}" data-act="${esc(act)}" data-${esc(attrKey)}="${esc(val)}"${id ? ` data-proto-id="${esc(id)}-${esc(String(val).toLowerCase().replace(/[^a-z0-9]+/g, "-"))}"` : ""}>${ico ? ui.icon(ico, "ico-sm") : ""}${esc(label)}</button>`;
+      }).join("")}
+    </div>`;
+  },
+
+  chip({ label, active = false, icon = "", act, attrs, clearAct = "", clearAttrs, id }) {
+    if (clearAct) {
+      return `<span class="chip clearable${active ? " active" : ""}"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+        <span>${icon ? ui.icon(icon, "ico-xs") : ""}${esc(label)}</span>
+        <button type="button" class="chip-clear" data-act="${esc(clearAct)}" aria-label="Clear ${esc(label)}"${attrStr(clearAttrs)}>${ui.icon("x", "ico-xs")}</button>
+      </span>`;
+    }
+    return `<button type="button" class="chip${active ? " active" : ""}" aria-pressed="${active}"${act ? ` data-act="${esc(act)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${attrStr(attrs)}>${icon ? ui.icon(icon, "ico-sm") : ""}${esc(label)}</button>`;
+  },
+
+  switchEl({ checked = false, ariaLabel, act, attrs, disabled = false, id }) {
+    return `<button type="button" class="switch" role="switch" aria-checked="${Boolean(checked)}" aria-label="${esc(ariaLabel)}"${act ? ` data-act="${esc(act)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}${disabled ? " disabled" : ""}${attrStr(attrs)}><span class="switch-track"><span class="switch-thumb"></span></span></button>`;
+  },
+
+  statusDot({ status = "idle", label = "" }) {
+    return `<span class="status-dot-wrap"><span class="status-dot ${esc(status)}" aria-hidden="true"></span>${esc(label)}</span>`;
+  },
+
+  alert({ variant = "info", text, id }) {
+    const ico = variant === "ok" ? "checkCircle" : variant === "warn" ? "alertTriangle" : variant === "destructive" ? "alertCircle" : "info";
+    const role = variant === "warn" || variant === "destructive" ? "alert" : "status";
+    return `<div class="alert" role="${role}"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      <span class="alert-ico ${esc(variant)}" aria-hidden="true">${ui.icon(ico)}</span>
+      <div class="alert-body">${text}</div>
+    </div>`;
+  },
+
+  banner({ variant = "info", text, action = "", id }) {
+    const ico = variant === "warn" ? "alertTriangle" : variant === "destructive" ? "alertCircle" : "info";
+    return `<div class="banner" role="note"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      <span class="banner-ico ${esc(variant)}" aria-hidden="true">${ui.icon(ico)}</span>
+      <div class="banner-body">${text}</div>
+      ${action}
+    </div>`;
+  },
+
+  progress({ value = 0, max = 100, label = "", id }) {
+    const pct = Math.max(0, Math.min(100, Math.round((value / (max || 100)) * 100)));
+    return `<div class="progress-track" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100"${label ? ` aria-label="${esc(label)}"` : ""}${id ? ` data-proto-id="${esc(id)}"` : ""}><div class="progress-fill" style="width:${pct}%"></div></div>`;
+  },
+
+  sheet({ title, description = "", body = "", actions = "", closeAct = "", scrimAct = "", aboveDock = true, id }) {
+    return `<div class="modal-scrim${aboveDock ? " above-dock" : ""}"${scrimAct ? ` data-act="${esc(scrimAct)}"` : ""}${id ? ` data-proto-id="${esc(id)}-scrim"` : ""}>
+      <div class="modal-sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-stop="1"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+        <div class="modal-sheet-head">
+          <h2 class="modal-sheet-title">${esc(title)}</h2>
+          ${closeAct ? ui.iconBtn({ icon: "x", ariaLabel: `Close ${title}`, act: closeAct, id: id ? `${id}-close` : undefined }) : ""}
+        </div>
+        ${description ? `<p class="modal-sheet-desc">${esc(description)}</p>` : ""}
+        ${body}
+        ${actions ? `<div class="modal-sheet-actions">${actions}</div>` : ""}
+      </div>
+    </div>`;
+  },
+
+  dialog({ title, description = "", body = "", actions = "", scrimAct = "", id }) {
+    return `<div class="dialog-scrim"${scrimAct ? ` data-act="${esc(scrimAct)}"` : ""}${id ? ` data-proto-id="${esc(id)}-scrim"` : ""}>
+      <div class="dialog-box" role="dialog" aria-modal="true" aria-label="${esc(title)}" data-stop="1"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+        <h2 class="dialog-title">${esc(title)}</h2>
+        ${description ? `<p class="dialog-desc">${esc(description)}</p>` : ""}
+        ${body}
+        ${actions ? `<div class="dialog-actions">${actions}</div>` : ""}
+      </div>
+    </div>`;
+  },
+
+  emptyState({ icon = "", title, detail = "", action = "", id }) {
+    return `<div class="empty-state"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      ${icon ? ui.icon(icon, "ico-xl") : ""}
+      <strong>${esc(title)}</strong>
+      ${detail ? `<span>${esc(detail)}</span>` : ""}
+      ${action}
+    </div>`;
+  },
+
+  loadingSkeleton({ rows = 4, id }) {
+    return `<div style="padding:0.75rem 1rem;display:flex;flex-direction:column;gap:0.875rem"${id ? ` data-proto-id="${esc(id)}"` : ""}>
+      ${Array.from({ length: rows }, () => `<div><div class="skeleton" style="width:45%;margin-bottom:0.375rem"></div><div class="skeleton" style="width:78%;height:0.875rem;margin-bottom:0.375rem"></div><div class="skeleton" style="width:58%;height:0.75rem"></div></div>`).join("")}
+    </div>`;
+  },
+};
+
+/* ============================================================================
+   Core Shell State & Boot Runtime
+   ============================================================================ */
+function createCoreState() {
+  const base = {
+    themePack: "crisp-light",
+    textSize: "100%",
+    scenario: "happy",
+    view: "Home",
+    trail: [],
+    drawerOpen: false,
+    shadeOpen: false,
+    assistantDetent: "Bar", // "Bar" | "Typing" | "Sheet" | "Full"
+    dockPill: false,
+    toast: null,
+    keptNotices: [], // [{ id, text, actionLabel?, onAction? }]
+    confirmDialog: null, // { title, description, confirmLabel, cancelLabel, danger, onConfirm, onCancel }
+    sharePanel: null, // { title, summary, destinations? }
+    startupFailure: false,
+    startupSignInOpen: false,
+    startupAccessOpen: false,
+    updateHolding: false,
+  };
+  for (const d of domains) {
+    if (typeof d.state === "function") {
+      Object.assign(base, d.state());
+    }
+  }
+  return base;
+}
+
+function renderSlot(slotName, S, ctx, arg) {
+  const out = [];
+  for (const d of domains) {
+    const fn = d.slots && d.slots[slotName];
+    if (typeof fn === "function") {
+      const html = fn(S, ctx, arg);
+      if (html) out.push(html);
+    }
+  }
+  return out.join("");
+}
+
+function collectOverlays(S, ctx) {
+  const top = [];
+  const modal = [];
+  const notice = [];
+  for (const d of domains) {
+    if (typeof d.overlays !== "function") continue;
+    const res = d.overlays(S, ctx);
+    if (!res) continue;
+    if (typeof res === "string") {
+      modal.push(res);
+    } else {
+      if (res.top) top.push(res.top);
+      if (res.modal) modal.push(res.modal);
+      if (res.notice) notice.push(res.notice);
+    }
+  }
+  return { top: top.join(""), modal: modal.join(""), notice: notice.join("") };
+}
+
+function renderSharePanel(S) {
+  if (!S.sharePanel) return "";
+  const dests = S.sharePanel.destinations || [
+    { id: "messages", label: "Messages", icon: "messages" },
+    { id: "inbox", label: "Inbox", icon: "inbox" },
+    { id: "notes", label: "Notes", icon: "notes" },
+    { id: "copy", label: "Copy link", icon: "copy" },
+  ];
+  return ui.dialog({
+    id: "shell-share-panel",
+    title: S.sharePanel.title || "Share",
+    description: S.sharePanel.summary || "",
+    scrimAct: "shell-share-close",
+    body: ui.listGroup({
+      plain: true,
+      rows: dests.map((d) => ui.listRow({
+        title: esc(d.label),
+        leading: ui.icon(d.icon || "share"),
+        act: "shell-share-pick",
+        attrs: { "data-dest": d.id, "data-label": d.label },
+        id: `share-dest-${d.id}`,
+      })),
+    }),
+    actions: ui.button({ label: "Close", variant: "secondary", act: "shell-share-close", id: "share-close-btn" }),
+  });
+}
+
+function renderConfirmDialog(S) {
+  const c = S.confirmDialog;
+  if (!c) return "";
+  return ui.dialog({
+    id: c.id || "shell-confirm-dialog",
+    title: c.title || "Confirm",
+    description: c.description || "",
+    scrimAct: "shell-confirm-cancel",
+    actions: [
+      ui.button({ label: c.cancelLabel || "Cancel", variant: "secondary", act: "shell-confirm-cancel", id: "confirm-cancel-btn" }),
+      ui.button({ label: c.confirmLabel || "Confirm", variant: c.danger ? "destructive" : "primary", act: "shell-confirm-ok", id: "confirm-ok-btn" }),
+    ].join(""),
+  });
+}
+
+function renderToastsAndKept(S) {
+  const toastHtml = S.toast ? `<div class="toast-region" role="status" aria-live="polite" data-proto-id="toast-region">
+    <div class="toast${S.toast.undoLabel ? " with-undo" : ""}" data-proto-id="toast-active">
+      <span>${esc(S.toast.text)}</span>
+      ${S.toast.undoLabel ? `<button type="button" class="toast-undo" data-act="toast-undo" data-proto-id="toast-undo-btn">${esc(S.toast.undoLabel)}</button>` : ""}
+    </div>
+  </div>` : `<div class="toast-region" role="status" aria-live="polite" data-proto-id="toast-region"></div>`;
+
+  const keptHtml = S.keptNotices.length > 0 ? `<div class="kept-notices-region" data-proto-id="kept-notices">
+    ${S.keptNotices.map((n) => `<div class="kept-notice" data-proto-id="kept-notice-${esc(n.id)}">
+      <span style="flex:1;min-width:0">${esc(n.text)}</span>
+      ${n.actionLabel ? `<button type="button" class="btn btn-sm btn-secondary" data-act="kept-notice-action" data-id="${esc(n.id)}">${esc(n.actionLabel)}</button>` : ""}
+      <button type="button" class="icon-btn" style="width:2rem;height:2rem;min-width:2rem" data-act="kept-notice-dismiss" data-id="${esc(n.id)}" aria-label="Dismiss notice">${ui.icon("x", "ico-xs")}</button>
+    </div>`).join("")}
+  </div>` : "";
+
+  return toastHtml + keptHtml;
+}
+
+function bootPrototype(config = {}) {
+  const S = createCoreState();
+  const root = document.getElementById("app");
+  const currentFile = config.pageFile || "index.html";
+  let toastTimer = null;
+
+  function showToast(text, undoLabel = null, onUndo = null) {
+    if (toastTimer) clearTimeout(toastTimer);
+    S.toast = { text, undoLabel, onUndo };
+    render();
+    toastTimer = setTimeout(() => {
+      S.toast = null;
+      render();
+    }, 5000);
+  }
+
+  function addKeptNotice(id, text, actionLabel = null, onAction = null) {
+    S.keptNotices = [...S.keptNotices.filter((n) => n.id !== id), { id, text, actionLabel, onAction }];
+    render();
+  }
+
+  function dismissKeptNotice(id) {
+    S.keptNotices = S.keptNotices.filter((n) => n.id !== id);
+    render();
+  }
+
+  function openConfirm(opts) {
+    S.confirmDialog = opts;
+    render();
+  }
+
+  function openShare(opts) {
+    S.sharePanel = opts;
+    render();
+  }
+
+  function navTo(view, opts = {}) {
+    if (view === "Home") {
+      goHome();
+      return;
+    }
+    if (!VIEWS[view]) return;
+    if (S.view !== view) {
+      const nextTrail = [...S.trail.filter((v) => v !== view), view];
+      S.trail = nextTrail.slice(-MAX_TRAIL);
+    }
+    S.view = view;
+    S.drawerOpen = false;
+    S.shadeOpen = false;
+    S.dockPill = view !== "Home" && view !== "Browser" && !COMMS_VIEWS.has(view);
+    if (S.assistantDetent === "Full") S.assistantDetent = "Bar";
+    for (const d of domains) {
+      if (typeof d.onNavigate === "function") d.onNavigate(S, view, opts, ctx);
+    }
+    render();
+  }
+
+  function goHome() {
+    S.sharePanel = null;
+    S.confirmDialog = null;
+    S.drawerOpen = false;
+    S.shadeOpen = false;
+    S.trail = [];
+    S.view = "Home";
+    S.dockPill = false;
+    // spec/app/shell/index.md: Full lowers to Bar; Sheet/Typing stay open over Home
+    if (S.assistantDetent === "Full") S.assistantDetent = "Bar";
+    for (const d of domains) {
+      if (typeof d.onNavigate === "function") d.onNavigate(S, "Home", {}, ctx);
+    }
+    render();
+  }
+
+  function goBack() {
+    if (S.updateHolding) return;
+    if (S.sharePanel) { S.sharePanel = null; render(); return; }
+    if (S.confirmDialog) { S.confirmDialog = null; render(); return; }
+    if (S.shadeOpen) { S.shadeOpen = false; render(); return; }
+    // Give registered domains a chance to unwind top modal/detail/search first
+    for (const d of domains) {
+      if (typeof d.onBack === "function" && d.onBack(S, ctx) === true) {
+        render();
+        return;
+      }
+    }
+    // Ask Alpha step: Full -> Sheet -> Bar, Typing -> Bar
+    if (S.assistantDetent === "Full") { S.assistantDetent = "Sheet"; render(); return; }
+    if (S.assistantDetent === "Sheet" || S.assistantDetent === "Typing") { S.assistantDetent = "Bar"; render(); return; }
+    if (S.drawerOpen) { S.drawerOpen = false; render(); return; }
+    if (S.trail.length > 0) {
+      S.trail = S.trail.slice(0, -1);
+      S.view = S.trail[S.trail.length - 1] || "Home";
+      S.dockPill = S.view !== "Home" && S.view !== "Browser" && !COMMS_VIEWS.has(S.view);
+      render();
+      return;
+    }
+    S.view = "Home";
+    S.dockPill = false;
+    render();
+  }
+
+  function applyScenario(name) {
+    if (toastTimer) {
+      clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    S.scenario = name;
+    S.view = "Home";
+    S.trail = [];
+    S.dockPill = false;
+    S.assistantDetent = "Bar";
+    S.drawerOpen = false;
+    S.shadeOpen = name === "shade";
+    S.confirmDialog = null;
+    S.sharePanel = null;
+    S.toast = null;
+    S.keptNotices = [];
+    S.startupFailure = name === "startup-failure";
+    S.startupSignInOpen = false;
+    S.startupAccessOpen = name === "startup";
+    S.updateHolding = false;
+    for (const d of domains) {
+      if (d.scenarios && typeof d.scenarios["*"] === "function") {
+        d.scenarios["*"](S, name, ctx);
+      }
+      if (d.scenarios && typeof d.scenarios[name] === "function") {
+        d.scenarios[name](S, ctx);
+      }
+    }
+    if (name === "deletions-undo") {
+      showToast("Moved item to Trash", "Undo", () => { showToast("Restored item"); });
+    }
+  }
+
+  function applyHashOrInitial(hashStr) {
+    const key = (hashStr || "").replace(/^#/, "").toLowerCase();
+    const match = ROUTE_MAP[key];
+    if (!match) return;
+    if (match.view === "Home") {
+      S.trail = [];
+      S.view = "Home";
+      S.dockPill = false;
+    } else {
+      S.trail = [match.view];
+      S.view = match.view;
+      S.dockPill = match.view !== "Browser" && !COMMS_VIEWS.has(match.view);
+    }
+    S.drawerOpen = Boolean(match.drawerOpen);
+    if (match.detent) S.assistantDetent = match.detent;
+    if (match.settingsPage) {
+      for (const d of domains) {
+        if (typeof d.onNavigate === "function") d.onNavigate(S, match.view, { settingsPage: match.settingsPage }, ctx);
+      }
+    }
+    if (match.scenario) applyScenario(match.scenario);
+  }
+
+  function findReply(text) {
+    for (const d of domains) {
+      if (typeof d.reply === "function") {
+        const res = d.reply(S, text, ctx);
+        if (res !== undefined) return res;
+      }
+    }
+    return undefined;
+  }
+
+  const ctx = {
+    S,
+    render,
+    navTo,
+    goHome,
+    goBack,
+    applyScenario,
+    showToast,
+    addKeptNotice,
+    dismissKeptNotice,
+    openConfirm,
+    openShare,
+    slot: (name, arg) => renderSlot(name, S, ctx, arg),
+    findReply,
+  };
+
+  function captureFocusAndScroll() {
+    const snap = { focus: null, scrolls: [] };
+    const active = document.activeElement;
+    if (active && root && root.contains(active) && active !== document.body) {
+      const sel = active.dataset && active.dataset.protoId
+        ? `[data-proto-id="${CSS.escape(active.dataset.protoId)}"]`
+        : active.id
+          ? `#${CSS.escape(active.id)}`
+          : active.dataset && active.dataset.input
+            ? `[data-input="${CSS.escape(active.dataset.input)}"]${active.dataset.field ? `[data-field="${CSS.escape(active.dataset.field)}"]` : ""}${active.dataset.slot ? `[data-slot="${CSS.escape(active.dataset.slot)}"]` : ""}`
+            : null;
+      if (sel) {
+        snap.focus = {
+          sel,
+          start: typeof active.selectionStart === "number" ? active.selectionStart : null,
+          end: typeof active.selectionEnd === "number" ? active.selectionEnd : null,
+        };
+      }
+    }
+    if (root) {
+      const scrollers = root.querySelectorAll(".screen-scroll, .assistant-transcript, .home-cards-row, [data-keep-scroll]");
+      scrollers.forEach((el, idx) => {
+        if (el.scrollTop > 0 || el.scrollLeft > 0) {
+          const key = el.dataset && el.dataset.protoId
+            ? `[data-proto-id="${CSS.escape(el.dataset.protoId)}"]`
+            : `idx:${idx}`;
+          snap.scrolls.push({ key, top: el.scrollTop, left: el.scrollLeft });
+        }
+      });
+    }
+    return snap;
+  }
+
+  function restoreFocusAndScroll(snap) {
+    if (!root || !snap) return;
+    if (snap.scrolls.length) {
+      const scrollers = root.querySelectorAll(".screen-scroll, .assistant-transcript, .home-cards-row, [data-keep-scroll]");
+      for (const item of snap.scrolls) {
+        const el = item.key.startsWith("idx:")
+          ? scrollers[Number(item.key.slice(4))]
+          : root.querySelector(item.key);
+        if (el) {
+          el.scrollTop = item.top;
+          el.scrollLeft = item.left;
+        }
+      }
+    }
+    if (snap.focus) {
+      const next = root.querySelector(snap.focus.sel);
+      if (next && typeof next.focus === "function") {
+        next.focus({ preventScroll: true });
+        if (snap.focus.start !== null && typeof next.setSelectionRange === "function") {
+          try { next.setSelectionRange(snap.focus.start, snap.focus.end ?? snap.focus.start); } catch (_) { /* ignore non-selectable input types */ }
+        }
+      }
+    }
+  }
+
+  function renderCurrentView() {
+    for (const d of domains) {
+      const fn = d.views && d.views[S.view];
+      if (typeof fn === "function") return fn(S, ctx);
+    }
+    const meta = VIEWS[S.view];
+    return `<div class="view-layer" data-proto-id="view-${esc(S.view.toLowerCase())}">
+      ${ui.header({ title: meta ? meta.label : S.view, view: S.view, id: `header-${S.view.toLowerCase()}` })}
+      <div class="screen-scroll">${ui.emptyState({ icon: meta ? meta.icon : "grid", title: meta ? meta.label : S.view, detail: "Domain view pending." })}</div>
+    </div>`;
+  }
+
+  function render() {
+    const snap = captureFocusAndScroll();
+    const pack = THEME_PACKS.find((t) => t.id === S.themePack) || THEME_PACKS[0];
+    document.documentElement.classList.toggle("dark", pack.dark);
+    document.documentElement.dataset.theme = pack.dark ? "dark" : "light";
+    document.documentElement.dataset.alphaTheme = pack.id;
+
+    const sizeObj = TEXT_SIZES.find((t) => t.label === S.textSize) || TEXT_SIZES[1];
+    document.documentElement.style.setProperty("--alpha-text-scale", String(sizeObj.scale));
+    document.documentElement.style.setProperty("--alpha-own-text-scale", String(sizeObj.scale));
+
+    const isComms = COMMS_VIEWS.has(S.view);
+    const overlays = collectOverlays(S, ctx);
+    const assistantHtml = askAlphaDrawn(S) ? renderSlot("assistant", S, ctx) : "";
+    const drawerHtml = S.drawerOpen ? renderSlot("apps-drawer", S, ctx) : "";
+    const commsStageHtml = isComms ? renderSlot("phone/stage", S, ctx) : "";
+
+    root.innerHTML = `<div class="proto-stage">
+      <nav class="proto-bar" aria-label="Prototype controls" data-proto-id="proto-toolbar">
+        <span class="proto-bar-brand"><span class="proto-bar-mark">${ui.alphaMark()}</span>Alpha</span>
+        <span class="proto-bar-sep"></span>
+        <span class="proto-bar-group" data-proto-id="proto-page-links">
+          ${PAGES.map(([href, label]) => `<a class="proto-pill${currentFile === href ? " active" : ""}" href="${href}" data-proto-id="proto-link-${esc(href.replace(".html", ""))}">${esc(label)}</a>`).join("")}
+        </span>
+        <span class="proto-bar-sep"></span>
+        <label class="sr-only" for="proto-view-select">Jump to app</label>
+        <select id="proto-view-select" class="proto-select" data-change="jump-view" data-proto-id="proto-view-select" aria-label="Jump to app">
+          <option value="Home"${S.view === "Home" ? " selected" : ""}>App: Home</option>
+          ${VIEW_ORDER.map((v) => `<option value="${esc(v)}"${S.view === v ? " selected" : ""}>App: ${esc(v)}</option>`).join("")}
+        </select>
+        <label class="sr-only" for="proto-scenario-select">State scenario</label>
+        <select id="proto-scenario-select" class="proto-select" data-change="jump-scenario" data-proto-id="proto-scenario-select" aria-label="State scenario">
+          ${SCENARIOS.map(([k, label]) => `<option value="${esc(k)}"${S.scenario === k ? " selected" : ""}>State: ${esc(label)}</option>`).join("")}
+        </select>
+        <label class="sr-only" for="proto-theme-select">Theme pack</label>
+        <select id="proto-theme-select" class="proto-select" data-change="jump-theme" data-proto-id="proto-theme-select" aria-label="Theme pack">
+          ${THEME_PACKS.map((t) => `<option value="${esc(t.id)}"${S.themePack === t.id ? " selected" : ""}>Theme: ${esc(t.label)}</option>`).join("")}
+        </select>
+        <label class="sr-only" for="proto-text-select">Text size</label>
+        <select id="proto-text-select" class="proto-select" data-change="jump-text-size" data-proto-id="proto-text-select" aria-label="Text size">
+          ${TEXT_SIZES.map((t) => `<option value="${esc(t.label)}"${S.textSize === t.label ? " selected" : ""}>Text: ${esc(t.label)}</option>`).join("")}
+        </select>
+        <span class="proto-bar-spacer"></span>
+        <button type="button" class="proto-pill${S.shadeOpen ? " active" : ""}" data-act="shade-toggle" data-proto-id="proto-shade-toggle" aria-label="Toggle notification shade">
+          ${ui.icon("bell", "ico-sm")} Shade
+        </button>
+      </nav>
+
+      <div class="phone-frame" data-alpha-launcher="" data-alpha-view="${esc(S.view)}"${sizeObj.scale >= 1.5 ? ' data-alpha-title-row=""' : ""} style="font-size:${(sizeObj.scale * 100).toFixed(0)}%" data-proto-id="phone-frame">
+        <main class="phone-main" data-proto-id="phone-main">
+          ${commsStageHtml}
+          ${renderCurrentView()}
+          ${drawerHtml}
+          ${assistantHtml}
+          ${overlays.top ? `<div class="top-alerts-slot" data-proto-id="top-alerts-slot">${overlays.top}</div>` : ""}
+          ${overlays.modal}
+          ${overlays.notice}
+          ${renderSharePanel(S)}
+          ${renderConfirmDialog(S)}
+          ${renderToastsAndKept(S)}
+        </main>
+      </div>
+    </div>`;
+
+    restoreFocusAndScroll(snap);
+  }
+
+  function runDomainAction(act, target, e) {
+    for (const d of domains) {
+      const fn = d.actions && d.actions[act];
+      if (typeof fn === "function") {
+        const res = fn(S, target, ctx, e);
+        if (res !== false) render();
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /* ============================================================================
+     Event Delegation (click, hold/contextmenu, drag reorder, input, change, keydown)
+     ============================================================================ */
+  let holdState = null;
+  let suppressNextClick = false;
+  let dragState = null;
+
+  function clearHold() {
+    if (holdState && holdState.timer) clearTimeout(holdState.timer);
+    holdState = null;
+  }
+
+  function clearDrag() {
+    if (!dragState) return;
+    const d = dragState;
+    dragState = null;
+    if (d.cell) {
+      d.cell.style.removeProperty("transform");
+      d.cell.removeAttribute("data-home-dragging");
+    }
+  }
+
+  root.addEventListener("pointerdown", (e) => {
+    if (!e.isPrimary || e.button !== 0) return;
+    clearHold();
+    clearDrag();
+
+    const dragTile = e.target.closest("[data-home-editing-tile]");
+    if (dragTile) {
+      const cell = dragTile.closest("[data-home-cell]");
+      if (cell) {
+        dragState = {
+          id: dragTile.dataset.homeEditingTile,
+          pointerId: e.pointerId,
+          cell,
+          x: e.clientX,
+          y: e.clientY,
+          moved: false,
+        };
+      }
+      return;
+    }
+
+    const holdEl = e.target.closest("[data-hold-act]");
+    if (!holdEl || holdEl.disabled) return;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const holdAct = holdEl.dataset.holdAct;
+    const timer = setTimeout(() => {
+      holdState = null;
+      suppressNextClick = true;
+      runDomainAction(holdAct, holdEl, e);
+    }, 500);
+    holdState = { pointerId: e.pointerId, x: startX, y: startY, timer };
+  });
+
+  root.addEventListener("pointermove", (e) => {
+    if (holdState && holdState.pointerId === e.pointerId) {
+      if (Math.hypot(e.clientX - holdState.x, e.clientY - holdState.y) > 10) clearHold();
+    }
+    if (dragState && dragState.pointerId === e.pointerId) {
+      const dx = e.clientX - dragState.x;
+      const dy = e.clientY - dragState.y;
+      if (!dragState.moved) {
+        if (Math.hypot(dx, dy) <= 10) return;
+        dragState.moved = true;
+        dragState.cell.setAttribute("data-home-dragging", "");
+      }
+      dragState.cell.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+    }
+  });
+
+  root.addEventListener("pointerup", (e) => {
+    if (holdState && holdState.pointerId === e.pointerId) clearHold();
+    if (dragState && dragState.pointerId === e.pointerId) {
+      const d = dragState;
+      clearDrag();
+      if (!d.moved) return;
+      suppressNextClick = true;
+      const grid = root.querySelector("[data-proto-id='home-tile-grid']");
+      if (!grid) return;
+      const targetCell = document.elementsFromPoint(e.clientX, e.clientY)
+        .map((node) => node.closest("[data-home-cell]"))
+        .find((cell) => cell && cell !== d.cell && grid.contains(cell));
+      const onto = targetCell && targetCell.dataset.homeCell;
+      if (onto && onto !== d.id) {
+        const fakeEl = { dataset: { id: d.id, onto } };
+        runDomainAction("home-tile-move", fakeEl, e);
+      }
+    }
+  });
+
+  root.addEventListener("pointercancel", () => { clearHold(); clearDrag(); });
+
+  root.addEventListener("contextmenu", (e) => {
+    const holdEl = e.target.closest("[data-hold-act]");
+    if (!holdEl || holdEl.disabled) return;
+    e.preventDefault();
+    clearHold();
+    runDomainAction(holdEl.dataset.holdAct, holdEl, e);
+  });
+
+  root.addEventListener("click", (e) => {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      e.preventDefault();
+      e.stopPropagation();
+      return;
+    }
+    const target = e.target.closest("[data-act]");
+    if (!target) return;
+    if (e.target.closest("[data-stop='1']") && !target.closest("[data-stop='1']")) return;
+
+    const act = target.dataset.act;
+    switch (act) {
+      case "noop": return;
+      case "nav": navTo(target.dataset.view); return;
+      case "go-home": goHome(); return;
+      case "back": goBack(); return;
+      case "set-scenario": applyScenario(target.dataset.scenario); render(); return;
+      case "set-theme": S.themePack = target.dataset.theme || "crisp-light"; render(); return;
+      case "toggle-theme": S.themePack = S.themePack === "crisp-light" ? "ink-dark" : "crisp-light"; render(); return;
+      case "set-text-size": S.textSize = target.dataset.size || "100%"; render(); return;
+      case "shade-toggle": S.shadeOpen = !S.shadeOpen; render(); return;
+      case "shade-open": S.shadeOpen = true; render(); return;
+      case "shade-close": S.shadeOpen = false; render(); return;
+      case "toast-msg": showToast(target.dataset.text || "Done"); return;
+      case "toast-undo":
+        if (S.toast && typeof S.toast.onUndo === "function") S.toast.onUndo();
+        S.toast = null;
+        render();
+        return;
+      case "kept-notice-dismiss":
+        dismissKeptNotice(target.dataset.id);
+        return;
+      case "kept-notice-action": {
+        const item = S.keptNotices.find((n) => n.id === target.dataset.id);
+        if (item && typeof item.onAction === "function") item.onAction();
+        dismissKeptNotice(target.dataset.id);
+        return;
+      }
+      case "shell-confirm-cancel":
+        if (S.confirmDialog && typeof S.confirmDialog.onCancel === "function") S.confirmDialog.onCancel();
+        S.confirmDialog = null;
+        render();
+        return;
+      case "shell-confirm-ok": {
+        const fn = S.confirmDialog && S.confirmDialog.onConfirm;
+        S.confirmDialog = null;
+        if (typeof fn === "function") fn();
+        render();
+        return;
+      }
+      case "shell-share-close":
+        S.sharePanel = null;
+        render();
+        return;
+      case "shell-share-pick":
+        S.sharePanel = null;
+        showToast(target.dataset.dest === "copy" ? "Copied to clipboard" : `Shared to ${target.dataset.label || "app"}`);
+        return;
+      default:
+        break;
+    }
+
+    runDomainAction(act, target, e);
+  });
+
+  root.addEventListener("input", (e) => {
+    const t = e.target;
+    const key = t.dataset && t.dataset.input;
+    if (!key) return;
+    for (const d of domains) {
+      const fn = d.inputs && d.inputs[key];
+      if (typeof fn === "function") {
+        const res = fn(S, t, ctx, e);
+        if (res !== false) render();
+        return;
+      }
+    }
+  });
+
+  root.addEventListener("change", (e) => {
+    const t = e.target;
+    const key = t.dataset && t.dataset.change;
+    if (!key) return;
+    if (key === "jump-view") { navTo(t.value); return; }
+    if (key === "jump-scenario") { applyScenario(t.value); render(); return; }
+    if (key === "jump-theme") { S.themePack = t.value; render(); return; }
+    if (key === "jump-text-size") { S.textSize = t.value; render(); return; }
+    for (const d of domains) {
+      const fn = d.changes && d.changes[key];
+      if (typeof fn === "function") {
+        const res = fn(S, t, ctx, e);
+        if (res !== false) render();
+        return;
+      }
+    }
+  });
+
+  root.addEventListener("keydown", (e) => {
+    const editTile = e.target.closest && e.target.closest("[data-home-editing-tile]");
+    if (editTile) {
+      const tileId = editTile.dataset.homeEditingTile;
+      if (e.key === "ArrowLeft" || e.key === "ArrowUp") {
+        e.preventDefault();
+        runDomainAction("home-tile-step", { dataset: { id: tileId, delta: "-1" } }, e);
+        return;
+      }
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") {
+        e.preventDefault();
+        runDomainAction("home-tile-step", { dataset: { id: tileId, delta: "1" } }, e);
+        return;
+      }
+      if (e.key === "Delete" || e.key === "Backspace") {
+        e.preventDefault();
+        runDomainAction("home-tile-remove", { dataset: { tile: tileId } }, e);
+        return;
+      }
+    }
+    if (e.key === "Enter" && !e.shiftKey && e.target.dataset && e.target.dataset.enter) {
+      const act = e.target.dataset.enter;
+      if (runDomainAction(act, e.target, e)) e.preventDefault();
+    }
+  });
+
+  window.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      if (S.updateHolding) return;
+      goBack();
+    }
+  });
+
+  window.addEventListener("hashchange", () => {
+    applyHashOrInitial(window.location.hash);
+    render();
+  });
+
+  setInterval(() => {
+    let dirty = false;
+    for (const d of domains) {
+      if (typeof d.tick === "function" && d.tick(S, ctx) === true) dirty = true;
+    }
+    if (dirty) render();
+  }, 1000);
+
+  if (config.initialHash) applyHashOrInitial(config.initialHash);
+  if (window.location.hash) applyHashOrInitial(window.location.hash);
+  render();
+}
+
+Object.assign(P, {
+  VIEW_ORDER,
+  DEFAULT_HOME_TILES,
+  HOME_ORDER,
+  BADGE_VIEWS,
+  COMMS_VIEWS,
+  NO_LAUNCHER_BACK,
+  VIEWS,
+  INSTALLED_APPS,
+  THEME_PACKS,
+  TEXT_SIZES,
+  PAGES,
+  SCENARIOS,
+  ROUTE_MAP,
+  MAX_TRAIL,
+  drawsAppBack,
+  askAlphaDrawn,
+  registerDomain,
+  ui,
+  bootPrototype,
+});
+})();

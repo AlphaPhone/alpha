@@ -452,6 +452,7 @@ export function Workflows({ runtime, alpha }: WorkflowsProps) {
   const backLayer = layer === "workflows-step-draft" || layer === digestListLayer ? addLayer : layer === addLayer ? "workflows-list" : undefined;
   const screen = (
     <Screen ref={screenRef} title={title} detail={!listing} inert={clock.state?.open === true} data-alpha-thin-layer={layer}
+      screenScrollport={selected?.kind === "Routine"}
       data-alpha-workflows-read={listPainted}
       data-alpha-thin-ready={digestReady && !digest.editing ? String(digest.schedules.ticket) : undefined}
       data-alpha-thin-describe={digestReady ? "" : undefined}

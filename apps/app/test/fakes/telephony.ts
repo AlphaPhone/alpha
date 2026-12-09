@@ -83,6 +83,7 @@ export interface TelephonyScene {
   /** While this waits, Android has queued the contact deletion and still holds the contact. */
   holdContactDeletion: Promise<void> | undefined;
   readContacts?: (query: string, cursor?: string) => Promise<void>;
+  readContact?: (id: string) => Promise<void>;
   /** Optional cap on contacts returned per list page, to exercise cursor pagination in tests. */
   contactPageLimit?: number;
   /** Optional failure mode for contacts.list reads. */
@@ -526,6 +527,7 @@ function contacts(world: TelephonyScene, now: () => number): Faked {
         return Promise.resolve({ status: "returned" });
       },
       get: async ({ id }) => {
+        if (world.readContact) await world.readContact(id);
         const one = find(id);
         if (one === undefined) throw new Error("Contact not found");
         return {

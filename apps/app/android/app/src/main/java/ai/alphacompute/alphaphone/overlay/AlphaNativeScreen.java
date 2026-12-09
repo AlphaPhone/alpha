@@ -77,8 +77,15 @@ final class AlphaNativeScreen {
     private static final int NATIVE_NOTES_CONTROL_LIMIT = 60;
     private static final String NATIVE_PHONE = "ai.alphacompute.native.phone";
     private static final String NATIVE_PHONE_KEYPAD = "phone-keypad";
+    private static final String NATIVE_PHONE_RECENTS = "phone-recents";
+    private static final String NATIVE_PHONE_CONTACTS = "phone-contacts";
+    private static final Pattern NATIVE_RECENT_POSITION = Pattern.compile("(Expand|Collapse) recent call in position ([1-9]|[1-5][0-9]|60)");
+    private static final Pattern NATIVE_CONTACT_POSITION = Pattern.compile("Open (?:favorite )?contact in position (?:[1-9]|[1-5][0-9]|60)");
     private static final String NATIVE_MESSAGES = "ai.alphacompute.native.messages";
+    private static final String NATIVE_MESSAGES_LIST = "messages-list";
+    private static final String NATIVE_MESSAGES_THREAD = "messages-thread";
     private static final String NATIVE_NEW_CONVERSATION = "messages-new-conversation";
+    private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
     private static final Pattern SAVED_NOTE_OPEN = Pattern.compile("Open note in position [1-9][0-9]{0,8}");
@@ -188,9 +195,9 @@ final class AlphaNativeScreen {
                     new Control("button", "Mist tint"), new Control("button", "Terracotta tint")))),
         new App(new ComponentName(NATIVE_PHONE, "ai.alphacompute.nativeapp.phone.PhoneActivity"),
             "Phone", Map.of(
-                "phone-recents", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "Contact"),
+                NATIVE_PHONE_RECENTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "Contact"),
                     new Control("button", "Save")),
-                "phone-contacts", Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "New contact")),
+                NATIVE_PHONE_CONTACTS, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, PHONE_SEARCH, CLEAR_SEARCH, new Control("button", "New contact")),
                 NATIVE_PHONE_KEYPAD, Set.of(PHONE_RECENTS, PHONE_CONTACTS, PHONE_KEYPAD, new Control("button", "Backspace"),
                     new Control("button", "Add to contacts"),
                     new Control("button", "0"), new Control("button", "1"), new Control("button", "2"),
@@ -202,10 +209,10 @@ final class AlphaNativeScreen {
                 "phone-contact-details", Set.of(new Control("button", "Close contact details")))),
         new App(new ComponentName(NATIVE_MESSAGES, "ai.alphacompute.nativeapp.messages.MessagesActivity"),
             "Messages", Map.of(
-                "messages-list", Set.of(new Control("field", "Search messages"), CLEAR_SEARCH, new Control("button", "Start chat")),
+                NATIVE_MESSAGES_LIST, Set.of(new Control("field", "Search messages"), CLEAR_SEARCH, new Control("button", "Start chat")),
                 NATIVE_NEW_CONVERSATION, Set.of(new Control("field", "Recipient"), new Control("field", "Phone number"),
                     NEW_MESSAGE_DRAFT, new Control("button", "Cancel")),
-                "messages-thread", Set.of(new Control("button", "Back"), new Control("button", "Attach"),
+                NATIVE_MESSAGES_THREAD, Set.of(new Control("button", "Back"), new Control("button", "Attach"),
                     new Control("field", "Text message"), new Control("field", "RCS message")),
                 "messages-attachments", Set.of(new Control("button", "Close attachments")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
@@ -239,9 +246,29 @@ final class AlphaNativeScreen {
         }
     }
 
-    private static boolean reviewsNativeNewMessage(App app, String layer, Control control) {
-        return NATIVE_MESSAGES.equals(app.activity().getPackageName())
-            && NATIVE_NEW_CONVERSATION.equals(layer) && NEW_MESSAGE_DRAFT.equals(control);
+    private record RecentPosition(int position, boolean expanded) {
+        static RecentPosition parse(App app, String layer, Control control) {
+            if (!NATIVE_PHONE.equals(app.activity().getPackageName()) || !NATIVE_PHONE_RECENTS.equals(layer)
+                || control == null || !"button".equals(control.role())) return null;
+            var label = NATIVE_RECENT_POSITION.matcher(control.label());
+            return label.matches() ? new RecentPosition(Integer.parseInt(label.group(2)), "Collapse".equals(label.group(1))) : null;
+        }
+    }
+
+    private static boolean opensNativeContactPosition(App app, String layer, Control control) {
+        return NATIVE_PHONE.equals(app.activity().getPackageName()) && NATIVE_PHONE_CONTACTS.equals(layer)
+            && control != null && "button".equals(control.role()) && NATIVE_CONTACT_POSITION.matcher(control.label()).matches();
+    }
+
+    private static boolean opensNativeConversationPosition(App app, String layer, Control control) {
+        return NATIVE_MESSAGES.equals(app.activity().getPackageName()) && NATIVE_MESSAGES_LIST.equals(layer)
+            && control != null && "button".equals(control.role()) && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
+    }
+
+    private static boolean reviewsNativeMessageDraft(App app, String layer, Control control) {
+        if (!NATIVE_MESSAGES.equals(app.activity().getPackageName())) return false;
+        if (NATIVE_NEW_CONVERSATION.equals(layer)) return NEW_MESSAGE_DRAFT.equals(control);
+        return NATIVE_MESSAGES_THREAD.equals(layer) && ("field".equals(control.role()) || "Back".equals(control.label()));
     }
 
     private record OfferedAction(DirectAction action, String controlId, String reviewId, String consequence, boolean disabled, String value) {
@@ -292,6 +319,8 @@ final class AlphaNativeScreen {
             if (thin != null) return thinWeb(app, thin, actions, generation);
             Map<Control, OfferedAction> byControl = new LinkedHashMap<>();
             Set<String> ids = new HashSet<>();
+            Set<Integer> recentPositions = new HashSet<>();
+            boolean expandedRecent = false;
             long revision = -1;
             String layer = null;
             List<NativeSettingsScreen.Choice> choices = null;
@@ -304,7 +333,14 @@ final class AlphaNativeScreen {
                     || !(extras.get("revision") instanceof Long version)
                     || version < 0 || version > MAX_JSON_INTEGER || (revision >= 0 && version != revision)) return null;
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
-                if (!admitted(app, place, control) || byControl.containsKey(control)) return null;
+                var recent = RecentPosition.parse(app, place, control);
+                boolean position = recent != null || opensNativeContactPosition(app, place, control)
+                    || opensNativeConversationPosition(app, place, control);
+                if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
+                if (recent != null) {
+                    if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
+                    expandedRecent |= recent.expanded();
+                }
                 var panel = NativeSettingsScreen.Panel.at(place);
                 if (panel != null && extras.containsKey(NativeSettingsScreen.CHOICES)) {
                     var decoded = NativeSettingsScreen.decode(panel, extras.get(NativeSettingsScreen.CHOICES));
@@ -387,8 +423,7 @@ final class AlphaNativeScreen {
 
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
-            if (reviewsNativeNewMessage(app, layer, control) || (NATIVE_MESSAGES.equals(owner)
-                && "messages-thread".equals(layer) && !"Attach".equals(control.label()))) return "destructive";
+            if (reviewsNativeMessageDraft(app, layer, control)) return "destructive";
             if (!NATIVE_NOTES.equals(owner)) return null;
             if ("notes-editor".equals(layer)) {
                 if ("Back".equals(control.label()) || "Add checklist".equals(control.label())) return "destructive";
@@ -417,7 +452,7 @@ final class AlphaNativeScreen {
                     if (control.reviewId() != null) reviewable.put(index);
                     else if (control.action() != null) {
                         actionable.put(index);
-                        if (reviewsNativeNewMessage(app, offer.layer(), target)
+                        if (reviewsNativeMessageDraft(app, offer.layer(), target)
                             || ThinNotesObservation.ownerReviewConsequence(profile, offer.layer(), target.role(), target.label()) != null) {
                             requiresOwnerReview.put(index);
                         }
@@ -502,6 +537,9 @@ final class AlphaNativeScreen {
 
         String draftReviewDetail(String app, String layer) {
             if (value == null) {
+                if ("messages".equals(app) && NATIVE_MESSAGES_THREAD.equals(layer) && "Back".equals(control.label())) {
+                    return "Messages\n\nGoing back can discard the current unsent reply.";
+                }
                 if ("files".equals(app) && ThinNotesObservation.movesFilesScannerPage(layer, control.role(), control.label())) {
                     int from = Integer.parseInt(control.label().split(" ")[2]);
                     int to = from + (control.label().endsWith(" earlier") ? -1 : 1);
@@ -524,6 +562,7 @@ final class AlphaNativeScreen {
             if ("messages".equals(app)) return text + "\n\nMessages\n\n" + switch (layer) {
                 case "messages-new" -> "This saves an unaddressed New message draft.";
                 case NATIVE_NEW_CONVERSATION -> "This updates the unsent draft in New conversation.";
+                case NATIVE_MESSAGES_THREAD -> "This replaces the unsent reply in the current conversation.";
                 default -> "This saves an unsent draft in the current conversation.";
             };
             String label = "slack".equals(app) ? "Slack" : "Telegram";
@@ -878,7 +917,7 @@ final class AlphaNativeScreen {
         if (selected == null) return null;
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         Control control = selected.getKey();
-        if (reviewsNativeNewMessage(offered.target().app(), offered.offer().layer(), control)) {
+        if (reviewsNativeMessageDraft(offered.target().app(), offered.offer().layer(), control)) {
             return selected.getValue().disabled() ? null : operation.draftReviewDetail(offered.offer().view(), offered.offer().layer());
         }
         if (ThinNotesObservation.ownerReviewConsequence(profile, offered.offer().layer(), control.role(), control.label()) == null) {
@@ -911,7 +950,7 @@ final class AlphaNativeScreen {
         var profile = ThinNotesObservation.profileFor(offered.target().app().activity());
         boolean thinReview = ThinNotesObservation.ownerReviewConsequence(
             profile, offered.offer().layer(), control.role(), control.label()) != null;
-        boolean needsReview = thinReview || reviewsNativeNewMessage(offered.target().app(), offered.offer().layer(), control);
+        boolean needsReview = thinReview || reviewsNativeMessageDraft(offered.target().app(), offered.offer().layer(), control);
         if (needsReview && !consumeReview.test(operation)) {
             reply.accept(false);
             return;

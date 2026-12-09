@@ -187,7 +187,8 @@ export function AlarmsTab({ runtime, opening }: AlarmsTabProps) {
             const nextDismissFire = item.daysMask > 0 ? Math.max(minuteNow, item.fireAt, item.snoozeUntil, 1) + 31_536_000_000 : 0;
             const canDismiss = alarms.can({ type: "dismiss", id: item.id, nextFireAt: nextDismissFire, now: untimed });
             return (
-              <Card key={item.id} data-alpha-thin-row={standalone ? "" : undefined} className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
+              <Card key={item.id} data-alpha-alarm-revision={shownSavedAlarm(item)} data-alpha-thin-row={standalone ? "" : undefined}
+                className="gap-3 rounded-tile border-0 bg-secondary px-4 py-3.5">
                 <div className="flex items-center justify-between gap-3">
                   <button
                     type="button"

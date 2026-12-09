@@ -3,9 +3,9 @@ import { Alert, AppHeader, AssistantChatActions, Avatar, Banner, Button, Chip, E
 import { Effect, Exit, type ManagedRuntime } from "effect";
 import { CONTACT_MAX_ADDRESS, CONTACT_MAX_NAME, CONTACT_MAX_NOTES, CONTACT_MAX_NUMBER, type ContactDetail } from "@elizaos/os-bridges";
 import { Check, ChevronDown, ChevronLeft, MessageSquare, Minus, Pencil, Plus, Trash2, Users, X, createLucideIcon } from "lucide-react";
-import { memo, use, useCallback, useMemo, useRef } from "react";
+import { memo, use, useCallback, useMemo, useRef, type RefCallback } from "react";
 import { Machine as ContactsMachine } from "../../gen/app__contacts.effect.vibe";
-import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, canLoadMore, clearFilter, listFailed, listedEmpty, loadMore, maxEach, noMatches, pending, readable, refresh, refused, shown, uncertain } from "../../gen/app__contacts.ts";
+import { type Contacts as ContactsState, type Part, type Reach, accessNeeded, canLoadMore, canOpenContact, clearFilter, listFailed, listedEmpty, loadMore, maxEach, noMatches, openContact, pending, readable, refresh, refused, shown, uncertain } from "../../gen/app__contacts.ts";
 import { useMachine as useContacts } from "../../gen/app__contacts.react.ts";
 import type { Machine as PhoneMachine, Tab } from "../../gen/app__phone.effect.vibe";
 import { clear } from "../../gen/app__phone.ts";
@@ -18,12 +18,12 @@ import type { Shell } from "../../gen/app__shell.ts";
 import { Machine as ShellMachine } from "../../gen/app__shell.effect.vibe";
 import { contactChatActionsId } from "../assistant/contact-chat-id.ts";
 import { attachFromContact, searchFromContact } from "../assistant/contact-search.ts";
-import { reportScreenPress, seeScreen } from "../assistant/screen-dom.ts";
+import { isScreenTargetProtected, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { returnPhoneTab } from "../comms/index.vibe";
 import { PhoneTabs, telephonyHeader } from "../comms/ui.tsx";
 import { callerInitials, displayNumber } from "../comms/index.vibe";
 import { type Book, type Form, Rows, blankForm, reviewedContactNames, saveReviewedContact, sheetOf } from "./contacts.vibe";
-import { thinScreenDestination, thinScreenReview } from "../assistant/thin-web-screen.ts";
+import { thinScreenDestination, thinScreenReview, thinScreenRowAt } from "../assistant/thin-web-screen.ts";
 import type { Device } from "../platform/index.vibe";
 import { CommsBar, type CommsServices, useCommsDock } from "../comms/ui.tsx";
 import { emailFieldLabel, emailLabel, emailRemoveLabel, phoneFieldLabel, phoneLabel, phoneRemoveLabel } from "./labels.ts";
@@ -54,6 +54,8 @@ const unfilteredGrantedList = (state: ContactsState) => idleList(state) && state
   && !state.sought && state.chip === "Everyone";
 const returnsToKeptList = (state: ContactsState) => readable(state) && shown(state) && state.list.status === "Loaded"
   && state.form === "Shut" && !state.brought && !state.confirming && !pending(state) && !uncertain(state);
+const maxContactPosition = 999_999_999;
+type ListedContact = Book["rows"][number];
 
 /** What Contacts counts, as the screens read it: told of each change. */
 function useBook(runtime: ContactsProps["runtime"]) {
@@ -61,11 +63,69 @@ function useBook(runtime: ContactsProps["runtime"]) {
 }
 
 /** One contact in the list, drawn again only when what it shows changes. */
-const ContactRow = memo(function ContactRow({ id, name, enabled, open }: { id: string; name: string; enabled: boolean; open: (id: string) => void }) {
-  return <ListRow aria-label={name} data-alpha-contacts-row="" title={<span className="block truncate font-semibold">{name}</span>}
+const ContactRow = memo(function ContactRow({ id, name, enabled, open, position, bind }: {
+  id: string; name: string; enabled: boolean; open: (id: string, button: HTMLButtonElement, trusted: boolean) => void;
+  position?: number; bind?: RefCallback<HTMLButtonElement>;
+}) {
+  const label = position !== undefined && bind !== undefined ? `Open contact in position ${position + 1}` : undefined;
+  return <ListRow aria-label={name} data-alpha-contacts-row="" data-alpha-thin-row={position === undefined ? undefined : ""}
+    data-screen-label={label} data-alpha-thin-control={label === undefined ? undefined : "contacts-detail"} ref={bind}
+    title={<span className="block truncate font-semibold">{name}</span>}
     className="min-h-15 gap-3 px-5 py-1.5 [contain-intrinsic-size:auto_3.75rem] [content-visibility:auto]" leading={<Avatar name={name} className="size-11 text-base font-bold" />}
-    disabled={!enabled} onClick={() => open(id)} />;
+    disabled={!enabled} onClick={(event) => open(id, event.currentTarget, event.isTrusted)} />;
 });
+
+function bindListedContactOpen(input: {
+  readonly runtime: ContactsProps["runtime"];
+  readonly book: ReturnType<typeof useBook>;
+  readonly listed: readonly ListedContact[];
+  readonly positions: ReadonlyMap<ListedContact, number>;
+  readonly route: number | undefined;
+  readonly listBodyVisit: string | undefined;
+  readonly listSource: { readonly route: number | undefined; readonly listed: readonly ListedContact[]; readonly visit: string };
+  readonly listedPressesRef: { readonly current: WeakMap<HTMLButtonElement, () => void> };
+  readonly button: HTMLButtonElement | null;
+  readonly row: ListedContact;
+  readonly position: number;
+}) {
+  const { runtime, book, listed, positions, route, listBodyVisit, listSource, listedPressesRef, button, row, position } = input;
+  if (button === null) return undefined;
+  const release = thinScreenDestination(button, () => {
+    const list = button.closest("[data-alpha-thin-layer='contacts-list']");
+    const body = button.closest("[data-alpha-contacts-list-body]");
+    if (list === null || body === null || route === undefined) return undefined;
+    const read = () => runtime.runSync(Effect.flatMap(ContactsMachine, (machine) => machine.get()));
+    const before = read();
+    const held = book.snapshot();
+    const sameList = (latest: ContactsState) => {
+      const liveShell = runtime.runSync(Effect.flatMap(ShellMachine, (machine) => machine.get()));
+      const kept = book.snapshot();
+      return liveShell.route === route && liveShell.trail.at(-1) === "Contacts" && liveShell.trail.at(-2) !== "Phone"
+        && latest.list.status === "Loaded" && visitOfList(latest) === listBodyVisit && shallow(latest.access, before.access)
+        && kept.rows === held.rows && kept.rows.length === latest.rows && kept.sought === held.sought && kept.next === held.next
+        && list.contains(body);
+    };
+    const current = (latest: ContactsState) => sameList(latest) && ordinaryList(latest) && canOpenContact(latest, row.id)
+      && body.getAttribute("data-alpha-contacts-list-body") === listBodyVisit && held.rows === listed
+      && positions.get(row) === position && !button.disabled && button.ownerDocument.visibilityState === "visible"
+      && !isScreenTargetProtected(button) && thinScreenRowAt(body, button, position);
+    if (!current(before)) return undefined;
+    const ticket = openContact(before, row.id).state.card.ticket;
+    let accepted = false;
+    listedPressesRef.current.set(button, () => {
+      void runtime.runPromiseExit(Effect.flatMap(ContactsMachine, (machine) => machine.send({ type: "openContact", contact: row.id }, current)))
+        .then((result) => { accepted = Exit.isSuccess(result); });
+    });
+    return (drawn) => {
+      if (!accepted || drawn !== list || drawn.getAttribute("data-alpha-thin-layer") !== "contacts-detail") return false;
+      const latest = read();
+      const back = drawn.querySelector<HTMLButtonElement>('[data-alpha-contact-detail] button[aria-label="Back to contacts"][data-alpha-thin-control="contacts-list"]');
+      return sameList(latest) && returnsToKeptList(latest) && latest.contact === row.id && latest.card.ticket === ticket
+        && book.snapshot().card?.id === row.id && back !== null && !back.disabled && !isScreenTargetProtected(back) && screenFullyVisible(back);
+    };
+  }, listSource, "read");
+  return () => { listedPressesRef.current.delete(button); release(); };
+}
 
 /**
  * Contacts: the list, one contact as the phone holds it, and the form. Call and Message
@@ -79,6 +139,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const returningRef = useRef<{ tab: Tab } | undefined>(undefined);
   const retryGuardRef = useRef<((latest: ContactsState) => boolean) | undefined>(undefined);
   const moreGuardRef = useRef<((latest: ContactsState) => boolean) | undefined>(undefined);
+  const listedPressesRef = useRef(new WeakMap<HTMLButtonElement, () => void>());
   const shell = useShell(runtime, shellOf, shallow).state;
   const firstPageBack = useFirstPageBack(alpha);
   const standalone = use(StandaloneView) === "Contacts";
@@ -87,7 +148,10 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const sought = useStore(book, soughtOf);
   const opened = useStore(book, cardOf);
   const { send } = contacts;
-  const open = useCallback((id: string) => {
+  const open = useCallback((id: string, button: HTMLButtonElement, trusted: boolean) => {
+    const prepared = trusted ? undefined : listedPressesRef.current.get(button);
+    listedPressesRef.current.delete(button);
+    if (prepared !== undefined) { prepared(); return; }
     runtime.runSync(Effect.flatMap(Rows, (rows) => rows.set({ card: undefined })));
     void send({ type: "openContact", contact: id });
   }, [runtime, send]);
@@ -100,6 +164,12 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
       .sort(([left], [right]) => Number(left === "#") - Number(right === "#") || left.localeCompare(right))
       .map(([letter, rows]) => [letter, rows?.toSorted((left, right) => left.name.localeCompare(right.name))] as const);
   }, [listed]);
+  const positions = useMemo(() => new Map<ListedContact, number>(
+    groups.flatMap(([, rows]) => rows ?? []).map((row, index) => [row, index]),
+  ), [groups]);
+  const route = shell?.route;
+  const observedList = contacts.state === undefined ? "" : visitOfList(contacts.state);
+  const listSource = useMemo(() => ({ route, listed, visit: observedList }), [route, listed, observedList]);
   if (contacts.cause) return <Alert variant="destructive" className="m-4">Couldn’t open Contacts</Alert>;
   const { state, can } = contacts;
   if (!state || !phone) return <section aria-label="Contacts" aria-busy className="flex min-h-0 flex-1 flex-col">
@@ -120,6 +190,8 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
   const listVisit = visitOfList(state);
   const listLoaded = ordinaryList(state) && listed.length === state.rows ? listVisit : undefined;
   const listBodyVisit = standalone && !fromPhone ? listLoaded : undefined;
+  const bindListedOpen = (button: HTMLButtonElement | null, row: ListedContact, position: number) =>
+    bindListedContactOpen({ runtime, book, listed, positions, route, listBodyVisit, listSource, listedPressesRef, button, row, position });
   const bindListRead = (
     kind: "refresh" | "loadMore",
     guardRef: { current: ((latest: ContactsState) => boolean) | undefined },
@@ -221,7 +293,6 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
     <AppHeader title="Contacts" className={telephonyHeader} leading={<AppBack alpha={alpha} firstPage label="Back to apps" />}>{actions}</AppHeader>
   );
   const allow = "my-6 min-h-13 rounded-full bg-foreground px-7 text-lg font-semibold text-background hover:bg-foreground/90 active:bg-foreground/80";
-  const route = shell?.route;
   const bar = !editing ? (
     <CommsBar runtime={runtime}
       person={state.opened && opened !== undefined ? { label: opened.displayName, initials: callerInitials(opened.displayName) } : undefined}
@@ -245,7 +316,7 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
       data-alpha-thin-ready={onList ? listVisit : contactLayer && cardVisit}
       data-alpha-contacts-list-loaded={standalone ? listLoaded : undefined} className="flex min-h-0 flex-1 flex-col">
       <Layers>
-        <Under covered={state.opened || editing}
+        <Under covered={state.opened || editing} data-screen-scrollport={listBodyVisit === undefined ? undefined : ""}
           data-alpha-contacts-kept-list={!standalone && !fromPhone && state.list.status === "Loaded" ? listVisit : undefined} className={dockClearance}>
           {!phoneTabs && header}
           {!state.opened && notices}
@@ -276,7 +347,12 @@ export function Contacts({ runtime, alpha }: ContactsProps & { alpha: Alpha }) {
               {groups.map(([letter, rows]) => (
                 <div key={letter}>
                   {state.rows >= 20 && <h2 className="px-6 pt-3 pb-0.5 text-caption font-semibold text-muted-foreground">{letter}</h2>}
-                  {rows?.map((row) => <ContactRow key={row.id} id={row.id} name={row.name} enabled={can({ type: "openContact", contact: row.id })} open={open} />)}
+                  {rows?.map((row) => {
+                    const enabled = can({ type: "openContact", contact: row.id });
+                    const position = listBodyVisit === undefined ? undefined : positions.get(row);
+                    return <ContactRow key={row.id} id={row.id} name={row.name} enabled={enabled} open={open} position={position}
+                      bind={enabled && position !== undefined && position < maxContactPosition ? (button) => bindListedOpen(button, row, position) : undefined} />;
+                  })}
                 </div>
               ))}
             </ListGroup>

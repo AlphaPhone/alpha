@@ -497,4 +497,200 @@ class NotesAgentSyncTest {
         assertTrue(store.syncWithAgent())
         assertEquals(2, stateCalls)
     }
+
+    @Test
+    fun syncPullsAgentNotesMoveIntoFolderBetweenFoldersAndOutOfFolder() = runTest {
+        var remoteFolderField = ""
+        var revision = 1
+        val probe = FakeNotesBrokerProbe(connected = true) { frame ->
+            if (frame.method == "GET" && frame.path == NotesApiRoutes.STATE) {
+                val noteJson = """{"id":"move-note-1","title":"Test Note","body":"Keep this body intact","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$remoteFolderField}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:05:00Z"}"""
+                BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 200,
+                    bodyJson = """{"success":true,"data":{"notes":[$noteJson],"revision":$revision,"trash":[]}}""",
+                )
+            } else {
+                BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val persistence = InMemoryNotesPersistence()
+        val store = buildStore(probe, persistence)
+        val mainFolder = requireNotNull(store.createFolder("main notes folder"))
+        val archiveFolder = requireNotNull(store.createFolder("Archive"))
+
+        assertTrue(store.syncWithAgent())
+        assertNull(store.uiState.value.notes.single().folderId)
+
+        revision = 2
+        remoteFolderField = ""","folderId":"${mainFolder.id}""""
+        assertTrue(store.syncWithAgent())
+        assertEquals(mainFolder.id, store.uiState.value.notes.single().folderId)
+        assertEquals(mainFolder.id, persistence.loadAll().single().folderId)
+        assertEquals(listOf("move-note-1"), NotesOrganizer.filterAndPartition(store.uiState.value.notes, "", mainFolder.id).others.map { it.id })
+
+        revision = 3
+        remoteFolderField = ""","folderId":"${archiveFolder.id}""""
+        assertTrue(store.syncWithAgent())
+        assertEquals(archiveFolder.id, store.uiState.value.notes.single().folderId)
+        assertTrue(NotesOrganizer.filterAndPartition(store.uiState.value.notes, "", mainFolder.id).others.isEmpty())
+        assertEquals(listOf("move-note-1"), NotesOrganizer.filterAndPartition(store.uiState.value.notes, "", archiveFolder.id).others.map { it.id })
+
+        revision = 4
+        remoteFolderField = ""","folderId":null"""
+        assertTrue(store.syncWithAgent())
+        assertNull(store.uiState.value.notes.single().folderId)
+        assertNull(persistence.loadAll().single().folderId)
+
+        revision = 5
+        remoteFolderField = ""","folderId":"${mainFolder.id}""""
+        assertTrue(store.syncWithAgent())
+        assertEquals(mainFolder.id, store.uiState.value.notes.single().folderId)
+
+        revision = 6
+        remoteFolderField = ""
+        assertTrue(store.syncWithAgent())
+        assertNull(store.uiState.value.notes.single().folderId)
+        assertEquals("Keep this body intact", store.uiState.value.notes.single().body)
+    }
+
+    @Test
+    fun localMoveToFolderAndCreateInFolderPushFolderIdAndReconcileOfflineMoves() = runTest {
+        var revision = 2
+        val remoteFolderById = linkedMapOf<String, String?>("canon-1" to null)
+        var updateAttempts = 0
+        val probe = FakeNotesBrokerProbe(connected = true) { frame ->
+            val body = frame.bodyJson.orEmpty()
+            fun snapJson(): String {
+                val arr = remoteFolderById.entries.joinToString(",") { (id, fid) ->
+                    val folderPart = if (fid != null) ""","folderId":"$fid"""" else ""
+                    """{"id":"$id","title":"Note $id","body":"Body $id","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$folderPart}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:10:00Z"}"""
+                }
+                return """{"notes":[$arr],"revision":$revision,"trash":[]}"""
+            }
+            when {
+                frame.method == "GET" && frame.path == NotesApiRoutes.STATE ->
+                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${snapJson()}}""")
+                frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"update-note\"") -> {
+                    updateAttempts += 1
+                    if (updateAttempts == 1) {
+                        revision = 5
+                        BrokerResponseFrame(frame.callId, 409, """{"error":"conflict"}""")
+                    } else {
+                        val id = Regex("\"id\":\"([^\"]+)\"").find(body)!!.groupValues[1]
+                        val folderMatch = Regex("\"folderId\":\"([^\"]+)\"").find(body)
+                        remoteFolderById[id] = folderMatch?.groupValues?.get(1)
+                        revision += 1
+                        val fid = remoteFolderById[id]
+                        val folderPart = if (fid != null) ""","folderId":"$fid"""" else ""
+                        val noteJson = """{"id":"$id","title":"Note $id","body":"Body $id","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$folderPart}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:15:00Z"}"""
+                        BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapJson()},"data":{"note":$noteJson}}}""")
+                    }
+                }
+                frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"create-note\"") -> {
+                    val folderMatch = Regex("\"folderId\":\"([^\"]+)\"").find(body)
+                    val fid = folderMatch?.groupValues?.get(1)
+                    remoteFolderById["canon-2"] = fid
+                    revision += 1
+                    val folderPart = if (fid != null) ""","folderId":"$fid"""" else ""
+                    val noteJson = """{"id":"canon-2","title":"Trip Plan","body":"Book train","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$folderPart}},"createdAt":"2026-12-09T10:20:00Z","updatedAt":"2026-12-09T10:20:00Z"}"""
+                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapJson()},"data":{"note":$noteJson}}}""")
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val persistence = InMemoryNotesPersistence()
+        val events = mutableListOf<NotesSyncEvent>()
+        val store = buildStore(probe, persistence, events)
+        val trips = requireNotNull(store.createFolder("Trips"))
+        assertTrue(store.syncWithAgent())
+
+        assertTrue(store.moveNoteToFolder("canon-1", trips.id))
+        val moveEvent = events.last() as NotesSyncEvent.Upsert
+        assertEquals("canon-1", moveEvent.noteId)
+        assertTrue(moveEvent.immediate)
+        assertTrue(store.pushUpsert("canon-1"))
+        assertEquals(2, updateAttempts)
+        assertEquals(trips.id, remoteFolderById["canon-1"])
+        assertEquals(trips.id, store.uiState.value.notes.first { it.id == "canon-1" }.folderId)
+
+        store.selectFolder(trips.id)
+        val localCreated = store.createNote(initialTitle = "Trip Plan", initialBody = "Book train", openInEditor = false)
+        assertTrue(store.pushUpsert(localCreated))
+        assertEquals(trips.id, remoteFolderById["canon-2"])
+        val createReq = probe.requests.last { it.bodyJson.orEmpty().contains("\"create-note\"") }
+        assertTrue(createReq.bodyJson.orEmpty().contains(""""folderId":"${trips.id}""""))
+
+        probe.connected = false
+        assertTrue(store.moveNoteToFolder("canon-1", null))
+        assertNull(store.uiState.value.notes.first { it.id == "canon-1" }.folderId)
+
+        val relaunched = buildStore(probe, persistence)
+        probe.connected = true
+        assertTrue(relaunched.syncWithAgent())
+        assertNull(remoteFolderById["canon-1"])
+        assertNull(relaunched.uiState.value.notes.first { it.id == "canon-1" }.folderId)
+        assertEquals(trips.id, relaunched.uiState.value.notes.first { it.id == "canon-2" }.folderId)
+    }
+
+    @Test
+    fun syncAutoDiscoversUnknownRemoteFolderAndDoesNotResurrectLocallyDeletedFolder() = runTest {
+        var revision = 1
+        val remoteNotes = linkedMapOf<String, Pair<String?, String?>>(
+            "n-1" to ("f-reading-list" to "Reading List"),
+            "n-2" to ("f-receipts" to null),
+        )
+        val probe = FakeNotesBrokerProbe(connected = true) { frame ->
+            val body = frame.bodyJson.orEmpty()
+            fun snapJson(): String {
+                val arr = remoteNotes.entries.joinToString(",") { (id, folderPair) ->
+                    val fid = folderPair.first
+                    val fname = folderPair.second
+                    val fPart = buildString {
+                        if (fid != null) append(""","folderId":"$fid"""")
+                        if (fname != null) append(""","folderName":"$fname"""")
+                    }
+                    """{"id":"$id","title":"Title $id","body":"Body $id","color":"yellow","format":{"kind":"text","data":{"pinned":false,"tint":"DEFAULT"$fPart}},"createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"}"""
+                }
+                return """{"notes":[$arr],"revision":$revision,"trash":[]}"""
+            }
+            when {
+                frame.method == "GET" && frame.path == NotesApiRoutes.STATE ->
+                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"data":${snapJson()}}""")
+                frame.method == "POST" && frame.path == NotesApiRoutes.INTERACT && body.contains("\"update-note\"") -> {
+                    val id = Regex("\"id\":\"([^\"]+)\"").find(body)!!.groupValues[1]
+                    val fid = Regex("\"folderId\":\"([^\"]+)\"").find(body)?.groupValues?.get(1)
+                    remoteNotes[id] = fid to null
+                    revision += 1
+                    BrokerResponseFrame(frame.callId, 200, """{"success":true,"result":{"success":true,"state":${snapJson()}}}""")
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, "{}")
+            }
+        }
+        val persistence = InMemoryNotesPersistence()
+        val events = mutableListOf<NotesSyncEvent>()
+        val store = buildStore(probe, persistence, events)
+
+        assertTrue(store.syncWithAgent())
+        val foldersById = store.uiState.value.folders.associateBy { it.id }
+        assertEquals("Reading List", foldersById["f-reading-list"]?.name)
+        assertEquals("Receipts", foldersById["f-receipts"]?.name)
+        assertEquals(2, persistence.loadFolders().size)
+
+        assertTrue(store.deleteFolder("f-receipts"))
+        assertTrue(events.any { it is NotesSyncEvent.Upsert && it.noteId == "n-2" && it.immediate })
+        assertTrue(store.pushUpsert("n-2"))
+        assertNull(remoteNotes["n-2"]?.first)
+
+        remoteNotes["n-2"] = "f-receipts" to "Receipts"
+        revision += 1
+        assertTrue(store.syncWithAgent())
+        assertFalse(store.uiState.value.folders.any { it.id == "f-receipts" })
+        assertNull(store.uiState.value.notes.first { it.id == "n-2" }.folderId)
+
+        val restarted = buildStore(probe, persistence)
+        assertTrue(restarted.syncWithAgent())
+        assertFalse(restarted.uiState.value.folders.any { it.id == "f-receipts" })
+        assertNull(restarted.uiState.value.notes.first { it.id == "n-2" }.folderId)
+    }
 }
