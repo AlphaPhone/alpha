@@ -354,6 +354,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     @Override
     public void onForegroundChanged(String packageName, String activityName) {
         boolean blocked = AlphaControlPolicy.isBlockedTarget(packageName, activityName);
+        if (blocked && !"com.android.systemui".equals(packageName)) submitInterrupt(() -> postInterrupt("blocked_package", packageName));
         submitWorker(() -> {
             if (!blocked && keepsOwnerObservation()) return;
             ownerObservation = null;

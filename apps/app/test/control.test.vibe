@@ -147,7 +147,7 @@ effect function sent(event: Overlay.Event): State!Overlay.Rejected!Overlay.Machi
 describe('External app control from the overlay (spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app")', () => {
   // spec/app/control/overlay.md, "The overlay asks the agent again 1.5 seconds after it last asked, once that asking was answered"
   // spec/app/control/overlay.md, "The agent's asking is offered to the owner unless the app it asked for already holds the lease, and an approval that was refused or is unknown while no lease is active, until the owner dismisses them"
-  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for"
+  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of forty steps over five minutes on the app it asked for"
   // spec/app/control/overlay.md, "The agent is told to stop only when the owner taps Stop, and asked for a lease only when the owner approves its asking"
   // spec/app/control/overlay.md, "Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time"
   it.effect("approves, follows the agent's work and its restart, stops, and is asked again", () => effect {
