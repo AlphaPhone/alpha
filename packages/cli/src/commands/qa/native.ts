@@ -63,6 +63,7 @@ const SHEET_WINDOW = "AskAlphaOverlaySheet";
 const SCREEN_UNAVAILABLE = "I couldn’t see the active app screen";
 const NATIVE_APPS = ["notes", "calendar", "clock", "contacts", "files", "photos", "inbox", "reminders", "maps", "workflows", "browser"] as const;
 const APP_BAR_APPS = ["messages", "phone"] as const;
+const OTHER_APPS = ["org.mozilla.firefox", "com.android.documentsui"] as const;
 const STOWED_MAX_HEIGHT_DP = 72;
 const STOWED_MAX_WIDTH_DP = 140;
 
@@ -242,15 +243,45 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     },
   },
   {
-    id: "floats-system-app",
-    criterion: "Ask Alpha floats over a system app (Settings)",
+    id: "floats-other-apps",
+    criterion: "Ask Alpha floats over apps that are not Alpha's (Firefox, Files)",
     needsAgent: false,
     run: async (phone) => {
-      if (!(await launch(phone, "com.android.settings"))) return setup("Settings did not open");
-      const at = await waitFor(() => dock(phone), 6000);
-      const file = await shot(phone, "floats-settings");
+      const problems: string[] = [];
+      let file: string | undefined;
+      let seen = 0;
+      for (const pkg of OTHER_APPS) {
+        if (!(await installed(phone, pkg))) continue;
+        seen += 1;
+        if (!(await launch(phone, pkg))) {
+          problems.push(`${pkg} did not open`);
+          continue;
+        }
+        const at = await waitFor(() => dock(phone), 6000);
+        file = await shot(phone, `floats-${pkg}`);
+        if (at === undefined) problems.push(`missing over ${pkg}`);
+      }
       await home(phone);
-      return at !== undefined ? pass(describe(phone, at), file) : fail(describe(phone, at), file);
+      if (seen === 0) return setup(`none of ${OTHER_APPS.join(", ")} is installed`);
+      return problems.length === 0 ? pass(`over ${String(seen)} other apps`, file) : fail(problems.join("; "), file);
+    },
+  },
+  {
+    id: "keyboard-closed-on-launch",
+    criterion: "No native app opens the keyboard when it opens, so Ask Alpha is not hidden behind it",
+    needsAgent: false,
+    run: async (phone) => {
+      const opened: string[] = [];
+      for (const app of [...NATIVE_APPS, ...APP_BAR_APPS]) {
+        const pkg = `ai.alphacompute.native.${app}`;
+        if (!(await installed(phone, pkg))) continue;
+        await phone.adb.shell(`am force-stop ${pkg}`);
+        if (!(await launch(phone, pkg))) continue;
+        await sleepMs(1200);
+        if (/mInputShown=true/.test(await phone.adb.shell("dumpsys input_method | grep mInputShown"))) opened.push(app);
+      }
+      await home(phone);
+      return opened.length === 0 ? pass("no native app opened the keyboard") : fail(`the keyboard opened with ${opened.join(", ")}`);
     },
   },
   {
@@ -297,10 +328,10 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     needsAgent: false,
     run: async (phone) => {
       if (!stowed(phone, await dock(phone))) return setup("Ask Alpha was not stowed; run drag-down-stows first");
-      if (!(await launch(phone, "ai.alphacompute.native.notes"))) return setup("Notes did not open");
+      if (!(await launch(phone, "ai.alphacompute.native.files"))) return setup("Files did not open");
       const at = await waitFor(() => dock(phone), 6000);
       const file = await shot(phone, "stow-survives-app-switch");
-      return stowed(phone, at) ? pass(`over Notes: ${describe(phone, at)}`, file) : fail(`over Notes: ${describe(phone, at)}`, file);
+      return stowed(phone, at) ? pass(`over Files: ${describe(phone, at)}`, file) : fail(`over Files: ${describe(phone, at)}`, file);
     },
   },
   {
@@ -388,15 +419,15 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     criterion: "Asked what is on screen over another app, Alpha describes that app",
     needsAgent: true,
     run: async (phone) => {
-      if (!(await launch(phone, "com.android.settings"))) return setup("Settings did not open");
+      if (!(await launch(phone, "com.android.documentsui"))) return setup("Files did not open");
       await sleepMs(1500);
-      if ((await openSheet(phone)) === undefined) return fail("the sheet did not open over Settings");
+      if ((await openSheet(phone)) === undefined) return fail("the sheet did not open over Files");
       const reply = await ask(phone, "What is on my screen?");
       const file = await shot(phone, "screen-vision");
       await home(phone);
       if (reply === "") return fail("no reply", file);
       if (reply.includes(SCREEN_UNAVAILABLE)) return fail(reply, file);
-      return /settings|network|battery|display|apps|sound|storage/i.test(reply) ? pass(reply.slice(0, 300), file) : fail(`the reply names nothing Settings shows: ${reply.slice(0, 300)}`, file);
+      return /files|recent|downloads|browse|images|documents|storage/i.test(reply) ? pass(reply.slice(0, 300), file) : fail(`the reply names nothing Files shows: ${reply.slice(0, 300)}`, file);
     },
   },
   {
@@ -426,7 +457,7 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
       const listening = await waitFor(async () => ((await recordingByAlpha(phone)) ? true : undefined), 6000);
       if (listening !== true) return fail("tapping Talk on the bar started no recording", await shot(phone, "voice-start"));
       const steps: string[] = [];
-      for (const pkg of ["ai.alphacompute.native.notes", "com.android.settings"]) {
+      for (const pkg of ["ai.alphacompute.native.files", "org.mozilla.firefox"]) {
         await launch(phone, pkg);
         await sleepMs(1500);
         steps.push(`${pkg}: ${(await recordingByAlpha(phone)) ? "listening" : "stopped"}`);

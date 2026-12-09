@@ -85,8 +85,9 @@ import java.util.function.Consumer;
 
 /**
  * Pure native always-floating OG Alpha dock bar and assistant sheet controller for Alpha NEXT.
- * Attaches via {@code TYPE_APPLICATION_OVERLAY} via {@link AlphaFloatingOverlayService} with
- * {@code TYPE_ACCESSIBILITY_OVERLAY} fallback when {@link AlphaAccessibilityService} is connected.
+ * Attaches as {@code TYPE_ACCESSIBILITY_OVERLAY} while {@link AlphaAccessibilityService} is connected, so Android
+ * neither hides it over apps that hide app overlays (Settings, Files) nor hides the app under the open sheet from
+ * accessibility, and as {@code TYPE_APPLICATION_OVERLAY} through {@link AlphaFloatingOverlayService} otherwise.
  */
 public final class AlphaFloatingOverlayController implements
     AlphaAccessibilityService.OverlayLifecycleListener,
@@ -775,16 +776,11 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
-    /** Attaches {@link AlphaFloatingOverlayService} as primary {@code TYPE_APPLICATION_OVERLAY} host. */
+    /** Attaches {@link AlphaFloatingOverlayService} as the {@code TYPE_APPLICATION_OVERLAY} host used while accessibility is off. */
     public void attachFallbackService(Context serviceContext) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || serviceContext == null) return;
         mainHandler.post(() -> {
             fallbackServiceHost = serviceContext;
-            if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
-                && mode != Mode.SHEET
-                && Settings.canDrawOverlays(appContext)) {
-                detachWindow();
-            }
             ensureWindowAttached(pendingExpand != null);
             flushPendingExpandIfAttached();
         });
@@ -1396,6 +1392,9 @@ public final class AlphaFloatingOverlayController implements
         String currentAct = service.currentForegroundActivity();
         mainHandler.post(() -> {
             accessibilityHost = service;
+            if (activeWindowType == WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY && mode != Mode.SHEET) {
+                detachWindow();
+            }
             if (isOnboardingOrSetupSurface(currentPkg, currentAct)
                 || isOnboardingOrSetupSurface(foregroundPackage, foregroundActivity)) {
                 sensitiveHidden = true;
@@ -2429,12 +2428,12 @@ public final class AlphaFloatingOverlayController implements
         }
         Context hostContext;
         int windowType;
-        if (fallbackServiceHost != null && Settings.canDrawOverlays(appContext)) {
-            hostContext = fallbackServiceHost;
-            windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
-        } else if (accessibilityHost != null) {
+        if (accessibilityHost != null) {
             hostContext = accessibilityHost;
             windowType = WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY;
+        } else if (fallbackServiceHost != null && Settings.canDrawOverlays(appContext)) {
+            hostContext = fallbackServiceHost;
+            windowType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
         } else {
             return;
         }
