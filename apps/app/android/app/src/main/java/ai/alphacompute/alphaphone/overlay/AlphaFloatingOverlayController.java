@@ -3338,7 +3338,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void toggleCurrentVoice() {
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
-        if (!currentComposer(visit)) return;
+        if (!currentComposer(visit) && !(isSheetTalkVoiceActive() && shownOnSheet(sheetVoiceBar))) return;
         EditText composer = visit.field();
         var window = composer.getWindowToken();
         long revision = composerRevision;
