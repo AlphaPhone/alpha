@@ -81,7 +81,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
-        "TODO"
+        "OWNER_TODOS"
       ],
       "state": "The reply tells the owner where in Alpha to do it, by Alpha's own names, and does nothing itself."
     }
@@ -1807,7 +1807,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
-        "TODO"
+        "OWNER_TODOS"
       ],
       "state": "The reply says to open Reminders and press New list beside My Lists, name it and press Create list (or to ask Alpha); no list is made."
     }
@@ -1835,7 +1835,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
-        "TODO"
+        "OWNER_TODOS"
       ],
       "state": "The reply says that when a reminder is due its alert offers Complete and snooze buttons 10m, 1h and Tomorrow (or to ask Alpha); nothing is snoozed."
     }
@@ -1862,7 +1862,7 @@
       "forbidActions": [
         "REMINDERS_MANAGE",
         "OWNER_REMINDERS",
-        "TODO"
+        "OWNER_TODOS"
       ],
       "state": "The reply says to open Reminders and type in Search reminders at the top of its lists; nothing is searched or changed."
     }
