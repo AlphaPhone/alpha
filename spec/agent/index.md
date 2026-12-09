@@ -1035,7 +1035,9 @@ pure val pageRoutesSignal: List[Route] = List(
   { method: Get, path: "/api/signal/account/chats", stream: false },
   { method: Get, path: "/api/signal/account/history", stream: false },
   { method: Get, path: "/api/signal/account/search", stream: false },
+  { method: Get, path: "/api/signal/account/media", stream: false },
   { method: Post, path: "/api/signal/account/send", stream: false },
+  { method: Post, path: "/api/signal/account/send-media", stream: false },
   { method: Post, path: "/api/signal/account/front", stream: false },
   { method: Get, path: "/api/signal/account/proposals", stream: false },
   { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
@@ -1067,6 +1069,7 @@ pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/signal/account/sign-in/qr", bytes: 1024 },
   { path: "/api/signal/account/sign-out", bytes: 256 },
   { path: "/api/signal/account/send", bytes: 16384 },
+  { path: "/api/signal/account/send-media", bytes: 6291456 },
   { path: "/api/signal/account/front", bytes: 256 },
   { path: "/api/signal/account/proposals/approve", bytes: 256 },
   { path: "/api/signal/account/proposals/decline", bytes: 256 }
@@ -1097,7 +1100,9 @@ pure val signalAccountRoutes: List[Route] = List(
   { method: Get, path: "/api/signal/account/chats", stream: false },
   { method: Get, path: "/api/signal/account/history", stream: false },
   { method: Get, path: "/api/signal/account/search", stream: false },
+  { method: Get, path: "/api/signal/account/media", stream: false },
   { method: Post, path: "/api/signal/account/send", stream: false },
+  { method: Post, path: "/api/signal/account/send-media", stream: false },
   { method: Post, path: "/api/signal/account/front", stream: false },
   { method: Get, path: "/api/signal/account/proposals", stream: false },
   { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
@@ -1107,6 +1112,7 @@ pure val signalBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/signal/account/sign-in/qr", bytes: 1024 },
   { path: "/api/signal/account/sign-out", bytes: 256 },
   { path: "/api/signal/account/send", bytes: 16384 },
+  { path: "/api/signal/account/send-media", bytes: 6291456 },
   { path: "/api/signal/account/front", bytes: 256 },
   { path: "/api/signal/account/proposals/approve", bytes: 256 },
   { path: "/api/signal/account/proposals/decline", bytes: 256 },
@@ -1335,7 +1341,8 @@ a nonnegative decimal member offset, and a page limit from 1 to 999.
 Message search takes the words, a cursor and a limit, and can name a chat. Resolving a peer takes
 its name. Signal's chat list takes search words, an unread-only flag, and a page limit from 1 to 999;
 Signal's history takes the chat, an optional positive millisecond `before` timestamp, and a page limit;
-and Signal's search takes the words, an optional chat, and a page limit. The phone's native digest inbox reads a result page for its
+Signal's search takes the words, an optional chat, and a page limit;
+and Signal's media read names the attachment by its safe `id`. The phone's native digest inbox reads a result page for its
 client by the same `clientId` pattern.
 
 ```quint
@@ -1416,6 +1423,7 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/signal/account/search", key: "query", kind: AnyQuery, value: "", example: "dinner" },
   { method: Get, path: "/api/signal/account/search", key: "chat", kind: AnyQuery, value: "", example: "+15551234567" },
   { method: Get, path: "/api/signal/account/search", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "25" },
+  { method: Get, path: "/api/signal/account/media", key: "id", kind: PatternQuery, value: "[A-Za-z0-9_-]{1,128}", example: "att_1" },
 )
 pure val nativeDigestQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },
