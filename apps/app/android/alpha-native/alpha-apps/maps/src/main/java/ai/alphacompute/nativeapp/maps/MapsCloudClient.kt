@@ -37,6 +37,7 @@ object MapsCloudContract {
     const val PATH_PLACES_SEARCH = "/api/v1/maps/places/search"
     const val PATH_PLACES_DETAILS = "/api/v1/maps/places/details"
     const val PATH_ROUTES = "/api/v1/maps/routes"
+    const val CONNECT_AWAIT_TIMEOUT_MS = 1_500L
     const val DEFAULT_TIMEOUT_MS = 8_000L
 }
 
@@ -64,6 +65,7 @@ interface MapsCloudBrokerProbe {
     val isConnected: Boolean
     fun connect()
     fun disconnect()
+    suspend fun awaitConnected(timeoutMs: Long = MapsCloudContract.CONNECT_AWAIT_TIMEOUT_MS): Boolean = isConnected
     suspend fun request(
         request: CloudProxyRequest,
         timeoutMs: Long = MapsCloudContract.DEFAULT_TIMEOUT_MS,
@@ -73,7 +75,9 @@ interface MapsCloudBrokerProbe {
 class AndroidMapsPlatformBrokerProbe(
     private val context: Context,
 ) : MapsCloudBrokerProbe {
+    private val lock = Any()
     private var connection: ServiceConnection? = null
+    private var bindSignal: CompletableDeferred<Boolean>? = null
     @Volatile
     private var remoteBinder: IBinder? = null
     @Volatile
@@ -83,39 +87,97 @@ class AndroidMapsPlatformBrokerProbe(
         get() = bound && remoteBinder?.isBinderAlive == true
 
     override fun connect() {
-        if (bound) return
+        val signal: CompletableDeferred<Boolean>
+        val conn: ServiceConnection
+        val previous: ServiceConnection?
+        synchronized(lock) {
+            if (isConnected) return
+            if (bound && bindSignal?.isActive == true) return
+            signal = CompletableDeferred()
+            bindSignal = signal
+            conn = object : ServiceConnection {
+                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
+                    synchronized(lock) {
+                        remoteBinder = service
+                        bound = service != null
+                        signal.complete(service != null)
+                    }
+                }
+
+                override fun onServiceDisconnected(name: ComponentName?) {
+                    synchronized(lock) {
+                        remoteBinder = null
+                        bound = false
+                        signal.complete(false)
+                    }
+                }
+
+                override fun onBindingDied(name: ComponentName?) {
+                    synchronized(lock) {
+                        remoteBinder = null
+                        bound = false
+                        signal.complete(false)
+                    }
+                }
+
+                override fun onNullBinding(name: ComponentName?) {
+                    synchronized(lock) {
+                        remoteBinder = null
+                        bound = false
+                        signal.complete(false)
+                    }
+                }
+            }
+            previous = connection
+            connection = conn
+        }
+        if (previous != null) {
+            runCatching { context.applicationContext.unbindService(previous) }
+        }
         val intent = Intent(MapsCloudContract.ACTION_PLATFORM_BROKER).apply {
             setPackage(AlphaBinderContract.CORE_PACKAGE)
-        }
-        val conn = object : ServiceConnection {
-            override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                remoteBinder = service
-            }
-
-            override fun onServiceDisconnected(name: ComponentName?) {
-                remoteBinder = null
-                bound = false
-            }
         }
         val ok = runCatching {
             context.applicationContext.bindService(intent, conn, Context.BIND_AUTO_CREATE)
         }.getOrDefault(false)
-        if (ok) {
-            connection = conn
-            bound = true
-        } else {
-            runCatching { context.applicationContext.unbindService(conn) }
+        synchronized(lock) {
+            if (ok) {
+                bound = true
+            } else {
+                bound = false
+                if (connection === conn) {
+                    connection = null
+                }
+                signal.complete(false)
+                runCatching { context.applicationContext.unbindService(conn) }
+            }
         }
     }
 
-    override fun disconnect() {
-        val conn = connection ?: return
-        if (bound) {
-            runCatching { context.applicationContext.unbindService(conn) }
+    override suspend fun awaitConnected(timeoutMs: Long): Boolean {
+        if (isConnected) return true
+        if (!bound) {
+            connect()
         }
-        remoteBinder = null
-        bound = false
-        connection = null
+        if (isConnected) return true
+        val signal = synchronized(lock) { bindSignal } ?: return isConnected
+        val connected = withTimeoutOrNull(timeoutMs.coerceAtLeast(0L)) { signal.await() } == true
+        return connected && isConnected
+    }
+
+    override fun disconnect() {
+        val connToUnbind: ServiceConnection?
+        synchronized(lock) {
+            connToUnbind = connection
+            connection = null
+            remoteBinder = null
+            bound = false
+            bindSignal?.complete(false)
+            bindSignal = null
+        }
+        if (connToUnbind != null) {
+            runCatching { context.applicationContext.unbindService(connToUnbind) }
+        }
     }
 
     override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse? {
@@ -300,6 +362,7 @@ interface MapsRemoteService {
 class HybridMapsRemoteService(
     private val cloudProbe: MapsCloudBrokerProbe,
     private val httpGateway: MapsHttpGateway = AndroidMapsHttpGateway(),
+    private val connectAwaitTimeoutMs: Long = MapsCloudContract.CONNECT_AWAIT_TIMEOUT_MS,
 ) : MapsRemoteService {
 
     override fun connect() = cloudProbe.connect()
@@ -312,7 +375,8 @@ class HybridMapsRemoteService(
             return MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "")
         }
 
-        if (cloudProbe.isConnected) {
+        val cloudReady = cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)
+        if (cloudReady) {
             val body = MapsJsonCodec.buildCloudSearchBody(cleaned, near)
             val resp = runCatching {
                 cloudProbe.request(
@@ -344,7 +408,8 @@ class HybridMapsRemoteService(
     }
 
     override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? {
-        if (cloudProbe.isConnected) {
+        val cloudReady = cloudProbe.isConnected || cloudProbe.awaitConnected(connectAwaitTimeoutMs)
+        if (cloudReady) {
             val body = MapsJsonCodec.buildCloudRouteBody(from, to, mode)
             val resp = runCatching {
                 cloudProbe.request(

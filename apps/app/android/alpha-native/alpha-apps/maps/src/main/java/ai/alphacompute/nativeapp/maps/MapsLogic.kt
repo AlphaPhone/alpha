@@ -223,9 +223,31 @@ class MapsStore(
         }
     }
 
-    suspend fun requestDirectionsToSelected(mode: TravelMode = _uiState.value.travelMode): RoutePlan? {
-        val destination = _uiState.value.selectedPlace ?: return null
-        val origin = _uiState.value.userLocation ?: _uiState.value.cameraCenter
+    suspend fun requestDirectionsToSelected(
+        mode: TravelMode = _uiState.value.travelMode,
+        explicitOrigin: GeoPoint? = null,
+    ): RoutePlan? {
+        val stateBefore = _uiState.value
+        val destination = stateBefore.selectedPlace ?: return null
+        val origin = explicitOrigin ?: stateBefore.userLocation ?: stateBefore.cameraCenter
+        val sameAsDestination = MapsProjection.haversineMeters(origin, destination.point) < MIN_ROUTE_ORIGIN_DISTANCE_METERS
+        if (explicitOrigin == null && stateBefore.userLocation == null && sameAsDestination) {
+            _uiState.update {
+                it.copy(
+                    travelMode = mode,
+                    isLoadingRoute = false,
+                    activeRoute = null,
+                    isNavigating = false,
+                    activeSheet = MapsSheet.PLACE_DETAIL,
+                    statusMessage = if (it.locationPermissionGranted) {
+                        "Waiting for your current location to compute directions."
+                    } else {
+                        "Enable location access to get directions from your current position."
+                    },
+                )
+            }
+            return null
+        }
         _uiState.update {
             it.copy(
                 travelMode = mode,
@@ -258,6 +280,66 @@ class MapsStore(
             )
         }
         return route
+    }
+
+    suspend fun handleParsedIntent(
+        parsed: ParsedMapsIntent,
+        awaitLocation: suspend () -> GeoPoint? = { _uiState.value.userLocation },
+    ) {
+        val preIntentUserLocation = _uiState.value.userLocation
+        if (parsed.targetPoint != null && parsed.query.isNullOrBlank()) {
+            dropPin(parsed.targetPoint, label = parsed.label)
+            if (parsed.zoom != null) {
+                focusCamera(parsed.targetPoint, zoom = parsed.zoom)
+            }
+            if (parsed.startNavigation) {
+                startNavigationFromRealLocation(parsed.travelMode, preIntentUserLocation, awaitLocation)
+            }
+            return
+        }
+        if (!parsed.query.isNullOrBlank()) {
+            if (parsed.targetPoint != null) {
+                focusCamera(parsed.targetPoint, zoom = parsed.zoom)
+            }
+            val results = submitSearch(parsed.query)
+            if (parsed.startNavigation) {
+                val first = results.firstOrNull() ?: return
+                selectPlace(first)
+                startNavigationFromRealLocation(parsed.travelMode, preIntentUserLocation, awaitLocation)
+            }
+        }
+    }
+
+    private suspend fun startNavigationFromRealLocation(
+        mode: TravelMode,
+        preIntentUserLocation: GeoPoint?,
+        awaitLocation: suspend () -> GeoPoint?,
+    ) {
+        val origin = preIntentUserLocation ?: _uiState.value.userLocation ?: awaitLocation()
+        if (origin == null) {
+            _uiState.update {
+                it.copy(
+                    travelMode = mode,
+                    isLoadingRoute = false,
+                    activeRoute = null,
+                    isNavigating = false,
+                    activeSheet = MapsSheet.PLACE_DETAIL,
+                    statusMessage = if (it.locationPermissionGranted) {
+                        "Waiting for your current location to start navigation."
+                    } else {
+                        "Enable location access to start navigation from your current position."
+                    },
+                )
+            }
+            return
+        }
+        if (_uiState.value.userLocation == null) {
+            _uiState.update { it.copy(userLocation = origin) }
+        }
+        val route = requestDirectionsToSelected(mode, explicitOrigin = origin)
+        if (route != null) {
+            startNavigation()
+        }
     }
 
     fun startNavigation() {
@@ -413,6 +495,10 @@ class MapsStore(
             currentIndex
         }
     }
+
+    companion object {
+        const val MIN_ROUTE_ORIGIN_DISTANCE_METERS = 5.0
+    }
 }
 
 object MapsContextBuilder {
@@ -458,7 +544,11 @@ object MapsContextBuilder {
 }
 
 object MapsAgentOpenHandler {
-    suspend fun apply(store: MapsStore, verified: VerifiedAgentOpen): Boolean {
+    suspend fun apply(
+        store: MapsStore,
+        verified: VerifiedAgentOpen,
+        awaitLocation: suspend () -> GeoPoint? = { store.uiState.value.userLocation },
+    ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "maps")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
@@ -487,11 +577,13 @@ object MapsAgentOpenHandler {
                 return true
             }
             "directions", "navigate" -> {
+                val preOrigin = store.uiState.value.userLocation
                 if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {
                     val point = GeoPoint(MapsProjection.clampLatitude(lat), MapsProjection.normalizeLongitude(lng))
                     store.dropPin(point, label = name)
-                    store.requestDirectionsToSelected(mode)
-                    if (segment == "navigate") store.startNavigation()
+                    val origin = preOrigin ?: store.uiState.value.userLocation ?: awaitLocation()
+                    val route = store.requestDirectionsToSelected(mode, explicitOrigin = origin)
+                    if (segment == "navigate" && route != null) store.startNavigation()
                     verified.reply(true, """{"view":"maps","action":"$segment"}""", null)
                     return true
                 }
@@ -500,8 +592,9 @@ object MapsAgentOpenHandler {
                     val first = found.firstOrNull()
                     if (first != null) {
                         store.selectPlace(first)
-                        store.requestDirectionsToSelected(mode)
-                        if (segment == "navigate") store.startNavigation()
+                        val origin = preOrigin ?: store.uiState.value.userLocation ?: awaitLocation()
+                        val route = store.requestDirectionsToSelected(mode, explicitOrigin = origin)
+                        if (segment == "navigate" && route != null) store.startNavigation()
                         verified.reply(true, """{"view":"maps","action":"$segment","place":"${BinderJsonCodec.escape(first.name)}"}""", null)
                         return true
                     }
