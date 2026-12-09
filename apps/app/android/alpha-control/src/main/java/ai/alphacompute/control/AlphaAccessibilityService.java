@@ -187,6 +187,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String TAG_SERVICE = "AlphaAccessibilityService";
     private static final String TAG_POLICY = "AlphaControlPolicy";
     private static final String SELF_PACKAGE = "ai.alphacompute.alphaphone";
+    private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final long ACTION_FOCUS_LIMIT_MS = 500L;
     private static final long TEXT_READBACK_LIMIT_MS = 350L;
@@ -324,8 +325,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             return;
         }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            if (SYSTEM_UI_PACKAGE.equals(nodeText(rawEventPkg)) && !systemUiOwnsForeground()) return;
             String previousPackage = activePackage;
-            CharSequence pkg = event.getPackageName();
+            CharSequence pkg = rawEventPkg;
             CharSequence cls = event.getClassName();
             if (pkg != null && pkg.length() > 0 && !SELF_PACKAGE.equals(pkg.toString())) {
                 activePackage = pkg.toString();
@@ -1075,6 +1077,20 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             }
         }
         return null;
+    }
+
+    private boolean systemUiOwnsForeground() {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        if (findSystemSecurityOverlayPackage(windows) != null) return true;
+        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+        if (keyguard != null && (keyguard.isKeyguardLocked() || keyguard.isDeviceLocked())) return true;
+        if (windows == null) return false;
+        for (AccessibilityWindowInfo window : windows) {
+            if (!window.isFocused() || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window.getDisplayId() != Display.DEFAULT_DISPLAY) continue;
+            AccessibilityNodeInfo root = window.getRoot();
+            if (root != null && SYSTEM_UI_PACKAGE.equals(nodeText(root.getPackageName()))) return true;
+        }
+        return false;
     }
 
     private static String findSystemSecurityOverlayPackage(List<AccessibilityWindowInfo> windows) {
