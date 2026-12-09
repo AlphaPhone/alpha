@@ -136,6 +136,88 @@ public final class AlphaHeadlessBridgeTest {
         assertNull(prefs.getString("clock_active_summary", null));
     }
 
+    @Test
+    public void widgetSyncAggregatesSlackUnreadCountsAndRealCloudGmailUnreadMessages() {
+        long now = Instant.parse("2026-12-08T18:00:00Z").toEpochMilli();
+        String slackAccounts = "{\"accounts\":[{\"accountId\":\"T1\",\"teamName\":\"Alpha\"},{\"accountId\":\"T2\",\"teamName\":\"Ops\"}]}";
+        String slackT1 = "{\"conversations\":[{\"id\":\"C1\",\"title\":\"#engineering\",\"unread\":3,\"muted\":false},{\"id\":\"C2\",\"title\":\"#noisy\",\"unread\":9,\"muted\":true}]}";
+        String slackT2 = "{\"conversations\":[{\"id\":\"C9\",\"name\":\"incidents\",\"unread\":2,\"muted\":false}]}";
+        String cloudAccounts = "[{\"connectionId\":\"grant-gmail-1\",\"connected\":true,\"grantedCapabilities\":[\"google.gmail.triage\"]}]";
+        String cloudGmail = "{\"messages\":[{\"id\":\"m1\",\"subject\":\"Pixel v1458 Ready\",\"from\":\"\\\"Shaw\\\" <shaw@alpha.example>\",\"isUnread\":true},{\"id\":\"m2\",\"subject\":\"Follow up\",\"from\":\"ops@alpha.example\",\"labels\":[\"INBOX\",\"UNREAD\"]},{\"id\":\"m3\",\"subject\":\"Already read\",\"from\":\"bot@alpha.example\",\"isUnread\":false}]}";
+
+        AlphaHeadlessWidgetSync sync = new AlphaHeadlessWidgetSync(
+            app,
+            (method, path, body, headers) -> {
+                if (path.equals("/api/slack/accounts")) return ok(slackAccounts);
+                if (path.equals("/api/slack/accounts/T1/conversations?section=unread")) return ok(slackT1);
+                if (path.equals("/api/slack/accounts/T2/conversations?section=unread")) return ok(slackT2);
+                return CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(404, ""));
+            },
+            path -> {
+                if (path.equals("/api/v1/eliza/google/accounts?side=owner")) {
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, cloudAccounts);
+                }
+                if (path.equals("/api/v1/eliza/google/gmail/search?grantId=grant-gmail-1&query=in%3Ainbox%20is%3Aunread&maxResults=10")) {
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, cloudGmail);
+                }
+                return new AlphaHeadlessWidgetSync.HttpReply(404, "");
+            },
+            () -> true,
+            () -> 1,
+            () -> now
+        );
+
+        AlphaHeadlessWidgetSync.SyncReport report = sync.syncOnce();
+        assertTrue(report.commsUpdated());
+        assertTrue(report.mailUpdated());
+
+        SharedPreferences prefs = app.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        assertEquals(6, prefs.getInt("comms_unread_count", 0));
+        assertEquals("Slack: #engineering", prefs.getString("comms_summary_headline", ""));
+        assertTrue(prefs.getString("comms_summary_detail", "").contains("Slack"));
+
+        assertEquals(2, prefs.getInt("mail_unread_count", 0));
+        assertEquals("Pixel v1458 Ready", prefs.getString("mail_summary_subject", ""));
+        assertEquals("Shaw", prefs.getString("mail_summary_sender", ""));
+
+        AlphaHeadlessWidgetSync emptyCloudSync = new AlphaHeadlessWidgetSync(
+            app,
+            (method, path, body, headers) -> CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(404, "")),
+            path -> {
+                if (path.equals("/api/v1/eliza/google/accounts?side=owner")) {
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, "{\"accounts\":[{\"connectionId\":\"grant-gmail-2\",\"connected\":true,\"grantedCapabilities\":[\"google.gmail.mailbox\"]}]}");
+                }
+                if (path.startsWith("/api/v1/eliza/google/gmail/search?grantId=grant-gmail-2")) {
+                    return new AlphaHeadlessWidgetSync.HttpReply(200, "{\"messages\":[]}");
+                }
+                return new AlphaHeadlessWidgetSync.HttpReply(404, "");
+            },
+            () -> true,
+            () -> 0,
+            () -> now
+        );
+        assertTrue(emptyCloudSync.syncOnce().mailUpdated());
+        assertEquals("Inbox clear", prefs.getString("mail_summary_subject", ""));
+        assertEquals(0, prefs.getInt("mail_unread_count", -1));
+
+        AlphaHeadlessWidgetSync signedOutFallbackSync = new AlphaHeadlessWidgetSync(
+            app,
+            (method, path, body, headers) -> path.startsWith("/api/notifications")
+                ? ok("{\"notifications\":[{\"source\":\"gmail\",\"title\":\"Fallback notice\",\"body\":\"Fallback sender\",\"read\":false}]}")
+                : CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(404, "")),
+            path -> new AlphaHeadlessWidgetSync.HttpReply(401, ""),
+            () -> true,
+            () -> 0,
+            () -> now
+        );
+        assertTrue(signedOutFallbackSync.syncOnce().mailUpdated());
+        assertEquals("Fallback notice", prefs.getString("mail_summary_subject", ""));
+        assertEquals(1, prefs.getInt("mail_unread_count", 0));
+
+        assertEquals("Alice Smith", AlphaHeadlessWidgetSync.formatSenderDisplay("\"Alice Smith\" <alice@example.com>"));
+        assertEquals("bob@example.com", AlphaHeadlessWidgetSync.formatSenderDisplay("<bob@example.com>"));
+    }
+
     private static CompletableFuture<AlphaHeadlessWidgetSync.HttpReply> ok(String body) {
         return CompletableFuture.completedFuture(new AlphaHeadlessWidgetSync.HttpReply(200, body));
     }
