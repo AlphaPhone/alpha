@@ -258,6 +258,14 @@ foreground app and live snapshot id. Text entry and named presses need a
 visible foreground lease on the phone's default display. A tap at explicit
 coordinates is a separate gesture and uses its own approved display.
 
+For an exact **Press** or **Fill** command typed in Ask Alpha with **See
+screen** on, Core asks the resident for the uniquely labeled control in
+the observed app. A missing lease produces an approval request with no
+operation queued. After allowing Phone Use, the owner issues a fresh
+command. Core sends the value for a fill with that fresh request, bound
+to the same approved lease and observed control. The native executor
+handles both operations through the ordinary queue and receipt.
+
 ```quint
 pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =
   by == Agent and c.tier != TierNone and not(c.killed) and not(c.pending.active)

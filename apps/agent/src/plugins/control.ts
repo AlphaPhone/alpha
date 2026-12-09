@@ -307,6 +307,17 @@ export interface ControlLeaseRequest {
   readonly requestedAt: number;
 }
 
+type NamedControlTarget = { readonly packageName: string; readonly label: string; readonly kind: "press" | "fill" };
+type NamedControlProbe = NamedControlTarget & { readonly phase: "probe" };
+type NamedControlBinding = NamedControlTarget & { readonly snapshotId: number; readonly leaseId: number; readonly nodeId: string };
+type NamedControlAct = NamedControlBinding & { readonly phase: "act" } & (
+  { readonly kind: "press" } | { readonly kind: "fill"; readonly text: string }
+);
+type ControlRefusal = { readonly ok: false; readonly code: string; readonly status: number };
+type NamedControlProbeResult = ControlRefusal
+  | { readonly status: "approval-required"; readonly request: ControlLeaseRequest }
+  | { readonly status: "ready"; readonly snapshotId: number; readonly leaseId: number; readonly nodeId: string };
+
 /** Public control snapshot returned to the overlay and agent provider. */
 export interface ControlCoordinatorState {
   readonly tier: ControlTier;
@@ -341,6 +352,14 @@ const PROFILE_SETTING_KEYS: ReadonlySet<string> = new Set([
 ]);
 const MAX_PROFILE_SETTINGS = 6;
 const MAX_PROFILE_DURATION_MS = 86_400_000;
+const MAX_NAMED_CONTROL_LABEL_LENGTH = 120;
+const NAMED_CONTROL_MAX_BODY_BYTES = 32 * 1024;
+const NAMED_CONTROL_RECEIPT_TIMEOUT_MS = 10_000;
+const NAMED_CONTROL_RECEIPT_CODES: ReadonlySet<string> = new Set([
+  "BLOCKED_PACKAGE", "EXECUTION_FAILED", "NAMED_PRESS_INTERRUPTED", "NAMED_PRESS_UNCONFIRMED",
+  "NODE_CLICK_FAILED", "SCREEN_PROTECTED", "SECURITY_EXCEPTION", "SERVICE_DISCONNECTED", "SET_TEXT_FAILED",
+  "STALE_SNAPSHOT", "TAKEOVER_PAUSED", "TEXT_FILL_INTERRUPTED", "TEXT_FILL_UNCONFIRMED",
+]);
 const TIER_SET: ReadonlySet<string> = new Set(["TierNone", "TierAccessibility", "TierPrivileged"]);
 const MODE_SET: ReadonlySet<string> = new Set(["ModeForeground", "ModeVirtualDisplay"]);
 const PROTECTION_SET: ReadonlySet<string> = new Set(["ScreenClear", "ScreenLocked", "SecureFlag", "PrivateTab", "SensitiveView"]);
@@ -391,6 +410,31 @@ function parsePositiveInt(value: unknown): number | undefined {
 
 function parseIntInRange(value: unknown, min: number, max: number): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max ? value : undefined;
+}
+
+function parseNamedControlRequest(input: unknown): NamedControlProbe | NamedControlAct | undefined {
+  const record = asRecord(input);
+  const { phase, packageName, kind, label } = record;
+  if (typeof packageName !== "string" || !isValidPackageName(packageName) || (kind !== "press" && kind !== "fill")
+    || typeof label !== "string" || label.length > MAX_NAMED_CONTROL_LABEL_LENGTH || label.trim() === ""
+    || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(label)) return undefined;
+  const target = { packageName, label: label.trim() };
+  const fieldCount = Object.keys(record).length;
+  if (phase === "probe") return fieldCount === 4 ? { phase, ...target, kind } : undefined;
+  if (phase !== "act" || fieldCount !== (kind === "fill" ? 8 : 7)) return undefined;
+  const snapshotId = parsePositiveInt(record.snapshotId);
+  const leaseId = parsePositiveInt(record.leaseId);
+  const nodeId = record.nodeId;
+  if (snapshotId === undefined || leaseId === undefined || typeof nodeId !== "string" || !NODE_ID_PATTERN.test(nodeId)) return undefined;
+  const binding = { ...target, snapshotId, leaseId, nodeId };
+  if (kind === "press") return { phase, ...binding, kind };
+  const text = record.text;
+  return typeof text === "string" && text.length <= MAX_SET_TEXT_LENGTH && text.trim() !== ""
+    && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(text) ? { phase, ...binding, kind, text } : undefined;
+}
+
+function namedControlLabel(node: ObservedUiNode): string | undefined {
+  return (!node.editable && node.text?.trim()) || node.contentDescription?.trim() || node.hintText?.trim();
 }
 
 function parseOptionalDisplayId(value: unknown): number | undefined | null {
@@ -843,6 +887,7 @@ export class AlphaControlCoordinator {
     displayId: 0,
   };
   private leaseRequest: ControlLeaseRequest | null = null;
+  private namedControlBinding: NamedControlBinding | undefined;
   private lastLeaseRequestAt = 0;
   private pending: PendingControlOp | null = null;
   private lastResult: ExecutionOutcome = "done";
@@ -967,6 +1012,7 @@ export class AlphaControlCoordinator {
     if (this.lease.status !== "LeaseActive" || nowMs < this.lease.expiresAtMs) {
       return { ok: false, code: "LEASE_NOT_EXPIRED", status: 409 };
     }
+    this.namedControlBinding = undefined;
     const hadPending = this.pending !== null;
     const releaseVd = this.lease.mode === "ModeVirtualDisplay" && this.lease.displayId > 0;
     const prevDisplayId = this.lease.displayId;
@@ -993,6 +1039,7 @@ export class AlphaControlCoordinator {
   }
 
   private revokeLeaseAndPreempt(reason: string, nowMs: number, updateLastResult: boolean): void {
+    this.namedControlBinding = undefined;
     if (this.lease.status === "LeaseActive") {
       this.lease = { ...this.lease, status: "LeaseRevoked", mode: "ModeForeground", displayId: 0 };
     }
@@ -1049,6 +1096,7 @@ export class AlphaControlCoordinator {
       mode,
       displayId,
     };
+    this.namedControlBinding = undefined;
     this.leaseRequest = null;
     this.killed = false;
     this.takeover = "TakeoverNone";
@@ -1170,6 +1218,7 @@ export class AlphaControlCoordinator {
       this.leaseRequest = null;
     }
     const nextSnapId = explicitSnapId ?? (this.foreground.snapId + 1);
+    this.namedControlBinding = undefined;
     this.foreground = {
       snapId: nextSnapId,
       packageName,
@@ -1213,6 +1262,83 @@ export class AlphaControlCoordinator {
     };
   }
 
+  private issueLeaseRequest(packageName: string, requestedOp: ControlOpPayload["type"], nowMs: number): ControlLeaseRequest {
+    const requestedAt = Math.max(nowMs, this.lastLeaseRequestAt + 1);
+    this.lastLeaseRequestAt = requestedAt;
+    const request = { packageName, requestedOp, requestedAt };
+    this.leaseRequest = request;
+    return request;
+  }
+
+  private namedControlTarget(target: NamedControlTarget): ControlRefusal | { readonly ok: true; readonly nodeId: string } {
+    if (this.tier === "TierNone") return { ok: false, code: "CONTROL_TIER_UNAVAILABLE", status: 409 };
+    const idle = this.checkClearIdleForeground();
+    if (idle !== undefined) return idle;
+    if (this.takeover !== "TakeoverNone") return { ok: false, code: "TAKEOVER_PAUSED", status: 409 };
+    if (isBlockedTarget(target.packageName) || target.packageName.startsWith("ai.alphacompute.")) {
+      return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
+    }
+    const { nodes, packageName, snapId, targetKind } = this.foreground;
+    if (snapId <= 0 || targetKind !== "AllowedApp" || packageName !== target.packageName) {
+      return { ok: false, code: "STALE_SNAPSHOT", status: 409 };
+    }
+    const candidates = nodes.filter((node) => !node.sensitive && (target.kind === "fill" ? node.editable : node.clickable)
+      && node.bounds.left < node.bounds.right && node.bounds.top < node.bounds.bottom && namedControlLabel(node) === target.label);
+    const [candidate] = candidates;
+    if (candidate === undefined || candidates.length !== 1 || nodes.filter(({ nodeId }) => nodeId === candidate.nodeId).length !== 1) {
+      return { ok: false, code: "NAMED_TARGET_UNAVAILABLE", status: 409 };
+    }
+    return { ok: true, nodeId: candidate.nodeId };
+  }
+
+  /** Resolve an exact native owner request against the current acknowledged screen. */
+  probeNamedControl(target: NamedControlProbe, nowMs: number): NamedControlProbeResult {
+    this.expireIfDue(nowMs);
+    this.namedControlBinding = undefined;
+    const selected = this.namedControlTarget(target);
+    if (!selected.ok) return selected;
+    if (this.lease.status !== "LeaseActive") {
+      const request = this.issueLeaseRequest(target.packageName, target.kind === "press" ? "ui_click" : "ui_set_text", nowMs);
+      return { status: "approval-required", request };
+    }
+    if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
+    if (this.lease.packageName !== target.packageName) return { ok: false, code: "STALE_LEASE", status: 409 };
+    if (this.lease.mode !== "ModeForeground" || this.lease.displayId !== 0) {
+      return { ok: false, code: "NAMED_CONTROL_REQUIRES_FOREGROUND", status: 409 };
+    }
+    if (this.lease.usedOps >= this.lease.maxOps) return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
+    const { kind, label, packageName } = target;
+    const { nodeId } = selected;
+    const snapshotId = this.foreground.snapId;
+    const leaseId = this.lease.leaseId;
+    this.namedControlBinding = { kind, label, packageName, snapshotId, leaseId, nodeId };
+    return { status: "ready", snapshotId, leaseId, nodeId };
+  }
+
+  /** Consume one ready binding while enqueuing on the existing Phone Use lane. */
+  actOnNamedControl(act: NamedControlAct, nowMs: number): ReturnType<AlphaControlCoordinator["dispatch"]> {
+    this.expireIfDue(nowMs);
+    const selected = this.namedControlTarget(act);
+    if (!selected.ok) return selected;
+    if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
+    if (this.lease.status !== "LeaseActive" || this.lease.leaseId !== act.leaseId || this.lease.packageName !== act.packageName) {
+      return { ok: false, code: "STALE_LEASE", status: 409 };
+    }
+    if (this.foreground.snapId !== act.snapshotId) return { ok: false, code: "STALE_SNAPSHOT", status: 409 };
+    const binding = this.namedControlBinding;
+    if (binding === undefined || binding.leaseId !== act.leaseId || binding.snapshotId !== act.snapshotId
+      || binding.packageName !== act.packageName || binding.label !== act.label || binding.kind !== act.kind
+      || binding.nodeId !== act.nodeId || selected.nodeId !== act.nodeId) {
+      return { ok: false, code: "NAMED_TARGET_UNAVAILABLE", status: 409 };
+    }
+    const target = { snapshotId: act.snapshotId, expectedPackage: act.packageName, nodeId: act.nodeId };
+    const dispatched = this.dispatch(act.kind === "press"
+      ? { type: "ui_click", ...target }
+      : { type: "ui_set_text", ...target, text: act.text }, nowMs);
+    if (dispatched.ok) this.namedControlBinding = undefined;
+    return dispatched;
+  }
+
   /** Validate and enqueue one typed operation if every safety invariant permits it. */
   dispatch(
     op: ControlOpPayload,
@@ -1236,9 +1362,7 @@ export class AlphaControlCoordinator {
       return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     }
     if (this.lease.status !== "LeaseActive" || this.lease.packageName !== targetPackage) {
-      const requestedAt = Math.max(nowMs, this.lastLeaseRequestAt + 1);
-      this.lastLeaseRequestAt = requestedAt;
-      this.leaseRequest = { packageName: targetPackage, requestedOp: op.type, requestedAt };
+      this.issueLeaseRequest(targetPackage, op.type, nowMs);
       return { ok: false, code: "LEASE_REQUIRED", status: 403 };
     }
     if (this.killed) return { ok: false, code: "KILL_SWITCH_ACTIVE", status: 409 };
@@ -1680,6 +1804,16 @@ export function controlActions(
   return [action];
 }
 
+function namedControlRefused(code: string, status: number) {
+  return { status, body: { status: "refused", code } };
+}
+
+function rendererControlState(state: ControlCoordinatorState) {
+  if (state.pending?.op.type !== "ui_set_text") return state;
+  const { text: _text, ...op } = state.pending.op;
+  return { ...state, pending: { ...state.pending, op } };
+}
+
 /** Overlay and native-channel HTTP routes wired onto the Alpha product plugin. */
 export function controlRoutes(
   coordinator: AlphaControlCoordinator,
@@ -1689,7 +1823,7 @@ export function controlRoutes(
     {
       method: "GET",
       path: "/api/alpha/control/state",
-      handler: () => Promise.resolve({ status: 200, body: { ...coordinator.snapshot(now()) } }),
+      handler: () => Promise.resolve({ status: 200, body: rendererControlState(coordinator.snapshot(now())) }),
     },
     {
       method: "POST",
@@ -1785,6 +1919,32 @@ export function controlRoutes(
         const reason = readString(rec, "reason") ?? "interrupted";
         const packageName = readString(rec, "packageName");
         return Promise.resolve({ status: 200, body: { ...coordinator.interrupt(reason, packageName, now()) } });
+      },
+    },
+    {
+      method: "POST",
+      path: "/api/alpha-control/named",
+      maxBodyBytes: NAMED_CONTROL_MAX_BODY_BYTES,
+      handler: async ({ body }) => {
+        const request = parseNamedControlRequest(body);
+        if (request === undefined) return namedControlRefused("INVALID_OPERATION", 400);
+        const at = now();
+        if (request.phase === "probe") {
+          const probe = coordinator.probeNamedControl(request, at);
+          return "ok" in probe ? namedControlRefused(probe.code, probe.status) : { status: 200, body: probe };
+        }
+        const dispatched = coordinator.actOnNamedControl(request, at);
+        if (!dispatched.ok) return namedControlRefused(dispatched.code, dispatched.status);
+        const receipt = await coordinator.waitForReceipt(dispatched.pending.opId, NAMED_CONTROL_RECEIPT_TIMEOUT_MS);
+        if (receipt?.outcome === "done" && receipt.postSnapshotId !== undefined) {
+          const proof = { status: "done", postSnapshotId: receipt.postSnapshotId };
+          if (request.kind === "press" && receipt.pressAccepted === true) return { status: 200, body: { ...proof, pressAccepted: true } };
+          if (request.kind === "fill" && receipt.textVerified === true) return { status: 200, body: { ...proof, textVerified: true } };
+        }
+        const code = receipt?.refusalCode;
+        if (code !== undefined && NAMED_CONTROL_RECEIPT_CODES.has(code)) return namedControlRefused(code, 200);
+        if (receipt?.outcome === "preempted") return namedControlRefused("NAMED_CONTROL_INTERRUPTED", 200);
+        return namedControlRefused(request.kind === "press" ? "NAMED_PRESS_UNCONFIRMED" : "TEXT_FILL_UNCONFIRMED", 200);
       },
     },
   ];

@@ -56,6 +56,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final String VOICE_TRANSCRIBE_METHOD = "transcribeLocalRecording";
     private static final int MAX_LOCAL_TTS_CHARS = 500;
     private static final long CONTROL_TIMEOUT_MS = 10_000L;
+    private static final long NAMED_CONTROL_TIMEOUT_MS = 12_000L;
     private static final long CHAT_TIMEOUT_MS = 180_000L;
     private static final String TURN_FAILED = "Alpha could not complete that turn.";
     private static final int MAX_CONTEXT_NODES = 24;
@@ -65,15 +66,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
     private static final String CONTROL_STOP_PATH = "/api/alpha/control/stop";
     private static final String CONTROL_INTERRUPT_PATH = "/api/alpha-control/interrupt";
+    private static final String CONTROL_NAMED_PATH = "/api/alpha-control/named";
     private static final Pattern CONTROL_OPERATION = Pattern.compile("[a-z][a-z_]{0,47}");
     private static final int MAX_SCREEN_REQUEST_UNITS = 4_500;
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
-        "(?i:press|tap|click) \\S.{0,119}|(?i:fill) \\S.{0,119}? (?i:with) \\S.*"
+        "(?i:please )?(?:(?i:press|tap|click) (\\S.{0,119})|(?i:fill) (\\S.{0,119}?) (?i:with) (\\S.*))"
     );
     private static final String SCREEN_UNAVAILABLE = "I couldn’t see the active app screen. Reopen Ask Alpha and try again.";
     private static final Pattern AOSP_HOME_REQUEST = Pattern.compile("(?i:(?:press|tap|click) Apps list|fill Search apps with \\S.*)");
     private static final Pattern SCREEN_REQUEST_BREAK = Pattern.compile("[\\p{Cc}\\p{Zl}\\p{Zp}]");
-    private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:press release|tap into|fill me in)\\b");
+    private static final Pattern CHAT_PHRASE_PREFIX = Pattern.compile("^(?i:(?:please )?(?:press release|tap into|fill me in))\\b");
+    private static final Pattern CONTROL_NODE_ID = Pattern.compile("[A-Za-z0-9_.:-]{1,128}");
+    private static final String NAMED_TARGET_UNAVAILABLE = "I couldn’t find that available control on the current app screen.";
+    private static final String NAMED_ACTION_UNCONFIRMED = "I couldn’t confirm that action. Check the app before trying again.";
 
     @FunctionalInterface
     interface SpeechDispatch {
@@ -98,6 +103,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     public record LeaseRequest(String packageName, long requestedAt, String requestedOp) {}
 
     public record LeaseConsent(LeaseRequest request, long servingEpoch, ScreenSnapshot source, BooleanSupplier sourceCurrent) {}
+
+    record NamedPhoneUse(String kind, String label, String text) {
+        String requestedOp() { return "press".equals(kind) ? "ui_click" : "ui_set_text"; }
+
+        JSONObject request(String phase, String packageName) throws JSONException {
+            return new JSONObject().put("phase", phase).put("packageName", packageName).put("kind", kind).put("label", label);
+        }
+    }
 
     public enum LeaseOutcome { GRANTED, REFUSED, UNKNOWN }
 
@@ -141,6 +154,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         public final boolean blockedTarget;
         public final String summary;
         public final int readableNodes;
+        final int primaryWindowId;
 
         ScreenSnapshot(
             String packageName,
@@ -151,6 +165,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String summary,
             int readableNodes
         ) {
+            this(packageName, appLabel, webUri, protectedScreen, blockedTarget, summary, readableNodes, -1);
+        }
+
+        ScreenSnapshot(String packageName, String appLabel, String webUri, boolean protectedScreen, boolean blockedTarget,
+            String summary, int readableNodes, int primaryWindowId) {
             this.packageName = packageName;
             this.appLabel = appLabel;
             this.webUri = webUri;
@@ -158,6 +177,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             this.blockedTarget = blockedTarget;
             this.summary = summary;
             this.readableNodes = readableNodes;
+            this.primaryWindowId = primaryWindowId;
         }
 
         public boolean canShare() {
@@ -246,7 +266,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 summary.append("\nVisible on screen: ").append(items);
             }
         }
-        return new ScreenSnapshot(pkg, label, obs.webUri, false, false, summary.toString(), readable);
+        return new ScreenSnapshot(pkg, label, obs.webUri, false, false, summary.toString(), readable, obs.primaryWindowId);
     }
 
     /** Sends a prompt over the resident agent UDS stream, optionally enriching with screen context and vision. */
@@ -258,9 +278,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         cancelActiveTurn();
         Object leaseTurn = new Object();
         activeLeaseTurn.set(leaseTurn);
-        BooleanSupplier current = () -> activeLeaseTurn.get() == leaseTurn && leaseSourceCurrent.getAsBoolean();
+        BooleanSupplier current = () -> activeLeaseTurn.get() == leaseTurn;
         worker.execute(() -> {
-            if (activeLeaseTurn.get() == leaseTurn) runTurn(prompt, screen, seeScreen, speakReply, notes, coreScreen, current);
+            if (current.getAsBoolean()) runTurn(prompt, screen, seeScreen, speakReply, notes, coreScreen,
+                current, () -> current.getAsBoolean() && leaseSourceCurrent.getAsBoolean());
         });
     }
 
@@ -418,19 +439,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return result;
     }
 
-    private void offerLease(AgentChannel channel, long epoch, ScreenSnapshot source, LeaseRequest request, BooleanSupplier current) {
-        if (request == null || source == null || !source.canShare()) return;
+    private boolean offerLease(AgentChannel channel, long epoch, ScreenSnapshot source, LeaseRequest request, BooleanSupplier current) {
+        if (request == null || source == null || !source.canShare()) return false;
         BooleanSupplier sourceCurrent = () -> !closed.get() && channel.policy().servingEpoch() == epoch && current.getAsBoolean();
         LeaseConsent consent = new LeaseConsent(request, epoch, source, sourceCurrent);
         try {
-            if (!consentCurrent(channel, consent, current)) return;
+            if (!consentCurrent(channel, consent, current)) return false;
             JSONObject state = controlState(channel);
             if (canApproveLease(state, consent) && consentCurrent(channel, consent, current)) {
                 listener.onLeaseRequested(consent, resolveAppLabel(request.packageName()));
+                return true;
             }
         } catch (Exception failed) {
             if (failed instanceof InterruptedException) Thread.currentThread().interrupt();
         }
+        return false;
     }
 
     /** Immediately halts any active device-control lease and pending operation. */
@@ -605,7 +628,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void runTurn(String prompt, ScreenSnapshot screen, boolean seeScreen, boolean speakReply, NotesReader notes,
-        CoreScreenAccess coreScreen, BooleanSupplier leaseSourceCurrent) {
+        CoreScreenAccess coreScreen, BooleanSupplier turnCurrent, BooleanSupplier leaseSourceCurrent) {
         try {
             boolean readingScreen = AlphaIpcContract.isExplicitScreenRead(prompt);
             if (readingScreen && !seeScreen) {
@@ -623,11 +646,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 return;
             }
             AlphaVoiceInteractionService.ensureResidentAgentStarted(appContext);
-            String convId = ensureConversationId();
-            if (convId.isEmpty()) {
-                listener.onAssistantError("Alpha agent is starting up. Try again in a moment.");
-                return;
-            }
             AgentChannel channel = AgentService.channel();
             long epoch = channel.policy().servingEpoch();
             AlphaNativeScreen.Description description = seeScreen && notes != null ? readNotes(channel, epoch, notes) : null;
@@ -639,8 +657,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 JSONObject shown = description.metadata().optJSONObject("screen");
                 JSONArray controls = shown == null ? null : shown.optJSONArray("controls");
-                if (coreScreen != null && controls != null && controls.length() > 0 && !conversationRoom.isEmpty()
-                    && coreScreen.current().getAsBoolean() && runCoreScreen(convId, prompt, speakReply, epoch, channel, coreScreen)) return;
+                if (coreScreen != null && controls != null && controls.length() > 0 && coreScreen.current().getAsBoolean()) {
+                    String convId = ensureConversationId();
+                    if (!convId.isEmpty() && !conversationRoom.isEmpty() && runCoreScreen(convId, prompt, speakReply, epoch, channel, coreScreen)) return;
+                }
             }
             boolean ownedScreen = coreScreen != null && coreScreen.admittedOwnedApp().getAsBoolean();
             if (!ownedScreen && screen != null && screen.blockedTarget && AlphaNativeScreen.isOwnedScreenPackage(screen.packageName)) {
@@ -651,6 +671,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(unavailable, speakReply);
                 return;
             }
+            NamedPhoneUse named = namedPhoneUse(prompt);
+            if (named != null && !ownedScreen && description == null) {
+                runNamedPhoneUse(channel, named, screen, seeScreen, speakReply, turnCurrent, leaseSourceCurrent,
+                    AlphaOverlayChatClient::peekNamedWindow);
+                return;
+            }
             JSONObject payload = null;
             if (!readingScreen && description != null && description.current().getAsBoolean() && epoch == channel.policy().servingEpoch()) {
                 payload = new JSONObject().put("text", prompt).put("metadata", description.metadata());
@@ -659,6 +685,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             if (payload == null) {
                 finishLocal(SCREEN_UNAVAILABLE, speakReply);
+                return;
+            }
+            String convId = ensureConversationId();
+            if (convId.isEmpty()) {
+                listener.onAssistantError("Alpha agent is starting up. Try again in a moment.");
                 return;
             }
             streamTurn(channel, convId, payload.toString().getBytes(StandardCharsets.UTF_8), seeScreen ? screen : null, speakReply,
@@ -684,6 +715,118 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || SCREEN_REQUEST_BREAK.matcher(prompt).find() || CHAT_PHRASE_PREFIX.matcher(prompt).find()
             || !NAMED_SCREEN_REQUEST.matcher(prompt).matches()) return null;
         return seeScreen ? SCREEN_UNAVAILABLE : "Turn on See screen to use the app’s controls.";
+    }
+
+    static NamedPhoneUse namedPhoneUse(String prompt) {
+        if (SCREEN_REQUEST_BREAK.matcher(prompt).find() || CHAT_PHRASE_PREFIX.matcher(prompt).find()) return null;
+        var match = NAMED_SCREEN_REQUEST.matcher(prompt);
+        if (!match.matches()) return null;
+        if (match.group(1) != null) return new NamedPhoneUse("press", match.group(1).strip(), null);
+        return new NamedPhoneUse("fill", match.group(2).strip(), match.group(3));
+    }
+
+    private static AlphaAccessibilityService.CapturedObservation peekNamedWindow() {
+        AlphaAccessibilityService service = AlphaAccessibilityService.live();
+        return service == null ? null : service.peekObservation(false, 1);
+    }
+
+    private static boolean clearNamedApp(ScreenSnapshot source, AlphaAccessibilityService.CapturedObservation current) {
+        return source != null && source.canShare() && source.primaryWindowId >= 0 && current != null
+            && source.packageName.equals(current.packageName) && current.protection == AlphaControlPolicy.ScreenProtection.ScreenClear
+            && !AlphaControlPolicy.isBlockedTarget(source.packageName, current.activityName);
+    }
+
+    private static boolean currentNamedWindow(ScreenSnapshot source, AlphaAccessibilityService.CapturedObservation current,
+        boolean currentSheetCanOcclude) {
+        return clearNamedApp(source, current)
+            && (current.primaryWindowId == source.primaryWindowId || (currentSheetCanOcclude && current.primaryWindowId < 0));
+    }
+
+    void runNamedPhoneUse(AgentChannel channel, NamedPhoneUse named, ScreenSnapshot source, boolean seeScreen, boolean speakReply,
+        BooleanSupplier turnCurrent, BooleanSupplier sheetCurrent, Supplier<AlphaAccessibilityService.CapturedObservation> observation) {
+        long epoch = channel.policy().servingEpoch();
+        BooleanSupplier turn = () -> !closed.get() && !controlStopping.get() && epoch == channel.policy().servingEpoch()
+            && turnCurrent.getAsBoolean();
+        if (!turn.getAsBoolean()) return;
+        if (!seeScreen) {
+            finishLocal("Turn on See screen to use the app’s controls.", speakReply);
+            return;
+        }
+        if (source == null || !source.canShare() || source.primaryWindowId < 0 || AlphaNativeScreen.isOwnedScreenPackage(source.packageName)
+            || AlphaControlPolicy.isBlockedTarget(source.packageName, "")) {
+            finishLocal(SCREEN_UNAVAILABLE, speakReply);
+            return;
+        }
+        if (named.text() != null && named.text().length() > 4_096) {
+            finishLocal("I can fill up to 4,096 characters at once.", speakReply);
+            return;
+        }
+        BooleanSupplier current = () -> turn.getAsBoolean() && sheetCurrent.getAsBoolean()
+            && currentNamedWindow(source, observation.get(), true);
+        String reply = epoch > 0 ? namedPhoneUseReply(channel, named, source, epoch, turn, current, observation)
+            : "Phone Use is unavailable right now.";
+        if (turn.getAsBoolean()) {
+            finishLocal(reply, speakReply);
+            refreshControlState(channel);
+        }
+    }
+
+    private String namedPhoneUseReply(AgentChannel channel, NamedPhoneUse named, ScreenSnapshot source, long epoch,
+        BooleanSupplier turn, BooleanSupplier current, Supplier<AlphaAccessibilityService.CapturedObservation> observation) {
+        boolean dispatched = false;
+        try {
+            if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            JSONObject offer = postNamedControl(channel, named.request("probe", source.packageName), CONTROL_TIMEOUT_MS);
+            if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            if (offer == null) return "Phone Use is unavailable right now.";
+            if ("approval-required".equals(offer.opt("status"))) {
+                LeaseRequest request = parseLeaseRequest(offer.optJSONObject("request"));
+                return request != null && source.packageName.equals(request.packageName()) && named.requestedOp().equals(request.requestedOp())
+                    && offerLease(channel, epoch, source, request, current)
+                    ? "Allow Phone Use, then repeat your request." : "I couldn’t open Phone Use approval.";
+            }
+            if (!"ready".equals(offer.opt("status"))) return namedRefusal(offer);
+            long snapshot = exactInteger(offer, "snapshotId");
+            long lease = exactInteger(offer, "leaseId");
+            if (snapshot <= 0 || lease <= 0 || !(offer.opt("nodeId") instanceof String nodeId)
+                || !CONTROL_NODE_ID.matcher(nodeId).matches()) return NAMED_TARGET_UNAVAILABLE;
+            JSONObject operation = named.request("act", source.packageName).put("snapshotId", snapshot).put("leaseId", lease).put("nodeId", nodeId);
+            if (named.text() != null) operation.put("text", named.text());
+            if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            dispatched = true;
+            JSONObject receipt = postNamedControl(channel, operation, NAMED_CONTROL_TIMEOUT_MS);
+            if (!turn.getAsBoolean() || receipt == null) return NAMED_ACTION_UNCONFIRMED;
+            if ("refused".equals(receipt.opt("status"))) return namedRefusal(receipt);
+            if (!"done".equals(receipt.opt("status")) || exactInteger(receipt, "postSnapshotId") <= snapshot) return NAMED_ACTION_UNCONFIRMED;
+            boolean press = "press".equals(named.kind());
+            var shown = observation.get();
+            if (!clearNamedApp(source, shown) || shown.primaryWindowId < 0 || (!press && shown.primaryWindowId != source.primaryWindowId)) {
+                return NAMED_ACTION_UNCONFIRMED;
+            }
+            return Boolean.TRUE.equals(receipt.opt(press ? "pressAccepted" : "textVerified")) && !receipt.has(press ? "textVerified" : "pressAccepted")
+                ? press ? "Android accepted the button press." : "Filled the field." : NAMED_ACTION_UNCONFIRMED;
+        } catch (Exception failed) {
+            if (failed instanceof InterruptedException) Thread.currentThread().interrupt();
+            return dispatched ? NAMED_ACTION_UNCONFIRMED : "Phone Use is unavailable right now.";
+        }
+    }
+
+    private static JSONObject postNamedControl(AgentChannel channel, JSONObject body, long timeoutMs) throws Exception {
+        AgentChannel.Response response = channel.request(CallerKind.NATIVE, "POST", CONTROL_NAMED_PATH,
+            body.toString().getBytes(StandardCharsets.UTF_8)).get(timeoutMs, TimeUnit.MILLISECONDS);
+        if (response == null || response.body() == null) return null;
+        JSONObject result = new JSONObject(new String(response.body(), StandardCharsets.UTF_8));
+        return response.status() == 200 || (response.status() >= 400 && response.status() < 500 && "refused".equals(result.opt("status")))
+            ? result : null;
+    }
+
+    private static String namedRefusal(JSONObject refusal) {
+        return switch (refusal.optString("code")) {
+            case "NAMED_PRESS_UNCONFIRMED", "TEXT_FILL_UNCONFIRMED" -> NAMED_ACTION_UNCONFIRMED;
+            case "STALE_SNAPSHOT", "STALE_LEASE", "PROTECTED_SCREEN" -> SCREEN_UNAVAILABLE;
+            case "CONTROL_TIER_UNAVAILABLE" -> "Phone Use requires Alpha’s Android accessibility service.";
+            default -> NAMED_TARGET_UNAVAILABLE;
+        };
     }
 
     private boolean runCoreScreen(String conversation, String prompt, boolean speakReply, long epoch, AgentChannel channel,

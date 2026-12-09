@@ -1574,6 +1574,85 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(scrollAgain?.success).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(stateRoute.status).toBe(200);
+
+    const named = (body: object) => callRoute(routes, "POST", "/api/alpha-control/named", { body });
+    const observe = (body: object) => callRoute(routes, "POST", "/api/alpha-control/observe", { body });
+    const pending = () => callRoute(routes, "GET", "/api/alpha-control/next");
+    const settle = (body: object) => callRoute(routes, "POST", "/api/alpha-control/receipt", { body });
+    const fillProbe = { phase: "probe", kind: "fill", packageName: firefox, label: "Project name" };
+    const pressProbe = { phase: "probe", kind: "press", packageName: firefox, label: "More information" };
+    const exactText = "  Owned synthetic project  ";
+    await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
+    const namedScreen = await observe(firefoxScreen);
+    const beforeApprovalAct = { ...fillProbe, phase: "act", nodeId: "n_field", snapshotId: namedScreen.body.snapshotId, leaseId: 1, text: exactText };
+    expect(await named({ ...fillProbe, text: exactText })).toEqual({ status: 400, body: { status: "refused", code: "INVALID_OPERATION" } });
+    expect(await named(beforeApprovalAct)).toEqual({ status: 409, body: { status: "refused", code: "KILL_SWITCH_ACTIVE" } });
+    const ask = await named(fillProbe);
+    expect(ask).toEqual({ status: 200, body: { status: "approval-required", request: {
+      packageName: firefox, requestedOp: "ui_set_text", requestedAt: expect.any(Number),
+    } } });
+    const consent = coordinator.snapshot(clock).leaseRequest;
+    if (consent === null) throw new Error("Native Ask Alpha did not request a Phone Use lease");
+    expect((await pending()).body.op).toBeNull();
+    expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...leaseOptions, requestedAt: consent.requestedAt } }))
+      .toMatchObject({ status: 200, body: { lease: { status: "LeaseActive", usedOps: 0 } } });
+    const namedLease = coordinator.snapshot(clock).lease;
+    expect(await named({ ...beforeApprovalAct, leaseId: namedLease.leaseId })).toEqual({
+      status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" },
+    });
+    expect((await pending()).body.op).toBeNull();
+
+    await observe({ ...firefoxScreen, nodes: [...firefoxScreen.nodes, {
+      nodeId: "n_other_link", role: "Button", contentDescription: "More information", clickable: true,
+      bounds: { left: 40, top: 510, right: 300, bottom: 570 },
+    }] });
+    expect(await named(pressProbe)).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    await observe({ ...firefoxScreen, protection: "PrivateTab" });
+    expect(await named(fillProbe)).toEqual({ status: 409, body: { status: "refused", code: "PROTECTED_SCREEN" } });
+    await observe(firefoxScreen);
+    const previous = await named(fillProbe);
+    expect(previous.body).toEqual({ status: "ready", snapshotId: expect.any(Number), leaseId: namedLease.leaseId, nodeId: "n_field" });
+    const currentScreen = await observe(firefoxScreen);
+    const fillAct = { ...fillProbe, phase: "act", nodeId: "n_field", snapshotId: currentScreen.body.snapshotId, leaseId: namedLease.leaseId, text: exactText };
+    expect(await named({ ...fillAct, snapshotId: previous.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "STALE_SNAPSHOT" } });
+    expect(await named(fillProbe)).toEqual({ status: 200, body: { status: "ready", snapshotId: fillAct.snapshotId, leaseId: fillAct.leaseId, nodeId: "n_field" } });
+    expect(await named({ ...fillAct, leaseId: fillAct.leaseId + 1 })).toEqual({ status: 409, body: { status: "refused", code: "STALE_LEASE" } });
+    expect(await named({ ...fillAct, nodeId: "n_link" })).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    expect((await pending()).body.op).toBeNull();
+
+    const fillResult = named(fillAct);
+    const nativeFill = (await pending()).body.op as { opId: number };
+    expect(nativeFill).toMatchObject({ opId: expect.any(Number), leaseId: fillAct.leaseId, boundSnapId: fillAct.snapshotId, op: {
+      type: "ui_set_text", expectedPackage: firefox, nodeId: "n_field", text: exactText,
+    } });
+    const shownFill = await callRoute(routes, "GET", "/api/alpha/control/state");
+    expect(shownFill.body.pending).toMatchObject({ opId: nativeFill.opId, op: { type: "ui_set_text", nodeId: "n_field" } });
+    expect(shownFill.body.pending).not.toHaveProperty("op.text");
+    const filledScreen = await observe({ ...firefoxScreen, nodes: [] });
+    const fillReceipt = { opId: nativeFill.opId, outcome: "done", postSnapshotId: filledScreen.body.snapshotId };
+    expect(await settle(fillReceipt)).toEqual({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    expect(await settle({ ...fillReceipt, textVerified: true, result: { text: exactText } })).toMatchObject({ status: 200 });
+    expect(await fillResult).toEqual({ status: 200, body: { status: "done", textVerified: true, postSnapshotId: filledScreen.body.snapshotId } });
+
+    const pressScreen = await observe(firefoxScreen);
+    const pressAct = { ...pressProbe, phase: "act", nodeId: "n_link", snapshotId: pressScreen.body.snapshotId, leaseId: namedLease.leaseId };
+    expect(await named(pressProbe)).toEqual({ status: 200, body: { status: "ready", snapshotId: pressAct.snapshotId, leaseId: pressAct.leaseId, nodeId: "n_link" } });
+    const refusedPressResult = named(pressAct);
+    const refusedNativePress = (await pending()).body.op as { opId: number };
+    expect(await settle({ opId: refusedNativePress.opId, outcome: "refused", refusalCode: "NODE_CLICK_FAILED" })).toMatchObject({ status: 200 });
+    expect(await refusedPressResult).toEqual({ status: 200, body: { status: "refused", code: "NODE_CLICK_FAILED" } });
+    expect(await named(pressAct)).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    expect((await pending()).body.op).toBeNull();
+
+    await named(pressProbe);
+    const pressResult = named(pressAct);
+    const nativePress = (await pending()).body.op as { opId: number };
+    expect(nativePress).toMatchObject({ opId: expect.any(Number), leaseId: pressAct.leaseId, boundSnapId: pressAct.snapshotId, op: {
+      type: "ui_click", expectedPackage: firefox, nodeId: "n_link",
+    } });
+    const pressedScreen = await observe(firefoxScreen);
+    expect(await settle({ opId: nativePress.opId, outcome: "done", postSnapshotId: pressedScreen.body.snapshotId, pressAccepted: true })).toMatchObject({ status: 200 });
+    expect(await pressResult).toEqual({ status: 200, body: { status: "done", pressAccepted: true, postSnapshotId: pressedScreen.body.snapshotId } });
   });
 });
 

@@ -982,7 +982,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             if (!interrupted.getAsBoolean()) {
                 AlphaAccessibilityService service = previous.service();
                 AlphaAccessibilityService.CapturedObservation refreshed = service.captureObservation(false, text ? 1 : 120);
-                if (!interrupted.getAsBoolean() && refreshed.packageName.equals(previous.packageName())
+                if (!interrupted.getAsBoolean() && refreshed.primaryWindowId >= 0 && refreshed.packageName.equals(previous.packageName())
                     && (!text || refreshed.primaryWindowId == previous.primaryWindowId())
                     && refreshed.protection == AlphaControlPolicy.ScreenProtection.ScreenClear) {
                     postSnapId = postObservation(service, refreshed, null, !text);

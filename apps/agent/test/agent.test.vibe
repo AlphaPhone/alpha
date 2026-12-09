@@ -143,10 +143,18 @@ describe("Build the pack only from the pinned eliza", () => {
       { method: "GET", path: "/api/alpha-control/next", stream: false },
       { method: "POST", path: "/api/alpha-control/receipt", stream: false, maxBodyBytes: 65536 },
       { method: "POST", path: "/api/alpha-control/interrupt", stream: false, maxBodyBytes: 2048 },
+      { method: "POST", path: "/api/alpha-control/named", stream: false, maxBodyBytes: 32768 },
       { method: "POST", path: "/api/host/scheduled-messages-review/prepare", stream: false, maxBodyBytes: 4096 },
       { method: "POST", path: "/api/host/scheduled-messages-review", stream: false, maxBodyBytes: 4096 },
     ])
-    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
+    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/alpha-control/named", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
+    const namedControl = { method: "POST", target: "/api/alpha-control/named", streamed: false, body: encoder.encode(JSON.stringify({
+      phase: "probe", packageName: "org.mozilla.firefox", kind: "press", label: "More information",
+    })) }
+    const nativeGate = defineRoutes(native)
+    expect([gate.admit(namedControl).tag, nativeGate.admit(namedControl).tag,
+      nativeGate.admit({ ...namedControl, body: encoder.encode(JSON.stringify({ padding: "x".repeat(32769 - emptyBody) })) }).tag])
+      .toEqual(["RouteRefused", "Admitted", "TooLarge"])
     expect(plugins.product).toBe(productPluginName)
     expect(registered).toContain("TELEGRAM_READ_DAY")
     expect(registered).not.toContain("TELEGRAM_MESSAGES_TODAY")

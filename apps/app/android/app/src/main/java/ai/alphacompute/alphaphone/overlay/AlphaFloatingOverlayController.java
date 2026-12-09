@@ -854,7 +854,6 @@ public final class AlphaFloatingOverlayController implements
     @Override public void onAssistantDone(String finalText, boolean spoken) {
         mainHandler.post(() -> {
             finishScreenReview(false);
-            turnInFlight = false;
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
                     appendMessageBubble(false, finalText);
@@ -864,11 +863,7 @@ public final class AlphaFloatingOverlayController implements
             } else if (activeAssistantBubble != null && messagesList != null) {
                 messagesList.removeView(activeAssistantBubble);
             }
-            activeAssistantBubble = null;
-            if (sendButton != null) {
-                sendButton.setEnabled(true);
-                sendButton.setAlpha(1f);
-            }
+            finishAssistantInput();
             scrollToLatestMessage();
         });
     }
@@ -876,19 +871,23 @@ public final class AlphaFloatingOverlayController implements
     @Override public void onAssistantError(String message) {
         mainHandler.post(() -> {
             finishScreenReview(false);
-            turnInFlight = false;
             if (activeAssistantBubble == null) {
                 appendMessageBubble(false, message);
             } else {
                 activeAssistantBubble.setText(message);
             }
-            activeAssistantBubble = null;
-            if (sendButton != null) {
-                sendButton.setEnabled(true);
-                sendButton.setAlpha(1f);
-            }
+            finishAssistantInput();
             scrollToLatestMessage();
         });
+    }
+
+    private void finishAssistantInput() {
+        turnInFlight = false;
+        activeAssistantBubble = null;
+        if (sendButton != null) {
+            sendButton.setEnabled(true);
+            sendButton.setAlpha(1f);
+        }
     }
 
     @Override public void onScreenReview(String title, String detail, Consumer<Boolean> choose) {
@@ -1306,6 +1305,11 @@ public final class AlphaFloatingOverlayController implements
                 controlStopOutcome = null;
                 updatePillAppearance();
                 chatClient.cancelControl();
+                if (turnInFlight) {
+                    finishScreenReview(false);
+                    if (activeAssistantBubble != null && messagesList != null) messagesList.removeView(activeAssistantBubble);
+                    finishAssistantInput();
+                }
             } else {
                 chatClient.stopActiveVoiceSession();
             }
