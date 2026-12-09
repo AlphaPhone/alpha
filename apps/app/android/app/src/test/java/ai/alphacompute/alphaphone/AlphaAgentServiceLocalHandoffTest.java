@@ -7,6 +7,8 @@ import static org.junit.Assert.assertNotEquals;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
+import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
+import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.localllm.AlphaLocalModelManager;
 import ai.eliza.os.agent.AgentChannel;
@@ -22,7 +24,11 @@ import android.content.res.Resources;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.UserManager;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
@@ -62,6 +68,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     @Before
     public void setUp() {
         app = RuntimeEnvironment.getApplication();
+        RuntimeUpdatePause.configureStartAdmission(() -> true);
         setUserForeground(true);
         AlphaAgentService.stopAgent(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
@@ -71,6 +78,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
 
     @After
     public void tearDown() {
+        RuntimeUpdatePause.configureStartAdmission(() -> true);
         setUserForeground(true);
         AlphaAgentService.stopAgent(app);
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
@@ -470,6 +478,82 @@ public final class AlphaAgentServiceLocalHandoffTest {
         assertTrue(AlphaAgentService.isForegroundUser(app));
         AlphaAgentService.startAgent(app);
         assertTrue(runner.isActive());
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void stopIfCreatedAndAwaitDrainsLocalChildAndHonorsUpdatePause() throws Exception {
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        AtomicBoolean destroyed = new AtomicBoolean();
+        AtomicBoolean waited = new AtomicBoolean();
+        AtomicBoolean forciblyDestroyed = new AtomicBoolean();
+        Process fakeChild = new Process() {
+            @Override public OutputStream getOutputStream() { return new ByteArrayOutputStream(); }
+            @Override public InputStream getInputStream() { return new ByteArrayInputStream(new byte[0]); }
+            @Override public InputStream getErrorStream() { return new ByteArrayInputStream(new byte[0]); }
+            @Override public int waitFor() { waited.set(true); return 0; }
+            @Override public boolean waitFor(long timeout, TimeUnit unit) {
+                waited.set(true);
+                return true;
+            }
+            @Override public int exitValue() { return 0; }
+            @Override public void destroy() { destroyed.set(true); }
+            @Override public Process destroyForcibly() {
+                forciblyDestroyed.set(true);
+                return this;
+            }
+        };
+
+        ScheduledThreadPoolExecutor serial = ReflectionHelpers.getField(runner, "serial");
+        serial.submit(() -> {
+            ReflectionHelpers.setField(runner, "childProcess", fakeChild);
+            ReflectionHelpers.setField(runner, "childEpoch", 77L);
+        }).get(5, TimeUnit.SECONDS);
+
+        assertTrue(AlphaLocalAgentRunner.stopIfCreatedAndAwait(5_000L));
+        assertTrue("Pre-OTA stop must send graceful destroy() before returning", destroyed.get());
+        assertTrue("Pre-OTA stop must wait for child teardown before returning", waited.get());
+        assertFalse("Gracefully exiting child should not be forcibly killed", forciblyDestroyed.get());
+        assertEquals(null, ReflectionHelpers.getField(runner, "childProcess"));
+        assertStoppedSnapshot(runner);
+
+        RuntimeUpdatePause.configureStartAdmission(() -> false);
+        runner.start(Map.of(), null);
+        assertStoppedAfterLaunches(runner);
+    }
+
+    @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
+    public void bootReceiverRestartsZeroCloudLocalAgentOnPackageReplacedAndBoot() {
+        AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        AlphaBootReceiver receiver = new AlphaBootReceiver();
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud"));
+        receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        assertFalse("Cloud mode launcher must not start zero-cloud local runner on MY_PACKAGE_REPLACED", runner.isActive());
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+        RuntimeUpdatePause.configureStartAdmission(() -> false);
+        receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        assertFalse("Update pause must defer local runner restart cleanly without throwing", runner.isActive());
+
+        RuntimeUpdatePause.configureStartAdmission(() -> true);
+        receiver.onReceive(app, new Intent(Intent.ACTION_MY_PACKAGE_REPLACED));
+        assertTrue("MY_PACKAGE_REPLACED must restart zero-cloud local runner on launcher flavor", runner.isActive());
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+
+        receiver.onReceive(app, new Intent(Intent.ACTION_BOOT_COMPLETED));
+        assertTrue("BOOT_COMPLETED must restart zero-cloud local runner on launcher flavor", runner.isActive());
+        AlphaAgentService.stopAgent(app);
+        assertFalse(runner.isActive());
+
+        receiver.onReceive(app, new Intent(Intent.ACTION_USER_UNLOCKED));
+        assertTrue("USER_UNLOCKED must restart zero-cloud local runner on launcher flavor", runner.isActive());
         AlphaAgentService.stopAgent(app);
         assertFalse(runner.isActive());
     }

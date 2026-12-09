@@ -300,6 +300,9 @@ final class LauncherUpdateCoordinator {
    heldCode = version;
    heldDigest = sha;
    try {
+    if (!AlphaLocalAgentRunner.stopIfCreatedAndAwait(20_000)) {
+     throw new IOException("Local agent update shutdown unconfirmed");
+    }
     ai.eliza.os.agent.UpdateHold.holdForUpdate(context, version, sha);
     if (!ai.eliza.os.agent.UpdateHold.awaitHeld(context, version, sha, 20_000)) {
      throw new IOException("Update shutdown unconfirmed");
