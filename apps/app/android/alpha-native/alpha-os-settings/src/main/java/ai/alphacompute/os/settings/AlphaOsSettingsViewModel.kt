@@ -351,11 +351,15 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshSystemUpdates() = updatesController.refresh()
 
+    suspend fun observeSystemUpdates() = updatesController.observeWhileVisible()
+
+    fun continueCoreUpdate(id: String, launch: (String) -> Unit) = updatesController.continueInAndroid(id, launch)
+
+    fun coreConfirmationReturned(opened: Boolean) = updatesController.confirmationReturned(opened)
+
     fun checkForSystemUpdates() = updatesController.checkForUpdates()
 
     fun installAvailableUpdate() = updatesController.installAvailableUpdate()
-
-    fun continueUpdate() = updatesController.continueUpdate()
 
     fun openUpdateInstallPermission() = updatesController.openInstallPermissionSettings()
 

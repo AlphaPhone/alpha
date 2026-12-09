@@ -12,11 +12,11 @@ import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import android.Manifest;
+import android.app.Activity;
 import android.app.Application;
 import android.app.KeyguardManager;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
-import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
@@ -41,10 +41,15 @@ import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.Shadows;
+import org.robolectric.android.controller.ActivityController;
 import org.robolectric.annotation.Config;
+import org.robolectric.annotation.Implementation;
+import org.robolectric.annotation.Implements;
+import org.robolectric.shadows.ShadowActivity;
 import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
@@ -344,81 +349,97 @@ public final class AlphaHeadlessUpdateDispatchTest {
         assertEquals("UNAVAILABLE", missingOwnerFlag.getString("error"));
         assertNull(Shadows.shadowOf(app).getNextStartedActivity());
 
-        JSONObject validRequest = new JSONObject()
-            .put("activationId", activationId)
-            .put("bridgeId", "headless")
-            .put("ownerInitiated", true);
-
+        JSONObject assertedOwner = new JSONObject().put("activationId", activationId)
+            .put("bridgeId", "headless").put("ownerInitiated", true);
+        JSONObject reply = new JSONObject(
+            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaDevice", "continueUpdate", assertedOwner.toString())
+        );
+        assertFalse(reply.getBoolean("ok"));
+        assertEquals("UNAVAILABLE", reply.getString("error"));
+        String settings = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        installSettingsIdentity(new Signature(new byte[] {0x56}));
+        assertEquals(Activity.RESULT_CANCELED, openConfirmation(settings, activationId));
+        installSettingsIdentity(new Signature(new byte[] {0x12, 0x34}));
+        assertEquals(Activity.RESULT_CANCELED, openConfirmation(null, activationId));
+        assertEquals(Activity.RESULT_CANCELED, openConfirmation("ai.alphacompute.notes", activationId));
+        assertEquals(Activity.RESULT_CANCELED, openConfirmation(settings, "stale-activation"));
         configureInteractiveUnlockedDevice(app, false, false, false, true);
-        JSONObject screenOffReply = new JSONObject(
-            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaDevice", "continueUpdate", validRequest.toString())
-        );
-        assertFalse(screenOffReply.getBoolean("ok"));
-        assertEquals("UNAVAILABLE", screenOffReply.getString("error"));
-        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
-
+        assertEquals(Activity.RESULT_CANCELED, openConfirmation(settings, activationId));
         configureInteractiveUnlockedDevice(app, true, false, true, true);
-        JSONObject keyguardLockedReply = new JSONObject(
-            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaDevice", "continueUpdate", validRequest.toString())
-        );
-        assertFalse(keyguardLockedReply.getBoolean("ok"));
-        assertEquals("UNAVAILABLE", keyguardLockedReply.getString("error"));
-        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
-
+        assertEquals(Activity.RESULT_CANCELED, openConfirmation(settings, activationId));
         configureInteractiveUnlockedDevice(app, true, false, false, true);
-        JSONObject openedReply = new JSONObject(
-            AlphaCorePluginDispatch.invokeSyncJson(app, policy, "AlphaDevice", "continueUpdate", validRequest.toString())
-        );
-        assertTrue(openedReply.getBoolean("ok"));
-        assertEquals("opened", openedReply.getJSONObject("result").getString("status"));
+        try (var owner = confirmationActivity(settings, activationId)) {
+            owner.create().start().postCreate(null).resume().visible();
+            assertNull(Shadows.shadowOf(app).getNextStartedActivity());
+            owner.pause();
+            assertTrue(owner.get().isFinishing());
+            assertEquals(Activity.RESULT_CANCELED, Shadows.shadowOf(owner.get()).getResultCode());
+        }
+        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
+        assertEquals(Activity.RESULT_OK, openConfirmation(settings, activationId));
         Intent launched = Shadows.shadowOf(app).getNextStartedActivity();
         assertNotNull(launched);
         assertEquals(UpdateConfirmationReceipt.ACTION_CONFIRM_INSTALL, launched.getAction());
         assertEquals(INSTALLER_PACKAGE, launched.getPackage());
         assertEquals(sessionId, launched.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -1));
-        assertTrue((launched.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
+        assertEquals(0, launched.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK);
+        assertEquals(Activity.RESULT_CANCELED, openConfirmation(settings, activationId));
+        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
     }
 
     @Test
+    @Config(shadows = MissingInstaller.class)
     public void explicitContinueUpdateFailsClosedWhenAndroidLaunchThrows() throws Exception {
-        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
         Settings.Global.putInt(app.getContentResolver(), Settings.Global.BOOT_COUNT, TEST_BOOT_COUNT);
         Shadows.shadowOf(app.getPackageManager()).installPackage(
             variantPackage(app, LauncherApkVariant.CORE, BuildConfig.VERSION_CODE)
         );
+        installSettingsIdentity(new Signature(new byte[] {0x12, 0x34}));
         configureInteractiveUnlockedDevice(app, true, false, false, true);
-
-        Context failingLaunchContext = new ContextWrapper(app) {
-            @Override public Context getApplicationContext() {
-                return this;
-            }
-            @Override public void startActivity(Intent intent) {
-                throw new ActivityNotFoundException("Installer unavailable");
-            }
-        };
-        LauncherUpdateCoordinator.get(failingLaunchContext);
-
-        long nextCode = (long) BuildConfig.VERSION_CODE + 14L;
+        LauncherUpdateCoordinator.get(app);
         String activationId = "e115e240-34e4-4d3b-be7b-f634c9b80274";
-        int sessionId = createSealedCoreSession(app, activationId, nextCode, false);
-        Intent confirm = registerSystemConfirmIntent(app, sessionId);
-        deliverStatusPendingUserAction(failingLaunchContext, activationId, sessionId, confirm);
+        int sessionId = createSealedCoreSession(app, activationId, (long) BuildConfig.VERSION_CODE + 14L, false);
+        deliverStatusPendingUserAction(app, activationId, sessionId, registerSystemConfirmIntent(app, sessionId));
+        assertEquals(Activity.RESULT_CANCELED, openConfirmation(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, activationId));
+        assertTrue(MissingInstaller.attempted);
+        assertNull(Shadows.shadowOf(app).getNextStartedActivity());
+    }
 
-        JSONObject validRequest = new JSONObject()
-            .put("activationId", activationId)
-            .put("bridgeId", "headless")
-            .put("ownerInitiated", true);
-        JSONObject reply = new JSONObject(
-            AlphaCorePluginDispatch.invokeSyncJson(
-                failingLaunchContext,
-                policy,
-                "AlphaDevice",
-                "continueUpdate",
-                validRequest.toString()
-            )
-        );
-        assertFalse(reply.getBoolean("ok"));
-        assertEquals("UNAVAILABLE", reply.getString("error"));
+    @Implements(Activity.class)
+    public static final class MissingInstaller extends ShadowActivity {
+        static boolean attempted;
+        @Implementation protected void startActivity(Intent intent) {
+            assertEquals(UpdateConfirmationReceipt.ACTION_CONFIRM_INSTALL, intent.getAction());
+            attempted = true;
+            throw new ActivityNotFoundException("Installer unavailable");
+        }
+    }
+
+    private void installSettingsIdentity(Signature signature) {
+        var settings = new PackageInfo();
+        settings.packageName = AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE;
+        settings.applicationInfo = new ApplicationInfo();
+        settings.applicationInfo.packageName = settings.packageName;
+        settings.signatures = new Signature[] {signature};
+        settings.signingInfo = new SigningInfo();
+        Shadows.shadowOf(settings.signingInfo).setSignatures(settings.signatures);
+        Shadows.shadowOf(app.getPackageManager()).installPackage(settings);
+    }
+
+    private ActivityController<AlphaUpdateConfirmationActivity> confirmationActivity(String caller, String activationId) {
+        var intent = new Intent(app, AlphaUpdateConfirmationActivity.class)
+            .putExtra(AlphaIpcContract.EXTRA_UPDATE_ACTIVATION_ID, activationId);
+        var controller = Robolectric.buildActivity(AlphaUpdateConfirmationActivity.class, intent);
+        Shadows.shadowOf(controller.get()).setCallingPackage(caller);
+        return controller;
+    }
+
+    private int openConfirmation(String caller, String activationId) {
+        try (var owner = confirmationActivity(caller, activationId)) {
+            owner.create().start().postCreate(null).resume().visible().windowFocusChanged(true);
+            assertTrue(owner.get().isFinishing());
+            return Shadows.shadowOf(owner.get()).getResultCode();
+        }
     }
 
     private static void configureInteractiveUnlockedDevice(
@@ -511,7 +532,8 @@ public final class AlphaHeadlessUpdateDispatchTest {
         info.requestedPermissions = new String[] {Manifest.permission.READ_CONTACTS};
         info.signingInfo = new SigningInfo();
         Signature key = new Signature(new byte[] {0x12, 0x34});
-        Shadows.shadowOf(info.signingInfo).setSignatures(new Signature[] {key});
+        info.signatures = new Signature[] {key};
+        Shadows.shadowOf(info.signingInfo).setSignatures(info.signatures);
 
         ActivityInfo main = new ActivityInfo();
         main.packageName = info.packageName;

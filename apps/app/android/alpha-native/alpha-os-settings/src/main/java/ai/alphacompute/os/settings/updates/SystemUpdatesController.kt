@@ -19,8 +19,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -68,8 +71,13 @@ data class HeadlessUpdateState(
     val automatic: Boolean = false,
     val canContinue: Boolean = false,
     val outcome: String = "",
-    val installFailure: String = "",
-)
+    val installFailure: InstallFailure? = null,
+) {
+    val confirmationId: String?
+        get() = activationId.takeIf { pending && phase == "paused" && canContinue && it.isNotBlank() }
+}
+
+data class InstallFailure(val status: String, val versionCode: Long, val sha256: String)
 
 data class UpdateChannelOffer(
     val versionCode: Long,
@@ -94,8 +102,8 @@ enum class UpdateCheckStatus {
     CHECKING,
     UP_TO_DATE,
     UPDATE_AVAILABLE,
-    NO_OFFER_FOR_VARIANT,
     WITHDRAWN,
+    NO_OFFER_FOR_VARIANT,
     FAILED,
 }
 
@@ -187,6 +195,7 @@ data class SystemUpdatesUiState(
     val availableOffer: UpdateChannelOffer? = null,
     val lastCheckedAtMs: Long? = null,
     val installing: Boolean = false,
+    val confirmingActivation: String? = null,
     val installPermissionRequired: Boolean = false,
     val rebootDialogVisible: Boolean = false,
     val statusMessage: String? = null,
@@ -205,10 +214,12 @@ data class SystemUpdatesUiState(
                 "${localBuild.settingsVersionName} (${localBuild.settingsVersionCode})"
         }
 
+    val confirmationId: String?
+        get() = coordinatorState.confirmationId.takeIf { brokerConnected && confirmingActivation == null }
+
     val rebootRecommended: Boolean
         get() = coordinatorState.outcome.equals("installed", ignoreCase = true) ||
-            coordinatorState.outcome.equals("reboot-required", ignoreCase = true) ||
-            coordinatorState.phase.equals("paused", ignoreCase = true)
+            coordinatorState.outcome.equals("reboot-required", ignoreCase = true)
 
     val hubStatusPill: String
         get() = when {
@@ -235,36 +246,8 @@ data class SystemUpdatesUiState(
 object UpdateManifestParser {
     private val HEX_64 = Regex("^[0-9a-f]{64}$")
 
-    fun parseBestOffer(
-        manifestText: String?,
-        manifestSha256: String?,
-        installedVariant: String,
-    ): UpdateChannelOffer? = parseOffers(manifestText, manifestSha256)?.let { bestFor(it, installedVariant) }
-
-    fun bestFor(offers: List<UpdateChannelOffer>, installedVariant: String): UpdateChannelOffer? =
-        offers.filter { it.variant.equals(installedVariant, ignoreCase = true) }.maxByOrNull { it.versionCode }
-
-    fun parseOffers(
-        manifestText: String?,
-        manifestSha256: String?,
-    ): List<UpdateChannelOffer>? {
-        val root = SettingsJson.parseObject(manifestText) ?: return null
-        val schema = root.str("schema") ?: return null
-        val rows: List<SettingsJsonValue.Obj> = when (schema) {
-            "alpha-update/v1" -> listOf(root)
-            "alpha-update/index-v1" -> root.arr("releases")?.objects().orEmpty()
-            else -> return null
-        }
-        val validDigest = manifestSha256?.trim()?.lowercase(Locale.ROOT)
-            ?.takeIf { HEX_64.matches(it) }
-            .orEmpty()
-        return rows.mapNotNull { row -> parseRow(row, validDigest) }.takeIf { it.isNotEmpty() }
-    }
-
-    private fun parseRow(
-        row: SettingsJsonValue.Obj,
-        manifestSha256: String,
-    ): UpdateChannelOffer? {
+    fun parseCoreOffer(row: SettingsJsonValue.Obj, manifestSha256: String?): UpdateChannelOffer? {
+        if (manifestSha256 == null || !HEX_64.matches(manifestSha256)) return null
         if (row.str("schema") != "alpha-update/v1") return null
         val versionCode = row.long("versionCode") ?: return null
         val sizeBytes = row.long("sizeBytes") ?: return null
@@ -273,7 +256,7 @@ object UpdateManifestParser {
         val signer = row.str("signerSha256")?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val sha256 = row.str("sha256")?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val apkUrl = row.str("apkUrl")?.trim().orEmpty()
-        if (!HEX_64.matches(signer) || !HEX_64.matches(sha256)) return null
+        if (variant != "core" || !HEX_64.matches(signer) || !HEX_64.matches(sha256)) return null
         if (!isSafeHttpsUrl(apkUrl)) return null
         val rawName = row.str("versionName")?.trim().orEmpty()
         val safeName = if (rawName.length in 1..64 && rawName.none { it.code <= 0x1F || it.code == 0x7F }) {
@@ -318,7 +301,6 @@ class SystemUpdatesController(
 
     private var refreshJob: Job? = null
     private var actionJob: Job? = null
-    private var pollJob: Job? = null
 
     fun start() {
         bridge.start()
@@ -328,8 +310,66 @@ class SystemUpdatesController(
     fun close() {
         refreshJob?.cancel()
         actionJob?.cancel()
-        pollJob?.cancel()
         scope.cancel()
+    }
+
+    suspend fun observeWhileVisible() {
+        refresh()
+        refreshJob?.join()
+        state.map { it.coordinatorState.pending || it.installing }.distinctUntilChanged().collectLatest { active ->
+            if (active) while (true) {
+                delay(1_000)
+                if (actionJob?.isActive == true || refreshJob?.isActive == true) continue
+                val previous = state.value
+                val reply = bridge.corePluginCall("AlphaDevice", "updateState", "{}")
+                if (actionJob?.isActive == true || refreshJob?.isActive == true || state.value !== previous) continue
+                if (reply.ok && reply.result != null) {
+                    _state.update { current -> current.copy(brokerConnected = true).observed(parseHeadlessUpdateState(reply.result)) }
+                } else {
+                    _state.update { it.copy(brokerConnected = false, errorMessage = "Cannot read the current Alpha Core update. Reconnect to check its progress.") }
+                }
+            }
+        }
+    }
+
+    fun continueInAndroid(id: String, launch: (String) -> Unit) {
+        if (state.value.confirmationId != id) return
+        _state.update { it.copy(confirmingActivation = id, errorMessage = null, statusMessage = null) }
+        try {
+            launch(id)
+        } catch (_: android.content.ActivityNotFoundException) {
+            _state.update { it.copy(confirmingActivation = null, errorMessage = "This Alpha Core build cannot open Android update confirmation.") }
+        } catch (_: SecurityException) {
+            _state.update { it.copy(confirmingActivation = null, errorMessage = "Android refused to open this update confirmation.") }
+        }
+    }
+
+    fun confirmationReturned(opened: Boolean) {
+        _state.update { current ->
+            if (current.confirmingActivation == null) current else current.copy(
+                confirmingActivation = null,
+                statusMessage = if (opened) "Android opened the update confirmation." else "The update confirmation was unavailable.",
+            )
+        }
+    }
+
+    private fun SystemUpdatesUiState.observed(coord: HeadlessUpdateState): SystemUpdatesUiState {
+        val current = copy(coordinatorState = coord, installing = false)
+        val failure = coord.installFailure
+        if (failure == null || coord.pending || (availableOffer == null && checkStatus != UpdateCheckStatus.NEVER_CHECKED) ||
+            availableOffer?.let { it.versionCode != failure.versionCode || it.sha256 != failure.sha256 } == true) {
+            return if (!coord.pending && coordinatorState.pending && failure == null) {
+                current.copy(statusMessage = if (coord.outcome == "installed") "Alpha Core reports the update was installed."
+                    else "Alpha Core reports no active installation.")
+            } else current
+        }
+        val target = "Alpha Core build ${failure.versionCode}"
+        return when (failure.status) {
+            "permission-required" -> current.copy(installPermissionRequired = true, statusMessage = "Android requires install permission for $target.", errorMessage = null)
+            "offer-withdrawn", "offer-unavailable", "offer-response-changed" -> current.copy(availableOffer = null, checkStatus = UpdateCheckStatus.WITHDRAWN,
+                statusMessage = "The offer for $target changed. Check for updates again.", errorMessage = null)
+            else -> current.copy(statusMessage = null, errorMessage = "Installation of $target failed.")
+        }
     }
 
     fun refresh() {
@@ -368,24 +408,10 @@ class SystemUpdatesController(
                     brokerConnected = connected,
                     localBuild = localBuild,
                     coreDiagnostics = diagnostics,
-                    coordinatorState = coordState,
-                ).withInstallFailure(coordState.installFailure)
-            }
-            pollWhileInstalling()
-        }
-    }
-
-    private fun pollWhileInstalling() {
-        if (pollJob?.isActive == true) return
-        pollJob = scope.launch {
-            repeat(MAX_INSTALL_POLLS) {
-                val coord = _state.value.coordinatorState
-                if (!coord.pending || coord.canContinue) return@launch
-                delay(INSTALL_POLL_INTERVAL_MS)
-                val reply = bridge.corePluginCall("AlphaDevice", "updateState", "{}")
-                if (!reply.ok) return@launch
-                val polled = parseHeadlessUpdateState(reply.result)
-                _state.update { it.copy(coordinatorState = polled).withInstallFailure(polled.installFailure) }
+                ).let { refreshed ->
+                    if (updateStateReply.ok && updateStateReply.result != null) refreshed.observed(coordState)
+                    else refreshed.copy(brokerConnected = false)
+                }
             }
         }
     }
@@ -415,6 +441,7 @@ class SystemUpdatesController(
                         brokerConnected = !checkReply.disconnected,
                         coordinatorState = updatedCoord,
                         checkStatus = UpdateCheckStatus.FAILED,
+                        availableOffer = null,
                         lastCheckedAtMs = now,
                         errorMessage = if (checkReply.disconnected) {
                             "Alpha Core is disconnected. Start Alpha Core to check the signed OTA manifest."
@@ -426,47 +453,35 @@ class SystemUpdatesController(
                 return@launch
             }
 
-            val manifestText = checkReply.result?.str("manifest")
+            val selectedOffer = checkReply.result?.obj("selectedOffer")
             val manifestSha256 = checkReply.result?.str("manifestSha256")
-            if (manifestText.isNullOrBlank()) {
+            if (selectedOffer == null) {
+                val incompatible = checkReply.result?.str("status") == "no-compatible-offer" ||
+                    checkReply.result?.str("manifest") != null
                 _state.update { current ->
                     current.copy(
                         brokerConnected = true,
                         coordinatorState = updatedCoord,
-                        checkStatus = UpdateCheckStatus.WITHDRAWN,
+                        checkStatus = if (incompatible) UpdateCheckStatus.NO_OFFER_FOR_VARIANT else UpdateCheckStatus.WITHDRAWN,
                         availableOffer = null,
                         lastCheckedAtMs = now,
-                        statusMessage = "No active update offer on this channel. Your installation is up to date.",
+                        statusMessage = if (incompatible) "No compatible Alpha Core update is available on this channel."
+                            else "The channel has withdrawn its update offer.",
                     )
                 }
                 return@launch
             }
 
-            val offers = UpdateManifestParser.parseOffers(manifestText, manifestSha256)
-            if (offers == null) {
-                _state.update { current ->
-                    current.copy(
-                        brokerConnected = true,
-                        coordinatorState = updatedCoord,
-                        checkStatus = UpdateCheckStatus.FAILED,
-                        lastCheckedAtMs = now,
-                        errorMessage = "Update manifest failed schema or HTTPS/SHA-256 verification.",
-                    )
-                }
-                return@launch
-            }
-
-            val installedVariant = _state.value.coreDiagnostics.variant
-            val offer = UpdateManifestParser.bestFor(offers, installedVariant)
+            val offer = UpdateManifestParser.parseCoreOffer(selectedOffer, manifestSha256)
             if (offer == null) {
                 _state.update { current ->
                     current.copy(
                         brokerConnected = true,
                         coordinatorState = updatedCoord,
-                        checkStatus = UpdateCheckStatus.NO_OFFER_FOR_VARIANT,
+                        checkStatus = UpdateCheckStatus.FAILED,
                         availableOffer = null,
                         lastCheckedAtMs = now,
-                        statusMessage = "The update channel has no release for this Alpha ${installedVariant.ifBlank { "build" }} yet.",
+                        errorMessage = "Update manifest failed schema or HTTPS/SHA-256 verification.",
                     )
                 }
                 return@launch
@@ -501,7 +516,7 @@ class SystemUpdatesController(
 
     fun installAvailableUpdate() {
         val offer = _state.value.availableOffer ?: return
-        if (actionJob?.isActive == true) return
+        if (actionJob?.isActive == true || state.value.coordinatorState.pending) return
         _state.update { it.copy(installing = true, errorMessage = null, statusMessage = null) }
         actionJob = scope.launch {
             val payload = SettingsJson.obj(
@@ -514,56 +529,34 @@ class SystemUpdatesController(
             )
             val reply = bridge.corePluginCall("AlphaDevice", "installUpdate", payload)
             val refreshedState = bridge.corePluginCall("AlphaDevice", "updateState", "{}")
-            val coord = if (refreshedState.ok) {
+            val hasReadback = refreshedState.ok && refreshedState.result != null
+            val coord = if (hasReadback) {
                 parseHeadlessUpdateState(refreshedState.result)
             } else {
                 _state.value.coordinatorState
             }
 
-            val status = reply.result?.str("status").orEmpty()
-            _state.update {
-                val current = it.copy(installing = false, coordinatorState = coord)
-                when {
-                    !reply.ok -> current.copy(errorMessage = reply.errorMessage ?: "Update install request failed.")
-                    status == "in-progress" -> current.copy(
-                        statusMessage = "Alpha Core is already installing an update.",
-                    )
-                    status.isEmpty() || status == "started" -> current.copy(
-                        statusMessage = "Update installation started via Alpha Core PackageInstaller.",
-                    ).withInstallFailure(coord.installFailure)
-                    else -> current.withInstallFailure(status)
+            val status = reply.result?.str("status")
+            _state.update { current ->
+                val settled = current.copy(installing = false)
+                val reported = when {
+                    !reply.ok -> settled.copy(errorMessage = reply.errorMessage ?: "Update install request failed.")
+                    status == "permission-required" -> settled.copy(installPermissionRequired = true,
+                        statusMessage = "Grant install permission for Alpha Core to stage OTA updates.")
+                    status in setOf("offer-withdrawn", "offer-unavailable", "offer-response-changed") -> settled.copy(
+                        availableOffer = null, checkStatus = UpdateCheckStatus.WITHDRAWN,
+                        statusMessage = "This update offer changed on the channel. Check for updates again.")
+                    status == "unsupported" -> settled.copy(errorMessage = "This Alpha Core build does not support installing this update.")
+                    status == "started" || status == "in-progress" -> settled.copy(
+                        installPermissionRequired = false, installing = !hasReadback, statusMessage = when {
+                            !hasReadback -> "Alpha Core accepted the request. Its current installation state is unavailable."
+                            coord.pending -> "Alpha Core is preparing the update."
+                            else -> "Alpha Core reports no active installation."
+                        })
+                    else -> settled.copy(errorMessage = "Alpha Core did not confirm starting this installation.")
                 }
-            }
-            pollWhileInstalling()
-        }
-    }
-
-    fun continueUpdate() {
-        val coord = _state.value.coordinatorState
-        if (!coord.canContinue || coord.activationId.isBlank() || actionJob?.isActive == true) return
-        _state.update { it.copy(errorMessage = null, statusMessage = null) }
-        actionJob = scope.launch {
-            val reply = bridge.corePluginCall(
-                pluginName = "AlphaDevice",
-                method = "continueUpdate",
-                argsJson = SettingsJson.obj(
-                    "activationId" to SettingsJson.quote(coord.activationId),
-                    "bridgeId" to SettingsJson.quote("headless"),
-                    "ownerInitiated" to "true",
-                ),
-            )
-            val refreshedState = bridge.corePluginCall("AlphaDevice", "updateState", "{}")
-            val refreshed = if (refreshedState.ok) parseHeadlessUpdateState(refreshedState.result) else coord
-            val status = reply.result?.str("status").orEmpty()
-            _state.update {
-                val current = it.copy(coordinatorState = refreshed)
-                when {
-                    !reply.ok -> current.copy(
-                        errorMessage = reply.errorMessage ?: "Alpha Core could not reopen the update confirmation.",
-                    )
-                    status == "in-progress" -> current.copy(statusMessage = "Alpha Core is already handling this update.")
-                    else -> current.copy(statusMessage = "Confirm the update in Android's installer to finish.")
-                }
+                if (hasReadback && (status == "started" || status == "in-progress")) reported.observed(coord)
+                else reported.copy(coordinatorState = coord)
             }
         }
     }
@@ -638,9 +631,6 @@ class SystemUpdatesController(
     }
 
     companion object {
-        private const val INSTALL_POLL_INTERVAL_MS = 2_000L
-        private const val MAX_INSTALL_POLLS = 900
-
         fun parseHeadlessUpdateState(obj: SettingsJsonValue.Obj?): HeadlessUpdateState {
             if (obj == null) return HeadlessUpdateState()
             return HeadlessUpdateState(
@@ -651,24 +641,16 @@ class SystemUpdatesController(
                 automatic = obj.bool("automatic") == true,
                 canContinue = obj.bool("canContinue") == true,
                 outcome = obj.str("outcome").orEmpty(),
-                installFailure = obj.obj("installFailure")?.str("status").orEmpty(),
+                installFailure = obj.obj("installFailure")?.let { failure ->
+                    val digest = failure.str("sha256")
+                    val version = failure.long("versionCode")
+                    val status = failure.str("status")
+                    if (digest == null || !Regex("^[0-9a-f]{64}$").matches(digest) || version == null || version <= 0L || status.isNullOrBlank()) null
+                    else InstallFailure(status, version, digest)
+                },
             )
         }
     }
-}
-
-private fun SystemUpdatesUiState.withInstallFailure(status: String): SystemUpdatesUiState = when (status) {
-    "" -> this
-    "permission-required" -> copy(
-        installPermissionRequired = true,
-        statusMessage = "Grant install permission for Alpha Core to stage OTA updates.",
-    )
-    "offer-unavailable", "offer-response-changed" -> copy(
-        availableOffer = null,
-        checkStatus = UpdateCheckStatus.WITHDRAWN,
-        statusMessage = "This update offer changed on the channel. Check for updates again.",
-    )
-    else -> copy(errorMessage = "Alpha Core could not install the update. Check for updates and try again.")
 }
 
 internal fun formatUpdateBytes(bytes: Long): String {

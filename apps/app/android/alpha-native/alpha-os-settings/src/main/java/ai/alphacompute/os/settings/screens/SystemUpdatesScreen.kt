@@ -55,7 +55,7 @@ fun SystemUpdatesScreen(
     onRefresh: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onInstallUpdate: () -> Unit,
-    onContinueUpdate: () -> Unit,
+    onContinueUpdate: (String) -> Unit,
     onOpenInstallPermission: () -> Unit,
     onOpenAndroidSystemUpdate: () -> Unit,
     onRequestReboot: () -> Unit,
@@ -63,7 +63,7 @@ fun SystemUpdatesScreen(
     onConfirmReboot: () -> Unit,
 ) {
     val isChecking = state.checkStatus == UpdateCheckStatus.CHECKING
-    val anyBusy = state.loading || isChecking || state.installing
+    val anyBusy = state.loading || isChecking || state.installing || state.coordinatorState.pending
 
     if (state.rebootDialogVisible) {
         AlertDialog(
@@ -89,11 +89,11 @@ fun SystemUpdatesScreen(
 
     val heroTitle = when {
         state.coordinatorState.pending -> "Update in progress"
+        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No update for this build"
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Update available"
         state.rebootRecommended -> "Restart to finish update"
-        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No update for this build"
-        state.checkStatus == UpdateCheckStatus.UP_TO_DATE || state.checkStatus == UpdateCheckStatus.WITHDRAWN ->
-            "Alpha Core is up to date"
+        state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No compatible Core update offered"
+        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Alpha Core is up to date"
         !state.brokerConnected -> "Alpha Core offline"
         else -> "System & app updates"
     }
@@ -101,10 +101,11 @@ fun SystemUpdatesScreen(
     val heroPillLabel = when {
         state.coordinatorState.pending -> state.coordinatorState.phase.ifBlank { "Staging" }.replaceFirstChar { it.uppercase() }
         isChecking -> "Checking"
+        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No offer"
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Available"
         state.rebootRecommended -> "Restart ready"
-        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No offer"
-        state.checkStatus == UpdateCheckStatus.UP_TO_DATE || state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "Up to date"
+        state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No offer"
+        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Up to date"
         !state.brokerConnected -> "Offline"
         else -> "Idle"
     }
@@ -196,22 +197,6 @@ fun SystemUpdatesScreen(
                             )
                         }
 
-                        if (state.coordinatorState.canContinue) {
-                            Button(
-                                onClick = onContinueUpdate,
-                                enabled = !anyBusy,
-                                modifier = Modifier.fillMaxWidth(),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Download,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Continue update")
-                            }
-                        }
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -236,6 +221,11 @@ fun SystemUpdatesScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Check for updates")
+                                }
+                            }
+                            state.confirmationId?.let { id ->
+                                OutlinedButton(onClick = { onContinueUpdate(id) }) {
+                                    Text("Continue in Android")
                                 }
                             }
                             if (state.rebootRecommended) {
