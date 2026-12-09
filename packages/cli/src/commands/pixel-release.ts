@@ -566,6 +566,20 @@ async function assertProductionStage(productFile: string, guest: Guest, launcher
   }
 }
 
+const PIXEL_BUILD_MAKE_TARGETS = [
+  "target-files-package",
+  "apexd_host",
+  "deapexer",
+  "debugfs",
+  "fsck.erofs",
+  "dist",
+] as const;
+
+/** Returns the AOSP `m` command that builds the Pixel 10a target-files archive alongside the host APEX tools required by `launcher-check --out`. */
+export function pixelBuildMakeCommand(): string {
+  return `source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m ${PIXEL_BUILD_MAKE_TARGETS.join(" ")}`;
+}
+
 async function build(
   guest: Guest,
   run: Run,
@@ -606,7 +620,7 @@ async function build(
   const dist = path.join(work, "dist");
   await mkdir(dist);
   const number = buildNumber(run);
-  runCommand("bash", ["-e", "-c", "source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m target-files-package dist"],
+  runCommand("bash", ["-e", "-c", pixelBuildMakeCommand()],
     aospRoot, { env: { BUILD_NUMBER: number, DIST_DIR: dist } });
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
