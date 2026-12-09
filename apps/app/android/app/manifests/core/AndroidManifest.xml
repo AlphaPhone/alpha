@@ -25,6 +25,7 @@
   <package android:name="com.android.systemui" />
  </queries>
  <application>
+  <activity android:name=".AlphaUpdateConfirmationActivity" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name=".MainActivity" android:exported="false" android:excludeFromRecents="true" tools:replace="android:exported" />
   <service android:name=".overlay.AlphaFloatingOverlayService" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC" android:foregroundServiceType="specialUse|microphone|mediaPlayback">
    <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Always-on Ask Alpha floating assistant overlay" />
