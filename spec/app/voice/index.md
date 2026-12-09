@@ -173,8 +173,11 @@ actual owner and engine readiness before the worker sends any audio. Every batch
 still belong to that account and launch. Only the transcript returns to
 the conversation. Stop discards or drains the worker's outstanding audio
 under the same authority, and a stopped or replaced owner gets no late
-transcript. The on-device speech route needs no network. The transcript
-is still sent to the agent as a text turn using its configured backend.
+transcript. The on-device speech route needs no network for capture. The transcript
+is sent to the agent as a text turn using its configured backend, or, in
+Local Voice + Cloud LLM mode when no resident-agent tool, review or screen
+context is needed, streamed directly through the unified Cloud LLM turn
+endpoint (`tts: false`) and spoken by the phone's own speech output.
 
 ```quint
 pure def alwaysIdleVoiceHoldsNoMicrophone(v: Voice): bool =
@@ -364,10 +367,11 @@ pure def sometimesListeningAfterTheFirstGrant(v: Voice): bool =
 The microphone says, as it opens, whether its capture cancels Alpha's own
 voice: the phone's echo canceller is on for it, on the phone's own
 recognizer and on the Cloud speech relay alike. On the network route,
-local microphone capture opens immediately and buffers captured audio until
+local microphone capture opens immediately and ring-buffers captured audio until
 the cloud speech connection settles, so Talk enters Listening without
 waiting on network readiness; any subsequent connection failure is handled
-by `speechFailed`. A microphone that opens
+by `speechFailed`, discarding buffered pre-connection audio while Talk falls
+back to on-device speech or retries quietly. A microphone that opens
 without echo cancellation while Alpha thinks or speaks is closed again until Alpha has finished.
 A microphone that cannot open while Alpha thinks fails only itself: Alpha's
 reply to the turn already sent still comes.
@@ -449,8 +453,13 @@ turn as soon as it is open. An unexpected relay capture end within the gap
 sends nothing, as the Sunday demo build's voice session dropped an
 utterance whose capture ended (voice-assistant-session.ts:786-797).
 
-The turn's own capture has closed before it is sent; a microphone opened
-after the send is a new capture that hears the owner over Alpha's thinking.
+The turn's own capture has closed before it is sent on non-duplex and
+on-device routes; a microphone opened after the send is a new capture that
+hears the owner over Alpha's thinking. On a full-duplex echo-cancelled
+network capture (`network` and `duplex` with `mic == On`), `turnEnded`
+sends the turn directly (`Listening -> Thinking` with `Send`) while keeping
+the microphone open (`mic == On`), avoiding close/reopen churn and keeping
+barge-in active without a deaf window.
 
 ```quint
 pure def canTurnEnded(v: Voice, session: int): bool =
@@ -461,7 +470,10 @@ pure def turnEndWaits(v: Voice, session: int): bool =
   v.phase == Listening and v.heard and session == v.session and v.network and not(v.muted) and v.mic == Opening
 
 pure def turnEnded(v: Voice, session: int): Change =
-  if (v.mic == On)
+  if (v.network and hearsOverAlpha(v) and v.mic == On)
+    { state: { ...v, phase: Thinking, sent: v.turn, heard: false },
+      out: List(Send({ session: v.session, turn: v.turn, network: v.network })) }
+  else if (v.mic == On)
     { state: { ...v, phase: Transcribing, mic: Closing }, out: List(CloseMicrophone({ session: v.session, keep: false })) }
   else { state: { ...v, phase: Transcribing }, out: List() }
 
@@ -479,13 +491,23 @@ pure def micClosed(v: Voice, session: int): Change =
 
 pure def stepATurnIsSentOnlyOnceTheMicrophoneHasClosed(before: Voice, via: str, after: Voice, out: List[Effect]): bool =
   out.every(e => match e {
-    | Send(x) => via == "micClosed" and before.phase == Transcribing
-        and ((after.mic == Off and out.length() == 1)
-          or (before.duplex and after.mic == Opening and out.length() == 2
-            and out[1] == Listen({ session: before.session, network: before.network })))
+    | Send(x) =>
+        ((via == "micClosed" and before.phase == Transcribing
+          and ((after.mic == Off and out.length() == 1)
+            or (before.duplex and after.mic == Opening and out.length() == 2
+              and out[1] == Listen({ session: before.session, network: before.network }))))
+        or (via == "turnEnded" and before.phase == Listening and before.network and before.duplex and before.mic == On
+          and after.mic == On and out.length() == 1))
         and x.session == before.session and x.turn == before.turn and after.sent == before.turn
     | _ => true
   })
+
+pure def lawDuplexNetworkTurnEndsDirectlyWithoutClosingMicrophone(session: int): bool =
+  val listening = { ...initial, phase: Listening, session: session, turn: 1, heard: true, network: true, duplex: true, mic: On }
+  val ended = turnEnded(listening, session)
+  canTurnEnded(listening, session) and ended.state.phase == Thinking and ended.state.mic == On
+    and ended.state.sent == 1 and not(ended.state.heard)
+    and ended.out == List(Send({ session: session, turn: 1, network: true }))
 
 pure def lawAGapThatEndsWhileTheMicrophoneOpensEndsTheTurnOnceItIsOpen(session: int): bool =
   val reopening = { ...initial, phase: Listening, session: session, turn: 1, heard: true, network: true, mic: Opening }
@@ -501,15 +523,19 @@ pure def lawAGapThatEndsWhileTheMicrophoneClosesEndsTheTurnAsItCloses(session: i
 
 ### Pressing Send while listening commits what was captured at once without waiting for silence
 
-While Talk is listening with an unmuted microphone, Talk offers both Stop
-(to cancel immediately) and Send (to commit and send immediately). Send
-closes the turn's capture while keeping its captured audio or words so the
-bridge flushes them with zero trailing silence wait; if nothing was said,
-an empty utterance returns cleanly to Listening and reopens the microphone.
+While Talk is listening with an unmuted, open microphone (`mic == On`),
+Talk offers both Stop (to cancel immediately) and Send (to commit and send
+immediately); an automatic native audio endpoint (`audioEndpoint`) commits
+through this same transition. Send waits while the microphone is still
+opening (`mic == Opening`) so it never interrupts an in-flight capture or
+WebSocket open. Send closes the turn's capture while keeping its captured
+audio or words so the bridge flushes them with zero trailing silence wait;
+if nothing was said, an empty utterance returns cleanly to Listening and
+reopens the microphone.
 
 ```quint
 pure def canSendTurn(v: Voice): bool =
-  v.phase == Listening and not(v.muted) and opened(v.mic)
+  v.phase == Listening and not(v.muted) and v.mic == On
 
 pure def sendTurn(v: Voice): Change =
   { state: { ...v, phase: Transcribing, mic: Closing },
@@ -588,7 +614,11 @@ held closed through every reply, so speaking over Alpha never stopped it.
 Where the capture does not cancel Alpha's voice, the microphone stays
 closed until the whole reply has been heard, as v119 held its Cloud
 streaming input closed through the reply (voice-adapter.ts:889 and
-984-986), so Alpha's own voice never reaches it.
+984-986), so Alpha's own voice never reaches it. On the unified streaming
+route, continuous TTS audio for a turn is tracked as a single playback unit
+(`queued == 1`) from its first audio chunk until audio drain completes or
+`Hush` silences it; `Hush` cuts local playback immediately and cancels both
+in-flight LLM generation and TTS streaming on the server.
 
 ```quint
 pure def canSentence(v: Voice, session: int, turn: int): bool =
@@ -854,7 +884,11 @@ while the editor is empty and no other send is in hand. An unsent draft
 keeps its own slot. Typed and spoken turns take the same exclusive posting
 place while either may still reach the agent. The recorded user and reply
 rows appear under the identities the agent confirms, on the latest page
-of that conversation. Opening older history keeps its place. An explicit
+of that conversation; conversational turns answered on the unified
+streaming fast path record client-local rows on that latest page
+(`settleUnified`) and carry unsynced recent voice turns (`recentVoiceTurns`)
+to the resident agent on subsequent agent-handled turns so follow-ups keep
+full context. Opening older history keeps its place. An explicit
 voice mode command uses that same posting place and the active
 owner. Its phone-handled answer is spoken and appears with the utterance
 on the latest page of the selected conversation on this phone. A command
@@ -1068,17 +1102,16 @@ Alpha's echo because a sentence still queued said "no one", so Alpha stopped
 only at the final, 1.4 seconds after the owner spoke. When they began is when
 the speech started, not when the recognizer's final arrived after its
 end-of-speech silence. A capture that cannot cancel Alpha's voice keeps the
-microphone closed while Alpha speaks. Over the Cloud speech relay the owner interrupts once their first
-words are heard, so the relay's words can be compared.
-
-On a full-duplex echo-cancelled capture (`duplex`), sustained user voice
+microphone closed while Alpha speaks. On a full-duplex echo-cancelled capture
+(on-device recognizer or Cloud/unified speech), sustained user voice
 onset (`VoiceDetected` — echo-cancelled and filtered speech activity,
 distinct from brief clicks, ambient noise without voice, or identified echo)
 interrupts Alpha immediately while it is Speaking or Thinking, hushing
 playback at once and starting the owner's next turn (`heard: true`) so the
 interrupting words are captured without waiting for a full transcript; if
 recognition later reports no words, `utteranceEmpty` clears `heard` without
-sending. When classifying recognized transcripts (`heardOf`), the phone's
+sending. Transcript-based interruption over the Cloud speech relay still
+compares recognized words against Alpha's spoken echo reference. When classifying recognized transcripts (`heardOf`), the phone's
 own recognizer and the Cloud speech relay weigh words the same way. A sound
 with no recognized words, a recognizer's sound tag such as [Music] or
 (coughs), an empty transcript, and identified echo cannot interrupt or
