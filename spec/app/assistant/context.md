@@ -550,8 +550,13 @@ does not admit the activity for actions.
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a
-native surface that provides no app-owned screen description. On the native
-Notes list and editor, the elected Alpha assistant and Notes verify each
+native surface that provides no app-owned screen description. The signed
+standalone Inbox describes **Sign in to Alpha** while its empty signed-out
+landing is in front. This offer carries no action handles and retires when
+search, Account or another view covers or replaces the landing. The owner
+opens sign-in directly.
+
+On the native Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers its search, layout and
 New note controls. Native Notes, Phone Recents and Contacts, and the
 native Messages list offer their search field while it is fully visible.

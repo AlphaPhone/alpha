@@ -691,6 +691,10 @@ public final class ThinNotesObservation {
             boolean photoScanReturn = PHOTO_SCAN_RETURN.equals(layer);
             boolean photoSearchableReview = PHOTO_SEARCHABLE_PDF.equals(layer);
             boolean inbox = "inbox".equals(profile.app().id()) && APP_ACTION.equals(profile.carrier());
+            if ("inbox-signed-out".equals(layer)) {
+                return inbox && controls.length() == 0
+                    ? new Offer(revision.longValue(), layer, List.of(), "Sign in to Alpha") : null;
+            }
             boolean inboxList = "inbox-list".equals(layer);
             boolean inboxFailedList = "inbox-list-unreachable".equals(layer);
             boolean inboxMessage = "inbox-message".equals(layer);

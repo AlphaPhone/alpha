@@ -973,6 +973,24 @@ public final class AlphaSuitePolicyTest {
         assertNotNull(ThinNotesObservation.offer(inbox, offered.replace("inbox-options", "inbox-list").replace("Refresh", "Mail options")));
     }
 
+    @Test public void describesOnlyTheSignedOutInboxLanding() {
+        var policy = AlphaSuitePolicy.defaults();
+        var inbox = new ThinNotesObservation.Profile(policy.ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
+        var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);
+        var slack = new ThinNotesObservation.Profile(policy.ruleForView("Slack"), ThinNotesObservation.APP_ACTION);
+        String offered = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"inbox","layer":"inbox-signed-out","revision":12,"controls":[]}
+            """;
+        assertEquals(new ThinNotesObservation.Offer(12, "inbox-signed-out", List.of(), "Sign in to Alpha"),
+            ThinNotesObservation.offer(inbox, offered));
+        assertNull(ThinNotesObservation.offer(wrongCarrier, offered));
+        assertNull(ThinNotesObservation.offer(slack, offered.replace("\"view\":\"inbox\"", "\"view\":\"slack\"")));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("[]", """
+            [{"role":"button","label":"Sign in","id":"c54c40df-7eb4-4cfe-ad11-6095294b63c1"}]
+            """)));
+        assertNull(ThinNotesObservation.offer(inbox, offered.replace("\"controls\":[]", "\"controls\":[],\"text\":\"private account\"")));
+    }
+
     @Test public void admitsTheSignedInboxFailedListRetry() {
         var inbox = new ThinNotesObservation.Profile(AlphaSuitePolicy.defaults().ruleForView("Inbox"), ThinNotesObservation.APP_ACTION);
         var wrongCarrier = new ThinNotesObservation.Profile(inbox.app(), ThinNotesObservation.ACTION);

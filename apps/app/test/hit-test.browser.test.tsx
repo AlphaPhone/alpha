@@ -2732,8 +2732,33 @@ describe("Browser hit-test", () => {
   });
 
   // spec/app/inbox/drafts.md, "Story: Set a draft aside or discard it"
+  // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+  // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"
   it('Works a standalone local draft (spec/app/inbox/drafts.md, "Story: Write a message")', async () => {
     await page.viewport(390, 844);
+    const signedOut = { ...scene(), phone: true, signedIn: false };
+    const landing = await openOver(fakeWorld(signedOut), [
+      ...only("view:Inbox", "notice", "settings/account"),
+      { at: "overlay", load: () => import("../src/account/index.tsx") },
+    ], { world: signedOut, surface: { mode: "app", view: "Inbox" } });
+    const signIn = page.getByRole("button", { name: "Sign in", exact: true });
+    await expect.element(page.getByText("Sign in to Alpha", { exact: true })).toBeVisible();
+    await expect.element(signIn).toBeVisible();
+    const describeSignedOut = () => expect.poll(() => thinBridge()?.read()).toMatchObject({
+      offer: { protocol: "ai.alphacompute.screen.v1", view: "inbox", layer: "inbox-signed-out", controls: [] },
+    });
+    await describeSignedOut();
+    expect(thinBridge()?.read()?.reviewOffer).toBeUndefined();
+    expect(thinBridge()?.perform("Sign in")).toBe("refused");
+    await signIn.click();
+    const account = page.getByRole("dialog", { name: "Account", exact: true });
+    await expect.element(account).toBeVisible();
+    await expect.poll(() => thinBridge()?.read()).toBeNull();
+    await account.getByRole("button", { name: "Close Account", exact: true }).click();
+    await expect.element(account).not.toBeInTheDocument();
+    await describeSignedOut();
+    await landing.close();
+
     const world = { ...scene(), phone: true, image: true };
     const { alpha } = await openOver(fakeWorld(world), only("view:Inbox", "notice"), { world, surface: { mode: "app", view: "Inbox" } });
     const compose = page.getByRole("button", { name: "Compose", exact: true });
