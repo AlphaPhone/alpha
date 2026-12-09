@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
@@ -46,19 +47,7 @@ public final class AlphaTelephonyRolesTest {
         Application app = RuntimeEnvironment.getApplication();
         app.getApplicationInfo().flags |= ApplicationInfo.FLAG_SYSTEM;
 
-        if (BuildConfig.ALPHA_CORE_HEADLESS) {
-            enableAll(app);
-            InstalledImage.overlayApplied = true;
-            AlphaTelephonyRoles.follow(app, release);
-            assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
-            overlayChanged(app);
-            assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
-            assertFalse(AlphaTelephonyRoles.prepare(app));
-            assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
-            return;
-        }
-
-        AlphaTelephonyRoles.follow(app, release);
+        AlphaTelephonyRoles.follow(app, release, false);
         assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
 
         InstalledImage.overlayApplied = true;
@@ -81,7 +70,16 @@ public final class AlphaTelephonyRolesTest {
     }
 
     @Test
-    public void headlessModeDisablesPreEnabledTelephonyComponentsAndRefusesPrepare() {
+    public void onlyAnImageNamingAnotherDefaultDialerTakesTelephonyFromAHeadlessCore() {
+        String core = "ai.alphacompute.alphaphone";
+        assertFalse(AlphaTelephonyRoles.handedToNativeApps(true, core, core));
+        assertFalse(AlphaTelephonyRoles.handedToNativeApps(true, core, ""));
+        assertTrue(AlphaTelephonyRoles.handedToNativeApps(true, core, "ai.alphacompute.native.phone"));
+        assertFalse(AlphaTelephonyRoles.handedToNativeApps(false, core, "ai.alphacompute.native.phone"));
+    }
+
+    @Test
+    public void nativeSuiteDisablesPreEnabledTelephonyComponentsAndRefusesPrepare() {
         Application app = RuntimeEnvironment.getApplication();
         app.getApplicationInfo().flags |= ApplicationInfo.FLAG_SYSTEM;
         InstalledImage.overlayApplied = true;

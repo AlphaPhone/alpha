@@ -2868,6 +2868,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(readFileSync(join(output, "launcher/Android.bp"), "utf8")).toContain("prebuilt_priv_app_native {");
     const coreDefaults = readFileSync(join(output, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
     expect([coreDefaults.includes(`<string name="config_defaultAssistant" translatable="false">${ALPHA}</string>`), coreDefaults.includes(`<string name="config_defaultAutofillService" translatable="false">${ALPHA}/${ALPHA}.AlphaAutofillService</string>`)]).toEqual([true, true]);
+    const telephonyDefaults = readFileSync(join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
+    expect([telephonyDefaults.includes(`<string name="config_defaultDialer" translatable="false">${ALPHA}</string>`), telephonyDefaults.includes(`<string name="config_defaultSms" translatable="false">${ALPHA}</string>`)]).toEqual([true, true]);
     const stagedRoles = (JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as { apps: { id: string; defaultRoles: string[] }[] }).apps.filter(({ defaultRoles }) => defaultRoles.length > 0);
     expect(Object.fromEntries(stagedRoles.map(({ id, defaultRoles }) => [id, defaultRoles]))).toEqual({
       core: ["ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"], browser: ["ROLE_BROWSER"], notes: ["ROLE_NOTES"],

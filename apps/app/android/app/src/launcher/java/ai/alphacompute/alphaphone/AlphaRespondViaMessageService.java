@@ -18,7 +18,7 @@ public final class AlphaRespondViaMessageService extends Service {
 
  @Override public int onStartCommand(Intent intent, int flags, int startId) {
   try {
-   if (!BuildConfig.ALPHA_CORE_HEADLESS && AlphaImageCapability.verified(this)) {
+   if (!AlphaTelephonyRoles.handedToNativeApps(this) && AlphaImageCapability.verified(this)) {
     SmsDraftOpenRequest.Draft draft = SmsDraftOpenRequest.parse(intent, TelephonyManager.ACTION_RESPOND_VIA_MESSAGE);
     if (draft != null) postReview(draft);
    }

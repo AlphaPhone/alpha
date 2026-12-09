@@ -35,7 +35,7 @@ public final class AlphaDialPadActivity extends Activity {
 
  @Override protected void onCreate(Bundle state) {
   super.onCreate(state);
-  if (BuildConfig.ALPHA_CORE_HEADLESS) { finish(); return; }
+  if (AlphaTelephonyRoles.handedToNativeApps(this)) { finish(); return; }
   LinearLayout content = new LinearLayout(this);
   content.setOrientation(LinearLayout.VERTICAL);
   content.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -81,7 +81,7 @@ public final class AlphaDialPadActivity extends Activity {
 
  @Override protected void onNewIntent(Intent intent) {
   super.onNewIntent(intent);
-  if (BuildConfig.ALPHA_CORE_HEADLESS) { finish(); return; }
+  if (AlphaTelephonyRoles.handedToNativeApps(this)) { finish(); return; }
   setIntent(intent);
   accept(intent);
  }

@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.PackageManager;
+import android.content.res.Resources;
 import android.os.PatternMatcher;
 import android.util.Log;
 
@@ -19,12 +20,12 @@ final class AlphaTelephonyRoles {
 
  /** Follows changes to the image's package overlays for the lifetime of the launcher process. */
  static void follow(Context context, AlphaImageCapabilities image) {
-  follow(context, image, BuildConfig.ALPHA_CORE_HEADLESS);
+  follow(context, image, handedToNativeApps(context));
  }
 
- static void follow(Context context, AlphaImageCapabilities image, boolean headless) {
+ static void follow(Context context, AlphaImageCapabilities image, boolean handedToNativeApps) {
   Context app = context.getApplicationContext();
-  if (headless) {
+  if (handedToNativeApps) {
    syncComponents(app, PackageManager.COMPONENT_ENABLED_STATE_DISABLED);
    return;
   }
@@ -45,15 +46,30 @@ final class AlphaTelephonyRoles {
  }
 
  static boolean prepare(Context context) {
-  return prepare(context, BuildConfig.ALPHA_CORE_HEADLESS);
+  return prepare(context, handedToNativeApps(context));
  }
 
- static boolean prepare(Context context, boolean headless) {
-  if (headless) {
+ static boolean prepare(Context context, boolean handedToNativeApps) {
+  if (handedToNativeApps) {
    syncComponents(context, PackageManager.COMPONENT_ENABLED_STATE_DISABLED);
    return false;
   }
   return AlphaImageCapability.verified(context) && syncComponents(context, PackageManager.COMPONENT_ENABLED_STATE_ENABLED);
+ }
+
+ /** Whether the image names another app, Alpha's native Phone beside a headless core, as Android's default dialer (spec/app/image/index.md). */
+ static boolean handedToNativeApps(Context context) {
+  return handedToNativeApps(BuildConfig.ALPHA_CORE_HEADLESS, context.getPackageName(), imageDefaultDialer(context));
+ }
+
+ static boolean handedToNativeApps(boolean headless, String packageName, String imageDefaultDialer) {
+  return headless && !imageDefaultDialer.isEmpty() && !imageDefaultDialer.equals(packageName);
+ }
+
+ private static String imageDefaultDialer(Context context) {
+  Resources resources = context.getResources();
+  int id = resources.getIdentifier("config_defaultDialer", "string", "android");
+  return id == 0 ? "" : resources.getString(id);
  }
 
  private static boolean syncComponents(Context context, int wanted) {
