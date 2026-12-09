@@ -463,6 +463,42 @@ public final class AlphaHeadlessReviewCoordinatorTest {
     }
 
     @Test
+    public void forkOrEditDismissesOpenTrackedCardAndNextPollPresentsTappableCard() throws Exception {
+        FakeRpc rpc = new FakeRpc();
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_TELEGRAM_PROPOSALS,
+            200,
+            new JSONObject().put("pending", new JSONObject()
+                .put("id", 77L)
+                .put("chat", "chat-77")
+                .put("title", "Dana")
+                .put("text", "Hello")
+                .put("revision", 1)).toString()
+        );
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true, null, null, directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+        String reviewId = presenter.shown.get(0).reviewId();
+
+        coordinator.clearLocalTracking();
+        assertEquals(List.of(reviewId), presenter.dismissed);
+        assertTrue(coordinator.captureSnapshot(false).isEmpty());
+
+        assertEquals(1, coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW));
+        assertEquals(2, presenter.shown.size());
+        assertEquals(reviewId, presenter.shown.get(1).reviewId());
+        presenter.shown.get(1).choose().accept(true);
+
+        long postCount = rpc.calls.stream().filter(c -> "POST".equals(c.method())).count();
+        assertEquals(1L, postCount);
+        coordinator.close();
+        assertEquals(List.of(reviewId), presenter.dismissed);
+    }
+
+    @Test
     public void pendingReviewsSnapshotAndDecidePendingReviewPreventSameTurnSelfApprovalAndHonorSensitiveScreens()
         throws Exception {
         AtomicInteger emailOpens = new AtomicInteger(0);

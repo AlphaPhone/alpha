@@ -256,6 +256,7 @@ public final class AlphaHeadlessReviewCoordinator {
         final String detail;
         final AtomicBoolean settled = new AtomicBoolean(false);
         final Consumer<Boolean> executor;
+        ReviewPresenter presenter;
 
         ActiveReviewEntry(
             String reviewId,
@@ -767,14 +768,18 @@ public final class AlphaHeadlessReviewCoordinator {
 
     /** Clears locally tracked active cards without approving or declining backend proposals. */
     public void clearLocalTracking() {
+        List<ActiveReviewEntry> cleared;
         synchronized (activeReviews) {
-            for (ActiveReviewEntry entry : activeReviews.values()) {
-                entry.dismissWithoutDecision();
-            }
+            cleared = new ArrayList<>(activeReviews.values());
             activeReviews.clear();
         }
         seenEmailDraftKeys.clear();
         recentlyDecidedKeys.clear();
+        for (ActiveReviewEntry entry : cleared) {
+            if (entry.dismissWithoutDecision() && entry.presenter != null) {
+                entry.presenter.dismissReview(entry.reviewId);
+            }
+        }
     }
 
     /** Shuts down the coordinator worker executor cleanly. */
@@ -801,6 +806,7 @@ public final class AlphaHeadlessReviewCoordinator {
                 existing.dismissWithoutDecision();
                 presenter.dismissReview(existing.reviewId);
             }
+            entry.presenter = presenter;
             activeReviews.put(entry.reviewId, entry);
         }
         presenter.showReview(
