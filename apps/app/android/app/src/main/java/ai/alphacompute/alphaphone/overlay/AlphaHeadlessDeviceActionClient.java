@@ -95,6 +95,8 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String CAP_CALENDAR_DAY_READ_V1 = "calendar.day-read.v1";
     static final String CAP_CALENDAR_NEXT_READ_V1 = "calendar.next-read.v1";
     static final String CAP_CALENDAR_AVAILABILITY_READ_V1 = "calendar.availability-read.v1";
+    static final String CAP_BROWSER_OPEN_NEW_TAB_V1 = "browser.open-new-tab.v1";
+    static final String CAP_BROWSER_SEARCH_V1 = "browser.search.v1";
     static final String CAP_SCREEN_CONTROL_V1 = "screen.control.v1";
 
     static final String ROUTE_CAPABILITIES = "/api/client-devices/capabilities";
@@ -203,7 +205,9 @@ public final class AlphaHeadlessDeviceActionClient {
         CalendarEditLocalOperation,
         CalendarReadDayOperation,
         CalendarReadNextOperation,
-        CalendarAvailabilityOperation {
+        CalendarAvailabilityOperation,
+        BrowserNavigateOperation,
+        BrowserSearchOperation {
         String type();
     }
 
@@ -367,6 +371,20 @@ public final class AlphaHeadlessDeviceActionClient {
     ) implements DeviceOperation {
         @Override public String type() {
             return "calendar_availability";
+        }
+    }
+
+    /** Parsed {@code browser_navigate} operation (owner-reviewed HTTPS/HTTP browser navigation). */
+    public record BrowserNavigateOperation(String url, boolean newTab) implements DeviceOperation {
+        @Override public String type() {
+            return "browser_navigate";
+        }
+    }
+
+    /** Parsed {@code browser_search} operation (owner-reviewed browser search). */
+    public record BrowserSearchOperation(String query, String site) implements DeviceOperation {
+        @Override public String type() {
+            return "browser_search";
         }
     }
 
@@ -681,6 +699,14 @@ public final class AlphaHeadlessDeviceActionClient {
         default CalendarAvailabilityReadResult readCalendarAvailability(String startIso, String endIso, String timeZone) {
             return CalendarAvailabilityReadResult.unavailable();
         }
+
+        default boolean openBrowserUrl(String url, boolean newTab) {
+            return false;
+        }
+
+        default boolean searchBrowser(String query, String site) {
+            return false;
+        }
     }
 
     private final KeyProvider keyProvider;
@@ -819,6 +845,7 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean hasPhone = actionExecutor.isAppInstalled("phone");
         boolean hasContacts = actionExecutor.isAppInstalled("contacts");
         boolean hasCalendar = actionExecutor.isAppInstalled("calendar");
+        boolean hasBrowser = actionExecutor.isAppInstalled("browser");
         Set<String> negotiated = new LinkedHashSet<>();
 
         if (hasMessages) {
@@ -859,6 +886,10 @@ public final class AlphaHeadlessDeviceActionClient {
                 addIfOffered(negotiated, offered, CAP_CALENDAR_AVAILABILITY_READ_V1);
             }
         }
+        if (hasBrowser) {
+            addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_NEW_TAB_V1);
+            addIfOffered(negotiated, offered, CAP_BROWSER_SEARCH_V1);
+        }
         return List.copyOf(negotiated);
     }
 
@@ -867,7 +898,8 @@ public final class AlphaHeadlessDeviceActionClient {
         return actionExecutor.isAppInstalled("messages")
             || actionExecutor.isAppInstalled("phone")
             || actionExecutor.isAppInstalled("contacts")
-            || actionExecutor.isAppInstalled("calendar");
+            || actionExecutor.isAppInstalled("calendar")
+            || actionExecutor.isAppInstalled("browser");
     }
 
     private static void addIfOffered(Set<String> target, Set<String> offered, String capability) {
@@ -1150,6 +1182,8 @@ public final class AlphaHeadlessDeviceActionClient {
             case "calendar_read_day" -> parseCalendarReadDayOperation(operation);
             case "calendar_read_next" -> new CalendarReadNextOperation();
             case "calendar_availability" -> parseCalendarAvailabilityOperation(operation);
+            case "browser_navigate" -> parseBrowserNavigateOperation(operation);
+            case "browser_search" -> parseBrowserSearchOperation(operation);
             default -> null;
         };
     }
@@ -1346,6 +1380,22 @@ public final class AlphaHeadlessDeviceActionClient {
         if (startInst == null || endInst == null || !endInst.isAfter(startInst)) return null;
         if (parseZoneOrNull(timeZone) == null) return null;
         return new CalendarAvailabilityOperation(start, end, timeZone);
+    }
+
+    private static BrowserNavigateOperation parseBrowserNavigateOperation(JSONObject operation) {
+        String rawUrl = optTrimmedString(operation, "url");
+        String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(rawUrl);
+        if (safeUrl == null) return null;
+        boolean newTab = Boolean.TRUE.equals(operation.opt("newTab"));
+        return new BrowserNavigateOperation(safeUrl, newTab);
+    }
+
+    private static BrowserSearchOperation parseBrowserSearchOperation(JSONObject operation) {
+        String query = optTrimmedString(operation, "query");
+        if (query == null || query.length() > 512) return null;
+        String site = optTrimmedString(operation, "site");
+        if (site != null && site.length() > 512) return null;
+        return new BrowserSearchOperation(query, site);
     }
 
     /** Surfaces the mandatory owner-review card for an SMS {@code proposal} and settles only after owner decision. */
@@ -1546,6 +1596,16 @@ public final class AlphaHeadlessDeviceActionClient {
                 "Cancel"
             );
         }
+        if (op instanceof BrowserNavigateOperation nav) {
+            String title = nav.newTab() ? "Open website in new tab?" : "Open website in Browser?";
+            return new ReviewPrompt(title, nav.url(), "Open link", "Cancel");
+        }
+        if (op instanceof BrowserSearchOperation search) {
+            String detail = search.site() == null
+                ? "Search for: " + search.query()
+                : "Search " + search.site() + " for: " + search.query();
+            return new ReviewPrompt("Search in Browser?", detail, "Search", "Cancel");
+        }
         CalendarAvailabilityOperation avail = (CalendarAvailabilityOperation) op;
         return new ReviewPrompt(
             "Share calendar availability?",
@@ -1684,6 +1744,22 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         if (op instanceof CalendarAvailabilityOperation avail) {
             return executeCalendarAvailability(rpc, state, id, digest, attemptId, avail);
+        }
+        if (op instanceof BrowserNavigateOperation nav) {
+            if (!actionExecutor.openBrowserUrl(nav.url(), nav.newTab())) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof BrowserSearchOperation search) {
+            if (!actionExecutor.searchBrowser(search.query(), search.site())) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
         }
         postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
         return ExecutionOutcome.UNAVAILABLE;
@@ -2559,6 +2635,22 @@ public final class AlphaHeadlessDeviceActionClient {
             + urlEncode(eventId == null ? "" : eventId.trim());
     }
 
+    /** Builds the {@code alpha://browser/open} URI targeting native Browser after strict URL sanitization. */
+    static String buildBrowserOpenUri(String rawUrl) {
+        String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(rawUrl);
+        if (safeUrl == null) return null;
+        return AlphaIpcContract.SCHEME_ALPHA + "://browser/open?url=" + urlEncode(safeUrl);
+    }
+
+    /** Builds the {@code alpha://browser/search} URI targeting native Browser. */
+    static String buildBrowserSearchUri(String query, String site) {
+        if (query == null || query.isBlank()) return null;
+        String effective = (site == null || site.isBlank())
+            ? query.trim()
+            : ("site:" + site.trim() + " " + query.trim());
+        return AlphaIpcContract.SCHEME_ALPHA + "://browser/search?q=" + urlEncode(effective);
+    }
+
     /** Computes the exact Quint-valid 30-day civil window end instant for {@code calendar_read_next}. */
     static Instant computeCalendarNextWindowEnd(Instant start, ZoneId zone) {
         LocalDate startDate = start.atZone(zone).toLocalDate();
@@ -2896,6 +2988,39 @@ public final class AlphaHeadlessDeviceActionClient {
                 String timeZone
             ) {
                 return readAndroidCalendarAvailability(appContext, startIso, endIso);
+            }
+
+            @Override public boolean openBrowserUrl(String url, boolean newTab) {
+                String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(url);
+                String deepUri = buildBrowserOpenUri(safeUrl);
+                if (safeUrl == null || deepUri == null) return false;
+                String payloadJson = "";
+                try {
+                    payloadJson = new JSONObject()
+                        .put("view", "Browser")
+                        .put("url", safeUrl)
+                        .put("newTab", newTab)
+                        .toString();
+                } catch (JSONException ignored) {
+                }
+                return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
+            }
+
+            @Override public boolean searchBrowser(String query, String site) {
+                String deepUri = buildBrowserSearchUri(query, site);
+                if (deepUri == null) return false;
+                String effective = (site == null || site.isBlank())
+                    ? query.trim()
+                    : ("site:" + site.trim() + " " + query.trim());
+                String payloadJson = "";
+                try {
+                    payloadJson = new JSONObject()
+                        .put("view", "Browser")
+                        .put("query", effective)
+                        .toString();
+                } catch (JSONException ignored) {
+                }
+                return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
             }
         };
     }

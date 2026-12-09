@@ -58,7 +58,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
     }
 
     private static final class FakeDeviceActionExecutor implements AlphaHeadlessDeviceActionClient.DeviceActionExecutor {
-        final Set<String> installedApps = new LinkedHashSet<>(List.of("messages", "phone", "contacts", "calendar"));
+        final Set<String> installedApps = new LinkedHashSet<>(List.of("messages", "phone", "contacts", "calendar", "browser"));
         boolean viewOpen = true;
         boolean telephonyReads = true;
         boolean contactWrites = true;
@@ -91,6 +91,8 @@ public final class AlphaHeadlessDeviceActionClientTest {
             AlphaHeadlessDeviceActionClient.CalendarNextReadResult.unavailable();
         AlphaHeadlessDeviceActionClient.CalendarAvailabilityReadResult calendarAvailabilityResult =
             AlphaHeadlessDeviceActionClient.CalendarAvailabilityReadResult.unavailable();
+        boolean allowBrowserOpen = true;
+        boolean allowBrowserSearch = true;
 
         @Override public boolean isAppInstalled(String appKey) {
             return installedApps.contains(appKey);
@@ -220,6 +222,18 @@ public final class AlphaHeadlessDeviceActionClientTest {
         ) {
             events.add("calendar-availability:" + startIso + ":" + endIso + ":" + timeZone);
             return calendarAvailabilityResult;
+        }
+
+        @Override public boolean openBrowserUrl(String url, boolean newTab) {
+            if (!allowBrowserOpen) return false;
+            events.add("browser-open:" + url + ":" + newTab);
+            return true;
+        }
+
+        @Override public boolean searchBrowser(String query, String site) {
+            if (!allowBrowserSearch) return false;
+            events.add("browser-search:" + query + ":" + (site == null ? "" : site));
+            return true;
         }
     }
 
@@ -374,7 +388,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "calendar.draft.v1", "calendar.edit-draft.v1", "calendar.day-read.v1",
             "calendar.next-read.v1", "calendar.availability-read.v1",
             "camera.capture-photo.v1", "camera.capture-lens.v1",
-            "browser.open-new-tab.v1", "screen.control.v1"
+            "browser.open-new-tab.v1", "browser.search.v1", "browser.open-direct.v1", "screen.control.v1"
         };
         AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
             String text = body == null ? "" : new String(body, StandardCharsets.UTF_8);
@@ -412,7 +426,8 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "views.telephony.v1",
             "contacts.show.v1", "contacts.draft.v1", "contacts.write.v1", "contacts.write.v2",
             "calendar.draft.v1", "calendar.edit-draft.v1", "calendar.day-read.v1",
-            "calendar.next-read.v1", "calendar.availability-read.v1"
+            "calendar.next-read.v1", "calendar.availability-read.v1",
+            "browser.open-new-tab.v1", "browser.search.v1"
         );
         assertEquals(expected, state.capabilities());
         assertFalse(state.capabilities().contains("sms.send.v1"));
@@ -420,7 +435,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(state.capabilities().contains("phone.call.v1"));
         assertFalse(state.capabilities().contains("camera.capture-photo.v1"));
         assertFalse(state.capabilities().contains("camera.capture-lens.v1"));
-        assertFalse(state.capabilities().contains("browser.open-new-tab.v1"));
+        assertFalse(state.capabilities().contains("browser.open-direct.v1"));
 
         JSONObject regJson = new JSONObject(calls.get(2).body());
         JSONArray regCaps = regJson.getJSONArray("capabilities");
@@ -1467,7 +1482,15 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "mms_send")));
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "phone_call")));
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "camera_capture_photo")));
-        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "browser_navigate")));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_navigate").put("url", "javascript:alert(1)")
+        ));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_navigate").put("url", "https://user:pass@example.com/")
+        ));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "browser_navigate").put("url", "file:///etc/passwd")
+        ));
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
             new JSONObject().put("type", "calendar_read_day").put("date", "2026-13-40").put("days", 1)
         ));
@@ -1508,6 +1531,19 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "alpha://calendar/event?id=42",
             AlphaHeadlessDeviceActionClient.buildCalendarEventUri("42")
         );
+        assertEquals(
+            "alpha://browser/open?url=https%3A%2F%2Fexample.com%2Fdocs",
+            AlphaHeadlessDeviceActionClient.buildBrowserOpenUri("https://example.com/docs")
+        );
+        assertNull(AlphaHeadlessDeviceActionClient.buildBrowserOpenUri("javascript:alert(1)"));
+        assertEquals(
+            "alpha://browser/search?q=alpha%20phone",
+            AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("alpha phone", null)
+        );
+        assertEquals(
+            "alpha://browser/search?q=site%3Aexample.com%20release%20notes",
+            AlphaHeadlessDeviceActionClient.buildBrowserSearchUri("release notes", "example.com")
+        );
         assertEquals("2026-12-09T18:00:00.000Z", AlphaHeadlessDeviceActionClient.formatIsoMillisUtc(
             Instant.parse("2026-12-09T18:00:00Z").toEpochMilli()
         ));
@@ -1523,6 +1559,105 @@ public final class AlphaHeadlessDeviceActionClientTest {
             threw.set(true);
         }
         assertFalse(threw.get());
+    }
+
+    @Test public void browserNavigateAndBrowserSearchRequireOwnerReviewAndOmitReceiptResult() throws Exception {
+        FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+        AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> null,
+            exec,
+            testExecutor
+        );
+
+        List<RecordedRpc> navCalls = new ArrayList<>();
+        JSONObject navProp = proposalJson(
+            "prop-browser-nav",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject()
+                .put("type", "browser_navigate")
+                .put("url", "https://example.com")
+        );
+        AtomicReference<Consumer<Boolean>> navChoice = new AtomicReference<>();
+        List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> navFutures =
+            client.pollAndReviewPendingProposals(
+                fullCapabilitiesApproveRpc(navCalls, navProp),
+                1L,
+                (title, detail, approve, cancel, choose) -> {
+                    assertEquals("Open website in Browser?", title);
+                    assertEquals("https://example.com", detail);
+                    assertEquals("Open link", approve);
+                    assertEquals("Cancel", cancel);
+                    navChoice.set(choose);
+                }
+            );
+        assertTrue(exec.events.isEmpty());
+        navChoice.get().accept(true);
+        assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED, navFutures.get(0).get(5, TimeUnit.SECONDS));
+        assertEquals(List.of("browser-open:https://example.com:false"), exec.events);
+        JSONObject navReceipt = lastReceipt(navCalls);
+        assertEquals("applied", navReceipt.getString("outcome"));
+        assertEquals("prop-browser-nav", navReceipt.getString("operationId"));
+        assertFalse(navReceipt.has("result"));
+
+        List<RecordedRpc> cancelCalls = new ArrayList<>();
+        JSONObject cancelProp = proposalJson(
+            "prop-browser-cancel",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject()
+                .put("type", "browser_navigate")
+                .put("url", "https://example.org/new")
+                .put("newTab", true)
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
+            client.pollAndReviewPendingProposals(
+                fullCapabilitiesApproveRpc(cancelCalls, cancelProp),
+                1L,
+                (title, detail, approve, cancel, choose) -> {
+                    assertEquals("Open website in new tab?", title);
+                    choose.accept(false);
+                }
+            ).get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertFalse(exec.events.contains("browser-open:https://example.org/new:true"));
+
+        List<RecordedRpc> searchCalls = new ArrayList<>();
+        JSONObject searchProp = proposalJson(
+            "prop-browser-search",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject()
+                .put("type", "browser_search")
+                .put("query", "pixel 10a")
+                .put("site", "example.com")
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
+            client.pollAndReviewPendingProposals(
+                fullCapabilitiesApproveRpc(searchCalls, searchProp),
+                1L,
+                (title, detail, approve, cancel, choose) -> {
+                    assertEquals("Search in Browser?", title);
+                    assertEquals("Search example.com for: pixel 10a", detail);
+                    assertEquals("Search", approve);
+                    choose.accept(true);
+                }
+            ).get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertTrue(exec.events.contains("browser-search:pixel 10a:example.com"));
+        JSONObject searchReceipt = lastReceipt(searchCalls);
+        assertEquals("applied", searchReceipt.getString("outcome"));
+        assertEquals("prop-browser-search", searchReceipt.getString("operationId"));
+        assertFalse(searchReceipt.has("result"));
     }
 
     private static JSONObject lastReceipt(List<RecordedRpc> calls) throws Exception {
@@ -1542,7 +1677,8 @@ public final class AlphaHeadlessDeviceActionClientTest {
             "views.telephony.v1",
             "contacts.show.v1", "contacts.draft.v1", "contacts.write.v1", "contacts.write.v2",
             "calendar.draft.v1", "calendar.edit-draft.v1", "calendar.day-read.v1",
-            "calendar.next-read.v1", "calendar.availability-read.v1"
+            "calendar.next-read.v1", "calendar.availability-read.v1",
+            "browser.open-new-tab.v1", "browser.search.v1"
         };
         return approveRpcWithCaps(calls, proposalObj, caps);
     }
