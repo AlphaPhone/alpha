@@ -4301,6 +4301,10 @@
         "357025e750fc",
         "e74ec73b2f8e"
       ],
+      "Story: Let my agent see the screen in front and work its controls / The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear": [
+        "0fd349db66e8",
+        "7a8a8092e880"
+      ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
         "5ece668f986b",
         "c64f79cef094",
