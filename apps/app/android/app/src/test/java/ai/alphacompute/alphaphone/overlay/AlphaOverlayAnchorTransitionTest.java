@@ -56,11 +56,11 @@ public final class AlphaOverlayAnchorTransitionTest {
     }
 
     @Test public void placementAnchorChangedDetectsGravityAndOffsetChangesOnly() {
-        AlphaDockLayoutPolicy.ResolvedPlacement clockEdge = AlphaDockLayoutPolicy.resolvePlacement(
+        AlphaDockLayoutPolicy.ResolvedPlacement draggedEdge = AlphaDockLayoutPolicy.resolvePlacement(
             AlphaFloatingOverlayController.AppMode.STANDARD,
             "ai.alphacompute.native.clock",
             false,
-            AlphaDockLayoutPolicy.PersistedPosition.DEFAULT,
+            new AlphaDockLayoutPolicy.PersistedPosition(true, AlphaDockLayoutPolicy.SnappedEdge.END, 140),
             false,
             false
         );
@@ -80,46 +80,56 @@ public final class AlphaOverlayAnchorTransitionTest {
             true,
             false
         );
-        AlphaDockLayoutPolicy.ResolvedPlacement cameraBubble = AlphaDockLayoutPolicy.resolvePlacement(
-            AlphaFloatingOverlayController.AppMode.CAMERA,
-            "ai.alphacompute.native.camera",
+        AlphaDockLayoutPolicy.ResolvedPlacement clockDefault = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaFloatingOverlayController.AppMode.NATIVE_APP,
+            "ai.alphacompute.native.clock",
             false,
             AlphaDockLayoutPolicy.PersistedPosition.DEFAULT,
             false,
-            false
+            true
         );
 
-        assertTrue(AlphaFloatingOverlayController.placementAnchorChanged(clockEdge, homeWide));
-        assertTrue(AlphaFloatingOverlayController.placementAnchorChanged(clockEdge, cameraBubble));
-        assertTrue(AlphaFloatingOverlayController.placementAnchorChanged(homeWide, cameraBubble));
+        assertTrue(AlphaFloatingOverlayController.placementAnchorChanged(draggedEdge, homeWide));
+        assertTrue(AlphaFloatingOverlayController.placementAnchorChanged(draggedEdge, compactCenter));
+        assertFalse(AlphaFloatingOverlayController.placementAnchorChanged(homeWide, clockDefault));
         assertFalse(AlphaFloatingOverlayController.placementAnchorChanged(homeWide, compactCenter));
         assertFalse(AlphaFloatingOverlayController.placementAnchorChanged(homeWide, homeWide));
     }
 
-    @Test public void clockToHomeDoesNotTeleportBeforeSettleAndUsesGpuAnchorCrossTransition() {
+    @Test public void appSwitchingStaysCenteredWithZeroAutoMoveAndPreservesUserTuckState() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
-        controller.onForegroundWindowChanged("ai.alphacompute.native.clock", "ClockActivity", false, false);
-        advanceMs(400);
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(200);
         layoutDockRoot();
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, controller.currentPlacement().placement());
-        assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+
+        controller.onForegroundWindowChanged("ai.alphacompute.native.clock", "ClockActivity", false, false);
+        controller.onOverlayEnvironmentChanged(false, false, true);
+        advanceMs(200);
+        assertNull(getField(controller, "pendingPlacementSettleTask"));
+        assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
+        assertNull(getField(controller, "pillWidthAnimator"));
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
+
+        controller.tuckBarToCompactPillForTest();
+        advanceMs(300);
+        assertTrue(controller.isPillTucked());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+
+        controller.onForegroundWindowChanged("ai.alphacompute.native.signal", "SignalActivity", false, false);
+        advanceMs(200);
+        assertTrue(controller.isPillTucked());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+        assertNull(getField(controller, "pillWidthAnimator"));
 
         controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
-        advanceMs(32);
-
-        assertNotNull(getField(controller, "pendingPlacementSettleTask"));
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, controller.currentPlacement().placement());
-        assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
-        assertNull(getField(controller, "pillWidthAnimator"));
-
-        advanceMs(100);
-        assertNull(getField(controller, "pendingPlacementSettleTask"));
-        assertTrue(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
-        assertNull(getField(controller, "pillWidthAnimator"));
-
-        advanceMs(400);
-        assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+        advanceMs(200);
+        assertTrue(controller.isPillTucked());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertNull(getField(controller, "pillWidthAnimator"));
 
@@ -131,37 +141,47 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(0f, ring.getTranslationY(), 0.001f);
     }
 
-    @Test public void alarmSystemUiDismissSnapsToHomeWideBarWhileHiddenWithZeroWidthMorph() {
+    @Test public void systemUiAndCameraHideAndRestoreInExactUserStateWithZeroWidthMorph() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
-        controller.onForegroundWindowChanged("ai.alphacompute.native.clock", "ClockActivity", false, false);
-        advanceMs(400);
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(200);
         layoutDockRoot();
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, controller.currentPlacement().placement());
-        assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
+        controller.tuckBarToCompactPillForTest();
+        advanceMs(300);
+        assertTrue(controller.isPillTucked());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
 
         controller.onForegroundWindowChanged("com.android.systemui", "NotificationShade", false, false);
         controller.onOverlayEnvironmentChanged(true, false, false);
-        advanceMs(40);
-
-        assertNull(getField(controller, "pendingPlacementSettleTask"));
-        assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
+        advanceMs(200);
+        View root = controller.debugRootView();
+        assertNotNull(root);
+        assertEquals(View.INVISIBLE, root.getVisibility());
 
         controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
         controller.onOverlayEnvironmentChanged(false, false, false);
         advanceMs(32);
-
-        View root = controller.debugRootView();
-        assertNotNull(root);
         assertEquals(View.INVISIBLE, root.getVisibility());
         assertNull(getField(controller, "pillWidthAnimator"));
 
-        advanceMs(100);
+        advanceMs(280);
         assertEquals(View.VISIBLE, root.getVisibility());
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+        assertTrue(controller.isPillTucked());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertNull(getField(controller, "pillWidthAnimator"));
 
-        advanceMs(300);
+        controller.onForegroundWindowChanged("ai.alphacompute.native.camera", "CameraActivity", false, false);
+        advanceMs(200);
+        assertEquals(View.INVISIBLE, root.getVisibility());
+
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(240);
+        assertEquals(View.VISIBLE, root.getVisibility());
+        assertTrue(controller.isPillTucked());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+
         FrameLayout ring = getField(controller, "pillRingFrame");
         assertNotNull(ring);
         assertEquals(1f, ring.getAlpha(), 0.001f);
@@ -173,7 +193,7 @@ public final class AlphaOverlayAnchorTransitionTest {
     @Test public void sameAnchorTransitionRetainsInPlaceWidthMorph() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
-        advanceMs(400);
+        advanceMs(200);
         layoutDockRoot();
         assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
@@ -185,26 +205,23 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
         assertNotNull(getField(controller, "pillWidthAnimator"));
+
+        advanceMs(300);
+        controller.untuckCompactPillToBarForTest();
+        advanceMs(16);
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+        assertNotNull(getField(controller, "pillWidthAnimator"));
     }
 
-    @Test public void rapidClockToHomeToSystemUiBurstCancelsStalePlacementSettle() {
+    @Test public void rapidSystemUiBurstHidesAndRestoresCleanlyWithoutStaleSettle() {
         Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
         controller.onForegroundWindowChanged("ai.alphacompute.native.clock", "ClockActivity", false, false);
-        advanceMs(400);
+        advanceMs(200);
         layoutDockRoot();
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, controller.currentPlacement().placement());
-        assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
-
-        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
-        advanceMs(32);
-        assertNotNull(getField(controller, "pendingPlacementSettleTask"));
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
 
         controller.onOverlayEnvironmentChanged(true, false, false);
-        advanceMs(16);
-        assertNull(getField(controller, "pendingPlacementSettleTask"));
-        assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
-        assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
-
         advanceMs(200);
         View root = controller.debugRootView();
         assertNotNull(root);

@@ -85,10 +85,12 @@ effect function noticesNow(): (Notices | undefined)!! {
 export effect function phoneStatus(): (PhoneStatus | undefined)!!Prefs.Machine {
   const prefs = try (try Prefs.Machine).get()
   const system = registered("ElizaSystem") ? try answered(() => systemOf()) : undefined
-  const [facts, settings, notices] = try Effect.all([
+  const [facts, settings, notices, account, app] = try Effect.all([
     system === undefined ? succeed(undefined) : answered(() => system.getSystemFacts()),
     system === undefined ? succeed(undefined) : answered(() => system.getDeviceSettings()),
     noticesNow(),
+    accountNow(),
+    appNow(),
   ], { concurrency: "unbounded" })
   const percent = facts?.batteryPercent
   const battery = percent === undefined || !Number.isInteger(percent) || percent < 0 || percent > 100 ? undefined
@@ -97,8 +99,6 @@ export effect function phoneStatus(): (PhoneStatus | undefined)!!Prefs.Machine {
     const volume = settings?.volumes.find((one) => one.stream === android)
     return volume === undefined || volume.max <= 0 || volume.current < 0 || volume.current > volume.max ? [] : [{ stream, percent: percentOfLevel(volume.current, volume.max) }]
   })
-  const account = try accountNow()
-  const app = try appNow()
   const status: PhoneStatus = {
     ...(battery === undefined ? {} : { battery }),
     ...(volumes.length === 0 ? {} : { volumes }),

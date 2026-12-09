@@ -95,6 +95,13 @@ pure def openTab(s: Browser, kind: Kind): Browser =
 
 ### Picking another open tab shows it and uncovers the page
 
+From the switcher over a loaded normal tab, Ask Alpha can choose a
+fully visible card for another retained normal page by **Open tab in
+position N**. The number is its position among the open tabs. Browser
+checks the current switcher and the same loaded target page before picking
+the tab. It confirms after the native tab host takes a fresh presentation
+of that same page. The tab offer keeps addresses and titles in Browser.
+
 ```quint
 pure def canPick(s: Browser, tab: int): bool = steady(s) and s.open.contains(tab) and tab != s.selected
 

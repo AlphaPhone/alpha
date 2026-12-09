@@ -1,7 +1,7 @@
 package ai.alphacompute.alphaphone;
 
 /**
- * Adaptive speech-onset VAD for 16 kHz mono PCM16 32 ms frames.
+ * Adaptive speech-onset VAD for 16 kHz mono PCM16 20 ms frames.
  * Filters for the 300 Hz to 3400 Hz speech band and voice zero-crossing rate,
  * tracks ambient noise and playback residual echo floors separately, applies
  * an AEC convergence warmup holdoff and output-energy-aware gating during
@@ -19,7 +19,7 @@ final class AlphaVoiceVad {
  static final float MIN_SPEECH_RMS = 0.028f;
  static final float SPEECH_SNR_MULTIPLIER = 2.5f;
  static final int SPEECH_ONSET_FRAMES = 3;
- static final int SILENCE_ENDPOINT_FRAMES = 22;
+ static final int SILENCE_ENDPOINT_FRAMES = 35;
  static final float MIN_SPEECH_BAND_RATIO = 0.38f;
  static final float MIN_ZCR = 0.015f;
  static final float MAX_ZCR = 0.45f;

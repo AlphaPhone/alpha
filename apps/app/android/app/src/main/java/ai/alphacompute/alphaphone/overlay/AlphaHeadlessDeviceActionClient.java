@@ -13,18 +13,33 @@ import ai.eliza.os.agent.ChannelPolicy.FailCode;
 import ai.eliza.os.agent.ChannelPolicy.Outcome;
 import ai.eliza.os.agent.ChannelPolicy.OutcomeKind;
 import android.Manifest;
+import android.content.ContentProviderOperation;
+import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.net.Uri;
+import android.provider.CallLog;
+import android.provider.CalendarContract;
 import android.provider.ContactsContract;
+import android.provider.Telephony;
 import android.util.Log;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -48,9 +63,10 @@ import org.json.JSONObject;
  *
  * <p>Enrolls this device with {@code /api/client-devices/*} using the shared hardware-backed
  * {@link AlphaMediaEnrollmentPlugin} key slot, attaches {@code x-eliza-device-*} headers to
- * Headless Core turns, and polls pending {@code sms_compose} proposals. Every SMS proposal is
- * strictly gated behind an explicit owner-review card ({@code Open draft} vs {@code Cancel});
- * Headless Core never auto-approves or silently sends SMS messages.
+ * Headless Core turns, and polls pending client-device proposals across telephony, contacts,
+ * and local phone calendar capabilities. Every proposal is strictly gated behind an explicit
+ * owner-review card; Headless Core never auto-approves, never silently sends SMS, never places
+ * silent phone calls, and fails closed when Android runtime permissions are missing.
  */
 public final class AlphaHeadlessDeviceActionClient {
     private static final String TAG = "AlphaHeadlessDevAct";
@@ -59,18 +75,69 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String HEADER_DEVICE_ID = "x-eliza-device-id";
     static final String HEADER_DEVICE_KEY = "x-eliza-device-key";
     static final String HEADER_DEVICE_CAPABILITIES = "x-eliza-device-capabilities";
+
     static final String CAP_SMS_COMPOSE_V1 = "sms.compose.v1";
     static final String CAP_SMS_COMPOSE_V2 = "sms.compose.v2";
+    static final String CAP_MESSAGES_RECENT_READ_V1 = "messages.recent-read.v1";
+    static final String CAP_SMS_LATEST_SENDER_V1 = "sms.latest-sender.v1";
+    static final String CAP_SMS_LATEST_SENDER_V2 = "sms.latest-sender.v2";
+    static final String CAP_PHONE_KEYPAD_V1 = "phone.keypad.v1";
+    static final String CAP_PHONE_DIAL_V1 = "phone.dial.v1";
+    static final String CAP_CONTACTS_LOOKUP_V1 = "contacts.lookup.v1";
+    static final String CAP_VIEWS_TELEPHONY_V1 = "views.telephony.v1";
+    static final String CAP_CALLS_RECENT_READ_V1 = "calls.recent-read.v1";
+    static final String CAP_CONTACTS_SHOW_V1 = "contacts.show.v1";
+    static final String CAP_CONTACTS_DRAFT_V1 = "contacts.draft.v1";
+    static final String CAP_CONTACTS_WRITE_V1 = "contacts.write.v1";
+    static final String CAP_CONTACTS_WRITE_V2 = "contacts.write.v2";
+    static final String CAP_CALENDAR_DRAFT_V1 = "calendar.draft.v1";
+    static final String CAP_CALENDAR_EDIT_DRAFT_V1 = "calendar.edit-draft.v1";
+    static final String CAP_CALENDAR_DAY_READ_V1 = "calendar.day-read.v1";
+    static final String CAP_CALENDAR_NEXT_READ_V1 = "calendar.next-read.v1";
+    static final String CAP_CALENDAR_AVAILABILITY_READ_V1 = "calendar.availability-read.v1";
+    static final String CAP_BROWSER_OPEN_NEW_TAB_V1 = "browser.open-new-tab.v1";
+    static final String CAP_BROWSER_SEARCH_V1 = "browser.search.v1";
     static final String CAP_SCREEN_CONTROL_V1 = "screen.control.v1";
+
     static final String ROUTE_CAPABILITIES = "/api/client-devices/capabilities";
     static final String ROUTE_CONTEXT = "/api/client-devices/context";
     static final String ROUTE_REGISTER = "/api/client-devices/register";
     static final String ROUTE_PROPOSALS = "/api/client-devices/proposals";
     static final String NOT_DISPATCHED_CODE = "DEVICE_NOT_DISPATCHED";
+
     private static final long RPC_TIMEOUT_MS = 10_000L;
+    private static final long DAY_MS = 86_400_000L;
     private static final int MAX_TRACKED_PROPOSALS = 128;
+    private static final int MAX_CALL_ROWS = 20;
+    private static final int MAX_MESSAGE_CONVERSATIONS = 12;
+    private static final int MAX_TEXTS_PER_CONVERSATION = 20;
+    private static final int MAX_DAY_EVENTS = 200;
+    private static final int MAX_EDIT_CANDIDATES = 5;
+    private static final int MAX_BUSY_INTERVALS = 200;
+    private static final int MAX_TRANSPARENT_IGNORED = 200;
+    private static final int MAX_CALENDAR_COUNT = 16;
+
     private static final Pattern HEX_64 = Pattern.compile("^[a-f0-9]{64}$");
     private static final Pattern PROPOSAL_ID_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$");
+    private static final Pattern PHONE_NUMBER_PATTERN = Pattern.compile("^\\+?[0-9]{2,20}$");
+    private static final Pattern THREAD_ID_PATTERN = Pattern.compile("^thread:[1-9][0-9]{0,17}$");
+    private static final Pattern FOUR_DIGITS_PATTERN = Pattern.compile("^[0-9]{4}$");
+    private static final Pattern CIVIL_DATE_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
+    private static final Pattern CLOCK_TIME_PATTERN = Pattern.compile("^(?:[01]\\d|2[0-3]):[0-5]\\d$");
+
+    private static final DateTimeFormatter LOCAL_MINUTE_FORMAT =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.ROOT);
+    private static final DateTimeFormatter ISO_MILLIS_UTC_FORMAT =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", Locale.ROOT).withZone(ZoneOffset.UTC);
+
+    private static final Set<String> SUPPORTED_OPEN_VIEWS = Set.of(
+        "home", "notes", "reminders", "browser", "calendar", "files", "photos",
+        "camera", "maps", "inbox", "settings", "workflows", "phone", "messages", "contacts"
+    );
+    private static final Set<String> UNANSWERED_CALL_DIRECTIONS = Set.of("missed", "rejected", "blocked");
+    private static final Set<String> VALID_CALL_DIRECTIONS = Set.of(
+        "incoming", "outgoing", "missed", "rejected", "blocked", "voicemail", "other"
+    );
 
     /** Minimal HTTP-over-UDS RPC seam carrying {@code x-eliza-device-*} headers. */
     @FunctionalInterface
@@ -89,7 +156,7 @@ public final class AlphaHeadlessDeviceActionClient {
         String keyForSlot(String slot) throws Exception;
     }
 
-    /** Resolved contact phone lookup result for {@code sms_compose} contact targets. */
+    /** Resolved contact phone lookup result for telephony contact targets. */
     public record ResolvedContact(String displayName, String phoneNumber, boolean ambiguous) {}
 
     /** Read-only contact resolver used to turn a contact query into a reviewable phone number. */
@@ -104,7 +171,7 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean openComposeDraft(String phoneNumber, String recipientName, String body);
     }
 
-    /** Visible owner-review UI callback surfacing recipient + message body; {@code choose} takes {@code null} when the owner made no choice. */
+    /** Visible owner-review UI callback; {@code choose} takes {@code null} when the owner made no choice. */
     @FunctionalInterface
     public interface ProposalReviewer {
         void review(String title, String detail, String approveLabel, String cancelLabel, Consumer<Boolean> choose);
@@ -121,19 +188,203 @@ public final class AlphaHeadlessDeviceActionClient {
         Map<String, Object> headers
     ) {}
 
+    /** Supported client-device proposal operation types negotiated by Headless Core. */
+    public sealed interface DeviceOperation permits
+        SmsComposeOperation,
+        PhoneKeypadOperation,
+        PhoneDialOperation,
+        OpenViewOperation,
+        CallsReadRecentOperation,
+        MessagesReadRecentOperation,
+        SmsLatestSenderOperation,
+        ContactShowOperation,
+        ContactCreateOperation,
+        ContactUpdateOperation,
+        ContactDeleteOperation,
+        CalendarCreateLocalOperation,
+        CalendarEditLocalOperation,
+        CalendarReadDayOperation,
+        CalendarReadNextOperation,
+        CalendarAvailabilityOperation,
+        BrowserNavigateOperation,
+        BrowserSearchOperation {
+        String type();
+    }
+
     /** Parsed {@code sms_compose} operation from a pending client-device proposal. */
     public record SmsComposeOperation(
         String targetKind,
         String targetValue,
         String body,
         boolean draft
-    ) {
+    ) implements DeviceOperation {
+        @Override public String type() {
+            return "sms_compose";
+        }
+
         public boolean isContactTarget() {
             return "contact".equals(targetKind);
         }
 
         public boolean opensConversation() {
             return draft && (body == null || body.isBlank());
+        }
+    }
+
+    /** Parsed {@code phone_keypad} operation. */
+    public record PhoneKeypadOperation(String number) implements DeviceOperation {
+        @Override public String type() {
+            return "phone_keypad";
+        }
+    }
+
+    /** Parsed {@code phone_dial} operation (opens prefilled dialer; never places a silent call). */
+    public record PhoneDialOperation(String targetKind, String targetValue) implements DeviceOperation {
+        @Override public String type() {
+            return "phone_dial";
+        }
+
+        public boolean isContactTarget() {
+            return "contact".equals(targetKind);
+        }
+    }
+
+    /** Parsed {@code open_view} operation. */
+    public record OpenViewOperation(String view) implements DeviceOperation {
+        @Override public String type() {
+            return "open_view";
+        }
+    }
+
+    /** Parsed {@code calls_read_recent} operation. */
+    public record CallsReadRecentOperation(boolean missedOnly, String window) implements DeviceOperation {
+        @Override public String type() {
+            return "calls_read_recent";
+        }
+    }
+
+    /** Parsed {@code messages_read_recent} operation. */
+    public record MessagesReadRecentOperation(String window, boolean unreadOnly, String person) implements DeviceOperation {
+        @Override public String type() {
+            return "messages_read_recent";
+        }
+    }
+
+    /** Parsed {@code sms_latest_sender} operation (v1 4-digit ending or v2 full address). */
+    public record SmsLatestSenderOperation(boolean includeAddress) implements DeviceOperation {
+        @Override public String type() {
+            return "sms_latest_sender";
+        }
+    }
+
+    /** Parsed {@code contact_show} operation. */
+    public record ContactShowOperation(String query) implements DeviceOperation {
+        @Override public String type() {
+            return "contact_show";
+        }
+    }
+
+    /** Parsed {@code contact_create} operation. */
+    public record ContactCreateOperation(
+        String displayName,
+        List<String> phoneNumbers,
+        List<String> emailAddresses
+    ) implements DeviceOperation {
+        @Override public String type() {
+            return "contact_create";
+        }
+    }
+
+    /** Parsed {@code contact_update} operation (v1 {@code set} and v2 {@code add}/{@code remove}). */
+    public record ContactUpdateOperation(
+        String query,
+        String setDisplayName,
+        List<String> setPhoneNumbers,
+        List<String> setEmailAddresses,
+        List<String> addPhoneNumbers,
+        List<String> addEmailAddresses,
+        List<String> removePhoneNumbers,
+        List<String> removeEmailAddresses
+    ) implements DeviceOperation {
+        @Override public String type() {
+            return "contact_update";
+        }
+    }
+
+    /** Parsed {@code contact_delete} operation. */
+    public record ContactDeleteOperation(String query) implements DeviceOperation {
+        @Override public String type() {
+            return "contact_delete";
+        }
+    }
+
+    /** Parsed {@code calendar_create_local} draft operation. */
+    public record CalendarCreateLocalOperation(
+        String title,
+        String description,
+        String location,
+        String start,
+        String end,
+        String timeZone
+    ) implements DeviceOperation {
+        @Override public String type() {
+            return "calendar_create_local";
+        }
+    }
+
+    /** Parsed {@code calendar_edit_local} operation. */
+    public record CalendarEditLocalOperation(
+        String eventTitle,
+        String eventDate,
+        String eventTime,
+        String changeTitle,
+        String changeDate,
+        String changeTime,
+        Integer changeDurationMinutes,
+        String changeLocation,
+        String changeDescription
+    ) implements DeviceOperation {
+        @Override public String type() {
+            return "calendar_edit_local";
+        }
+    }
+
+    /** Parsed {@code calendar_read_day} operation. */
+    public record CalendarReadDayOperation(String date, int days) implements DeviceOperation {
+        @Override public String type() {
+            return "calendar_read_day";
+        }
+    }
+
+    /** Parsed {@code calendar_read_next} operation. */
+    public record CalendarReadNextOperation() implements DeviceOperation {
+        @Override public String type() {
+            return "calendar_read_next";
+        }
+    }
+
+    /** Parsed {@code calendar_availability} operation. */
+    public record CalendarAvailabilityOperation(
+        String start,
+        String end,
+        String timeZone
+    ) implements DeviceOperation {
+        @Override public String type() {
+            return "calendar_availability";
+        }
+    }
+
+    /** Parsed {@code browser_navigate} operation (owner-reviewed HTTPS/HTTP browser navigation). */
+    public record BrowserNavigateOperation(String url, boolean newTab) implements DeviceOperation {
+        @Override public String type() {
+            return "browser_navigate";
+        }
+    }
+
+    /** Parsed {@code browser_search} operation (owner-reviewed browser search). */
+    public record BrowserSearchOperation(String query, String site) implements DeviceOperation {
+        @Override public String type() {
+            return "browser_search";
         }
     }
 
@@ -144,6 +395,15 @@ public final class AlphaHeadlessDeviceActionClient {
         String enrollmentId,
         String expiresAt,
         SmsComposeOperation operation
+    ) {}
+
+    /** Pending client-device proposal across all supported Wave B operation types. */
+    public record PendingDeviceProposal(
+        String id,
+        String digest,
+        String enrollmentId,
+        String expiresAt,
+        DeviceOperation operation
     ) {}
 
     /** Synchronous settlement outcome for deterministic testing and observability. */
@@ -157,9 +417,301 @@ public final class AlphaHeadlessDeviceActionClient {
         UNREVIEWED
     }
 
+    /** Status codes for {@code contact_show} execution. */
+    public enum ContactShowStatus {
+        SHOWN,
+        NOT_FOUND,
+        UNAVAILABLE
+    }
+
+    /** Status codes for {@code contact_update} / {@code contact_delete} execution. */
+    public enum ContactWriteStatus {
+        SAVED,
+        DELETED,
+        NOT_FOUND,
+        UNCHANGED,
+        UNAVAILABLE,
+        FAILED
+    }
+
+    /** Single call log row for {@code calls_read_recent}. */
+    public record RecentCallItem(
+        String direction,
+        String name,
+        String number,
+        long dateEpochMs,
+        String atLocalMinute,
+        int durationSeconds
+    ) {}
+
+    /** Result of {@code calls_read_recent} execution. */
+    public record CallsReadResult(
+        String status,
+        String readAt,
+        List<RecentCallItem> calls,
+        boolean truncated
+    ) {
+        public static CallsReadResult read(String readAt, List<RecentCallItem> calls, boolean truncated) {
+            return new CallsReadResult("read", readAt, calls == null ? List.of() : List.copyOf(calls), truncated);
+        }
+
+        public static CallsReadResult denied() {
+            return new CallsReadResult("denied", null, List.of(), false);
+        }
+
+        public static CallsReadResult unavailable() {
+            return new CallsReadResult("unavailable", null, List.of(), false);
+        }
+    }
+
+    /** Single SMS entry for {@code messages_read_recent}. */
+    public record RecentTextItem(
+        String direction,
+        String atLocalMinute,
+        boolean unread,
+        String body
+    ) {}
+
+    /** Single conversation bucket for {@code messages_read_recent}. */
+    public record RecentConversationItem(
+        String participant,
+        List<RecentTextItem> texts,
+        boolean more
+    ) {}
+
+    /** Result of {@code messages_read_recent} execution. */
+    public record MessagesReadResult(
+        String status,
+        String nowLocalMinute,
+        String sinceLocalMinute,
+        List<RecentConversationItem> conversations,
+        boolean more
+    ) {
+        public static MessagesReadResult read(
+            String nowLocalMinute,
+            String sinceLocalMinute,
+            List<RecentConversationItem> conversations,
+            boolean more
+        ) {
+            return new MessagesReadResult(
+                "read",
+                nowLocalMinute,
+                sinceLocalMinute,
+                conversations == null ? List.of() : List.copyOf(conversations),
+                more
+            );
+        }
+
+        public static MessagesReadResult notFound() {
+            return new MessagesReadResult("not-found", null, null, List.of(), false);
+        }
+
+        public static MessagesReadResult ambiguous() {
+            return new MessagesReadResult("ambiguous", null, null, List.of(), false);
+        }
+
+        public static MessagesReadResult unavailable() {
+            return new MessagesReadResult("unavailable", null, null, List.of(), false);
+        }
+    }
+
+    /** Result of {@code sms_latest_sender} execution. */
+    public record LatestSenderResult(
+        String status,
+        String numberEnding,
+        String address,
+        String threadId
+    ) {
+        public static LatestSenderResult foundEnding(String fourDigits) {
+            return new LatestSenderResult("found", fourDigits, null, null);
+        }
+
+        public static LatestSenderResult foundAddress(String address, String threadId) {
+            return new LatestSenderResult("found", null, address, threadId);
+        }
+
+        public static LatestSenderResult empty() {
+            return new LatestSenderResult("empty", null, null, null);
+        }
+
+        public static LatestSenderResult senderUnavailable() {
+            return new LatestSenderResult("sender-unavailable", null, null, null);
+        }
+
+        public static LatestSenderResult unavailable() {
+            return new LatestSenderResult("unavailable", null, null, null);
+        }
+    }
+
+    /** Calendar event summary matching Quint {@code DayEvent}. */
+    public record CalendarDayEvent(
+        String title,
+        String startIso,
+        String endIso,
+        boolean allDay
+    ) {}
+
+    /** Result of {@code calendar_edit_local} execution. */
+    public record CalendarEditResult(
+        String status,
+        String timeZone,
+        List<CalendarDayEvent> events,
+        CalendarDayEvent shown
+    ) {}
+
+    /** Result of {@code calendar_read_day} execution. */
+    public record CalendarDayReadResult(
+        String status,
+        String timeZone,
+        boolean complete,
+        List<CalendarDayEvent> events
+    ) {}
+
+    /** Upcoming or ongoing next calendar event matching Quint {@code NextEvent}. */
+    public record CalendarNextEvent(
+        String title,
+        String startIso,
+        String endIso,
+        boolean allDay,
+        String timing,
+        String timeZone
+    ) {}
+
+    /** Result of {@code calendar_read_next} execution. */
+    public record CalendarNextReadResult(
+        boolean available,
+        String windowStartIso,
+        String windowEndIso,
+        String timeZone,
+        CalendarNextEvent event
+    ) {
+        public static CalendarNextReadResult unavailable() {
+            return new CalendarNextReadResult(false, null, null, null, null);
+        }
+    }
+
+    /** Busy time span matching Quint {@code BusyInterval}. */
+    public record CalendarBusyInterval(
+        String startIso,
+        String endIso,
+        boolean allDay,
+        boolean tentative
+    ) {}
+
+    /** Result of {@code calendar_availability} execution. */
+    public record CalendarAvailabilityReadResult(
+        boolean available,
+        int calendarCount,
+        List<CalendarBusyInterval> busy,
+        int transparentIgnored
+    ) {
+        public static CalendarAvailabilityReadResult unavailable() {
+            return new CalendarAvailabilityReadResult(false, 0, List.of(), 0);
+        }
+    }
+
+    /** Injectable device-action execution seam for deterministic JVM tests and live Android execution. */
+    public interface DeviceActionExecutor {
+        boolean isAppInstalled(String appKey);
+
+        default boolean supportsViewOpen() {
+            return false;
+        }
+
+        default boolean supportsTelephonyReads() {
+            return false;
+        }
+
+        default boolean supportsContactWrites() {
+            return false;
+        }
+
+        default boolean supportsCalendarReads() {
+            return false;
+        }
+
+        default Instant now() {
+            return Instant.now();
+        }
+
+        default ZoneId timeZone() {
+            return ZoneId.systemDefault();
+        }
+
+        boolean openComposeDraft(String phoneNumber, String recipientName, String body);
+
+        default boolean openPhoneKeypad(String number) {
+            return false;
+        }
+
+        default String openPhoneDial(String phoneNumber) {
+            return null;
+        }
+
+        default boolean openView(String viewName) {
+            return false;
+        }
+
+        default CallsReadResult readRecentCalls(boolean missedOnly, String window) {
+            return CallsReadResult.unavailable();
+        }
+
+        default MessagesReadResult readRecentMessages(String window, boolean unreadOnly, String person) {
+            return MessagesReadResult.unavailable();
+        }
+
+        default LatestSenderResult readLatestSmsSender(boolean includeAddress) {
+            return LatestSenderResult.unavailable();
+        }
+
+        default ContactShowStatus showContact(String query) {
+            return ContactShowStatus.UNAVAILABLE;
+        }
+
+        default boolean openContactCreateDraft(String displayName, List<String> phoneNumbers, List<String> emailAddresses) {
+            return false;
+        }
+
+        default ContactWriteStatus updateContact(ContactUpdateOperation op) {
+            return ContactWriteStatus.UNAVAILABLE;
+        }
+
+        default ContactWriteStatus deleteContact(String query) {
+            return ContactWriteStatus.UNAVAILABLE;
+        }
+
+        default boolean openCalendarCreateDraft(CalendarCreateLocalOperation op) {
+            return false;
+        }
+
+        default CalendarEditResult editLocalCalendarEvent(CalendarEditLocalOperation op) {
+            return null;
+        }
+
+        default CalendarDayReadResult readCalendarDay(String date, int days) {
+            return null;
+        }
+
+        default CalendarNextReadResult readCalendarNext() {
+            return CalendarNextReadResult.unavailable();
+        }
+
+        default CalendarAvailabilityReadResult readCalendarAvailability(String startIso, String endIso, String timeZone) {
+            return CalendarAvailabilityReadResult.unavailable();
+        }
+
+        default boolean openBrowserUrl(String url, boolean newTab) {
+            return false;
+        }
+
+        default boolean searchBrowser(String query, String site) {
+            return false;
+        }
+    }
+
     private final KeyProvider keyProvider;
     private final ContactResolver contactResolver;
-    private final ComposeLauncher composeLauncher;
+    private final DeviceActionExecutor actionExecutor;
     private final ExecutorService executor;
     private final String channelOwner = "headless-device-" + UUID.randomUUID();
     private final Object enrollmentLock = new Object();
@@ -176,7 +728,7 @@ public final class AlphaHeadlessDeviceActionClient {
         Context appContext = context.getApplicationContext();
         this.keyProvider = slot -> AlphaMediaEnrollmentPlugin.keyForSlot(appContext, slot);
         this.contactResolver = query -> resolveAndroidContact(appContext, query);
-        this.composeLauncher = createAndroidComposeLauncher(appContext);
+        this.actionExecutor = createAndroidDeviceActionExecutor(appContext);
         this.executor = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "AlphaHeadlessDeviceAction");
             thread.setDaemon(true);
@@ -190,10 +742,31 @@ public final class AlphaHeadlessDeviceActionClient {
         ComposeLauncher composeLauncher,
         ExecutorService executor
     ) {
+        this(keyProvider, contactResolver, adaptComposeLauncher(composeLauncher), executor);
+    }
+
+    AlphaHeadlessDeviceActionClient(
+        KeyProvider keyProvider,
+        ContactResolver contactResolver,
+        DeviceActionExecutor actionExecutor,
+        ExecutorService executor
+    ) {
         this.keyProvider = keyProvider;
         this.contactResolver = contactResolver;
-        this.composeLauncher = composeLauncher;
+        this.actionExecutor = actionExecutor;
         this.executor = executor;
+    }
+
+    private static DeviceActionExecutor adaptComposeLauncher(ComposeLauncher composeLauncher) {
+        return new DeviceActionExecutor() {
+            @Override public boolean isAppInstalled(String appKey) {
+                return "messages".equals(appKey) && composeLauncher != null && composeLauncher.isMessagesInstalled();
+            }
+
+            @Override public boolean openComposeDraft(String phoneNumber, String recipientName, String body) {
+                return composeLauncher != null && composeLauncher.openComposeDraft(phoneNumber, recipientName, body);
+            }
+        };
     }
 
     /** Computes the exact slot identifier shared with {@code media-review.vibe} ({@code device:<sha256>}). */
@@ -263,9 +836,81 @@ public final class AlphaHeadlessDeviceActionClient {
         return state == null ? Map.of() : state.headers();
     }
 
-    /** Ensures the phone is enrolled for {@code sms.compose.v1}/{@code sms.compose.v2} over {@code rpc}. */
+    /** Computes the ordered list of safe, locally supported capabilities offered by the agent. */
+    List<String> computeNegotiatedCapabilities(Set<String> offered) {
+        if (offered == null || offered.isEmpty() || actionExecutor == null) {
+            return List.of();
+        }
+        boolean hasMessages = actionExecutor.isAppInstalled("messages");
+        boolean hasPhone = actionExecutor.isAppInstalled("phone");
+        boolean hasContacts = actionExecutor.isAppInstalled("contacts");
+        boolean hasCalendar = actionExecutor.isAppInstalled("calendar");
+        boolean hasBrowser = actionExecutor.isAppInstalled("browser");
+        Set<String> negotiated = new LinkedHashSet<>();
+
+        if (hasMessages) {
+            addIfOffered(negotiated, offered, CAP_SMS_COMPOSE_V1);
+            addIfOffered(negotiated, offered, CAP_SMS_COMPOSE_V2);
+            if (actionExecutor.supportsTelephonyReads()) {
+                addIfOffered(negotiated, offered, CAP_MESSAGES_RECENT_READ_V1);
+                addIfOffered(negotiated, offered, CAP_SMS_LATEST_SENDER_V1);
+                addIfOffered(negotiated, offered, CAP_SMS_LATEST_SENDER_V2);
+            }
+        }
+        if (hasPhone) {
+            addIfOffered(negotiated, offered, CAP_PHONE_KEYPAD_V1);
+            addIfOffered(negotiated, offered, CAP_PHONE_DIAL_V1);
+            addIfOffered(negotiated, offered, CAP_CONTACTS_LOOKUP_V1);
+            if (actionExecutor.supportsTelephonyReads()) {
+                addIfOffered(negotiated, offered, CAP_CALLS_RECENT_READ_V1);
+            }
+        }
+        if ((hasPhone || hasMessages || hasContacts) && actionExecutor.supportsViewOpen()) {
+            addIfOffered(negotiated, offered, CAP_VIEWS_TELEPHONY_V1);
+        }
+        if (hasContacts) {
+            addIfOffered(negotiated, offered, CAP_CONTACTS_LOOKUP_V1);
+            addIfOffered(negotiated, offered, CAP_CONTACTS_SHOW_V1);
+            addIfOffered(negotiated, offered, CAP_CONTACTS_DRAFT_V1);
+            if (actionExecutor.supportsContactWrites()) {
+                addIfOffered(negotiated, offered, CAP_CONTACTS_WRITE_V1);
+                addIfOffered(negotiated, offered, CAP_CONTACTS_WRITE_V2);
+            }
+        }
+        if (hasCalendar) {
+            addIfOffered(negotiated, offered, CAP_CALENDAR_DRAFT_V1);
+            if (actionExecutor.supportsCalendarReads()) {
+                addIfOffered(negotiated, offered, CAP_CALENDAR_EDIT_DRAFT_V1);
+                addIfOffered(negotiated, offered, CAP_CALENDAR_DAY_READ_V1);
+                addIfOffered(negotiated, offered, CAP_CALENDAR_NEXT_READ_V1);
+                addIfOffered(negotiated, offered, CAP_CALENDAR_AVAILABILITY_READ_V1);
+            }
+        }
+        if (hasBrowser) {
+            addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_NEW_TAB_V1);
+            addIfOffered(negotiated, offered, CAP_BROWSER_SEARCH_V1);
+        }
+        return List.copyOf(negotiated);
+    }
+
+    private boolean hasAnySupportedApp() {
+        if (actionExecutor == null) return false;
+        return actionExecutor.isAppInstalled("messages")
+            || actionExecutor.isAppInstalled("phone")
+            || actionExecutor.isAppInstalled("contacts")
+            || actionExecutor.isAppInstalled("calendar")
+            || actionExecutor.isAppInstalled("browser");
+    }
+
+    private static void addIfOffered(Set<String> target, Set<String> offered, String capability) {
+        if (offered.contains(capability)) {
+            target.add(capability);
+        }
+    }
+
+    /** Ensures the phone is enrolled for supported client-device capabilities over {@code rpc}. */
     public EnrollmentState ensureEnrolled(Rpc rpc, long servingEpoch) {
-        if (rpc == null || !composeLauncher.isMessagesInstalled()) {
+        if (rpc == null || !hasAnySupportedApp()) {
             return null;
         }
         EnrollmentState current = cachedEnrollment;
@@ -296,9 +941,7 @@ public final class AlphaHeadlessDeviceActionClient {
                     String cap = offeredArray.optString(i, "").trim();
                     if (!cap.isEmpty()) offered.add(cap);
                 }
-                List<String> negotiated = new ArrayList<>();
-                if (offered.contains(CAP_SMS_COMPOSE_V1)) negotiated.add(CAP_SMS_COMPOSE_V1);
-                if (offered.contains(CAP_SMS_COMPOSE_V2)) negotiated.add(CAP_SMS_COMPOSE_V2);
+                List<String> negotiated = computeNegotiatedCapabilities(offered);
                 if (negotiated.isEmpty()) {
                     return null;
                 }
@@ -384,7 +1027,7 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    /** Polls {@code GET /api/client-devices/proposals} asynchronously and presents any pending SMS proposal for owner review. */
+    /** Polls {@code GET /api/client-devices/proposals} asynchronously and presents any pending proposal for owner review. */
     public void pollAndReviewPendingProposalsAsync(AgentChannel channel, ProposalReviewer reviewer) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || channel == null || reviewer == null) {
             return;
@@ -397,7 +1040,7 @@ public final class AlphaHeadlessDeviceActionClient {
         }
     }
 
-    /** Polls pending {@code sms_compose} proposals and gates execution strictly behind {@code reviewer}. */
+    /** Polls pending client-device proposals and gates execution strictly behind {@code reviewer}. */
     public List<CompletableFuture<ExecutionOutcome>> pollAndReviewPendingProposals(
         Rpc rpc,
         long servingEpoch,
@@ -410,22 +1053,35 @@ public final class AlphaHeadlessDeviceActionClient {
         if (state == null) {
             return List.of();
         }
-        List<PendingSmsProposal> proposals = fetchPendingSmsProposals(rpc, state);
+        List<PendingDeviceProposal> proposals = fetchPendingProposals(rpc, state);
         if (proposals.isEmpty()) {
             return List.of();
         }
         List<CompletableFuture<ExecutionOutcome>> outcomes = new ArrayList<>();
-        for (PendingSmsProposal proposal : proposals) {
+        for (PendingDeviceProposal proposal : proposals) {
             if (!handledProposalIds.add(proposal.id())) {
                 continue;
             }
-            outcomes.add(reviewAndExecuteProposal(rpc, state, proposal, reviewer));
+            outcomes.add(reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer));
         }
         return outcomes;
     }
 
     /** Fetches pending {@code sms_compose} proposals matching the active enrollment. */
     public List<PendingSmsProposal> fetchPendingSmsProposals(Rpc rpc, EnrollmentState state) {
+        List<PendingDeviceProposal> all = fetchPendingProposals(rpc, state);
+        if (all.isEmpty()) return List.of();
+        List<PendingSmsProposal> sms = new ArrayList<>();
+        for (PendingDeviceProposal item : all) {
+            if (item.operation() instanceof SmsComposeOperation op) {
+                sms.add(new PendingSmsProposal(item.id(), item.digest(), item.enrollmentId(), item.expiresAt(), op));
+            }
+        }
+        return sms;
+    }
+
+    /** Fetches all pending supported client-device proposals matching the active enrollment. */
+    public List<PendingDeviceProposal> fetchPendingProposals(Rpc rpc, EnrollmentState state) {
         if (rpc == null || state == null) {
             return List.of();
         }
@@ -443,7 +1099,8 @@ public final class AlphaHeadlessDeviceActionClient {
                 return List.of();
             }
             JSONObject root = new JSONObject(new String(resp.body(), StandardCharsets.UTF_8));
-            return parsePendingSmsProposals(root.optJSONArray("proposals"), state.enrollmentId(), Instant.now());
+            Instant now = actionExecutor == null ? Instant.now() : actionExecutor.now();
+            return parsePendingProposals(root.optJSONArray("proposals"), state.enrollmentId(), now);
         } catch (Exception failed) {
             warnQuietly("Polling client-device proposals failed: " + failed.getMessage());
             return List.of();
@@ -456,10 +1113,27 @@ public final class AlphaHeadlessDeviceActionClient {
         String expectedEnrollmentId,
         Instant now
     ) {
+        List<PendingDeviceProposal> all = parsePendingProposals(proposals, expectedEnrollmentId, now);
+        if (all.isEmpty()) return List.of();
+        List<PendingSmsProposal> found = new ArrayList<>();
+        for (PendingDeviceProposal item : all) {
+            if (item.operation() instanceof SmsComposeOperation op) {
+                found.add(new PendingSmsProposal(item.id(), item.digest(), item.enrollmentId(), item.expiresAt(), op));
+            }
+        }
+        return found;
+    }
+
+    /** Parses pending, unexpired supported client-device proposals from a {@code GET /proposals} array. */
+    public static List<PendingDeviceProposal> parsePendingProposals(
+        JSONArray proposals,
+        String expectedEnrollmentId,
+        Instant now
+    ) {
         if (proposals == null || proposals.length() == 0) {
             return List.of();
         }
-        List<PendingSmsProposal> found = new ArrayList<>();
+        List<PendingDeviceProposal> found = new ArrayList<>();
         for (int i = 0; i < proposals.length(); i++) {
             JSONObject entry = proposals.optJSONObject(i);
             if (entry == null) continue;
@@ -480,11 +1154,38 @@ public final class AlphaHeadlessDeviceActionClient {
                 && !enrollmentId.isEmpty() && !expectedEnrollmentId.equals(enrollmentId)) {
                 continue;
             }
-            SmsComposeOperation op = parseSmsComposeOperation(payload.optJSONObject("operation"));
+            DeviceOperation op = parseDeviceOperation(payload.optJSONObject("operation"));
             if (op == null) continue;
-            found.add(new PendingSmsProposal(id, digest, enrollmentId, expiresAt, op));
+            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op));
         }
         return found;
+    }
+
+    /** Parses any supported Wave B client-device operation; returns {@code null} for unsupported or disallowed ops. */
+    public static DeviceOperation parseDeviceOperation(JSONObject operation) {
+        if (operation == null) return null;
+        String type = operation.optString("type", "").trim();
+        return switch (type) {
+            case "sms_compose" -> parseSmsComposeOperation(operation);
+            case "phone_keypad" -> parsePhoneKeypadOperation(operation);
+            case "phone_dial" -> parsePhoneDialOperation(operation);
+            case "open_view" -> parseOpenViewOperation(operation);
+            case "calls_read_recent" -> parseCallsReadRecentOperation(operation);
+            case "messages_read_recent" -> parseMessagesReadRecentOperation(operation);
+            case "sms_latest_sender" -> parseSmsLatestSenderOperation(operation);
+            case "contact_show" -> parseContactShowOperation(operation);
+            case "contact_create" -> parseContactCreateOperation(operation);
+            case "contact_update" -> parseContactUpdateOperation(operation);
+            case "contact_delete" -> parseContactDeleteOperation(operation);
+            case "calendar_create_local" -> parseCalendarCreateLocalOperation(operation);
+            case "calendar_edit_local" -> parseCalendarEditLocalOperation(operation);
+            case "calendar_read_day" -> parseCalendarReadDayOperation(operation);
+            case "calendar_read_next" -> new CalendarReadNextOperation();
+            case "calendar_availability" -> parseCalendarAvailabilityOperation(operation);
+            case "browser_navigate" -> parseBrowserNavigateOperation(operation);
+            case "browser_search" -> parseBrowserSearchOperation(operation);
+            default -> null;
+        };
     }
 
     /** Parses an {@code sms_compose} v1 or v2 operation object. */
@@ -492,12 +1193,7 @@ public final class AlphaHeadlessDeviceActionClient {
         if (operation == null || !"sms_compose".equals(operation.optString("type", ""))) {
             return null;
         }
-        String body = operation.has("body") && !operation.isNull("body")
-            ? operation.optString("body", "").trim()
-            : null;
-        if (body != null && body.isEmpty()) {
-            body = null;
-        }
+        String body = optTrimmedString(operation, "body");
         if (operation.has("target")) {
             JSONObject target = operation.optJSONObject("target");
             if (target == null) return null;
@@ -507,41 +1203,237 @@ public final class AlphaHeadlessDeviceActionClient {
                 return null;
             }
             if ("number".equals(kind)) {
-                String number = target.optString("number", "").trim();
-                return number.isEmpty() ? null : new SmsComposeOperation("number", number, body, draft);
+                String number = optTrimmedString(target, "number");
+                return number == null ? null : new SmsComposeOperation("number", number, body, draft);
             }
             if ("contact".equals(kind)) {
-                String query = target.optString("query", "").trim();
-                return query.isEmpty() ? null : new SmsComposeOperation("contact", query, body, draft);
+                String query = optTrimmedString(target, "query");
+                return query == null ? null : new SmsComposeOperation("contact", query, body, draft);
             }
             return null;
         }
-        String query = operation.optString("query", "").trim();
-        if (query.isEmpty() || body == null) {
+        String query = optTrimmedString(operation, "query");
+        if (query == null || body == null) {
             return null;
         }
         return new SmsComposeOperation("contact", query, body, false);
     }
 
-    /** Surfaces the mandatory owner-review card for {@code proposal} and settles only after owner decision. */
+    private static PhoneKeypadOperation parsePhoneKeypadOperation(JSONObject operation) {
+        String number = optTrimmedString(operation, "number");
+        if (number != null && !PHONE_NUMBER_PATTERN.matcher(number).matches()) {
+            return null;
+        }
+        return new PhoneKeypadOperation(number);
+    }
+
+    private static PhoneDialOperation parsePhoneDialOperation(JSONObject operation) {
+        JSONObject target = operation.optJSONObject("target");
+        if (target == null) return null;
+        String kind = target.optString("kind", "").trim();
+        if ("number".equals(kind)) {
+            String number = optTrimmedString(target, "number");
+            return number == null ? null : new PhoneDialOperation("number", number);
+        }
+        if ("contact".equals(kind)) {
+            String query = optTrimmedString(target, "query");
+            return query == null ? null : new PhoneDialOperation("contact", query);
+        }
+        return null;
+    }
+
+    private static OpenViewOperation parseOpenViewOperation(JSONObject operation) {
+        String view = optTrimmedString(operation, "view");
+        if (view == null || !SUPPORTED_OPEN_VIEWS.contains(view)) {
+            return null;
+        }
+        return new OpenViewOperation(view);
+    }
+
+    private static CallsReadRecentOperation parseCallsReadRecentOperation(JSONObject operation) {
+        boolean missedOnly = Boolean.TRUE.equals(operation.opt("missedOnly"));
+        String window = optTrimmedString(operation, "window");
+        if (window != null && !"today".equals(window) && !"yesterday".equals(window) && !"week".equals(window)) {
+            return null;
+        }
+        return new CallsReadRecentOperation(missedOnly, window);
+    }
+
+    private static MessagesReadRecentOperation parseMessagesReadRecentOperation(JSONObject operation) {
+        String window = optTrimmedString(operation, "window");
+        if (!"today".equals(window) && !"week".equals(window) && !"all".equals(window)) {
+            return null;
+        }
+        boolean unreadOnly = Boolean.TRUE.equals(operation.opt("unreadOnly"));
+        String person = optTrimmedString(operation, "person");
+        return new MessagesReadRecentOperation(window, unreadOnly, person);
+    }
+
+    private static SmsLatestSenderOperation parseSmsLatestSenderOperation(JSONObject operation) {
+        boolean includeAddress = operation.has("includeAddress") && Boolean.TRUE.equals(operation.opt("includeAddress"));
+        return new SmsLatestSenderOperation(includeAddress);
+    }
+
+    private static ContactShowOperation parseContactShowOperation(JSONObject operation) {
+        String query = optTrimmedString(operation, "query");
+        return query == null ? null : new ContactShowOperation(query);
+    }
+
+    private static ContactCreateOperation parseContactCreateOperation(JSONObject operation) {
+        JSONObject contact = operation.optJSONObject("contact");
+        if (contact == null) return null;
+        String displayName = optTrimmedString(contact, "displayName");
+        List<String> phones = readStringList(contact.optJSONArray("phoneNumbers"));
+        List<String> emails = readStringList(contact.optJSONArray("emailAddresses"));
+        return new ContactCreateOperation(displayName, phones, emails);
+    }
+
+    private static ContactUpdateOperation parseContactUpdateOperation(JSONObject operation) {
+        String query = optTrimmedString(operation, "query");
+        if (query == null) return null;
+        JSONObject set = operation.optJSONObject("set");
+        JSONObject add = operation.optJSONObject("add");
+        JSONObject remove = operation.optJSONObject("remove");
+        if (set == null && add == null && remove == null) return null;
+        String setName = set == null ? null : optTrimmedString(set, "displayName");
+        List<String> setPhones = set != null && set.has("phoneNumbers") ? readStringList(set.optJSONArray("phoneNumbers")) : null;
+        List<String> setEmails = set != null && set.has("emailAddresses") ? readStringList(set.optJSONArray("emailAddresses")) : null;
+        List<String> addPhones = add != null && add.has("phoneNumbers") ? readStringList(add.optJSONArray("phoneNumbers")) : null;
+        List<String> addEmails = add != null && add.has("emailAddresses") ? readStringList(add.optJSONArray("emailAddresses")) : null;
+        List<String> remPhones = remove != null && remove.has("phoneNumbers") ? readStringList(remove.optJSONArray("phoneNumbers")) : null;
+        List<String> remEmails = remove != null && remove.has("emailAddresses") ? readStringList(remove.optJSONArray("emailAddresses")) : null;
+        if (setName == null && setPhones == null && setEmails == null
+            && (addPhones == null || addPhones.isEmpty()) && (addEmails == null || addEmails.isEmpty())
+            && (remPhones == null || remPhones.isEmpty()) && (remEmails == null || remEmails.isEmpty())) {
+            return null;
+        }
+        return new ContactUpdateOperation(query, setName, setPhones, setEmails, addPhones, addEmails, remPhones, remEmails);
+    }
+
+    private static ContactDeleteOperation parseContactDeleteOperation(JSONObject operation) {
+        String query = optTrimmedString(operation, "query");
+        return query == null ? null : new ContactDeleteOperation(query);
+    }
+
+    private static CalendarCreateLocalOperation parseCalendarCreateLocalOperation(JSONObject operation) {
+        JSONObject fields = operation.optJSONObject("fields");
+        if (fields == null) return null;
+        String title = optTrimmedString(fields, "title");
+        String description = optTrimmedString(fields, "description");
+        String location = optTrimmedString(fields, "location");
+        String start = optTrimmedString(fields, "start");
+        String end = optTrimmedString(fields, "end");
+        String timeZone = optTrimmedString(fields, "timeZone");
+        if ((start != null) != (end != null)) return null;
+        if (start != null && (parseInstantOrNull(start) == null || parseInstantOrNull(end) == null)) return null;
+        return new CalendarCreateLocalOperation(title, description, location, start, end, timeZone);
+    }
+
+    private static CalendarEditLocalOperation parseCalendarEditLocalOperation(JSONObject operation) {
+        JSONObject event = operation.optJSONObject("event");
+        JSONObject change = operation.optJSONObject("change");
+        if (event == null || change == null) return null;
+        String eventTitle = optTrimmedString(event, "title");
+        String eventDate = optTrimmedString(event, "date");
+        String eventTime = optTrimmedString(event, "time");
+        if (eventDate != null && !CIVIL_DATE_PATTERN.matcher(eventDate).matches()) return null;
+        if (eventTime != null && !CLOCK_TIME_PATTERN.matcher(eventTime).matches()) return null;
+        String changeTitle = optTrimmedString(change, "title");
+        String changeDate = optTrimmedString(change, "date");
+        String changeTime = optTrimmedString(change, "time");
+        if (changeDate != null && !CIVIL_DATE_PATTERN.matcher(changeDate).matches()) return null;
+        if (changeTime != null && !CLOCK_TIME_PATTERN.matcher(changeTime).matches()) return null;
+        Integer durationMinutes = null;
+        if (change.has("durationMinutes") && !change.isNull("durationMinutes")) {
+            int raw = change.optInt("durationMinutes", -1);
+            if (raw < 1) return null;
+            durationMinutes = raw;
+        }
+        String changeLocation = optTrimmedString(change, "location");
+        String changeDescription = optTrimmedString(change, "description");
+        return new CalendarEditLocalOperation(
+            eventTitle, eventDate, eventTime,
+            changeTitle, changeDate, changeTime, durationMinutes, changeLocation, changeDescription
+        );
+    }
+
+    private static CalendarReadDayOperation parseCalendarReadDayOperation(JSONObject operation) {
+        String date = optTrimmedString(operation, "date");
+        if (date == null || !CIVIL_DATE_PATTERN.matcher(date).matches() || parseLocalDateOrNull(date) == null) {
+            return null;
+        }
+        int days = 1;
+        if (operation.has("days") && !operation.isNull("days")) {
+            days = operation.optInt("days", -1);
+            if (days < 1 || days > 31) return null;
+        }
+        return new CalendarReadDayOperation(date, days);
+    }
+
+    private static CalendarAvailabilityOperation parseCalendarAvailabilityOperation(JSONObject operation) {
+        String start = optTrimmedString(operation, "start");
+        String end = optTrimmedString(operation, "end");
+        String timeZone = optTrimmedString(operation, "timeZone");
+        if (start == null || end == null || timeZone == null) return null;
+        Instant startInst = parseInstantOrNull(start);
+        Instant endInst = parseInstantOrNull(end);
+        if (startInst == null || endInst == null || !endInst.isAfter(startInst)) return null;
+        if (parseZoneOrNull(timeZone) == null) return null;
+        return new CalendarAvailabilityOperation(start, end, timeZone);
+    }
+
+    private static BrowserNavigateOperation parseBrowserNavigateOperation(JSONObject operation) {
+        String rawUrl = optTrimmedString(operation, "url");
+        String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(rawUrl);
+        if (safeUrl == null) return null;
+        boolean newTab = Boolean.TRUE.equals(operation.opt("newTab"));
+        return new BrowserNavigateOperation(safeUrl, newTab);
+    }
+
+    private static BrowserSearchOperation parseBrowserSearchOperation(JSONObject operation) {
+        String query = optTrimmedString(operation, "query");
+        if (query == null || query.length() > 512) return null;
+        String site = optTrimmedString(operation, "site");
+        if (site != null && site.length() > 512) return null;
+        return new BrowserSearchOperation(query, site);
+    }
+
+    /** Surfaces the mandatory owner-review card for an SMS {@code proposal} and settles only after owner decision. */
     public CompletableFuture<ExecutionOutcome> reviewAndExecuteProposal(
         Rpc rpc,
         EnrollmentState state,
         PendingSmsProposal proposal,
         ProposalReviewer reviewer
     ) {
+        if (proposal == null) {
+            return CompletableFuture.completedFuture(ExecutionOutcome.ABORTED);
+        }
+        PendingDeviceProposal wrapped = new PendingDeviceProposal(
+            proposal.id(),
+            proposal.digest(),
+            proposal.enrollmentId(),
+            proposal.expiresAt(),
+            proposal.operation()
+        );
+        return reviewAndExecuteDeviceProposal(rpc, state, wrapped, reviewer);
+    }
+
+    /** Surfaces the mandatory owner-review card for any supported {@code proposal} and settles only after owner decision. */
+    public CompletableFuture<ExecutionOutcome> reviewAndExecuteDeviceProposal(
+        Rpc rpc,
+        EnrollmentState state,
+        PendingDeviceProposal proposal,
+        ProposalReviewer reviewer
+    ) {
         CompletableFuture<ExecutionOutcome> settled = new CompletableFuture<>();
-        if (rpc == null || state == null || proposal == null || reviewer == null) {
+        if (rpc == null || state == null || proposal == null || proposal.operation() == null || reviewer == null) {
             settled.complete(ExecutionOutcome.ABORTED);
             return settled;
         }
-        SmsComposeOperation op = proposal.operation();
-        ResolvedContact resolved = resolveTarget(op);
-        String title = op.opensConversation() ? "Open text conversation?" : "Open text message draft?";
-        String detail = buildReviewDetail(op, resolved);
-        String approveLabel = op.opensConversation() ? "Open Messages" : "Open draft";
-        String cancelLabel = "Cancel";
-        reviewer.review(title, detail, approveLabel, cancelLabel, approved -> {
+        DeviceOperation op = proposal.operation();
+        ResolvedContact preResolved = preResolveForReview(op);
+        ReviewPrompt prompt = buildReviewPrompt(op, preResolved);
+        reviewer.review(prompt.title(), prompt.detail(), prompt.approveLabel(), prompt.cancelLabel(), approved -> {
             if (approved == null) {
                 handledProposalIds.remove(proposal.id());
                 settled.complete(ExecutionOutcome.UNREVIEWED);
@@ -549,13 +1441,7 @@ public final class AlphaHeadlessDeviceActionClient {
             }
             try {
                 executor.execute(() -> {
-                    ExecutionOutcome outcome = settleOwnerDecision(
-                        rpc,
-                        state,
-                        proposal,
-                        resolved,
-                        approved
-                    );
+                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, approved);
                     settled.complete(outcome);
                 });
             } catch (RejectedExecutionException closed) {
@@ -565,11 +1451,176 @@ public final class AlphaHeadlessDeviceActionClient {
         return settled;
     }
 
+    private ResolvedContact preResolveForReview(DeviceOperation op) {
+        if (op instanceof SmsComposeOperation sms) {
+            return resolveRecipient(sms.isContactTarget(), sms.targetValue());
+        }
+        if (op instanceof PhoneDialOperation dial) {
+            return resolveRecipient(dial.isContactTarget(), dial.targetValue());
+        }
+        return null;
+    }
+
+    private ResolvedContact resolveRecipient(boolean contactTarget, String targetValue) {
+        if (!contactTarget) {
+            return new ResolvedContact(targetValue, targetValue, false);
+        }
+        return contactResolver == null ? null : contactResolver.resolve(targetValue);
+    }
+
+    private record ReviewPrompt(String title, String detail, String approveLabel, String cancelLabel) {}
+
+    private static ReviewPrompt buildReviewPrompt(DeviceOperation op, ResolvedContact resolved) {
+        if (op instanceof SmsComposeOperation sms) {
+            String title = sms.opensConversation() ? "Open text conversation?" : "Open text message draft?";
+            String approve = sms.opensConversation() ? "Open Messages" : "Open draft";
+            return new ReviewPrompt(title, buildReviewDetail(sms, resolved), approve, "Cancel");
+        }
+        if (op instanceof PhoneKeypadOperation keypad) {
+            String detail = keypad.number() == null
+                ? "Open the Phone keypad."
+                : "Open the Phone keypad prefilled with " + keypad.number() + " (does not place a call).";
+            return new ReviewPrompt("Open phone keypad?", detail, "Open keypad", "Cancel");
+        }
+        if (op instanceof PhoneDialOperation dial) {
+            StringBuilder sb = new StringBuilder("Dialer target: ");
+            appendResolvedRecipient(sb, dial.isContactTarget(), dial.targetValue(), resolved);
+            sb.append("\n\nOpens the dialer with this number prefilled. No call will be placed automatically.");
+            return new ReviewPrompt("Open dialer?", sb.toString(), "Open dialer", "Cancel");
+        }
+        if (op instanceof OpenViewOperation openView) {
+            String label = capitalizeViewLabel(openView.view());
+            return new ReviewPrompt("Open " + label + "?", "Switch to " + label + " on your phone.", "Open app", "Cancel");
+        }
+        if (op instanceof CallsReadRecentOperation calls) {
+            String scope = calls.missedOnly() ? "recent missed calls" : "recent calls";
+            String win = calls.window() == null ? "" : " from " + calls.window();
+            return new ReviewPrompt(
+                "Share recent call history?",
+                "Read " + scope + win + " from your phone's call log and share them with Ask Alpha.",
+                "Share calls",
+                "Cancel"
+            );
+        }
+        if (op instanceof MessagesReadRecentOperation msgs) {
+            StringBuilder sb = new StringBuilder("Read ");
+            sb.append(msgs.unreadOnly() ? "unread " : "recent ");
+            sb.append("text messages (window: ").append(msgs.window()).append(')');
+            if (msgs.person() != null) {
+                sb.append(" with ").append(msgs.person());
+            }
+            sb.append(" and share them with Ask Alpha.");
+            return new ReviewPrompt("Share recent text messages?", sb.toString(), "Share messages", "Cancel");
+        }
+        if (op instanceof SmsLatestSenderOperation sender) {
+            String detail = sender.includeAddress()
+                ? "Read the phone number of the latest incoming SMS sender and share it with Ask Alpha."
+                : "Read the last 4 digits of the latest incoming SMS sender and share them with Ask Alpha.";
+            return new ReviewPrompt("Share latest SMS sender?", detail, "Share sender", "Cancel");
+        }
+        if (op instanceof ContactShowOperation show) {
+            return new ReviewPrompt(
+                "Open contact?",
+                "Open contact details for " + show.query() + " in Contacts.",
+                "Open contact",
+                "Cancel"
+            );
+        }
+        if (op instanceof ContactCreateOperation create) {
+            StringBuilder sb = new StringBuilder("Open a new contact draft in Contacts:");
+            if (create.displayName() != null) sb.append("\nName: ").append(create.displayName());
+            if (!create.phoneNumbers().isEmpty()) sb.append("\nPhone: ").append(String.join(", ", create.phoneNumbers()));
+            if (!create.emailAddresses().isEmpty()) sb.append("\nEmail: ").append(String.join(", ", create.emailAddresses()));
+            return new ReviewPrompt("Open new contact draft?", sb.toString(), "Open draft", "Cancel");
+        }
+        if (op instanceof ContactUpdateOperation update) {
+            StringBuilder sb = new StringBuilder("Update contact \"").append(update.query()).append("\":");
+            if (update.setDisplayName() != null) sb.append("\nSet name: ").append(update.setDisplayName());
+            if (update.setPhoneNumbers() != null) sb.append("\nSet phones: ").append(String.join(", ", update.setPhoneNumbers()));
+            if (update.setEmailAddresses() != null) sb.append("\nSet emails: ").append(String.join(", ", update.setEmailAddresses()));
+            if (update.addPhoneNumbers() != null && !update.addPhoneNumbers().isEmpty()) {
+                sb.append("\nAdd phones: ").append(String.join(", ", update.addPhoneNumbers()));
+            }
+            if (update.addEmailAddresses() != null && !update.addEmailAddresses().isEmpty()) {
+                sb.append("\nAdd emails: ").append(String.join(", ", update.addEmailAddresses()));
+            }
+            if (update.removePhoneNumbers() != null && !update.removePhoneNumbers().isEmpty()) {
+                sb.append("\nRemove phones: ").append(String.join(", ", update.removePhoneNumbers()));
+            }
+            if (update.removeEmailAddresses() != null && !update.removeEmailAddresses().isEmpty()) {
+                sb.append("\nRemove emails: ").append(String.join(", ", update.removeEmailAddresses()));
+            }
+            return new ReviewPrompt("Update contact?", sb.toString(), "Save changes", "Cancel");
+        }
+        if (op instanceof ContactDeleteOperation del) {
+            return new ReviewPrompt(
+                "Delete contact?",
+                "Permanently delete contact \"" + del.query() + "\" from your phone.",
+                "Delete contact",
+                "Cancel"
+            );
+        }
+        if (op instanceof CalendarCreateLocalOperation cal) {
+            StringBuilder sb = new StringBuilder("Open a new event draft in Calendar:");
+            if (cal.title() != null) sb.append("\nTitle: ").append(cal.title());
+            if (cal.start() != null && cal.end() != null) sb.append("\nWhen: ").append(cal.start()).append(" to ").append(cal.end());
+            if (cal.location() != null) sb.append("\nLocation: ").append(cal.location());
+            if (cal.description() != null) sb.append("\nNotes: ").append(cal.description());
+            return new ReviewPrompt("Open new calendar event draft?", sb.toString(), "Open draft", "Cancel");
+        }
+        if (op instanceof CalendarEditLocalOperation edit) {
+            StringBuilder sb = new StringBuilder("Find and open local calendar event to edit:");
+            if (edit.eventTitle() != null) sb.append("\nEvent: ").append(edit.eventTitle());
+            if (edit.eventDate() != null) sb.append("\nDate: ").append(edit.eventDate());
+            if (edit.eventTime() != null) sb.append("\nTime: ").append(edit.eventTime());
+            if (edit.changeTitle() != null) sb.append("\nNew title: ").append(edit.changeTitle());
+            if (edit.changeDate() != null) sb.append("\nNew date: ").append(edit.changeDate());
+            if (edit.changeTime() != null) sb.append("\nNew time: ").append(edit.changeTime());
+            if (edit.changeLocation() != null) sb.append("\nNew location: ").append(edit.changeLocation());
+            return new ReviewPrompt("Open calendar event to edit?", sb.toString(), "Open event", "Cancel");
+        }
+        if (op instanceof CalendarReadDayOperation day) {
+            String span = day.days() == 1 ? day.date() : (day.date() + " (" + day.days() + " days)");
+            return new ReviewPrompt(
+                "Share calendar events?",
+                "Read your phone calendar for " + span + " and share events with Ask Alpha.",
+                "Share schedule",
+                "Cancel"
+            );
+        }
+        if (op instanceof CalendarReadNextOperation) {
+            return new ReviewPrompt(
+                "Share next calendar event?",
+                "Read your next upcoming calendar event (within 30 days) and share it with Ask Alpha.",
+                "Share next event",
+                "Cancel"
+            );
+        }
+        if (op instanceof BrowserNavigateOperation nav) {
+            String title = nav.newTab() ? "Open website in new tab?" : "Open website in Browser?";
+            return new ReviewPrompt(title, nav.url(), "Open link", "Cancel");
+        }
+        if (op instanceof BrowserSearchOperation search) {
+            String detail = search.site() == null
+                ? "Search for: " + search.query()
+                : "Search " + search.site() + " for: " + search.query();
+            return new ReviewPrompt("Search in Browser?", detail, "Search", "Cancel");
+        }
+        CalendarAvailabilityOperation avail = (CalendarAvailabilityOperation) op;
+        return new ReviewPrompt(
+            "Share calendar availability?",
+            "Check free/busy calendar slots from " + avail.start() + " to " + avail.end()
+                + " (" + avail.timeZone() + ") and share availability with Ask Alpha.",
+            "Share availability",
+            "Cancel"
+        );
+    }
+
     private ExecutionOutcome settleOwnerDecision(
         Rpc rpc,
         EnrollmentState state,
-        PendingSmsProposal proposal,
-        ResolvedContact resolved,
+        PendingDeviceProposal proposal,
+        ResolvedContact preResolved,
         boolean approved
     ) {
         try {
@@ -584,52 +1635,715 @@ public final class AlphaHeadlessDeviceActionClient {
             if (attemptId == null || attemptId.isEmpty()) {
                 return ExecutionOutcome.ABORTED;
             }
-            SmsComposeOperation op = proposal.operation();
-            if (resolved == null || resolved.phoneNumber() == null || resolved.phoneNumber().isBlank()) {
-                if (resolved != null && resolved.ambiguous()) {
-                    if (op.opensConversation() && op.isContactTarget()) {
-                        postSmsComposeReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId, "failed", "ambiguous");
-                    } else {
-                        postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
-                    }
-                    return ExecutionOutcome.AMBIGUOUS;
-                }
-                if (op.isContactTarget()) {
-                    postSmsComposeReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId, "failed", "not-found");
-                } else {
-                    postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
-                }
-                return ExecutionOutcome.NOT_FOUND;
-            }
-            boolean opened = composeLauncher.openComposeDraft(
-                resolved.phoneNumber(),
-                resolved.displayName(),
-                op.body() == null ? "" : op.body()
-            );
-            if (!opened) {
-                postNotDispatchedReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId);
-                return ExecutionOutcome.UNAVAILABLE;
-            }
-            String resultStatus = op.opensConversation() ? "opened" : "drafted";
-            postSmsComposeReceipt(rpc, state, proposal.id(), proposal.digest(), attemptId, "applied", resultStatus);
-            return ExecutionOutcome.APPLIED;
+            return executeApprovedOperation(rpc, state, proposal, attemptId, preResolved);
         } catch (Exception failed) {
             warnQuietly("Settling client-device proposal failed: " + failed.getMessage());
             return ExecutionOutcome.ABORTED;
         }
     }
 
-    private ResolvedContact resolveTarget(SmsComposeOperation op) {
-        if (!op.isContactTarget()) {
-            String number = op.targetValue();
-            return new ResolvedContact(number, number, false);
+    private ExecutionOutcome executeApprovedOperation(
+        Rpc rpc,
+        EnrollmentState state,
+        PendingDeviceProposal proposal,
+        String attemptId,
+        ResolvedContact preResolved
+    ) throws Exception {
+        DeviceOperation op = proposal.operation();
+        String id = proposal.id();
+        String digest = proposal.digest();
+
+        if (op instanceof SmsComposeOperation sms) {
+            return executeSmsCompose(rpc, state, id, digest, attemptId, sms, preResolved);
         }
-        return contactResolver == null ? null : contactResolver.resolve(op.targetValue());
+        if (op instanceof PhoneKeypadOperation keypad) {
+            boolean opened = actionExecutor.openPhoneKeypad(keypad.number());
+            if (!opened) {
+                postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                    new JSONObject().put("kind", "phone-keypad").put("status", "unavailable"));
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "phone-keypad").put("status", "opened"));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof PhoneDialOperation dial) {
+            return executePhoneDial(rpc, state, id, digest, attemptId, dial, preResolved);
+        }
+        if (op instanceof OpenViewOperation openView) {
+            if (!actionExecutor.openView(openView.view())) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof CallsReadRecentOperation calls) {
+            return executeCallsReadRecent(rpc, state, id, digest, attemptId, calls);
+        }
+        if (op instanceof MessagesReadRecentOperation msgs) {
+            return executeMessagesReadRecent(rpc, state, id, digest, attemptId, msgs);
+        }
+        if (op instanceof SmsLatestSenderOperation sender) {
+            return executeSmsLatestSender(rpc, state, id, digest, attemptId, sender);
+        }
+        if (op instanceof ContactShowOperation show) {
+            ContactShowStatus status = actionExecutor.showContact(show.query());
+            if (status == ContactShowStatus.SHOWN) {
+                postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                    new JSONObject().put("kind", "contact-show").put("status", "shown"));
+                return ExecutionOutcome.APPLIED;
+            }
+            if (status == ContactShowStatus.NOT_FOUND) {
+                postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                    new JSONObject().put("kind", "contact-show").put("status", "not-found"));
+                return ExecutionOutcome.NOT_FOUND;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "contact-show").put("status", "unavailable"));
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        if (op instanceof ContactCreateOperation create) {
+            boolean opened = actionExecutor.openContactCreateDraft(
+                create.displayName(),
+                create.phoneNumbers(),
+                create.emailAddresses()
+            );
+            if (!opened) {
+                postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                    new JSONObject().put("kind", "contact-draft").put("status", "unavailable"));
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "contact-draft").put("status", "opened"));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof ContactUpdateOperation update) {
+            return executeContactUpdate(rpc, state, id, digest, attemptId, update);
+        }
+        if (op instanceof ContactDeleteOperation del) {
+            return executeContactDelete(rpc, state, id, digest, attemptId, del);
+        }
+        if (op instanceof CalendarCreateLocalOperation cal) {
+            if (!actionExecutor.openCalendarCreateDraft(cal)) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "calendar-draft").put("status", "opened"));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof CalendarEditLocalOperation edit) {
+            return executeCalendarEditLocal(rpc, state, id, digest, attemptId, edit);
+        }
+        if (op instanceof CalendarReadDayOperation day) {
+            return executeCalendarReadDay(rpc, state, id, digest, attemptId, day);
+        }
+        if (op instanceof CalendarReadNextOperation) {
+            return executeCalendarReadNext(rpc, state, id, digest, attemptId);
+        }
+        if (op instanceof CalendarAvailabilityOperation avail) {
+            return executeCalendarAvailability(rpc, state, id, digest, attemptId, avail);
+        }
+        if (op instanceof BrowserNavigateOperation nav) {
+            if (!actionExecutor.openBrowserUrl(nav.url(), nav.newTab())) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof BrowserSearchOperation search) {
+            if (!actionExecutor.searchBrowser(search.query(), search.site())) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+        return ExecutionOutcome.UNAVAILABLE;
+    }
+
+    private ExecutionOutcome executeSmsCompose(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        SmsComposeOperation op,
+        ResolvedContact resolved
+    ) throws Exception {
+        if (resolved == null || resolved.phoneNumber() == null || resolved.phoneNumber().isBlank()) {
+            if (resolved != null && resolved.ambiguous()) {
+                if (op.opensConversation() && op.isContactTarget()) {
+                    postSmsComposeReceipt(rpc, state, id, digest, attemptId, "failed", "ambiguous");
+                } else {
+                    postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                }
+                return ExecutionOutcome.AMBIGUOUS;
+            }
+            if (op.isContactTarget()) {
+                postSmsComposeReceipt(rpc, state, id, digest, attemptId, "failed", "not-found");
+            } else {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            }
+            return ExecutionOutcome.NOT_FOUND;
+        }
+        boolean opened = actionExecutor.openComposeDraft(
+            resolved.phoneNumber(),
+            resolved.displayName(),
+            op.body() == null ? "" : op.body()
+        );
+        if (!opened) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        String resultStatus = op.opensConversation() ? "opened" : "drafted";
+        postSmsComposeReceipt(rpc, state, id, digest, attemptId, "applied", resultStatus);
+        return ExecutionOutcome.APPLIED;
+    }
+
+    private ExecutionOutcome executePhoneDial(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        PhoneDialOperation dial,
+        ResolvedContact resolved
+    ) throws Exception {
+        boolean isContact = dial.isContactTarget();
+        if (resolved == null || resolved.phoneNumber() == null || resolved.phoneNumber().isBlank()) {
+            if (resolved != null && resolved.ambiguous()) {
+                postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                    new JSONObject()
+                        .put("kind", "phone-dial")
+                        .put("status", "failed")
+                        .put("handler", JSONObject.NULL)
+                        .put("contact", isContact));
+                return ExecutionOutcome.AMBIGUOUS;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject()
+                    .put("kind", "phone-dial")
+                    .put("status", "failed")
+                    .put("handler", JSONObject.NULL)
+                    .put("contact", isContact));
+            return ExecutionOutcome.NOT_FOUND;
+        }
+        String handler = sanitizeSafeText(actionExecutor.openPhoneDial(resolved.phoneNumber()), 256);
+        if (handler == null || handler.isEmpty()) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject()
+                    .put("kind", "phone-dial")
+                    .put("status", "unavailable")
+                    .put("handler", JSONObject.NULL)
+                    .put("contact", isContact));
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+            new JSONObject()
+                .put("kind", "phone-dial")
+                .put("status", "handed-off")
+                .put("handler", handler)
+                .put("contact", isContact));
+        return ExecutionOutcome.APPLIED;
+    }
+
+    private ExecutionOutcome executeCallsReadRecent(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        CallsReadRecentOperation op
+    ) throws Exception {
+        CallsReadResult res = actionExecutor.readRecentCalls(op.missedOnly(), op.window());
+        if (res == null || !"read".equals(res.status())) {
+            String status = (res != null && "denied".equals(res.status())) ? "denied" : "unavailable";
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "calls-recent").put("status", status));
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        List<RecentCallItem> filtered = new ArrayList<>();
+        for (RecentCallItem item : res.calls()) {
+            if (item == null) continue;
+            String dir = VALID_CALL_DIRECTIONS.contains(item.direction()) ? item.direction() : "other";
+            if (op.missedOnly() && !UNANSWERED_CALL_DIRECTIONS.contains(dir)) {
+                continue;
+            }
+            filtered.add(new RecentCallItem(
+                dir,
+                sanitizeSafeText(item.name(), 128),
+                normalizePhoneNumber(item.number()),
+                Math.max(0L, item.dateEpochMs()),
+                item.atLocalMinute() == null
+                    ? formatLocalMinute(Instant.ofEpochMilli(Math.max(0L, item.dateEpochMs())), actionExecutor.timeZone())
+                    : item.atLocalMinute(),
+                Math.max(0, item.durationSeconds())
+            ));
+        }
+        filtered.sort(Comparator.comparingLong(RecentCallItem::dateEpochMs).reversed());
+        boolean truncated = res.truncated() || filtered.size() > MAX_CALL_ROWS;
+        int limit = Math.min(filtered.size(), MAX_CALL_ROWS);
+        JSONArray callsJson = new JSONArray();
+        for (int i = 0; i < limit; i++) {
+            RecentCallItem call = filtered.get(i);
+            callsJson.put(new JSONObject()
+                .put("direction", call.direction())
+                .put("name", call.name() == null || call.name().isEmpty() ? JSONObject.NULL : call.name())
+                .put("number", call.number() == null ? JSONObject.NULL : call.number())
+                .put("date", call.dateEpochMs())
+                .put("at", call.atLocalMinute())
+                .put("durationSeconds", call.durationSeconds()));
+        }
+        String readAt = res.readAt() != null
+            ? res.readAt()
+            : formatLocalMinute(actionExecutor.now(), actionExecutor.timeZone());
+        postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+            new JSONObject()
+                .put("kind", "calls-recent")
+                .put("status", "read")
+                .put("readAt", readAt)
+                .put("calls", callsJson)
+                .put("truncated", truncated));
+        return ExecutionOutcome.APPLIED;
+    }
+
+    private ExecutionOutcome executeMessagesReadRecent(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        MessagesReadRecentOperation op
+    ) throws Exception {
+        MessagesReadResult res = actionExecutor.readRecentMessages(op.window(), op.unreadOnly(), op.person());
+        if (res == null || "unavailable".equals(res.status())) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "messages-recent").put("status", "unavailable"));
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        if ("not-found".equals(res.status()) && op.person() != null) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "messages-recent").put("status", "not-found"));
+            return ExecutionOutcome.NOT_FOUND;
+        }
+        if ("ambiguous".equals(res.status()) && op.person() != null) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "messages-recent").put("status", "ambiguous"));
+            return ExecutionOutcome.AMBIGUOUS;
+        }
+        if (!"read".equals(res.status())) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "messages-recent").put("status", "unavailable"));
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        JSONArray convsJson = new JSONArray();
+        boolean moreConvs = res.more();
+        for (RecentConversationItem conv : res.conversations()) {
+            if (conv == null || conv.texts() == null || conv.texts().isEmpty()) continue;
+            if (convsJson.length() >= MAX_MESSAGE_CONVERSATIONS) {
+                moreConvs = true;
+                break;
+            }
+            String participant = sanitizeSafeText(conv.participant(), 128);
+            if (participant == null || participant.isEmpty()) participant = "Unknown";
+            JSONArray textsJson = new JSONArray();
+            boolean moreTexts = conv.more();
+            for (RecentTextItem text : conv.texts()) {
+                if (text == null) continue;
+                if (textsJson.length() >= MAX_TEXTS_PER_CONVERSATION) {
+                    moreTexts = true;
+                    break;
+                }
+                String dir = "out".equals(text.direction()) ? "out" : "in";
+                String at = text.atLocalMinute() != null
+                    ? text.atLocalMinute()
+                    : formatLocalMinute(actionExecutor.now(), actionExecutor.timeZone());
+                textsJson.put(new JSONObject()
+                    .put("direction", dir)
+                    .put("at", at)
+                    .put("unread", text.unread())
+                    .put("body", sanitizeSafeBody(text.body(), 500)));
+            }
+            if (textsJson.length() == 0) continue;
+            convsJson.put(new JSONObject()
+                .put("participant", participant)
+                .put("texts", textsJson)
+                .put("more", moreTexts));
+        }
+        String nowStr = res.nowLocalMinute() != null
+            ? res.nowLocalMinute()
+            : formatLocalMinute(actionExecutor.now(), actionExecutor.timeZone());
+        postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+            new JSONObject()
+                .put("kind", "messages-recent")
+                .put("status", "read")
+                .put("now", nowStr)
+                .put("since", res.sinceLocalMinute() == null ? JSONObject.NULL : res.sinceLocalMinute())
+                .put("conversations", convsJson)
+                .put("more", moreConvs));
+        return ExecutionOutcome.APPLIED;
+    }
+
+    private ExecutionOutcome executeSmsLatestSender(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        SmsLatestSenderOperation op
+    ) throws Exception {
+        LatestSenderResult res = actionExecutor.readLatestSmsSender(op.includeAddress());
+        if (res == null || "unavailable".equals(res.status())) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "sms-latest-sender").put("status", "unavailable"));
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        if ("empty".equals(res.status()) || "sender-unavailable".equals(res.status())) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "sms-latest-sender").put("status", res.status()));
+            return ExecutionOutcome.APPLIED;
+        }
+        if ("found".equals(res.status())) {
+            if (op.includeAddress()) {
+                String normalized = normalizePhoneNumber(res.address());
+                if (normalized == null) {
+                    postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                        new JSONObject().put("kind", "sms-latest-sender").put("status", "sender-unavailable"));
+                    return ExecutionOutcome.APPLIED;
+                }
+                JSONObject payload = new JSONObject()
+                    .put("kind", "sms-latest-sender")
+                    .put("status", "found")
+                    .put("address", normalized);
+                if (res.threadId() != null && THREAD_ID_PATTERN.matcher(res.threadId()).matches()) {
+                    payload.put("threadId", res.threadId());
+                }
+                postResultReceipt(rpc, state, id, digest, attemptId, "applied", payload);
+                return ExecutionOutcome.APPLIED;
+            }
+            String ending = res.numberEnding() == null ? extractLastFourDigits(res.address()) : res.numberEnding();
+            if (ending == null || !FOUR_DIGITS_PATTERN.matcher(ending).matches()) {
+                postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                    new JSONObject().put("kind", "sms-latest-sender").put("status", "sender-unavailable"));
+                return ExecutionOutcome.APPLIED;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject()
+                    .put("kind", "sms-latest-sender")
+                    .put("status", "found")
+                    .put("numberEnding", ending));
+            return ExecutionOutcome.APPLIED;
+        }
+        postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+            new JSONObject().put("kind", "sms-latest-sender").put("status", "unavailable"));
+        return ExecutionOutcome.UNAVAILABLE;
+    }
+
+    private ExecutionOutcome executeContactUpdate(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        ContactUpdateOperation update
+    ) throws Exception {
+        ContactWriteStatus status = actionExecutor.updateContact(update);
+        if (status == ContactWriteStatus.SAVED) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "contact-write").put("status", "saved"));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (status == ContactWriteStatus.NOT_FOUND) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "contact-write").put("status", "not-found"));
+            return ExecutionOutcome.NOT_FOUND;
+        }
+        if (status == ContactWriteStatus.UNCHANGED) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "contact-write").put("status", "unchanged"));
+            return ExecutionOutcome.ABORTED;
+        }
+        String wire = status == ContactWriteStatus.FAILED ? "failed" : "unavailable";
+        postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+            new JSONObject().put("kind", "contact-write").put("status", wire));
+        return ExecutionOutcome.UNAVAILABLE;
+    }
+
+    private ExecutionOutcome executeContactDelete(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        ContactDeleteOperation del
+    ) throws Exception {
+        ContactWriteStatus status = actionExecutor.deleteContact(del.query());
+        if (status == ContactWriteStatus.DELETED) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "contact-write").put("status", "deleted"));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (status == ContactWriteStatus.NOT_FOUND) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+                new JSONObject().put("kind", "contact-write").put("status", "not-found"));
+            return ExecutionOutcome.NOT_FOUND;
+        }
+        String wire = status == ContactWriteStatus.FAILED ? "failed" : "unavailable";
+        postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+            new JSONObject().put("kind", "contact-write").put("status", wire));
+        return ExecutionOutcome.UNAVAILABLE;
+    }
+
+    private ExecutionOutcome executeCalendarEditLocal(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        CalendarEditLocalOperation edit
+    ) throws Exception {
+        CalendarEditResult res = actionExecutor.editLocalCalendarEvent(edit);
+        if (res == null || res.status() == null) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        String zone = res.timeZone() == null || res.timeZone().isBlank()
+            ? actionExecutor.timeZone().getId()
+            : res.timeZone();
+        List<CalendarDayEvent> rawEvents = res.events() == null ? List.of() : res.events();
+        JSONArray eventsJson = new JSONArray();
+        CalendarDayEvent shown = null;
+        switch (res.status()) {
+            case "opened" -> {
+                if (rawEvents.size() != 1 || res.shown() == null) {
+                    postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                    return ExecutionOutcome.UNAVAILABLE;
+                }
+                eventsJson.put(toDayEventJson(rawEvents.get(0)));
+                shown = res.shown();
+            }
+            case "read-only" -> {
+                if (rawEvents.size() != 1) {
+                    postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                    return ExecutionOutcome.UNAVAILABLE;
+                }
+                eventsJson.put(toDayEventJson(rawEvents.get(0)));
+            }
+            case "several" -> {
+                if (rawEvents.size() < 2) {
+                    postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                    return ExecutionOutcome.UNAVAILABLE;
+                }
+                int limit = Math.min(rawEvents.size(), MAX_EDIT_CANDIDATES);
+                for (int i = 0; i < limit; i++) {
+                    eventsJson.put(toDayEventJson(rawEvents.get(i)));
+                }
+            }
+            case "no-match", "draft-open", "permission-required" -> {
+            }
+            default -> {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+        }
+        JSONObject result = new JSONObject()
+            .put("version", 1)
+            .put("kind", "calendar_edit_local")
+            .put("status", res.status())
+            .put("timeZone", zone)
+            .put("events", eventsJson);
+        if (shown != null) {
+            result.put("shown", toDayEventJson(shown));
+        }
+        postResultReceipt(rpc, state, id, digest, attemptId, "applied", result);
+        return ExecutionOutcome.APPLIED;
+    }
+
+    private ExecutionOutcome executeCalendarReadDay(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        CalendarReadDayOperation op
+    ) throws Exception {
+        CalendarDayReadResult res = actionExecutor.readCalendarDay(op.date(), op.days());
+        if (res == null || res.status() == null) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        String zone = res.timeZone() == null || res.timeZone().isBlank()
+            ? actionExecutor.timeZone().getId()
+            : res.timeZone();
+        if ("permission-required".equals(res.status())) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject()
+                    .put("version", 1)
+                    .put("kind", "calendar_read_day")
+                    .put("status", "permission-required")
+                    .put("date", op.date())
+                    .put("days", op.days())
+                    .put("timeZone", zone)
+                    .put("complete", false)
+                    .put("events", new JSONArray()));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (!"read".equals(res.status())) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        List<CalendarDayEvent> events = res.events() == null ? List.of() : res.events();
+        boolean complete = res.complete() && events.size() <= MAX_DAY_EVENTS;
+        int limit = Math.min(events.size(), MAX_DAY_EVENTS);
+        JSONArray eventsJson = new JSONArray();
+        for (int i = 0; i < limit; i++) {
+            eventsJson.put(toDayEventJson(events.get(i)));
+        }
+        postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+            new JSONObject()
+                .put("version", 1)
+                .put("kind", "calendar_read_day")
+                .put("status", "read")
+                .put("date", op.date())
+                .put("days", op.days())
+                .put("timeZone", zone)
+                .put("complete", complete)
+                .put("events", eventsJson));
+        return ExecutionOutcome.APPLIED;
+    }
+
+    private ExecutionOutcome executeCalendarReadNext(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId
+    ) throws Exception {
+        CalendarNextReadResult res = actionExecutor.readCalendarNext();
+        if (res == null || !res.available() || res.windowStartIso() == null
+            || res.windowEndIso() == null || res.timeZone() == null) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        JSONObject window = new JSONObject()
+            .put("start", res.windowStartIso())
+            .put("end", res.windowEndIso())
+            .put("timeZone", res.timeZone());
+        Object eventObj = JSONObject.NULL;
+        if (res.event() != null) {
+            CalendarNextEvent ev = res.event();
+            eventObj = new JSONObject()
+                .put("title", sanitizeCalendarTitle(ev.title()))
+                .put("start", ev.startIso())
+                .put("end", ev.endIso())
+                .put("allDay", ev.allDay())
+                .put("timing", ev.timing())
+                .put("timeZone", ev.timeZone());
+        }
+        postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+            new JSONObject()
+                .put("version", 1)
+                .put("kind", "calendar_read_next")
+                .put("window", window)
+                .put("event", eventObj));
+        return ExecutionOutcome.APPLIED;
+    }
+
+    private ExecutionOutcome executeCalendarAvailability(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        CalendarAvailabilityOperation op
+    ) throws Exception {
+        CalendarAvailabilityReadResult res = actionExecutor.readCalendarAvailability(op.start(), op.end(), op.timeZone());
+        if (res == null || !res.available() || res.calendarCount() < 1) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        Instant windowStart = parseInstantOrNull(op.start());
+        Instant windowEnd = parseInstantOrNull(op.end());
+        if (windowStart == null || windowEnd == null) {
+            postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.UNAVAILABLE;
+        }
+        long winStartMs = windowStart.toEpochMilli();
+        long winEndMs = windowEnd.toEpochMilli();
+        List<CalendarBusyInterval> clipped = new ArrayList<>();
+        if (res.busy() != null) {
+            for (CalendarBusyInterval raw : res.busy()) {
+                if (raw == null) continue;
+                Instant s = parseInstantOrNull(raw.startIso());
+                Instant e = parseInstantOrNull(raw.endIso());
+                if (s == null || e == null) continue;
+                long cs = Math.max(winStartMs, s.toEpochMilli());
+                long ce = Math.min(winEndMs, e.toEpochMilli());
+                if (ce <= cs) continue;
+                clipped.add(new CalendarBusyInterval(
+                    formatIsoMillisUtc(cs),
+                    formatIsoMillisUtc(ce),
+                    raw.allDay(),
+                    raw.tentative()
+                ));
+            }
+        }
+        clipped.sort(Comparator.comparing(CalendarBusyInterval::startIso));
+        int limit = Math.min(clipped.size(), MAX_BUSY_INTERVALS);
+        JSONArray busyJson = new JSONArray();
+        for (int i = 0; i < limit; i++) {
+            CalendarBusyInterval slot = clipped.get(i);
+            busyJson.put(new JSONObject()
+                .put("start", slot.startIso())
+                .put("end", slot.endIso())
+                .put("allDay", slot.allDay())
+                .put("tentative", slot.tentative()));
+        }
+        int calCount = Math.min(MAX_CALENDAR_COUNT, Math.max(1, res.calendarCount()));
+        int ignored = Math.min(MAX_TRANSPARENT_IGNORED, Math.max(0, res.transparentIgnored()));
+        postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+            new JSONObject()
+                .put("version", 1)
+                .put("kind", "calendar_availability")
+                .put("window", new JSONObject()
+                    .put("start", op.start())
+                    .put("end", op.end())
+                    .put("timeZone", op.timeZone()))
+                .put("calendarCount", calCount)
+                .put("status", busyJson.length() > 0 ? "busy" : "free")
+                .put("busy", busyJson)
+                .put("transparentIgnored", ignored));
+        return ExecutionOutcome.APPLIED;
+    }
+
+    private static JSONObject toDayEventJson(CalendarDayEvent ev) throws JSONException {
+        return new JSONObject()
+            .put("title", sanitizeCalendarTitle(ev.title()))
+            .put("start", ev.startIso())
+            .put("end", ev.endIso())
+            .put("allDay", ev.allDay());
     }
 
     static String buildReviewDetail(SmsComposeOperation op, ResolvedContact resolved) {
         StringBuilder sb = new StringBuilder();
         sb.append("To: ");
+        appendResolvedRecipient(sb, op.isContactTarget(), op.targetValue(), resolved);
+        if (op.body() != null && !op.body().isBlank()) {
+            sb.append("\n\n").append(op.body());
+        }
+        return sb.toString();
+    }
+
+    private static void appendResolvedRecipient(
+        StringBuilder sb,
+        boolean contactTarget,
+        String targetValue,
+        ResolvedContact resolved
+    ) {
         if (resolved != null && !resolved.ambiguous()
             && resolved.phoneNumber() != null && !resolved.phoneNumber().isBlank()) {
             String name = resolved.displayName() == null ? "" : resolved.displayName().trim();
@@ -640,17 +2354,18 @@ public final class AlphaHeadlessDeviceActionClient {
                 sb.append(phone);
             }
         } else {
-            sb.append(op.targetValue());
+            sb.append(targetValue);
             if (resolved != null && resolved.ambiguous()) {
                 sb.append(" (multiple matching contacts)");
-            } else if (op.isContactTarget()) {
+            } else if (contactTarget) {
                 sb.append(" (no phone number found)");
             }
         }
-        if (op.body() != null && !op.body().isBlank()) {
-            sb.append("\n\n").append(op.body());
-        }
-        return sb.toString();
+    }
+
+    private static String capitalizeViewLabel(String view) {
+        if (view == null || view.isEmpty()) return "App";
+        return Character.toUpperCase(view.charAt(0)) + view.substring(1);
     }
 
     private static boolean postDecision(
@@ -710,20 +2425,36 @@ public final class AlphaHeadlessDeviceActionClient {
         JSONObject result = new JSONObject()
             .put("kind", "sms-compose")
             .put("status", status);
+        postResultReceipt(rpc, state, proposalId, digest, attemptId, outcome, result);
+    }
+
+    private static void postResultReceipt(
+        Rpc rpc,
+        EnrollmentState state,
+        String proposalId,
+        String digest,
+        String attemptId,
+        String outcome,
+        JSONObject result
+    ) throws Exception {
         JSONObject receipt = new JSONObject()
             .put("outcome", outcome)
             .put("operationId", proposalId)
             .put("result", result);
-        JSONObject body = new JSONObject()
-            .put("digest", digest)
-            .put("attemptId", attemptId)
-            .put("receipt", receipt);
-        rpc.request(
-            "POST",
-            ROUTE_PROPOSALS + "/" + proposalId + "/receipt",
-            body.toString().getBytes(StandardCharsets.UTF_8),
-            state.headers()
-        ).get(RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        postReceiptBody(rpc, state, proposalId, digest, attemptId, receipt);
+    }
+
+    private static void postNoResultAppliedReceipt(
+        Rpc rpc,
+        EnrollmentState state,
+        String proposalId,
+        String digest,
+        String attemptId
+    ) throws Exception {
+        JSONObject receipt = new JSONObject()
+            .put("outcome", "applied")
+            .put("operationId", proposalId);
+        postReceiptBody(rpc, state, proposalId, digest, attemptId, receipt);
     }
 
     private static void postNotDispatchedReceipt(
@@ -736,6 +2467,17 @@ public final class AlphaHeadlessDeviceActionClient {
         JSONObject receipt = new JSONObject()
             .put("outcome", "failed")
             .put("code", NOT_DISPATCHED_CODE);
+        postReceiptBody(rpc, state, proposalId, digest, attemptId, receipt);
+    }
+
+    private static void postReceiptBody(
+        Rpc rpc,
+        EnrollmentState state,
+        String proposalId,
+        String digest,
+        String attemptId,
+        JSONObject receipt
+    ) throws Exception {
         JSONObject body = new JSONObject()
             .put("digest", digest)
             .put("attemptId", attemptId)
@@ -816,29 +2558,276 @@ public final class AlphaHeadlessDeviceActionClient {
         return uri.toString();
     }
 
+    /** Builds the {@code alpha://phone/keypad} URI targeting native Phone. */
+    static String buildPhoneKeypadUri(String number) {
+        String base = AlphaIpcContract.SCHEME_ALPHA + "://phone/keypad";
+        if (number == null || number.isBlank()) {
+            return base;
+        }
+        return base + "?number=" + urlEncode(number.trim());
+    }
+
+    /** Builds the {@code alpha://phone/dial} URI targeting native Phone prefill (never places a call). */
+    static String buildPhoneDialUri(String phoneNumber) {
+        return AlphaIpcContract.SCHEME_ALPHA + "://phone/dial?number="
+            + urlEncode(phoneNumber == null ? "" : phoneNumber.trim());
+    }
+
+    /** Builds the {@code alpha://contacts/view} URI targeting native Contacts. */
+    static String buildContactShowUri(String query) {
+        return AlphaIpcContract.SCHEME_ALPHA + "://contacts/view?q="
+            + urlEncode(query == null ? "" : query.trim());
+    }
+
+    /** Builds the {@code alpha://contacts/new} draft URI targeting native Contacts. */
+    static String buildContactCreateUri(String displayName, String phone, String email) {
+        StringBuilder uri = new StringBuilder(AlphaIpcContract.SCHEME_ALPHA).append("://contacts/new");
+        char sep = '?';
+        if (displayName != null && !displayName.isBlank()) {
+            uri.append(sep).append("name=").append(urlEncode(displayName.trim()));
+            sep = '&';
+        }
+        if (phone != null && !phone.isBlank()) {
+            uri.append(sep).append("phone=").append(urlEncode(phone.trim()));
+            sep = '&';
+        }
+        if (email != null && !email.isBlank()) {
+            uri.append(sep).append("email=").append(urlEncode(email.trim()));
+        }
+        return uri.toString();
+    }
+
+    /** Builds the {@code alpha://calendar/new} draft URI targeting native Calendar. */
+    static String buildCalendarCreateUri(
+        String title,
+        Long startMs,
+        Long endMs,
+        String location,
+        String description
+    ) {
+        StringBuilder uri = new StringBuilder(AlphaIpcContract.SCHEME_ALPHA).append("://calendar/new");
+        char sep = '?';
+        if (title != null && !title.isBlank()) {
+            uri.append(sep).append("title=").append(urlEncode(title.trim()));
+            sep = '&';
+        }
+        if (startMs != null) {
+            uri.append(sep).append("startMs=").append(startMs);
+            sep = '&';
+        }
+        if (endMs != null) {
+            uri.append(sep).append("endMs=").append(endMs);
+            sep = '&';
+        }
+        if (location != null && !location.isBlank()) {
+            uri.append(sep).append("location=").append(urlEncode(location.trim()));
+            sep = '&';
+        }
+        if (description != null && !description.isBlank()) {
+            uri.append(sep).append("description=").append(urlEncode(description.trim()));
+        }
+        return uri.toString();
+    }
+
+    /** Builds the {@code alpha://calendar/event} URI targeting native Calendar. */
+    static String buildCalendarEventUri(String eventId) {
+        return AlphaIpcContract.SCHEME_ALPHA + "://calendar/event?id="
+            + urlEncode(eventId == null ? "" : eventId.trim());
+    }
+
+    /** Builds the {@code alpha://browser/open} URI targeting native Browser after strict URL sanitization. */
+    static String buildBrowserOpenUri(String rawUrl) {
+        String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(rawUrl);
+        if (safeUrl == null) return null;
+        return AlphaIpcContract.SCHEME_ALPHA + "://browser/open?url=" + urlEncode(safeUrl);
+    }
+
+    /** Builds the {@code alpha://browser/search} URI targeting native Browser. */
+    static String buildBrowserSearchUri(String query, String site) {
+        if (query == null || query.isBlank()) return null;
+        String effective = (site == null || site.isBlank())
+            ? query.trim()
+            : ("site:" + site.trim() + " " + query.trim());
+        return AlphaIpcContract.SCHEME_ALPHA + "://browser/search?q=" + urlEncode(effective);
+    }
+
+    /** Computes the exact Quint-valid 30-day civil window end instant for {@code calendar_read_next}. */
+    static Instant computeCalendarNextWindowEnd(Instant start, ZoneId zone) {
+        LocalDate startDate = start.atZone(zone).toLocalDate();
+        return startDate.plusDays(30).atStartOfDay(zone).toInstant();
+    }
+
+    /** Formats an epoch millisecond timestamp as exact 3-decimal ISO-8601 UTC matching Quint {@code Instant}. */
+    static String formatIsoMillisUtc(long epochMs) {
+        return ISO_MILLIS_UTC_FORMAT.format(Instant.ofEpochMilli(epochMs));
+    }
+
+    /** Formats an instant as {@code YYYY-MM-DD HH:MM} in {@code zone} matching Quint {@code LocalTime}/{@code LocalMinute}. */
+    static String formatLocalMinute(Instant instant, ZoneId zone) {
+        return LOCAL_MINUTE_FORMAT.format(instant.atZone(zone));
+    }
+
+    /** Normalizes a raw Android phone number into Quint {@code PhoneNumber} ({@code ^\\+?[0-9]{2,20}$}) or null. */
+    static String normalizePhoneNumber(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String trimmed = raw.trim();
+        StringBuilder out = new StringBuilder(trimmed.length());
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch == '+' && out.length() == 0) {
+                out.append('+');
+            } else if (ch >= '0' && ch <= '9') {
+                out.append(ch);
+            }
+        }
+        String candidate = out.toString();
+        return PHONE_NUMBER_PATTERN.matcher(candidate).matches() ? candidate : null;
+    }
+
+    static String extractLastFourDigits(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        StringBuilder digits = new StringBuilder();
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch >= '0' && ch <= '9') {
+                digits.append(ch);
+            }
+        }
+        if (digits.length() < 4) return null;
+        return digits.substring(digits.length() - 4);
+    }
+
+    static String sanitizeSafeText(String raw, int maxLen) {
+        if (raw == null) return null;
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), maxLen));
+        int i = 0;
+        while (i < raw.length() && sb.length() < maxLen) {
+            char ch = raw.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < raw.length() && Character.isLowSurrogate(raw.charAt(i + 1)) && sb.length() + 2 <= maxLen) {
+                    sb.append(ch).append(raw.charAt(i + 1));
+                }
+                i += 2;
+                continue;
+            }
+            if (Character.isLowSurrogate(ch)) {
+                i++;
+                continue;
+            }
+            if (!isDisallowedControlOrBidi(ch)) {
+                sb.append(ch);
+            }
+            i++;
+        }
+        return sb.toString().trim();
+    }
+
+    static String sanitizeSafeBody(String raw, int maxLen) {
+        if (raw == null) return "";
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), maxLen));
+        int i = 0;
+        while (i < raw.length() && sb.length() < maxLen) {
+            char ch = raw.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 < raw.length() && Character.isLowSurrogate(raw.charAt(i + 1)) && sb.length() + 2 <= maxLen) {
+                    sb.append(ch).append(raw.charAt(i + 1));
+                }
+                i += 2;
+                continue;
+            }
+            if (Character.isLowSurrogate(ch)) {
+                i++;
+                continue;
+            }
+            if (ch == '\t' || ch == '\n' || ch == '\r' || !isDisallowedControlOrBidi(ch)) {
+                sb.append(ch);
+            }
+            i++;
+        }
+        return sb.toString();
+    }
+
+    private static String sanitizeCalendarTitle(String raw) {
+        String clean = sanitizeSafeText(raw == null ? "" : raw, 1000);
+        return clean == null ? "" : clean;
+    }
+
+    private static boolean isDisallowedControlOrBidi(char ch) {
+        if (Character.getType(ch) == Character.CONTROL) return true;
+        return (ch >= 0x202A && ch <= 0x202E) || (ch >= 0x2066 && ch <= 0x2069);
+    }
+
     private static String urlEncode(String raw) {
         return URLEncoder.encode(raw, StandardCharsets.UTF_8).replace("+", "%20");
     }
 
-    private static ComposeLauncher createAndroidComposeLauncher(Context appContext) {
-        return new ComposeLauncher() {
-            @Override public boolean isMessagesInstalled() {
-                AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-                List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "messages");
-                for (AlphaSuitePolicy.AppRule rule : candidates) {
-                    if (AlphaIpcContract.hasCoreSignature(appContext, rule.applicationId())) {
-                        return true;
-                    }
-                }
-                return false;
+    private static String optTrimmedString(JSONObject obj, String key) {
+        if (obj == null || !obj.has(key) || obj.isNull(key)) return null;
+        String val = obj.optString(key, "").trim();
+        return val.isEmpty() ? null : val;
+    }
+
+    private static List<String> readStringList(JSONArray array) {
+        if (array == null || array.length() == 0) return List.of();
+        List<String> list = new ArrayList<>(array.length());
+        for (int i = 0; i < array.length(); i++) {
+            String val = array.optString(i, "").trim();
+            if (!val.isEmpty()) list.add(val);
+        }
+        return List.copyOf(list);
+    }
+
+    private static Instant parseInstantOrNull(String iso) {
+        if (iso == null || iso.isBlank()) return null;
+        try {
+            return Instant.parse(iso.trim());
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    private static LocalDate parseLocalDateOrNull(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return LocalDate.parse(raw.trim());
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    private static ZoneId parseZoneOrNull(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        try {
+            return ZoneId.of(raw.trim());
+        } catch (Exception invalid) {
+            return null;
+        }
+    }
+
+    private static DeviceActionExecutor createAndroidDeviceActionExecutor(Context appContext) {
+        return new DeviceActionExecutor() {
+            @Override public boolean isAppInstalled(String appKey) {
+                return isSignedAlphaAppInstalled(appContext, appKey);
+            }
+
+            @Override public boolean supportsViewOpen() {
+                return true;
+            }
+
+            @Override public boolean supportsTelephonyReads() {
+                return true;
+            }
+
+            @Override public boolean supportsContactWrites() {
+                return true;
+            }
+
+            @Override public boolean supportsCalendarReads() {
+                return true;
             }
 
             @Override public boolean openComposeDraft(String phoneNumber, String recipientName, String body) {
                 if (phoneNumber == null || phoneNumber.isBlank()) return false;
-                AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-                List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "messages");
-                AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
-                    AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
                 String deepUri = buildMessagesComposeUri(phoneNumber, recipientName, body);
                 String payloadJson;
                 try {
@@ -855,17 +2844,979 @@ public final class AlphaHeadlessDeviceActionClient {
                 } catch (JSONException ignored) {
                     payloadJson = "";
                 }
-                for (AlphaSuitePolicy.AppRule rule : candidates) {
-                    String pkg = rule.applicationId();
-                    if (!launcher.isSignedAlphaInstalled(pkg)) continue;
-                    if (launcher.launchAgentOpen(pkg, deepUri, null, payloadJson, null)) {
+                return launchSignedAlphaUri(appContext, "messages", deepUri, payloadJson) != null;
+            }
+
+            @Override public boolean openPhoneKeypad(String number) {
+                String deepUri = buildPhoneKeypadUri(number);
+                String payloadJson = "";
+                try {
+                    JSONObject payload = new JSONObject().put("view", "Phone").put("tab", "keypad");
+                    if (number != null && !number.isBlank()) {
+                        payload.put("number", number.trim());
+                    }
+                    payloadJson = payload.toString();
+                } catch (JSONException ignored) {
+                }
+                return launchSignedAlphaUri(appContext, "phone", deepUri, payloadJson) != null;
+            }
+
+            @Override public String openPhoneDial(String phoneNumber) {
+                if (phoneNumber == null || phoneNumber.isBlank()) return null;
+                String trimmed = phoneNumber.trim();
+                String deepUri = buildPhoneDialUri(trimmed);
+                String payloadJson = "";
+                try {
+                    payloadJson = new JSONObject().put("view", "Phone").put("number", trimmed).toString();
+                } catch (JSONException ignored) {
+                }
+                String launchedPkg = launchSignedAlphaUri(appContext, "phone", deepUri, payloadJson);
+                if (launchedPkg != null) {
+                    return launchedPkg;
+                }
+                Intent dialIntent = new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(trimmed)))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                PackageManager pm = appContext.getPackageManager();
+                if (pm == null || pm.resolveActivity(dialIntent, 0) == null) {
+                    return null;
+                }
+                try {
+                    appContext.startActivity(dialIntent);
+                    AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext).collapseOverlay();
+                    return Intent.ACTION_DIAL;
+                } catch (RuntimeException unavailable) {
+                    return null;
+                }
+            }
+
+            @Override public boolean openView(String viewName) {
+                AlphaHeadlessViewOpenHandler.ViewTarget target = AlphaHeadlessViewOpenHandler.resolveViewRoute(viewName);
+                if (target == null) return false;
+                AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
+                    AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
+                if (target.home()) {
+                    if (launcher.launchHome()) {
+                        launcher.collapseOverlay();
+                        return true;
+                    }
+                    return false;
+                }
+                if (target.settingsRoute() != null && !target.settingsRoute().isEmpty()) {
+                    if (launcher.isSignedAlphaInstalled(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE)
+                        && launcher.launchSettingsRoute(
+                            AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE,
+                            target.settingsRoute()
+                        )) {
                         launcher.collapseOverlay();
                         return true;
                     }
                 }
-                return false;
+                return launchSignedAlphaUri(appContext, target.appKey(), target.buildAlphaUri(), "") != null;
+            }
+
+            @Override public CallsReadResult readRecentCalls(boolean missedOnly, String window) {
+                return readAndroidRecentCalls(appContext, missedOnly, window, now(), timeZone());
+            }
+
+            @Override public MessagesReadResult readRecentMessages(String window, boolean unreadOnly, String person) {
+                return readAndroidRecentMessages(appContext, window, unreadOnly, person, now(), timeZone());
+            }
+
+            @Override public LatestSenderResult readLatestSmsSender(boolean includeAddress) {
+                return readAndroidLatestSmsSender(appContext, includeAddress);
+            }
+
+            @Override public ContactShowStatus showContact(String query) {
+                if (query == null || query.isBlank()) return ContactShowStatus.NOT_FOUND;
+                if (appContext.checkSelfPermission(Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED) {
+                    ContactIdMatch match = findUniqueAndroidContact(appContext, query);
+                    if (match.count() == 0) {
+                        return ContactShowStatus.NOT_FOUND;
+                    }
+                }
+                String launched = launchSignedAlphaUri(appContext, "contacts", buildContactShowUri(query), "");
+                return launched != null ? ContactShowStatus.SHOWN : ContactShowStatus.UNAVAILABLE;
+            }
+
+            @Override public boolean openContactCreateDraft(
+                String displayName,
+                List<String> phoneNumbers,
+                List<String> emailAddresses
+            ) {
+                String phone = (phoneNumbers == null || phoneNumbers.isEmpty()) ? null : phoneNumbers.get(0);
+                String email = (emailAddresses == null || emailAddresses.isEmpty()) ? null : emailAddresses.get(0);
+                String deepUri = buildContactCreateUri(displayName, phone, email);
+                return launchSignedAlphaUri(appContext, "contacts", deepUri, "") != null;
+            }
+
+            @Override public ContactWriteStatus updateContact(ContactUpdateOperation op) {
+                return updateAndroidContact(appContext, op);
+            }
+
+            @Override public ContactWriteStatus deleteContact(String query) {
+                return deleteAndroidContact(appContext, query);
+            }
+
+            @Override public boolean openCalendarCreateDraft(CalendarCreateLocalOperation op) {
+                Instant startInst = parseInstantOrNull(op.start());
+                Instant endInst = parseInstantOrNull(op.end());
+                String deepUri = buildCalendarCreateUri(
+                    op.title(),
+                    startInst == null ? null : startInst.toEpochMilli(),
+                    endInst == null ? null : endInst.toEpochMilli(),
+                    op.location(),
+                    op.description()
+                );
+                return launchSignedAlphaUri(appContext, "calendar", deepUri, "") != null;
+            }
+
+            @Override public CalendarEditResult editLocalCalendarEvent(CalendarEditLocalOperation op) {
+                return editAndroidCalendarEvent(appContext, op, now(), timeZone());
+            }
+
+            @Override public CalendarDayReadResult readCalendarDay(String date, int days) {
+                return readAndroidCalendarDay(appContext, date, days, timeZone());
+            }
+
+            @Override public CalendarNextReadResult readCalendarNext() {
+                return readAndroidCalendarNext(appContext, now(), timeZone());
+            }
+
+            @Override public CalendarAvailabilityReadResult readCalendarAvailability(
+                String startIso,
+                String endIso,
+                String timeZone
+            ) {
+                return readAndroidCalendarAvailability(appContext, startIso, endIso);
+            }
+
+            @Override public boolean openBrowserUrl(String url, boolean newTab) {
+                String safeUrl = AlphaHeadlessViewOpenHandler.sanitizeBrowserOpenUrl(url);
+                String deepUri = buildBrowserOpenUri(safeUrl);
+                if (safeUrl == null || deepUri == null) return false;
+                String payloadJson = "";
+                try {
+                    payloadJson = new JSONObject()
+                        .put("view", "Browser")
+                        .put("url", safeUrl)
+                        .put("newTab", newTab)
+                        .toString();
+                } catch (JSONException ignored) {
+                }
+                return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
+            }
+
+            @Override public boolean searchBrowser(String query, String site) {
+                String deepUri = buildBrowserSearchUri(query, site);
+                if (deepUri == null) return false;
+                String effective = (site == null || site.isBlank())
+                    ? query.trim()
+                    : ("site:" + site.trim() + " " + query.trim());
+                String payloadJson = "";
+                try {
+                    payloadJson = new JSONObject()
+                        .put("view", "Browser")
+                        .put("query", effective)
+                        .toString();
+                } catch (JSONException ignored) {
+                }
+                return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
             }
         };
+    }
+
+    private static boolean isSignedAlphaAppInstalled(Context appContext, String appKey) {
+        if (appContext == null || appKey == null || appKey.isBlank()) return false;
+        AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, appKey);
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            if (AlphaIpcContract.hasCoreSignature(appContext, rule.applicationId())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String launchSignedAlphaUri(Context appContext, String appKey, String deepUri, String payloadJson) {
+        if (appContext == null || appKey == null || deepUri == null || deepUri.isBlank()) return null;
+        AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, appKey);
+        AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
+            AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!launcher.isSignedAlphaInstalled(pkg)) continue;
+            if (launcher.launchAgentOpen(pkg, deepUri, null, payloadJson, null)) {
+                launcher.collapseOverlay();
+                return pkg;
+            }
+        }
+        return null;
+    }
+
+    private static CallsReadResult readAndroidRecentCalls(
+        Context appContext,
+        boolean missedOnly,
+        String window,
+        Instant now,
+        ZoneId zone
+    ) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_CALL_LOG) != PackageManager.PERMISSION_GRANTED) {
+            return CallsReadResult.denied();
+        }
+        LocalDate today = now.atZone(zone).toLocalDate();
+        Long startMs = null;
+        Long endMs = null;
+        if ("today".equals(window)) {
+            startMs = today.atStartOfDay(zone).toInstant().toEpochMilli();
+        } else if ("yesterday".equals(window)) {
+            startMs = today.minusDays(1).atStartOfDay(zone).toInstant().toEpochMilli();
+            endMs = today.atStartOfDay(zone).toInstant().toEpochMilli();
+        } else if ("week".equals(window)) {
+            startMs = today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli();
+        }
+        String[] projection = new String[] {
+            CallLog.Calls.TYPE,
+            CallLog.Calls.CACHED_NAME,
+            CallLog.Calls.NUMBER,
+            CallLog.Calls.DATE,
+            CallLog.Calls.DURATION
+        };
+        List<RecentCallItem> rows = new ArrayList<>();
+        boolean truncated = false;
+        try (Cursor cursor = appContext.getContentResolver().query(
+            CallLog.Calls.CONTENT_URI,
+            projection,
+            null,
+            null,
+            CallLog.Calls.DATE + " DESC"
+        )) {
+            if (cursor == null) return CallsReadResult.unavailable();
+            int typeCol = cursor.getColumnIndex(CallLog.Calls.TYPE);
+            int nameCol = cursor.getColumnIndex(CallLog.Calls.CACHED_NAME);
+            int numCol = cursor.getColumnIndex(CallLog.Calls.NUMBER);
+            int dateCol = cursor.getColumnIndex(CallLog.Calls.DATE);
+            int durCol = cursor.getColumnIndex(CallLog.Calls.DURATION);
+            int scanned = 0;
+            while (cursor.moveToNext() && scanned < 1_000) {
+                scanned++;
+                if (typeCol < 0 || dateCol < 0) break;
+                long dateMs = Math.max(0L, cursor.getLong(dateCol));
+                if (startMs != null && dateMs < startMs) break;
+                if (endMs != null && dateMs >= endMs) continue;
+                String direction = mapCallType(cursor.getInt(typeCol));
+                if (missedOnly && !UNANSWERED_CALL_DIRECTIONS.contains(direction)) continue;
+                if (rows.size() >= MAX_CALL_ROWS) {
+                    truncated = true;
+                    break;
+                }
+                String name = nameCol >= 0 ? sanitizeSafeText(cursor.getString(nameCol), 128) : null;
+                if (name != null && name.isEmpty()) name = null;
+                String number = numCol >= 0 ? normalizePhoneNumber(cursor.getString(numCol)) : null;
+                int duration = durCol >= 0 ? Math.max(0, (int) Math.min(Integer.MAX_VALUE, cursor.getLong(durCol))) : 0;
+                rows.add(new RecentCallItem(
+                    direction,
+                    name,
+                    number,
+                    dateMs,
+                    formatLocalMinute(Instant.ofEpochMilli(dateMs), zone),
+                    duration
+                ));
+            }
+        } catch (SecurityException denied) {
+            return CallsReadResult.denied();
+        } catch (RuntimeException unavailable) {
+            return CallsReadResult.unavailable();
+        }
+        return CallsReadResult.read(formatLocalMinute(now, zone), rows, truncated);
+    }
+
+    private static String mapCallType(int androidType) {
+        return switch (androidType) {
+            case CallLog.Calls.INCOMING_TYPE -> "incoming";
+            case CallLog.Calls.OUTGOING_TYPE -> "outgoing";
+            case CallLog.Calls.MISSED_TYPE -> "missed";
+            case CallLog.Calls.REJECTED_TYPE -> "rejected";
+            case CallLog.Calls.BLOCKED_TYPE -> "blocked";
+            case CallLog.Calls.VOICEMAIL_TYPE -> "voicemail";
+            default -> "other";
+        };
+    }
+
+    private static MessagesReadResult readAndroidRecentMessages(
+        Context appContext,
+        String window,
+        boolean unreadOnly,
+        String person,
+        Instant now,
+        ZoneId zone
+    ) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            return MessagesReadResult.unavailable();
+        }
+        String filterDigits = null;
+        String filterLabel = null;
+        if (person != null && !person.isBlank()) {
+            String directNum = normalizePhoneNumber(person);
+            if (directNum != null) {
+                filterDigits = digitsOnly(directNum);
+                filterLabel = directNum;
+            } else {
+                ResolvedContact resolved = resolveAndroidContact(appContext, person);
+                if (resolved == null || resolved.phoneNumber() == null || resolved.phoneNumber().isBlank()) {
+                    if (resolved != null && resolved.ambiguous()) {
+                        return MessagesReadResult.ambiguous();
+                    }
+                    return MessagesReadResult.notFound();
+                }
+                filterDigits = digitsOnly(resolved.phoneNumber());
+                filterLabel = resolved.displayName();
+            }
+        }
+        LocalDate today = now.atZone(zone).toLocalDate();
+        Long sinceMs = null;
+        if ("today".equals(window)) {
+            sinceMs = today.atStartOfDay(zone).toInstant().toEpochMilli();
+        } else if ("week".equals(window)) {
+            sinceMs = today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli();
+        }
+        String[] projection = new String[] {
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.BODY,
+            Telephony.Sms.DATE,
+            Telephony.Sms.READ,
+            Telephony.Sms.TYPE
+        };
+        Map<String, List<RecentTextItem>> buckets = new LinkedHashMap<>();
+        Map<String, String> labels = new LinkedHashMap<>();
+        Map<String, Boolean> bucketMore = new LinkedHashMap<>();
+        boolean moreConvs = false;
+        try (Cursor cursor = appContext.getContentResolver().query(
+            Telephony.Sms.CONTENT_URI,
+            projection,
+            null,
+            null,
+            Telephony.Sms.DATE + " DESC"
+        )) {
+            if (cursor == null) return MessagesReadResult.unavailable();
+            int addrCol = cursor.getColumnIndex(Telephony.Sms.ADDRESS);
+            int bodyCol = cursor.getColumnIndex(Telephony.Sms.BODY);
+            int dateCol = cursor.getColumnIndex(Telephony.Sms.DATE);
+            int readCol = cursor.getColumnIndex(Telephony.Sms.READ);
+            int typeCol = cursor.getColumnIndex(Telephony.Sms.TYPE);
+            int scanned = 0;
+            while (cursor.moveToNext() && scanned < 2_000) {
+                scanned++;
+                if (dateCol < 0) break;
+                long dateMs = Math.max(0L, cursor.getLong(dateCol));
+                if (sinceMs != null && dateMs < sinceMs) break;
+                boolean unread = readCol >= 0 && cursor.getInt(readCol) == 0;
+                if (unreadOnly && !unread) continue;
+                String rawAddr = addrCol >= 0 ? cursor.getString(addrCol) : null;
+                String addrDigits = digitsOnly(rawAddr);
+                if (filterDigits != null && !phoneDigitsMatch(addrDigits, filterDigits)) continue;
+                String bucketKey = addrDigits.isEmpty() ? (rawAddr == null ? "unknown" : rawAddr.trim()) : addrDigits;
+                List<RecentTextItem> texts = buckets.get(bucketKey);
+                if (texts == null) {
+                    if (buckets.size() >= MAX_MESSAGE_CONVERSATIONS) {
+                        moreConvs = true;
+                        continue;
+                    }
+                    texts = new ArrayList<>();
+                    buckets.put(bucketKey, texts);
+                    String label = filterLabel != null ? filterLabel : sanitizeSafeText(rawAddr == null ? "Unknown" : rawAddr, 128);
+                    labels.put(bucketKey, label == null || label.isEmpty() ? "Unknown" : label);
+                    bucketMore.put(bucketKey, false);
+                }
+                if (texts.size() >= MAX_TEXTS_PER_CONVERSATION) {
+                    bucketMore.put(bucketKey, true);
+                    continue;
+                }
+                int msgType = typeCol >= 0 ? cursor.getInt(typeCol) : Telephony.Sms.MESSAGE_TYPE_INBOX;
+                String direction = msgType == Telephony.Sms.MESSAGE_TYPE_INBOX ? "in" : "out";
+                String body = bodyCol >= 0 ? sanitizeSafeBody(cursor.getString(bodyCol), 500) : "";
+                texts.add(new RecentTextItem(direction, formatLocalMinute(Instant.ofEpochMilli(dateMs), zone), unread, body));
+            }
+        } catch (RuntimeException unavailable) {
+            return MessagesReadResult.unavailable();
+        }
+        List<RecentConversationItem> convs = new ArrayList<>(buckets.size());
+        for (Map.Entry<String, List<RecentTextItem>> entry : buckets.entrySet()) {
+            if (entry.getValue().isEmpty()) continue;
+            convs.add(new RecentConversationItem(
+                labels.getOrDefault(entry.getKey(), "Unknown"),
+                entry.getValue(),
+                Boolean.TRUE.equals(bucketMore.get(entry.getKey()))
+            ));
+        }
+        String sinceLabel = sinceMs == null ? null : formatLocalMinute(Instant.ofEpochMilli(sinceMs), zone);
+        return MessagesReadResult.read(formatLocalMinute(now, zone), sinceLabel, convs, moreConvs);
+    }
+
+    private static LatestSenderResult readAndroidLatestSmsSender(Context appContext, boolean includeAddress) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_SMS) != PackageManager.PERMISSION_GRANTED) {
+            return LatestSenderResult.unavailable();
+        }
+        String[] projection = new String[] {
+            Telephony.Sms.ADDRESS,
+            Telephony.Sms.THREAD_ID,
+            Telephony.Sms.DATE
+        };
+        try (Cursor cursor = appContext.getContentResolver().query(
+            Telephony.Sms.Inbox.CONTENT_URI,
+            projection,
+            null,
+            null,
+            Telephony.Sms.DATE + " DESC"
+        )) {
+            if (cursor == null) return LatestSenderResult.unavailable();
+            if (!cursor.moveToFirst()) return LatestSenderResult.empty();
+            int addrCol = cursor.getColumnIndex(Telephony.Sms.ADDRESS);
+            int threadCol = cursor.getColumnIndex(Telephony.Sms.THREAD_ID);
+            String rawAddr = addrCol >= 0 ? cursor.getString(addrCol) : null;
+            if (includeAddress) {
+                String normalized = normalizePhoneNumber(rawAddr);
+                if (normalized == null) return LatestSenderResult.senderUnavailable();
+                long threadNum = threadCol >= 0 ? cursor.getLong(threadCol) : 0L;
+                String threadId = threadNum > 0 ? ("thread:" + threadNum) : null;
+                return LatestSenderResult.foundAddress(normalized, threadId);
+            }
+            String ending = extractLastFourDigits(rawAddr);
+            return ending == null ? LatestSenderResult.senderUnavailable() : LatestSenderResult.foundEnding(ending);
+        } catch (RuntimeException unavailable) {
+            return LatestSenderResult.unavailable();
+        }
+    }
+
+    private record ContactIdMatch(int count, long contactId, String displayName) {}
+
+    private static ContactIdMatch findUniqueAndroidContact(Context appContext, String rawQuery) {
+        String queryFold = normalizeName(rawQuery);
+        if (queryFold.isEmpty()) return new ContactIdMatch(0, -1L, "");
+        String[] projection = new String[] {
+            ContactsContract.Contacts._ID,
+            ContactsContract.Contacts.DISPLAY_NAME
+        };
+        Map<Long, String> exact = new LinkedHashMap<>();
+        Map<Long, String> partial = new LinkedHashMap<>();
+        try (Cursor cursor = appContext.getContentResolver().query(
+            ContactsContract.Contacts.CONTENT_URI,
+            projection,
+            null,
+            null,
+            null
+        )) {
+            if (cursor == null) return new ContactIdMatch(0, -1L, "");
+            int idCol = cursor.getColumnIndex(ContactsContract.Contacts._ID);
+            int nameCol = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME);
+            int scanned = 0;
+            while (cursor.moveToNext() && scanned < 2_000) {
+                scanned++;
+                if (idCol < 0 || nameCol < 0) break;
+                long contactId = cursor.getLong(idCol);
+                String name = cursor.getString(nameCol);
+                if (name == null || name.isBlank()) continue;
+                String nameFold = normalizeName(name);
+                if (nameFold.equals(queryFold)) {
+                    exact.put(contactId, name.trim());
+                } else if (matchesNameQuery(nameFold, queryFold)) {
+                    partial.put(contactId, name.trim());
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            return new ContactIdMatch(0, -1L, "");
+        }
+        if (exact.size() == 1) {
+            Map.Entry<Long, String> e = exact.entrySet().iterator().next();
+            return new ContactIdMatch(1, e.getKey(), e.getValue());
+        }
+        if (exact.size() > 1) return new ContactIdMatch(exact.size(), -1L, "");
+        if (partial.size() == 1) {
+            Map.Entry<Long, String> e = partial.entrySet().iterator().next();
+            return new ContactIdMatch(1, e.getKey(), e.getValue());
+        }
+        return new ContactIdMatch(partial.size(), -1L, "");
+    }
+
+    private static ContactWriteStatus updateAndroidContact(Context appContext, ContactUpdateOperation op) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+            || appContext.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return ContactWriteStatus.UNAVAILABLE;
+        }
+        ContactIdMatch match = findUniqueAndroidContact(appContext, op.query());
+        if (match.count() == 0) return ContactWriteStatus.NOT_FOUND;
+        if (match.count() > 1) return ContactWriteStatus.FAILED;
+        long rawContactId = findPrimaryRawContactId(appContext.getContentResolver(), match.contactId());
+        if (rawContactId < 0) return ContactWriteStatus.NOT_FOUND;
+
+        ArrayList<ContentProviderOperation> ops = new ArrayList<>();
+        if (op.setDisplayName() != null && !op.setDisplayName().equals(match.displayName())) {
+            ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                .withSelection(
+                    ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+                    new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE }
+                ).build());
+            ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE)
+                .withValue(ContactsContract.CommonDataKinds.StructuredName.DISPLAY_NAME, op.setDisplayName())
+                .build());
+        }
+        if (op.setPhoneNumbers() != null) {
+            ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                .withSelection(
+                    ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+                    new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE }
+                ).build());
+            for (String phone : op.setPhoneNumbers()) {
+                ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                    .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone)
+                    .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                    .build());
+            }
+        } else {
+            if (op.addPhoneNumbers() != null) {
+                for (String phone : op.addPhoneNumbers()) {
+                    ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.NUMBER, phone)
+                        .withValue(ContactsContract.CommonDataKinds.Phone.TYPE, ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE)
+                        .build());
+                }
+            }
+            if (op.removePhoneNumbers() != null) {
+                for (String phone : op.removePhoneNumbers()) {
+                    ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                        .withSelection(
+                            ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=? AND "
+                                + ContactsContract.CommonDataKinds.Phone.NUMBER + "=?",
+                            new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE, phone }
+                        ).build());
+                }
+            }
+        }
+        if (op.setEmailAddresses() != null) {
+            ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                .withSelection(
+                    ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=?",
+                    new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE }
+                ).build());
+            for (String email : op.setEmailAddresses()) {
+                ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                    .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                    .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
+                    .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
+                    .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_OTHER)
+                    .build());
+            }
+        } else {
+            if (op.addEmailAddresses() != null) {
+                for (String email : op.addEmailAddresses()) {
+                    ops.add(ContentProviderOperation.newInsert(ContactsContract.Data.CONTENT_URI)
+                        .withValue(ContactsContract.Data.RAW_CONTACT_ID, rawContactId)
+                        .withValue(ContactsContract.Data.MIMETYPE, ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)
+                        .withValue(ContactsContract.CommonDataKinds.Email.ADDRESS, email)
+                        .withValue(ContactsContract.CommonDataKinds.Email.TYPE, ContactsContract.CommonDataKinds.Email.TYPE_OTHER)
+                        .build());
+                }
+            }
+            if (op.removeEmailAddresses() != null) {
+                for (String email : op.removeEmailAddresses()) {
+                    ops.add(ContentProviderOperation.newDelete(ContactsContract.Data.CONTENT_URI)
+                        .withSelection(
+                            ContactsContract.Data.RAW_CONTACT_ID + "=? AND " + ContactsContract.Data.MIMETYPE + "=? AND "
+                                + ContactsContract.CommonDataKinds.Email.ADDRESS + "=?",
+                            new String[] { String.valueOf(rawContactId), ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE, email }
+                        ).build());
+                }
+            }
+        }
+        if (ops.isEmpty()) return ContactWriteStatus.UNCHANGED;
+        try {
+            appContext.getContentResolver().applyBatch(ContactsContract.AUTHORITY, ops);
+            return ContactWriteStatus.SAVED;
+        } catch (Exception failed) {
+            return ContactWriteStatus.FAILED;
+        }
+    }
+
+    private static ContactWriteStatus deleteAndroidContact(Context appContext, String query) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_CONTACTS) != PackageManager.PERMISSION_GRANTED
+            || appContext.checkSelfPermission(Manifest.permission.WRITE_CONTACTS) != PackageManager.PERMISSION_GRANTED) {
+            return ContactWriteStatus.UNAVAILABLE;
+        }
+        ContactIdMatch match = findUniqueAndroidContact(appContext, query);
+        if (match.count() == 0) return ContactWriteStatus.NOT_FOUND;
+        if (match.count() > 1) return ContactWriteStatus.FAILED;
+        try {
+            int deleted = appContext.getContentResolver().delete(
+                ContactsContract.RawContacts.CONTENT_URI,
+                ContactsContract.RawContacts.CONTACT_ID + "=?",
+                new String[] { String.valueOf(match.contactId()) }
+            );
+            return deleted > 0 ? ContactWriteStatus.DELETED : ContactWriteStatus.NOT_FOUND;
+        } catch (RuntimeException failed) {
+            return ContactWriteStatus.FAILED;
+        }
+    }
+
+    private static long findPrimaryRawContactId(ContentResolver cr, long contactId) {
+        try (Cursor cursor = cr.query(
+            ContactsContract.RawContacts.CONTENT_URI,
+            new String[] { ContactsContract.RawContacts._ID },
+            ContactsContract.RawContacts.CONTACT_ID + "=? AND " + ContactsContract.RawContacts.DELETED + "=0",
+            new String[] { String.valueOf(contactId) },
+            null
+        )) {
+            if (cursor != null && cursor.moveToFirst()) {
+                return cursor.getLong(0);
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return -1L;
+    }
+
+    private static CalendarDayReadResult readAndroidCalendarDay(
+        Context appContext,
+        String dateStr,
+        int days,
+        ZoneId zone
+    ) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return new CalendarDayReadResult("permission-required", zone.getId(), false, List.of());
+        }
+        LocalDate startDate = parseLocalDateOrNull(dateStr);
+        if (startDate == null) return null;
+        long rangeStart = startDate.atStartOfDay(zone).toInstant().toEpochMilli();
+        long rangeEnd = startDate.plusDays(days).atStartOfDay(zone).toInstant().toEpochMilli();
+        List<CalendarDayEvent> events = new ArrayList<>();
+        boolean complete = true;
+        Uri.Builder uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(uriBuilder, rangeStart);
+        ContentUris.appendId(uriBuilder, rangeEnd);
+        String[] projection = new String[] {
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY
+        };
+        try (Cursor cursor = appContext.getContentResolver().query(
+            uriBuilder.build(),
+            projection,
+            null,
+            null,
+            CalendarContract.Instances.BEGIN + " ASC"
+        )) {
+            if (cursor == null) return null;
+            int titleCol = cursor.getColumnIndex(CalendarContract.Instances.TITLE);
+            int beginCol = cursor.getColumnIndex(CalendarContract.Instances.BEGIN);
+            int endCol = cursor.getColumnIndex(CalendarContract.Instances.END);
+            int allDayCol = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY);
+            while (cursor.moveToNext()) {
+                if (beginCol < 0 || endCol < 0) break;
+                long begin = cursor.getLong(beginCol);
+                long end = Math.max(begin, cursor.getLong(endCol));
+                boolean allDay = allDayCol >= 0 && cursor.getInt(allDayCol) != 0;
+                if (events.size() >= MAX_DAY_EVENTS) {
+                    complete = false;
+                    break;
+                }
+                String title = titleCol >= 0 ? sanitizeCalendarTitle(cursor.getString(titleCol)) : "";
+                events.add(new CalendarDayEvent(title, formatIsoMillisUtc(begin), formatIsoMillisUtc(end), allDay));
+            }
+        } catch (SecurityException denied) {
+            return new CalendarDayReadResult("permission-required", zone.getId(), false, List.of());
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+        return new CalendarDayReadResult("read", zone.getId(), complete, events);
+    }
+
+    private static CalendarNextReadResult readAndroidCalendarNext(Context appContext, Instant now, ZoneId zone) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return CalendarNextReadResult.unavailable();
+        }
+        long startMs = now.toEpochMilli();
+        Instant windowEnd = computeCalendarNextWindowEnd(now, zone);
+        long endMs = windowEnd.toEpochMilli();
+        long firstDayUtcMs = now.atZone(zone).toLocalDate().atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+        long endDayUtcMs = Instant.ofEpochMilli(endMs - 1L).atZone(zone).toLocalDate()
+            .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli() + DAY_MS;
+        long prevMsCivilDay = Instant.ofEpochMilli(startMs - 1L).atZone(zone).toLocalDate()
+            .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
+
+        Uri.Builder uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(uriBuilder, Math.max(0L, startMs - DAY_MS));
+        ContentUris.appendId(uriBuilder, endMs);
+        String[] projection = new String[] {
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY
+        };
+        CalendarNextEvent winner = null;
+        long winnerBegin = Long.MAX_VALUE;
+        try (Cursor cursor = appContext.getContentResolver().query(
+            uriBuilder.build(),
+            projection,
+            null,
+            null,
+            CalendarContract.Instances.BEGIN + " ASC"
+        )) {
+            if (cursor == null) return CalendarNextReadResult.unavailable();
+            int titleCol = cursor.getColumnIndex(CalendarContract.Instances.TITLE);
+            int beginCol = cursor.getColumnIndex(CalendarContract.Instances.BEGIN);
+            int endCol = cursor.getColumnIndex(CalendarContract.Instances.END);
+            int allDayCol = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY);
+            while (cursor.moveToNext()) {
+                if (beginCol < 0 || endCol < 0) break;
+                long from = cursor.getLong(beginCol);
+                long to = cursor.getLong(endCol);
+                boolean allDay = allDayCol >= 0 && cursor.getInt(allDayCol) != 0;
+                if (allDay) {
+                    if (to <= from || (from % DAY_MS) != 0L || (to % DAY_MS) != 0L) continue;
+                    if (from >= endDayUtcMs || to <= firstDayUtcMs) continue;
+                    boolean ongoing = from < firstDayUtcMs || (from == firstDayUtcMs && prevMsCivilDay >= firstDayUtcMs);
+                    if (from < winnerBegin) {
+                        winnerBegin = from;
+                        winner = new CalendarNextEvent(
+                            titleCol >= 0 ? sanitizeCalendarTitle(cursor.getString(titleCol)) : "",
+                            formatIsoMillisUtc(from),
+                            formatIsoMillisUtc(to),
+                            true,
+                            ongoing ? "ongoing" : "upcoming",
+                            zone.getId()
+                        );
+                    }
+                } else {
+                    if (to < from || from < startMs || from >= endMs) continue;
+                    if (from < winnerBegin) {
+                        winnerBegin = from;
+                        winner = new CalendarNextEvent(
+                            titleCol >= 0 ? sanitizeCalendarTitle(cursor.getString(titleCol)) : "",
+                            formatIsoMillisUtc(from),
+                            formatIsoMillisUtc(to),
+                            false,
+                            "upcoming",
+                            zone.getId()
+                        );
+                    }
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            return CalendarNextReadResult.unavailable();
+        }
+        return new CalendarNextReadResult(
+            true,
+            formatIsoMillisUtc(startMs),
+            formatIsoMillisUtc(endMs),
+            zone.getId(),
+            winner
+        );
+    }
+
+    private static CalendarAvailabilityReadResult readAndroidCalendarAvailability(
+        Context appContext,
+        String startIso,
+        String endIso
+    ) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return CalendarAvailabilityReadResult.unavailable();
+        }
+        Instant start = parseInstantOrNull(startIso);
+        Instant end = parseInstantOrNull(endIso);
+        if (start == null || end == null || !end.isAfter(start)) {
+            return CalendarAvailabilityReadResult.unavailable();
+        }
+        int calendarCount = 0;
+        try (Cursor calCursor = appContext.getContentResolver().query(
+            CalendarContract.Calendars.CONTENT_URI,
+            new String[] { CalendarContract.Calendars._ID },
+            CalendarContract.Calendars.VISIBLE + "=1",
+            null,
+            null
+        )) {
+            if (calCursor != null) {
+                calendarCount = Math.min(MAX_CALENDAR_COUNT, calCursor.getCount());
+            }
+        } catch (RuntimeException unavailable) {
+            return CalendarAvailabilityReadResult.unavailable();
+        }
+        if (calendarCount < 1) {
+            return CalendarAvailabilityReadResult.unavailable();
+        }
+        long winStart = start.toEpochMilli();
+        long winEnd = end.toEpochMilli();
+        Uri.Builder uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(uriBuilder, winStart);
+        ContentUris.appendId(uriBuilder, winEnd);
+        String[] projection = new String[] {
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.AVAILABILITY
+        };
+        List<CalendarBusyInterval> busy = new ArrayList<>();
+        int transparentIgnored = 0;
+        try (Cursor cursor = appContext.getContentResolver().query(
+            uriBuilder.build(),
+            projection,
+            null,
+            null,
+            CalendarContract.Instances.BEGIN + " ASC"
+        )) {
+            if (cursor == null) return CalendarAvailabilityReadResult.unavailable();
+            int beginCol = cursor.getColumnIndex(CalendarContract.Instances.BEGIN);
+            int endCol = cursor.getColumnIndex(CalendarContract.Instances.END);
+            int allDayCol = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY);
+            int availCol = cursor.getColumnIndex(CalendarContract.Instances.AVAILABILITY);
+            while (cursor.moveToNext()) {
+                if (beginCol < 0 || endCol < 0) break;
+                int availability = availCol >= 0
+                    ? cursor.getInt(availCol)
+                    : CalendarContract.Events.AVAILABILITY_BUSY;
+                if (availability == CalendarContract.Events.AVAILABILITY_FREE) {
+                    if (transparentIgnored < MAX_TRANSPARENT_IGNORED) transparentIgnored++;
+                    continue;
+                }
+                long cs = Math.max(winStart, cursor.getLong(beginCol));
+                long ce = Math.min(winEnd, cursor.getLong(endCol));
+                if (ce <= cs) continue;
+                boolean allDay = allDayCol >= 0 && cursor.getInt(allDayCol) != 0;
+                boolean tentative = availability == CalendarContract.Events.AVAILABILITY_TENTATIVE;
+                if (busy.size() < MAX_BUSY_INTERVALS) {
+                    busy.add(new CalendarBusyInterval(formatIsoMillisUtc(cs), formatIsoMillisUtc(ce), allDay, tentative));
+                }
+            }
+        } catch (RuntimeException unavailable) {
+            return CalendarAvailabilityReadResult.unavailable();
+        }
+        return new CalendarAvailabilityReadResult(true, calendarCount, busy, transparentIgnored);
+    }
+
+    private record MatchedCalendarInstance(long eventId, CalendarDayEvent event, boolean writable) {}
+
+    private static CalendarEditResult editAndroidCalendarEvent(
+        Context appContext,
+        CalendarEditLocalOperation op,
+        Instant now,
+        ZoneId zone
+    ) {
+        if (appContext.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return new CalendarEditResult("permission-required", zone.getId(), List.of(), null);
+        }
+        LocalDate baseDate = op.eventDate() != null ? parseLocalDateOrNull(op.eventDate()) : now.atZone(zone).toLocalDate();
+        if (baseDate == null) baseDate = now.atZone(zone).toLocalDate();
+        long rangeStart = baseDate.atStartOfDay(zone).toInstant().toEpochMilli();
+        long rangeEnd = (op.eventDate() != null ? baseDate.plusDays(1) : baseDate.plusDays(30))
+            .atStartOfDay(zone).toInstant().toEpochMilli();
+        Uri.Builder uriBuilder = CalendarContract.Instances.CONTENT_URI.buildUpon();
+        ContentUris.appendId(uriBuilder, rangeStart);
+        ContentUris.appendId(uriBuilder, rangeEnd);
+        String[] projection = new String[] {
+            CalendarContract.Instances.EVENT_ID,
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.CALENDAR_ACCESS_LEVEL
+        };
+        List<MatchedCalendarInstance> matches = new ArrayList<>();
+        String titleNeedle = op.eventTitle() == null ? null : op.eventTitle().toLowerCase(Locale.ROOT);
+        try (Cursor cursor = appContext.getContentResolver().query(
+            uriBuilder.build(),
+            projection,
+            null,
+            null,
+            CalendarContract.Instances.BEGIN + " ASC"
+        )) {
+            if (cursor == null) return null;
+            int idCol = cursor.getColumnIndex(CalendarContract.Instances.EVENT_ID);
+            int titleCol = cursor.getColumnIndex(CalendarContract.Instances.TITLE);
+            int beginCol = cursor.getColumnIndex(CalendarContract.Instances.BEGIN);
+            int endCol = cursor.getColumnIndex(CalendarContract.Instances.END);
+            int allDayCol = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY);
+            int accessCol = cursor.getColumnIndex(CalendarContract.Instances.CALENDAR_ACCESS_LEVEL);
+            while (cursor.moveToNext() && matches.size() < MAX_EDIT_CANDIDATES) {
+                if (idCol < 0 || beginCol < 0 || endCol < 0) break;
+                String title = titleCol >= 0 ? sanitizeCalendarTitle(cursor.getString(titleCol)) : "";
+                if (titleNeedle != null && !title.toLowerCase(Locale.ROOT).contains(titleNeedle)) continue;
+                long begin = cursor.getLong(beginCol);
+                long end = Math.max(begin, cursor.getLong(endCol));
+                if (op.eventTime() != null) {
+                    ZonedDateTime zdt = Instant.ofEpochMilli(begin).atZone(zone);
+                    String hhmm = String.format(Locale.ROOT, "%02d:%02d", zdt.getHour(), zdt.getMinute());
+                    if (!op.eventTime().equals(hhmm)) continue;
+                }
+                boolean allDay = allDayCol >= 0 && cursor.getInt(allDayCol) != 0;
+                int access = accessCol >= 0
+                    ? cursor.getInt(accessCol)
+                    : CalendarContract.Calendars.CAL_ACCESS_OWNER;
+                boolean writable = access >= CalendarContract.Calendars.CAL_ACCESS_CONTRIBUTOR;
+                matches.add(new MatchedCalendarInstance(
+                    cursor.getLong(idCol),
+                    new CalendarDayEvent(title, formatIsoMillisUtc(begin), formatIsoMillisUtc(end), allDay),
+                    writable
+                ));
+            }
+        } catch (SecurityException denied) {
+            return new CalendarEditResult("permission-required", zone.getId(), List.of(), null);
+        } catch (RuntimeException unavailable) {
+            return null;
+        }
+        if (matches.isEmpty()) {
+            return new CalendarEditResult("no-match", zone.getId(), List.of(), null);
+        }
+        if (matches.size() > 1) {
+            List<CalendarDayEvent> list = new ArrayList<>(matches.size());
+            for (MatchedCalendarInstance m : matches) list.add(m.event());
+            return new CalendarEditResult("several", zone.getId(), list, null);
+        }
+        MatchedCalendarInstance only = matches.get(0);
+        if (!only.writable()) {
+            return new CalendarEditResult("read-only", zone.getId(), List.of(only.event()), null);
+        }
+        String launched = launchSignedAlphaUri(
+            appContext,
+            "calendar",
+            buildCalendarEventUri(String.valueOf(only.eventId())),
+            ""
+        );
+        if (launched == null) return null;
+        CalendarDayEvent shown = applyCalendarEditPreview(only.event(), op, zone);
+        return new CalendarEditResult("opened", zone.getId(), List.of(only.event()), shown);
+    }
+
+    private static CalendarDayEvent applyCalendarEditPreview(
+        CalendarDayEvent original,
+        CalendarEditLocalOperation op,
+        ZoneId zone
+    ) {
+        String title = op.changeTitle() != null ? sanitizeCalendarTitle(op.changeTitle()) : original.title();
+        Instant origStart = parseInstantOrNull(original.startIso());
+        Instant origEnd = parseInstantOrNull(original.endIso());
+        if (origStart == null || origEnd == null) {
+            return new CalendarDayEvent(title, original.startIso(), original.endIso(), original.allDay());
+        }
+        long durationMs = op.changeDurationMinutes() != null
+            ? op.changeDurationMinutes() * 60_000L
+            : Math.max(0L, origEnd.toEpochMilli() - origStart.toEpochMilli());
+        ZonedDateTime startZdt = origStart.atZone(zone);
+        LocalDate date = op.changeDate() != null ? parseLocalDateOrNull(op.changeDate()) : startZdt.toLocalDate();
+        if (date == null) date = startZdt.toLocalDate();
+        LocalTime time = startZdt.toLocalTime();
+        boolean allDay = original.allDay();
+        if (op.changeTime() != null) {
+            String[] parts = op.changeTime().split(":");
+            time = LocalTime.of(Integer.parseInt(parts[0]), Integer.parseInt(parts[1]));
+            allDay = false;
+        }
+        long newStartMs = ZonedDateTime.of(date, time, zone).toInstant().toEpochMilli();
+        long newEndMs = newStartMs + durationMs;
+        return new CalendarDayEvent(title, formatIsoMillisUtc(newStartMs), formatIsoMillisUtc(newEndMs), allDay);
     }
 
     private static ResolvedContact resolveAndroidContact(Context appContext, String rawQuery) {
@@ -961,6 +3912,25 @@ public final class AlphaHeadlessDeviceActionClient {
         String[] tokens = nameFold.split(" ");
         for (String token : tokens) {
             if (token.equals(queryFold)) return true;
+        }
+        return false;
+    }
+
+    private static String digitsOnly(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch >= '0' && ch <= '9') sb.append(ch);
+        }
+        return sb.toString();
+    }
+
+    private static boolean phoneDigitsMatch(String a, String b) {
+        if (a.isEmpty() || b.isEmpty()) return false;
+        if (a.equals(b)) return true;
+        if (a.length() >= 7 && b.length() >= 7) {
+            return a.endsWith(b) || b.endsWith(a);
         }
         return false;
     }

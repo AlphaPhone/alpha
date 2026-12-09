@@ -3,8 +3,9 @@ package ai.alphacompute.alphaphone.ipc;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
-import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
+import ai.alphacompute.alphaphone.AlphaGoogleReturnActivity;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService;
@@ -27,14 +28,18 @@ import ai.eliza.plugins.signin.CloudRequestPolicy;
 import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.plugins.signin.LargeBodyGrant;
+import android.Manifest;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.provider.Settings;
+import androidx.core.content.ContextCompat;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -70,7 +75,9 @@ public final class AlphaPlatformBrokerService extends Service {
     private volatile boolean destroyed;
     private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(4, 64, "AlphaPlatformBroker");
     private final RemoteCallbackList<IAlphaEventCallback> signInObservers = new RemoteCallbackList<>();
+    private final RemoteCallbackList<IAlphaEventCallback> speechObservers = new RemoteCallbackList<>();
     private final AtomicLong signInEventSeq = new AtomicLong();
+    private final AtomicLong speechEventSeq = new AtomicLong();
     private final List<SpeechCapture> activeSpeechCaptures = new CopyOnWriteArrayList<>();
     private final AtomicBoolean recognizingSavedNote = new AtomicBoolean(false);
 
@@ -83,8 +90,13 @@ public final class AlphaPlatformBrokerService extends Service {
     private AutoCloseable localLlmProgressSubscription;
 
     private static final class SpeechCapture {
+        final String pluginName;
         final List<JSONObject> events = new CopyOnWriteArrayList<>();
         final AtomicBoolean playbackStopped = new AtomicBoolean(false);
+
+        SpeechCapture(String pluginName) {
+            this.pluginName = pluginName;
+        }
     }
 
     private final IAlphaPlatformBroker.Stub binder = new IAlphaPlatformBroker.Stub() {
@@ -133,6 +145,8 @@ public final class AlphaPlatformBrokerService extends Service {
             }
             if (path.startsWith("/api/v1/subscriptions/checkout") || path.startsWith("/api/v1/subscriptions/portal")) {
                 BillingReturn.recordCheckoutCaller(callingPkg);
+            } else if (path.startsWith("/api/v1/eliza/google/connect/initiate")) {
+                AlphaGoogleReturnActivity.recordConnectCaller(callingPkg);
             }
             Map<String, String> headers = parseStringMap(headersJson);
             boolean billingSession = expectedSessionCredentialId != null && !expectedSessionCredentialId.isBlank();
@@ -179,20 +193,7 @@ public final class AlphaPlatformBrokerService extends Service {
 
         @Override public String diagnosticsFactsJson() {
             requireAuthorizedPackage();
-            JSONObject facts = new JSONObject();
-            try {
-                facts.put("appVersion", BuildConfig.VERSION_NAME)
-                    .put("versionCode", BuildConfig.VERSION_CODE)
-                    .put("variant", "core")
-                    .put("buildType", BuildConfig.BUILD_TYPE)
-                    .put("testMocks", false)
-                    .put("sdkInt", Build.VERSION.SDK_INT)
-                    .put("androidRelease", Build.VERSION.RELEASE)
-                    .put("securityPatch", Build.VERSION.SECURITY_PATCH);
-            } catch (JSONException impossible) {
-                throw new IllegalStateException(impossible);
-            }
-            return facts.toString();
+            return buildDiagnosticsFactsJson();
         }
 
         @Override public String corePluginCall(String pluginName, String method, String argsJson) {
@@ -260,6 +261,20 @@ public final class AlphaPlatformBrokerService extends Service {
             }
         }
 
+        @Override public void registerSpeechObserver(IAlphaEventCallback cb) {
+            requireAuthorizedPackage();
+            if (cb != null) {
+                speechObservers.register(cb);
+            }
+        }
+
+        @Override public void unregisterSpeechObserver(IAlphaEventCallback cb) {
+            requireAuthorizedPackage();
+            if (cb != null) {
+                speechObservers.unregister(cb);
+            }
+        }
+
         @Override public boolean launchSiblingApp(String targetPackage, String uri, String extrasJson) {
             requireAuthorizedPackage();
             return AlphaCorePluginDispatch.launchSiblingApp(
@@ -304,6 +319,30 @@ public final class AlphaPlatformBrokerService extends Service {
             || AlphaIpcContract.CORE_PACKAGE.equals(callingPkg);
     }
 
+    String buildDiagnosticsFactsJson() {
+        JSONObject facts = new JSONObject();
+        try {
+            boolean overlayGranted = Settings.canDrawOverlays(this);
+            boolean micGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED;
+            facts.put("appVersion", BuildConfig.VERSION_NAME)
+                .put("versionCode", BuildConfig.VERSION_CODE)
+                .put("variant", "core")
+                .put("buildType", BuildConfig.BUILD_TYPE)
+                .put("testMocks", false)
+                .put("sdkInt", Build.VERSION.SDK_INT)
+                .put("androidRelease", Build.VERSION.RELEASE)
+                .put("securityPatch", Build.VERSION.SECURITY_PATCH)
+                .put("overlayPermissionGranted", overlayGranted)
+                .put("recordAudioPermissionGranted", micGranted);
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        return facts.toString();
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         policy = AlphaSuitePolicyLoader.load(this);
@@ -335,6 +374,7 @@ public final class AlphaPlatformBrokerService extends Service {
         closeAutoQuietly(localLlmProgressSubscription);
         localLlmProgressSubscription = null;
         signInObservers.kill();
+        speechObservers.kill();
         closeSpeechHost();
         activeSpeechCaptures.clear();
         PfdStreams.shutdownAndClosePending(workers);
@@ -355,7 +395,9 @@ public final class AlphaPlatformBrokerService extends Service {
     ) {
         byte[] requestBytes;
         try {
-            requestBytes = PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES);
+            requestBytes = normalizeCloudRequestBody(
+                PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES)
+            );
         } catch (IOException failed) {
             String code = failed instanceof PfdStreams.PayloadTooLargeException ? "body-too-large" : "network";
             notifyCloudError(cb, callId, code, failed.getMessage());
@@ -430,6 +472,7 @@ public final class AlphaPlatformBrokerService extends Service {
     }
 
     private void handleSpeechEvent(String pluginName, String eventName, JSONObject data) {
+        String resolvedPlugin = (pluginName == null || pluginName.isBlank()) ? "AlphaVoiceCloud" : pluginName;
         String name = eventName == null ? "" : eventName;
         JSONObject payload = data == null ? new JSONObject() : data;
         if (!name.isEmpty() && !activeSpeechCaptures.isEmpty()) {
@@ -440,6 +483,7 @@ public final class AlphaPlatformBrokerService extends Service {
             }
             boolean stopped = "playbackStopped".equals(name) || "playbackEnded".equals(name) || "playbackFailed".equals(name);
             for (SpeechCapture capture : activeSpeechCaptures) {
+                if (!resolvedPlugin.equals(capture.pluginName)) continue;
                 if (captured != null && capture.events.size() < MAX_CAPTURED_SPEECH_EVENTS) {
                     capture.events.add(captured);
                 }
@@ -449,17 +493,31 @@ public final class AlphaPlatformBrokerService extends Service {
             }
         }
         if (!name.isEmpty()) {
-            broadcastSignInEvent(name, payload);
             try {
-                broadcastSignInEvent(
-                    "speechEvent",
+                broadcastSpeechEvent(
                     new JSONObject()
-                        .put("plugin", pluginName == null ? "AlphaVoiceCloud" : pluginName)
+                        .put("plugin", resolvedPlugin)
                         .put("name", name)
                         .put("payload", payload)
                 );
             } catch (JSONException ignored) {
             }
+        }
+    }
+
+    private void broadcastSpeechEvent(JSONObject wrapper) {
+        long seq = speechEventSeq.incrementAndGet();
+        String payload = wrapper == null ? "{}" : wrapper.toString();
+        int count = speechObservers.beginBroadcast();
+        try {
+            for (int index = 0; index < count; index++) {
+                try {
+                    speechObservers.getBroadcastItem(index).onEvent("speechEvent", seq, payload);
+                } catch (RemoteException ignored) {
+                }
+            }
+        } finally {
+            speechObservers.finishBroadcast();
         }
     }
 
@@ -474,7 +532,7 @@ public final class AlphaPlatformBrokerService extends Service {
         } catch (JSONException malformed) {
             options = new JSONObject();
         }
-        SpeechCapture capture = new SpeechCapture();
+        SpeechCapture capture = new SpeechCapture(pluginName);
         activeSpeechCaptures.add(capture);
         CompletableFuture<String> pending = new CompletableFuture<>();
         try {
@@ -689,6 +747,10 @@ public final class AlphaPlatformBrokerService extends Service {
             throw new SecurityException("Unauthorized IPC caller UID " + Binder.getCallingUid());
         }
         return pkg;
+    }
+
+    static byte[] normalizeCloudRequestBody(byte[] body) {
+        return body == null || body.length == 0 ? null : body;
     }
 
     static String buildTarget(String path, String queryJson) {

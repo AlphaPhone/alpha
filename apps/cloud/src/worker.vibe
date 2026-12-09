@@ -98,25 +98,27 @@ export effect function recordVoiceDebitIn(tx: Tx, usage: VoiceTurnUsage, now: nu
 
   let remainingCost = costMicros
   let remainingAllowance = 0
-  const periodRow = (try tx.query(
-    "SELECT key, state, revision FROM allowance_periods WHERE organization_id = $1 AND status = 'open' AND period_start <= $2 AND $2 < period_end ORDER BY period_end LIMIT 1 FOR UPDATE",
-    [organizationId, now],
-  ))[0]
-  if (periodRow !== undefined) {
-    const periodKey = toText(periodRow.key)
-    const periodState = parseJsonRecord(periodRow.state)
-    const available = periodState?.phase === "PeriodOpen" ? nonNegativeInt(periodState.available) : 0
-    const settled = periodState?.phase === "PeriodOpen" ? nonNegativeInt(periodState.settled) : 0
-    const fromAllowance = Math.min(remainingCost, available)
-    remainingAllowance = available - fromAllowance
-    remainingCost -= fromAllowance
-    if (fromAllowance > 0 && periodKey !== undefined && periodState !== undefined) {
-      const nextPeriodState = { ...periodState, available: remainingAllowance, settled: settled + fromAllowance }
-      const nextRevision = toInt(periodRow.revision) + 1
-      try tx.query(
-        "UPDATE allowance_periods SET state = $2::jsonb, revision = $3, updated_at = $4 WHERE key = $1",
-        [periodKey, JSON.stringify(nextPeriodState), nextRevision, now],
-      )
+  if (usage.principal.creditsOnly !== true) {
+    const periodRow = (try tx.query(
+      "SELECT key, state, revision FROM allowance_periods WHERE organization_id = $1 AND status = 'open' AND period_start <= $2 AND $2 < period_end ORDER BY period_end LIMIT 1 FOR UPDATE",
+      [organizationId, now],
+    ))[0]
+    if (periodRow !== undefined) {
+      const periodKey = toText(periodRow.key)
+      const periodState = parseJsonRecord(periodRow.state)
+      const available = periodState?.phase === "PeriodOpen" ? nonNegativeInt(periodState.available) : 0
+      const settled = periodState?.phase === "PeriodOpen" ? nonNegativeInt(periodState.settled) : 0
+      const fromAllowance = Math.min(remainingCost, available)
+      remainingAllowance = available - fromAllowance
+      remainingCost -= fromAllowance
+      if (fromAllowance > 0 && periodKey !== undefined && periodState !== undefined) {
+        const nextPeriodState = { ...periodState, available: remainingAllowance, settled: settled + fromAllowance }
+        const nextRevision = toInt(periodRow.revision) + 1
+        try tx.query(
+          "UPDATE allowance_periods SET state = $2::jsonb, revision = $3, updated_at = $4 WHERE key = $1",
+          [periodKey, JSON.stringify(nextPeriodState), nextRevision, now],
+        )
+      }
     }
   }
 
@@ -143,12 +145,25 @@ export effect function recordVoiceDebitIn(tx: Tx, usage: VoiceTurnUsage, now: nu
     }
   }
 
-  const entryId = `${organizationId}:alpha_voice:${usageId}`
-  try tx.query(
-    "INSERT INTO credit_entries (id, organization_id, kind, amount, request_key, created_at) VALUES ($1, $2, 'settle', $3, $4, $5) ON CONFLICT DO NOTHING",
-    [entryId, organizationId, -fromCredits, requestKey, now],
-  )
-  return { depleted: remainingAllowance + remainingCredits <= 0 }
+  if (fromCredits > 0) {
+    const entryId = `${organizationId}:alpha_voice:${usageId}`
+    try tx.query(
+      "INSERT INTO credit_entries (id, organization_id, kind, amount, request_key, created_at) VALUES ($1, $2, 'settle', $3, $4, $5) ON CONFLICT DO NOTHING",
+      [entryId, organizationId, -fromCredits, requestKey, now],
+    )
+  }
+
+  let leasedHeadroom = 0
+  const leaseRow = (try tx.query(
+    "SELECT remaining_allowance_micros, remaining_credit_micros FROM metering_leases WHERE organization_id = $1 AND phase <> 'released' AND expires_at > $2 LIMIT 1",
+    [organizationId, now],
+  ))[0]
+  if (leaseRow !== undefined) {
+    const leasedAllowance = usage.principal.creditsOnly === true ? 0 : nonNegativeInt(leaseRow.remaining_allowance_micros)
+    const leasedCredits = nonNegativeInt(leaseRow.remaining_credit_micros)
+    leasedHeadroom = leasedAllowance + leasedCredits
+  }
+  return { depleted: remainingAllowance + remainingCredits + leasedHeadroom <= 0 }
 }
 
 effect function recordVoiceDebit(usage: VoiceTurnUsage, bound: CloudBindings) {

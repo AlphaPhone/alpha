@@ -10,6 +10,7 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import java.util.Base64
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -27,9 +28,13 @@ class SignalAppTest {
         var legacyRouteHit = false
         var replyDraft: String? = "Confirmed, see you shortly!"
         val sentMessages = mutableListOf<String>()
+        val sentMediaPayloads = mutableListOf<Pair<String, Int>>()
+        val attachmentBytes = mutableMapOf<String, Pair<String, ByteArray>>()
+        var includeInboundAttachment = false
         var proposalPending = false
         var proposalApproved = false
         var wipedOnSignOut = false
+        val recordedTimeouts = mutableListOf<Pair<String, Long>>()
 
         override val isConnected: Boolean = true
 
@@ -68,6 +73,7 @@ class SignalAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            recordedTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             return when (path) {
                 "/api/signal/account/status" -> BrokerResponseFrame(frame.callId, 200, statusJson())
@@ -112,19 +118,57 @@ class SignalAppTest {
                     }
                     """.trimIndent(),
                 )
-                "/api/signal/account/history" -> BrokerResponseFrame(
-                    frame.callId,
-                    200,
-                    """
-                    {
-                      "chatId": "aci:maya",
-                      "messages": [
-                        {"id":"m2","chatId":"aci:maya","senderId":"aci:maya","senderName":"Maya Lin","direction":"inbound","text":"Meet at the studio at 5?","timestamp":1764750000000,"read":false},
-                        {"id":"m1","chatId":"aci:maya","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"Heading out soon","timestamp":1764749500000,"read":true}
-                      ]
+                "/api/signal/account/history" -> {
+                    val attJson = if (includeInboundAttachment) {
+                        """, "attachments":[{"id":"att_photo_1","contentType":"image/png","fileName":"lab.png","size":12,"width":100,"height":80,"caption":null,"cdnNumber":3,"cached":true}]"""
+                    } else {
+                        ""
                     }
-                    """.trimIndent(),
-                )
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """
+                        {
+                          "chatId": "aci:maya",
+                          "messages": [
+                            {"id":"m2","chatId":"aci:maya","senderId":"aci:maya","senderName":"Maya Lin","direction":"inbound","text":"Meet at the studio at 5?","timestamp":1764750000000,"read":false$attJson},
+                            {"id":"m1","chatId":"aci:maya","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"Heading out soon","timestamp":1764749500000,"read":true}
+                          ]
+                        }
+                        """.trimIndent(),
+                    )
+                }
+                "/api/signal/account/media" -> {
+                    val rawQuery = frame.path.substringAfter('?', "")
+                    val attId = rawQuery.substringAfter("id=", "").substringBefore('&')
+                    val stored = attachmentBytes[attId]
+                    if (stored == null) {
+                        BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"ATTACHMENT_NOT_FOUND","message":"Missing attachment"}}""")
+                    } else {
+                        val b64 = Base64.getEncoder().encodeToString(stored.second)
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"attachment":{"id":"$attId","contentType":"${stored.first}","fileName":"lab.png","size":${stored.second.size},"width":100,"height":80,"caption":null,"cdnNumber":3,"cached":true},"dataBase64":"$b64"}""",
+                        )
+                    }
+                }
+                "/api/signal/account/send-media" -> {
+                    val chat = body?.stringOrNull("chat").orEmpty()
+                    val text = body?.stringOrNull("text").orEmpty()
+                    val atts = body?.arrayOrNull("attachments")?.objects().orEmpty()
+                    sentMediaPayloads.add(chat to atts.size)
+                    val first = atts.firstOrNull()
+                    val mime = first?.stringOrNull("contentType") ?: "application/octet-stream"
+                    val name = first?.stringOrNull("fileName") ?: "file.bin"
+                    val rawBytes = Base64.getDecoder().decode(first?.stringOrNull("dataBase64").orEmpty())
+                    attachmentBytes["att_sent_1"] = mime to rawBytes
+                    BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"sent":true,"message":{"id":"m-media-1","chatId":"$chat","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"$text","timestamp":1764750090000,"read":true,"attachments":[{"id":"att_sent_1","contentType":"$mime","fileName":"$name","size":${rawBytes.size},"width":0,"height":0,"caption":null,"cdnNumber":3,"cached":true}]}}""",
+                    )
+                }
                 "/api/signal/account/search" -> BrokerResponseFrame(
                     frame.callId,
                     200,
@@ -432,5 +476,134 @@ class SignalAppTest {
         )
         assertFalse(SignalAgentOpenHandler.apply(store, searchOpen))
         assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, searchReplies.single())
+    }
+
+    @Test
+    fun startQrLinkUsesExtendedTimeoutForPrimaryAndLegacyRoutes() = runTest {
+        val primaryProbe = FakeSignalProbe()
+        val primaryClient = BinderResidentAgentClient(primaryProbe, "signal-timeout-primary")
+        primaryClient.connect()
+        val primaryApi = SignalApiClient(primaryClient)
+
+        assertTrue(primaryApi.getStatus() is SignalApiResult.Ok)
+        assertTrue(primaryApi.startQrLink("Alpha Phone") is SignalApiResult.Ok)
+        assertEquals(
+            SignalApiClient.LINK_START_TIMEOUT_MS,
+            primaryProbe.recordedTimeouts.single { it.first == "/api/signal/account/sign-in/qr" }.second,
+        )
+        assertTrue(
+            primaryProbe.recordedTimeouts.single { it.first == "/api/signal/account/status" }.second < SignalApiClient.LINK_START_TIMEOUT_MS,
+        )
+
+        val fallbackProbe = FakeSignalProbe().apply { useLegacyLinkStartRoute = true }
+        val fallbackClient = BinderResidentAgentClient(fallbackProbe, "signal-timeout-fallback")
+        fallbackClient.connect()
+        val fallbackApi = SignalApiClient(fallbackClient)
+
+        assertTrue(fallbackApi.startQrLink("Alpha Phone") is SignalApiResult.Ok)
+        assertEquals(
+            SignalApiClient.LINK_START_TIMEOUT_MS,
+            fallbackProbe.recordedTimeouts.single { it.first == "/api/signal/account/sign-in/qr" }.second,
+        )
+        assertEquals(
+            SignalApiClient.LINK_START_TIMEOUT_MS,
+            fallbackProbe.recordedTimeouts.single { it.first == "/api/signal/account/link/start" }.second,
+        )
+    }
+
+    @Test
+    fun encryptedMediaAttachmentsSendDownloadCacheAndEnforceLimits() = runTest {
+        val sampleInboundBytes = "decrypted-photo-bytes".toByteArray()
+        val probe = FakeSignalProbe().apply {
+            state = "connected"
+            includeInboundAttachment = true
+            attachmentBytes["att_photo_1"] = "image/png" to sampleInboundBytes
+        }
+        val client = BinderResidentAgentClient(probe, "signal-media")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+
+        val inboundMsg = store.uiState.value.messages.single { it.id == "m2" }
+        assertEquals(1, inboundMsg.attachments.size)
+        assertEquals("att_photo_1", inboundMsg.attachments.first().id)
+        assertTrue(inboundMsg.attachments.first().isImage)
+
+        assertTrue(store.loadAttachment("att_photo_1"))
+        val loaded = store.uiState.value.attachmentPayloads["att_photo_1"]
+        assertNotNull(loaded)
+        assertTrue(loaded!!.bytes.contentEquals(sampleInboundBytes))
+        assertEquals(
+            SignalApiClient.MEDIA_TIMEOUT_MS,
+            probe.recordedTimeouts.single { it.first == "/api/signal/account/media" }.second,
+        )
+
+        assertFalse(store.loadAttachment("att_missing"))
+        assertNotNull(store.uiState.value.attachmentErrors["att_missing"])
+
+        val oversized = PendingSignalAttachment(
+            localId = "over",
+            contentType = "application/octet-stream",
+            fileName = "huge.bin",
+            bytes = ByteArray(SignalStore.MAX_MESSAGE_ATTACHMENT_BYTES + 1) { 1 },
+        )
+        assertFalse(store.addPendingAttachment(oversized))
+        assertNotNull(store.uiState.value.errorBanner)
+
+        val pdfBytes = "%PDF-1.7 test doc".toByteArray()
+        val doc = PendingSignalAttachment(
+            localId = "doc-1",
+            contentType = "application/pdf",
+            fileName = "brief.pdf",
+            bytes = pdfBytes,
+        )
+        assertTrue(store.addPendingAttachment(doc))
+        assertTrue(store.uiState.value.canSendMessage)
+        assertTrue(store.sendMessage(userInitiatedTap = true))
+        assertEquals(listOf("aci:maya" to 1), probe.sentMediaPayloads)
+        assertTrue(store.uiState.value.pendingAttachments.isEmpty())
+        assertEquals("[File: brief.pdf]", store.uiState.value.chats.first { it.id == "aci:maya" }.lastMessage)
+        assertTrue(store.uiState.value.attachmentPayloads["att_sent_1"]!!.bytes.contentEquals(pdfBytes))
+        assertEquals(
+            SignalApiClient.MEDIA_TIMEOUT_MS,
+            probe.recordedTimeouts.single { it.first == "/api/signal/account/send-media" }.second,
+        )
+
+        val otpAttachmentMsg = SignalMessage(
+            id = "otp-att",
+            chatId = "aci:maya",
+            senderId = "aci:maya",
+            senderName = "Auth",
+            direction = "inbound",
+            text = "",
+            timestamp = 1_764_750_100_000L,
+            read = false,
+            attachments = listOf(
+                SignalAttachment(
+                    id = "att_otp",
+                    contentType = "image/png",
+                    caption = "Your one-time verification code is 492018",
+                ),
+            ),
+        )
+        assertTrue(SignalStore.isSensitiveThread("aci:maya", listOf(otpAttachmentMsg)))
+
+        val chunk = SignalStore.MAX_CACHED_ATTACHMENT_BYTES.toInt() / 3
+        val capped = (1..4).fold(store.uiState.value.attachmentPayloads) { cached, n ->
+            val att = SignalAttachment(id = "att_big_$n", contentType = "image/jpeg", sizeBytes = chunk)
+            SignalStore.withCachedPayload(cached, att.id, SignalAttachmentPayload(att, ByteArray(chunk)))
+        }
+        assertEquals(listOf("att_big_2", "att_big_3", "att_big_4"), capped.keys.toList())
+        assertTrue(capped.values.sumOf { it.bytes.size.toLong() } <= SignalStore.MAX_CACHED_ATTACHMENT_BYTES)
+
+        store.closeChat()
+        assertTrue(store.uiState.value.attachmentPayloads.isEmpty())
+        store.openChat("aci:maya")
+        assertTrue(store.loadAttachment("att_photo_1"))
+
+        assertTrue(store.unlinkDevice(wipe = true))
+        assertTrue(store.uiState.value.attachmentPayloads.isEmpty())
     }
 }

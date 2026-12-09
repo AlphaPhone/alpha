@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -204,6 +205,8 @@ internal fun ClockScreen(
     }
 }
 
+internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+
 @Composable
 private fun ClockMainShell(
     uiState: ClockUiState,
@@ -254,11 +257,18 @@ private fun ClockMainShell(
             }
         },
         bottomBar = {
-            Column {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.background)
+                    .navigationBarsPadding()
+                    .padding(bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE),
+            ) {
                 HorizontalDivider(color = AlphaHairline, thickness = 1.dp)
                 NavigationBar(
                     containerColor = AlphaObsidianCard,
                     tonalElevation = 0.dp,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                 ) {
                     for (tab in ClockTab.entries) {
                         val selected = uiState.selectedTab == tab

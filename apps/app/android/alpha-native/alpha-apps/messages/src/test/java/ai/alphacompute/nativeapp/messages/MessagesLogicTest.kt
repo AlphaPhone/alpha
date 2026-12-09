@@ -8,8 +8,10 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 import org.junit.Assert.assertEquals
@@ -22,7 +24,7 @@ import org.junit.Test
 class MessagesLogicTest {
 
     private class FakeSmsSystemProvider(
-        private val perms: SmsPermissionsSnapshot,
+        var perms: SmsPermissionsSnapshot,
         var systemThreads: List<MessageThread> = emptyList(),
         private val contactNames: Map<String, String> = emptyMap(),
         var forceCarrierError: Boolean = false,
@@ -130,6 +132,7 @@ class MessagesLogicTest {
     )
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun namedControlsWorkOnTheListAndLocalDraftWithoutSending() = runTest {
         val otpThread = MessageThread(
@@ -145,9 +148,19 @@ class MessagesLogicTest {
                 MessageBubble("otp-1", false, "Your verification code is 482910.", "2:16 PM"),
             ),
         )
+        val readFixture = MessageThread(
+            id = "sys-thread-601", senderName = "Harbor Read Fixture", phoneNumber = "2025550109",
+            transport = MessageTransportKind.SMS, lastUpdatedEpochSec = 1_764_710_001L, timeLabel = "3:10 PM",
+            unreadCount = 0, messages = listOf(MessageBubble("read-fixture", false, "The parcel arrived.", "3:10 PM")),
+        )
+        val unreadFixture = readFixture.copy(
+            id = "sys-thread-602", senderName = "Harbor Unread Fixture", phoneNumber = "2025550110",
+            lastUpdatedEpochSec = readFixture.lastUpdatedEpochSec + 1, unreadCount = 1,
+        )
+        val otpFixture = otpThread.copy(id = "sys-thread-603", senderName = "Harbor Verification Fixture", unreadCount = 0)
         val provider = FakeSmsSystemProvider(
             perms = SmsPermissionsSnapshot(readSms = true, sendSms = true),
-            systemThreads = fixtureThreads() + otpThread,
+            systemThreads = fixtureThreads() + listOf(otpThread, unreadFixture, readFixture, otpFixture),
         )
         val store = MessagesStore(smsProvider = provider)
         store.refreshFromSystemTelephony()
@@ -159,23 +172,43 @@ class MessagesLogicTest {
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), id, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        var startDrawn = true
+        val listMount = MountedMessageList(MountedMessageControl { true }, MountedMessageControl { startDrawn })
+        fun drawList() { mounts.list(DrawnMessageList(listMount, store.uiState.value.searchQuery)) }
+        fun currentDraft() = requireNotNull(store.uiState.value.newChatDraft)
 
+        drawList()
+        var searchDrawing: SearchPillDrawing? = null
+        val pill = MountedSearchPill { searchDrawing }
+        mounts.foregroundChanged(true)
+        mounts.searchPills.placed(pill, true)
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Search messages" })
+        searchDrawing = SearchPillDrawing("", emptyHintVisible = true)
         val list = requireNotNull(offer())
         assertEquals("messages-list", list.layer)
         assertEquals(setOf("Search messages" to "field", "Start chat" to "button"), list.targets.map { it.label to it.role }.toSet())
-        assertTrue(perform(list.id("Search messages"), ScreenInput.Fill("Maya")))
+        val search = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(list.id("Search messages"), ScreenInput.Fill("Maya"))
+        }
         assertEquals("Maya", store.uiState.value.searchQuery)
+        assertFalse(search.isCompleted)
+        searchDrawing = SearchPillDrawing("M", clearVisible = true)
+        frame()
+        runCurrent()
+        assertFalse(search.isCompleted)
+        searchDrawing = SearchPillDrawing("Maya", clearVisible = true)
+        frame()
+        assertTrue(search.await())
         assertFalse(perform(list.id("Start chat"), ScreenInput.Press))
+        assertTrue(perform(requireNotNull(offer()).id("Search messages"), ScreenInput.Fill("Maya")))
 
-        var searchDrawing = SearchPillDrawing.CLEARABLE
-        val pill = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
-        mounts.searchPills.placed(pill, true)
         val beforeReplace = requireNotNull(offer()).id(CLEAR_SEARCH_LABEL)
         store.updateSearch("New owner filter")
         assertFalse(perform(beforeReplace, ScreenInput.Press))
         assertEquals("New owner filter", store.uiState.value.searchQuery)
+        searchDrawing = SearchPillDrawing("New owner filter", clearVisible = true)
         val beforeRemount = requireNotNull(offer()).id(CLEAR_SEARCH_LABEL)
-        val remounted = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
+        val remounted = MountedSearchPill { searchDrawing }
         mounts.searchPills.placed(remounted, true)
         mounts.searchPills.placed(pill, false)
         assertFalse(perform(beforeRemount, ScreenInput.Press))
@@ -184,30 +217,81 @@ class MessagesLogicTest {
         }
         assertEquals("", store.uiState.value.searchQuery)
         assertFalse(clearing.isCompleted)
-        searchDrawing = SearchPillDrawing.EMPTY
+        searchDrawing = SearchPillDrawing("", emptyHintVisible = true)
+        drawList()
         frame()
         assertTrue(clearing.await())
         assertTrue(requireNotNull(offer()).targets.none { it.label == CLEAR_SEARCH_LABEL })
 
-        val filtered = requireNotNull(offer())
-        assertTrue(perform(filtered.id("Start chat"), ScreenInput.Press))
+        store.updateSearch("Maya")
+        searchDrawing = SearchPillDrawing("Maya", clearVisible = true)
+        drawList()
+        val clippedOpener = requireNotNull(offer()).id("Start chat")
+        startDrawn = false
+        assertFalse(perform(clippedOpener, ScreenInput.Press))
+        drawList()
+        assertTrue(requireNotNull(offer()).targets.none { it.label == "Start chat" })
+        startDrawn = true
+        drawList()
+        val entering = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(requireNotNull(offer()).id("Start chat"), ScreenInput.Press)
+        }
+        val opened = currentDraft()
+        assertFalse(entering.isCompleted)
+        assertNull(offer())
+        var titleDrawn = false
+        var cancelDrawn = true
+        var visibleFields = setOf(NewChatField.RECIPIENT)
+        val fields = NewChatField.entries.associateWith { field -> MountedMessageControl { field in visibleFields } }
+        val cancel = MountedMessageControl { cancelDrawn }
+        val dialog = MountedNewChat(opened.visit, MountedMessageControl { titleDrawn })
+        fun drawChat(mount: MountedNewChat = dialog) {
+            mounts.newChat(DrawnNewChat(mount, currentDraft(), fields, cancel))
+        }
+        drawChat()
+        assertFalse(entering.isCompleted)
+        titleDrawn = true
+        drawChat()
+        assertTrue(entering.await())
         val draft = requireNotNull(offer())
         assertEquals("messages-new-conversation", draft.layer)
         assertEquals(
-            setOf("Recipient" to "field", "Phone number" to "field", "Cancel" to "button"),
+            setOf("Recipient" to "field", "Cancel" to "button"),
             draft.targets.map { it.label to it.role }.toSet(),
         )
-        assertTrue(perform(draft.id("Recipient"), ScreenInput.Fill("QA Contact")))
+        val recipient = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(draft.id("Recipient"), ScreenInput.Fill("QA Contact"))
+        }
+        assertEquals("QA Contact", currentDraft().recipient)
+        assertFalse(recipient.isCompleted)
+        assertNull(offer())
+        visibleFields = setOf(NewChatField.PHONE_NUMBER)
+        drawChat()
+        assertFalse(recipient.isCompleted)
+        visibleFields = setOf(NewChatField.RECIPIENT, NewChatField.PHONE_NUMBER)
+        drawChat()
+        assertTrue(recipient.await())
         assertFalse(perform(draft.id("Cancel"), ScreenInput.Press))
-        assertTrue(perform(requireNotNull(offer()).id("Phone number"), ScreenInput.Fill("2025550100")))
+        val phone = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(requireNotNull(offer()).id("Phone number"), ScreenInput.Fill("2025550100"))
+        }
+        assertEquals("2025550100", currentDraft().phoneNumber)
+        assertFalse(phone.isCompleted)
+        drawChat()
+        assertTrue(phone.await())
         val beforeOwnerTyped = requireNotNull(offer())
         store.updateNewChatDraft(NewChatField.MESSAGE, "Local private draft")
-        val ownerDraft = requireNotNull(store.uiState.value.newChatDraft)
+        val ownerDraft = currentDraft()
         assertEquals(Triple("QA Contact", "2025550100", "Local private draft"), Triple(ownerDraft.recipient, ownerDraft.phoneNumber, ownerDraft.message))
         assertFalse(perform(beforeOwnerTyped.id("Cancel"), ScreenInput.Press))
-        mounts.newChat(ownerDraft, true)
+        visibleFields = NewChatField.entries.toSet()
+        drawChat()
+        val beforeRevert = requireNotNull(offer())
         store.updateNewChatDraft(NewChatField.MESSAGE, "An edit reverted before redraw")
         store.updateNewChatDraft(NewChatField.MESSAGE, ownerDraft.message)
+        assertNull(offer())
+        assertFalse(perform(beforeRevert.id("Message (optional)"), ScreenInput.Fill("Stale revision")))
+        drawChat()
         val withMessage = requireNotNull(offer())
         assertEquals(
             setOf("Recipient" to "field", "Phone number" to "field", "Message (optional)" to "field", "Cancel" to "button"),
@@ -216,43 +300,153 @@ class MessagesLogicTest {
         val message = "Bring a jacket.\nSee you soon."
         val messageId = withMessage.id("Message (optional)")
         assertFalse(perform(messageId, ScreenInput.Fill("Invalid\rcontrol character")))
-        val filling = async { perform(messageId, ScreenInput.Fill(message)) }
-        val filled = requireNotNull(store.uiState.first { it.newChatDraft?.message == message }.newChatDraft)
-        assertEquals(ownerDraft.copy(message = message), filled)
+        val filling = async(start = CoroutineStart.UNDISPATCHED) { perform(messageId, ScreenInput.Fill(message)) }
+        val filled = currentDraft()
+        assertEquals(Triple(ownerDraft.recipient, ownerDraft.phoneNumber, message), Triple(filled.recipient, filled.phoneNumber, filled.message))
         assertFalse(filling.isCompleted)
-        assertFalse(requireNotNull(offer()).targets.any { it.label == "Message (optional)" })
-        mounts.newChat(filled, true)
+        assertNull(offer())
+        drawChat()
         assertTrue(filling.await())
 
+        val clippedCancel = requireNotNull(offer()).id("Cancel")
+        cancelDrawn = false
+        assertFalse(perform(clippedCancel, ScreenInput.Press))
+        assertEquals(message, currentDraft().message)
+        cancelDrawn = true
+        drawChat()
         val beforeClose = requireNotNull(offer())
-        assertTrue(perform(requireNotNull(offer()).id("Cancel"), ScreenInput.Press))
+        val cancelling = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(beforeClose.id("Cancel"), ScreenInput.Press)
+        }
         assertNull(store.uiState.value.newChatDraft)
         assertNull(offer())
-        mounts.newChat(filled, false)
+        assertFalse(cancelling.isCompleted)
+        mounts.retireNewChat(dialog)
+        assertTrue(cancelling.await())
+        assertEquals("Maya", store.uiState.value.searchQuery)
         assertFalse(perform(draft.id("Recipient"), ScreenInput.Fill("replay")))
-        assertTrue(perform(requireNotNull(offer()).id("Start chat"), ScreenInput.Press))
-        val reopenedDraft = requireNotNull(store.uiState.value.newChatDraft)
-        mounts.newChat(reopenedDraft, true)
+        val reentering = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(requireNotNull(offer()).id("Start chat"), ScreenInput.Press)
+        }
+        val reopenedChat = MountedNewChat(currentDraft().visit, MountedMessageControl { true })
+        drawChat(reopenedChat)
+        assertTrue(reentering.await())
         val reopenedDialog = requireNotNull(offer())
         assertFalse(perform(beforeClose.id("Message (optional)"), ScreenInput.Fill("Wrong visit")))
-        assertTrue(perform(reopenedDialog.id("Cancel"), ScreenInput.Press))
-        mounts.newChat(reopenedDraft, false)
+        val recancelling = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(reopenedDialog.id("Cancel"), ScreenInput.Press)
+        }
+        assertFalse(recancelling.isCompleted)
+        mounts.retireNewChat(reopenedChat)
+        assertTrue(recancelling.await())
+
+        store.updateSearch("Harbor")
+        searchDrawing = SearchPillDrawing("Harbor", clearVisible = true)
+        drawList()
+        var rowDrawn = true
+        mounts.row(MountedMessageRow(listMount, unreadFixture, 1) { true }, true)
+        val readRow = MountedMessageRow(listMount, readFixture, 2) { rowDrawn }
+        mounts.row(readRow, true)
+        mounts.row(MountedMessageRow(listMount, otpFixture, 3) { true }, true)
+        fun ScreenActions.Offer.conversationRows() = targets.filter { it.label.startsWith("Open conversation in position ") }
+        val listRows = requireNotNull(offer())
+        assertEquals(listOf("Open conversation in position 2"), listRows.conversationRows().map { it.label })
+        val clippedConversation = listRows.conversationRows().single()
+        rowDrawn = false
+        assertFalse(perform(clippedConversation.id, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
+        rowDrawn = true
+        val removedGrant = requireNotNull(offer()).conversationRows().single()
+        val grants = provider.perms
+        provider.perms = grants.copy(readSms = false)
+        assertFalse(perform(removedGrant.id, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
+        provider.perms = grants
+        actions.invalidate()
+        val oldPosition = requireNotNull(offer()).conversationRows().single().id
+        store.updateSearch("Harbor Read Fixture")
+        searchDrawing = SearchPillDrawing("Harbor Read Fixture", clearVisible = true)
+        drawList()
+        assertFalse(perform(oldPosition, ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).conversationRows().isEmpty())
+        store.updateSearch("Harbor")
+        searchDrawing = SearchPillDrawing("Harbor", clearVisible = true)
+        drawList()
+        val includingRead = requireNotNull(offer())
+        val openingThread = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press)
+        }
+        val visit = requireNotNull(store.uiState.value.readConversationVisit)
+        assertEquals(readFixture.id, store.uiState.value.activeThreadId)
+        assertFalse(openingThread.isCompleted)
+        assertNull(offer())
+        val privateContext = MessagesContextBuilder.fromState(store.uiState.value)
+        assertEquals("/messages/thread", privateContext.route)
+        assertEquals("Conversation", privateContext.summary)
+        assertNull(privateContext.focusedEntityId)
+        assertTrue(privateContext.metadata.isEmpty())
+        val messageContext = privateContext.toBoundedSnapshotJson()
+        assertTrue(listOf(readFixture.id, readFixture.senderName, readFixture.phoneNumber, readFixture.latestBody, "Harbor").none {
+            it in messageContext
+        })
+        var threadBodyDrawn = false
+        val readThread = MountedReadThread(visit, MountedMessageControl { true }, MountedMessageControl { threadBodyDrawn })
+        mounts.readThread(DrawnReadThread(readThread))
+        mounts.retireList(listMount)
+        runCurrent()
+        assertFalse(openingThread.isCompleted)
+        threadBodyDrawn = true
+        mounts.readThread(DrawnReadThread(readThread))
+        assertTrue(openingThread.await())
+        val openRead = requireNotNull(offer())
+        assertEquals("messages-thread", openRead.layer)
+        assertEquals(listOf("Back"), openRead.targets.map { it.label })
+        assertFalse(perform(includingRead.id("Open conversation in position 2"), ScreenInput.Press))
+        val returning = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(openRead.id("Back"), ScreenInput.Press)
+        }
+        assertNull(store.uiState.value.activeThreadId)
+        assertFalse(returning.isCompleted)
+        mounts.retireReadThread(readThread)
+        runCurrent()
+        assertFalse(returning.isCompleted)
+        val restoredList = MountedMessageList(MountedMessageControl { true }, MountedMessageControl { true })
+        mounts.list(DrawnMessageList(restoredList, "Harbor"))
+        assertTrue(returning.await())
+        assertEquals("Harbor", store.uiState.value.searchQuery)
+        assertNull(store.uiState.value.readConversationVisit)
         assertEquals(originalThreads, store.uiState.value.threads)
+        assertTrue(provider.markedReadThreads.isEmpty())
         assertTrue(provider.carrierSent.isEmpty())
 
         val rcs = originalThreads.first { it.transport == MessageTransportKind.RCS && !it.isVerificationOtp }
         store.openThread(rcs.id)
+        val rcsReply = ReplyDrawing(rcs, mounts)
+        rcsReply.show("")
         val thread = requireNotNull(offer())
         assertEquals("messages-thread", thread.layer)
         assertEquals(listOf("Back" to "button", "RCS message" to "field"), thread.targets.map { it.label to it.role })
         store.updateComposer("An unsent owner draft")
         assertFalse(perform(thread.id("Back"), ScreenInput.Press))
         assertFalse(perform(thread.id("RCS message"), ScreenInput.Fill("Old request")))
+        assertEquals(listOf("Back"), requireNotNull(offer()).targets.map { it.label })
+        rcsReply.show("An unsent owner draft")
         val current = requireNotNull(offer())
         assertFalse(perform(current.id("RCS message"), ScreenInput.Press))
-        val written = "  An exact replacement 🚀 "
-        assertTrue(perform(current.id("RCS message"), ScreenInput.Fill(written)))
+        val markedBeforeRcsFill = provider.markedReadThreads.toList()
+        val written = "  An exact replacement 🚀\nSecond line "
+        val writingRcs = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(current.id("RCS message"), ScreenInput.Fill(written))
+        }
+        runCurrent()
+        assertFalse(writingRcs.isCompleted)
         assertEquals(rcs.id to written, store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        rcsReply.show(written.trim())
+        runCurrent()
+        assertFalse(writingRcs.isCompleted)
+        rcsReply.show(written)
+        assertTrue(writingRcs.await())
+        assertEquals(markedBeforeRcsFill, provider.markedReadThreads)
         assertFalse(perform(current.id("RCS message"), ScreenInput.Fill("Replay")))
 
         mounts.composer(rcs.id, true)
@@ -287,19 +481,57 @@ class MessagesLogicTest {
         assertEquals(written, store.uiState.value.composerText)
         assertTrue(perform(requireNotNull(offer()).id("Back"), ScreenInput.Press))
         assertNull(store.uiState.value.activeThread)
+        rcsReply.retire()
 
         val sms = originalThreads.first { it.transport == MessageTransportKind.SMS && !it.isVerificationOtp }
         store.openThread(sms.id)
+        val smsReply = ReplyDrawing(sms, mounts)
+        smsReply.show("")
         val text = requireNotNull(offer())
         assertEquals(listOf("Back" to "button", "Text message" to "field"), text.targets.map { it.label to it.role })
-        assertTrue(perform(text.id("Text message"), ScreenInput.Fill("A local SMS draft")))
-        assertEquals(sms.id to "A local SMS draft", store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        val markedBeforeSmsFill = provider.markedReadThreads.toList()
+        smsReply.show(null)
+        assertFalse(perform(text.id("Text message"), ScreenInput.Fill("Clipped field")))
+        assertEquals("", store.uiState.value.composerText)
+        smsReply.show("")
+        val stale = requireNotNull(offer())
+        val smsDraft = "A local SMS draft"
+        val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), stale.id("Text message"), ScreenInput.Fill(smsDraft))
+        }
+        assertEquals(smsDraft, store.uiState.value.composerText)
+        store.updateComposer("Owner changed the reply")
+        store.updateComposer(smsDraft)
+        smsReply.show(smsDraft)
+        assertNull(interrupted.await())
+        val fresh = requireNotNull(offer())
+        val finalText = "A drawn SMS reply"
+        val writingSms = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(fresh.id("Text message"), ScreenInput.Fill(finalText))
+        }
+        assertFalse(writingSms.isCompleted)
+        smsReply.show(finalText)
+        assertTrue(writingSms.await())
+        assertEquals(sms.id to finalText, store.uiState.value.activeThreadId to store.uiState.value.composerText)
+        assertEquals(markedBeforeSmsFill, provider.markedReadThreads)
         assertEquals(originalThreads.map { it.messages }, store.uiState.value.threads.map { it.messages })
         assertTrue(provider.carrierSent.isEmpty())
 
         store.openThread(originalThreads.first { it.isVerificationOtp }.id)
         assertNull(offer())
         assertFalse(perform(text.id("Text message"), ScreenInput.Fill("No verification draft")))
+    }
+
+    private class ReplyDrawing(thread: MessageThread, private val mounts: MessagesScreenMounts) {
+        private var text: String? = null
+        private val field = MountedMessageReply(thread.id, thread.transport, null) { text }
+
+        fun show(value: String?) {
+            text = value
+            mounts.reply(DrawnMessageReply(field))
+        }
+
+        fun retire() = mounts.retireReply(field)
     }
 
     @Test

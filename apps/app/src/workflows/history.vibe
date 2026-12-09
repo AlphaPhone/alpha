@@ -13,7 +13,7 @@ import type { Agent } from "../platform/index.vibe"
 import { Device, native } from "../platform/index.vibe"
 import { VoiceBridge, nativeReadingAvailable } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
-import { type Job, answer, applying, reacting, run, started, together } from "../runtime/index.vibe"
+import { type Job, answer, applying, readLoaded, reacting, run, started, together } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { WorkflowsApi, type PromptRun, readPromptRuns } from "./api.vibe"
 import { DefinitionWords } from "./lifecycle.vibe"
@@ -239,6 +239,13 @@ effect function output(ticket: number, number: number): Event!!(Agent | Workflow
     live.owner !== owner || live.runId !== number || !Sheet.canOutputRead(live, ticket, text) || !(try workflowsVisible())) return failed
   try history.output(owner, row, { number, raw: receipt, approvals: approvalRead?.finished === false && !approvalRead.cancellationRequested ? approvalRead.approvals : [] })
   return { type: "outputRead", ticket, ok: true, text, status: statusOf(receipt) }
+}
+
+/** Waits for the output read accepted for the same owner and run. */
+export effect function finishedRunLoaded(request: Extract<Out, { readonly tag: "ReadOutput" }>, owner: number): boolean!!Sheet.Machine {
+  const machine = try Sheet.Machine
+  return try readLoaded(machine, (state) => state.owner === owner && state.runId === request.runId
+    && state.output.ticket === request.ticket, (state) => state.output.status)
 }
 
 type SpeechNeeds = Agent | Rows | HistoryWordsPort | Listing.Machine | Sheet.Machine | RunVisibility | VoiceBridge | MediaHandoff | Toasts | Said

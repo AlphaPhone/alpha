@@ -92,7 +92,9 @@ describe("agent Signal spec contract", () => {
       { method: "GET" as const, target: "/api/signal/account/chats?query=Alex&unreadOnly=true&limit=50" },
       { method: "GET" as const, target: "/api/signal/account/history?chat=%2B15551234567&before=1795478400000&limit=50" },
       { method: "GET" as const, target: "/api/signal/account/search?query=dinner&chat=%2B15551234567&limit=25" },
+      { method: "GET" as const, target: "/api/signal/account/media?id=att_1" },
       { method: "POST" as const, target: "/api/signal/account/send" },
+      { method: "POST" as const, target: "/api/signal/account/send-media" },
       { method: "POST" as const, target: "/api/signal/account/front" },
       { method: "GET" as const, target: "/api/signal/account/proposals" },
       { method: "POST" as const, target: "/api/signal/account/proposals/approve" },
@@ -104,6 +106,7 @@ describe("agent Signal spec contract", () => {
     expect(gate.admit({ method: "GET", target: "/api/signal/account/chats?unreadOnly=maybe", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/signal/account/history?before=abc", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/signal/account/search?limit=0", streamed: false, body: undefined }).tag).not.toBe("Admitted");
-    expect(pageQueries.filter((q) => q.path.startsWith("/api/signal/account/")).length).toBe(9);
+    expect(gate.admit({ method: "GET", target: "/api/signal/account/media?id=../escape", streamed: false, body: undefined }).tag).not.toBe("Admitted");
+    expect(pageQueries.filter((q) => q.path.startsWith("/api/signal/account/")).length).toBe(10);
   });
 });

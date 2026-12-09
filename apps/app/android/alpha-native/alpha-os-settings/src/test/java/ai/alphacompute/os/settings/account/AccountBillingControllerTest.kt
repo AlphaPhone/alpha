@@ -38,6 +38,7 @@ class AccountBillingControllerTest {
         var agentStatusHandler: () -> String? = { """{"state":"running"}""" }
         val recordedCloudCalls = mutableListOf<Triple<String, String, String?>>()
         val recordedCloudCreds = mutableListOf<String?>()
+        val recordedSignInCalls = mutableListOf<Pair<String, String>>()
         val recordedAgentCalls = mutableListOf<Pair<String, String>>()
         val recordedLifecycleCalls = mutableListOf<String>()
         val recordedConsentCalls = mutableListOf<Pair<Boolean, Boolean>>()
@@ -88,8 +89,10 @@ class AccountBillingControllerTest {
             return cloudHandler(method, path, queryJson, headersJson, bodyJson)
         }
 
-        override suspend fun signInCall(method: String, argsJson: String): String? =
-            signInHandler(method, argsJson)
+        override suspend fun signInCall(method: String, argsJson: String): String? {
+            recordedSignInCalls.add(method to argsJson)
+            return signInHandler(method, argsJson)
+        }
 
         override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply =
             corePluginHandler(pluginName, method, argsJson)
@@ -210,7 +213,7 @@ class AccountBillingControllerTest {
                         assertEquals("nubs@alpha.test", parsed?.str("email"))
                         """{"ok":true,"attempt":7,"verdict":"code-on-its-way"}"""
                     }
-                    "verifyCode" -> {
+                    "verify" -> {
                         val parsed = SettingsJson.parseObject(args)
                         assertEquals("123456", parsed?.str("code"))
                         assertEquals(7, parsed?.int("attempt"))
@@ -532,7 +535,7 @@ class AccountBillingControllerTest {
                         """{"ok":true,"kind":"signedOut","signedIn":false}"""
                     }
                     "startEmail" -> """{"ok":true,"attempt":12}"""
-                    "verifyCode" -> {
+                    "verify" -> {
                         assertEquals("654321", SettingsJson.parseObject(args)?.str("code"))
                         signedIn = true
                         activeCred = "cred-b"
@@ -732,7 +735,7 @@ class AccountBillingControllerTest {
                     } else {
                         """{"ok":true,"signedIn":false,"account":{"signedIn":false}}"""
                     }
-                    "openSignIn" -> """{"ok":true,"opened":true}"""
+                    "startGoogle" -> """{"ok":true,"attempt":1}"""
                     else -> """{"ok":true}"""
                 }
             }
@@ -772,6 +775,8 @@ class AccountBillingControllerTest {
         controller.openSignIn()
         advanceUntilIdle()
         assertTrue(controller.state.value.awaitingSignInReturn)
+        assertTrue(bridge.recordedSignInCalls.any { it.first == "startGoogle" })
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "openSignIn" })
 
         signedIn = true
         daemonRunning = false
@@ -790,6 +795,226 @@ class AccountBillingControllerTest {
         assertTrue(controller.state.value.agentConnected)
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
         assertEquals("owner-resumed", controller.state.value.residentOwner?.id)
+        controller.close()
+    }
+
+    @Test
+    fun policyDeniedBillingPortalCancelAndKeepFallBackToVerifiedStripeInvoiceAndSupportGuidance() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var invoicesBody =
+            """{"invoices":[{"id":"inv-1","number":"INV-101","date":1700000000000,"status":"paid","amountDueCents":3000,"amountPaidCents":3000,"currency":"usd","hostedInvoiceUrl":"https://invoice.stripe.com/i/acct_alpha/live_101"}]}"""
+        var cancelAtPeriodEnd = false
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-bill","account":{"signedIn":true,"userId":"u-bill","organizationId":"org-1","credentialId":"cred-bill"}}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            corePluginHandler = { plugin, method, args ->
+                if (plugin == "ElizaCloud" && method == "openExternal") {
+                    val url = SettingsJson.parseObject(args)?.str("url")
+                    if (url != null) openedUrls.add(url)
+                    CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"opened":true}"""))
+                } else {
+                    CorePluginReply(ok = false)
+                }
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u-bill","email":"owner@alpha.test","name":"Owner","organization_id":"org-1"}}""",
+                    )
+                    "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":5000000},"plan":{"key":"plus_monthly","source":"subscription"},"subscription":{"id":"sub-9","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"revision":4}}}""",
+                    )
+                    "GET" to "/api/v1/billing/invoices" -> SettingsBrokerReply(status = 200, body = invoicesBody)
+                    "POST" to "/api/v1/subscriptions/portal",
+                    "POST" to "/api/v1/subscriptions/cancel",
+                    "POST" to "/api/v1/subscriptions/cancel/undo",
+                    -> SettingsBrokerReply(status = 0, errorCode = "not-listed", errorMessage = "not-listed", body = "")
+                    "GET" to "/api/v1/subscriptions/cancel/undo/review" ->
+                        SettingsBrokerReply(status = 0, errorCode = "reauth-required", errorMessage = "reauth-required", body = "")
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        assertNotNull(AccountBillingController.parseStripeBillingUrl("https://invoice.stripe.com/i/acct_1/inv_1"))
+        assertNotNull(AccountBillingController.parseStripeBillingUrl("https://billing.stripe.com/p/session/live_1"))
+        assertNotNull(AccountBillingController.parseStripeBillingUrl("https://checkout.stripe.com/c/pay/cs_1"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("http://invoice.stripe.com/i/acct_1/inv_1"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("https://cloud.alphaphone.dev/billing"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("https://evil.example/i/acct_1/inv_1"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("https://invoice.stripe.com:8443/i/acct_1/inv_1"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("https://user:pass@invoice.stripe.com/i/acct_1/inv_1"))
+
+        val controller = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+
+        controller.openBillingPortal()
+        advanceUntilIdle()
+        assertEquals(listOf("https://invoice.stripe.com/i/acct_alpha/live_101"), bridge.openedUrls)
+        assertNull(controller.state.value.errorMessage)
+        assertEquals("Opened your latest Stripe invoice.", controller.state.value.statusMessage)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains(AccountBillingController.BILLING_SUPPORT_EMAIL))
+        assertFalse(controller.state.value.billingManagementNotice.orEmpty().contains("Alpha Core suite policy"))
+
+        bridge.openedUrls.clear()
+        invoicesBody =
+            """{"invoices":[{"id":"inv-2","number":"INV-102","date":1700000001000,"status":"paid","amountDueCents":3000,"amountPaidCents":3000,"currency":"usd","hostedInvoiceUrl":"https://untrusted.example/inv/2"}]}"""
+        controller.refresh(force = true)
+        advanceUntilIdle()
+
+        controller.openBillingPortal()
+        advanceUntilIdle()
+        assertTrue(bridge.openedUrls.isEmpty())
+        assertNull(controller.state.value.errorMessage)
+        assertNull(controller.state.value.statusMessage)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains(AccountBillingController.BILLING_SUPPORT_EMAIL))
+        assertFalse(controller.state.value.billingManagementNotice.orEmpty().contains("Alpha Core suite policy"))
+
+        controller.cancelSubscription()
+        advanceUntilIdle()
+        assertNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains(AccountBillingController.BILLING_SUPPORT_EMAIL))
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains("cancel"))
+        assertFalse(controller.state.value.billingManagementNotice.orEmpty().contains("Alpha Core suite policy"))
+
+        cancelAtPeriodEnd = true
+        controller.refresh(force = true)
+        advanceUntilIdle()
+
+        controller.keepSubscription()
+        advanceUntilIdle()
+        assertNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains(AccountBillingController.BILLING_SUPPORT_EMAIL))
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains("keep your plan"))
+        assertFalse(controller.state.value.billingManagementNotice.orEmpty().contains("Alpha Core suite policy"))
+
+        controller.clearFeedback()
+        assertNull(controller.state.value.billingManagementNotice)
+        controller.close()
+    }
+
+    @Test
+    fun elizaSignInMethodNamesSecondFactorRetryCancelAndSignedOutPolicySuppression() = runTest {
+        val allowedMethods = setOf(
+            "status",
+            "serviceInfo",
+            "startEmail",
+            "startPhone",
+            "startGoogle",
+            "reauthenticate",
+            "upgradeMailLease",
+            "cancelMailLeaseUpgrade",
+            "resend",
+            "verify",
+            "sendFactorCode",
+            "cancel",
+            "signOut",
+        )
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var signedIn = false
+        var verifyStage = 0
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, args ->
+                assertTrue("Unexpected ElizaSignIn method: $method", method in allowedMethods)
+                val parsed = SettingsJson.parseObject(args)
+                when (method) {
+                    "status" -> if (signedIn) {
+                        """{"ok":true,"signedIn":true,"credentialId":"cred-otp","account":{"signedIn":true,"userId":"u-otp","organizationId":"org-1","credentialId":"cred-otp"}}"""
+                    } else {
+                        """{"ok":true,"signedIn":false,"email":true,"google":false,"account":{"signedIn":false}}"""
+                    }
+                    "startEmail" -> """{"request":1,"attempt":42,"verdict":"code-on-its-way"}"""
+                    "verify" -> {
+                        assertEquals(42, parsed?.int("attempt"))
+                        when (verifyStage++) {
+                            0 -> """{"request":2,"attempt":42,"verdict":"try-again","retry":"wrong-code"}"""
+                            1 -> """{"request":3,"attempt":42,"verdict":"factor-asked","factors":["sms"]}"""
+                            else -> {
+                                assertEquals("sms", parsed?.str("method"))
+                                assertEquals("999888", parsed?.str("code"))
+                                signedIn = true
+                                """{"request":4,"attempt":42,"verdict":"signed-in-as","credentialId":"cred-otp","google":"not-requested"}"""
+                            }
+                        }
+                    }
+                    "sendFactorCode" -> {
+                        assertEquals(42, parsed?.int("attempt"))
+                        """{"attempt":42}"""
+                    }
+                    "cancel" -> {
+                        assertEquals(42, parsed?.int("attempt"))
+                        """{"cancelled":true}"""
+                    }
+                    else -> """{"ok":true}"""
+                }
+            }
+            cloudHandler = { _, _, _, _, _ ->
+                if (!signedIn) {
+                    SettingsBrokerReply(status = 0, errorCode = "not-listed", errorMessage = "Cloud route not permitted")
+                } else {
+                    SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u-otp","email":"owner@alpha.test","name":"Owner"}}""",
+                    )
+                }
+            }
+        }
+
+        val controller = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertNull(controller.state.value.cloudPolicyNotice)
+        assertTrue(bridge.recordedCloudCalls.isEmpty())
+
+        controller.openSignIn()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.emailSignIn.active)
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "openSignIn" })
+
+        controller.startEmailSignIn("owner@alpha.test")
+        advanceUntilIdle()
+        assertEquals(42, controller.state.value.emailSignIn.attemptId)
+        assertTrue(controller.state.value.emailSignIn.awaitingCode)
+
+        controller.closeEmailSignInForm()
+        advanceUntilIdle()
+        assertFalse(controller.state.value.emailSignIn.active)
+        assertTrue(bridge.recordedSignInCalls.any { it.first == "cancel" })
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "cancelAttempt" })
+
+        controller.openEmailSignInForm()
+        controller.startEmailSignIn("owner@alpha.test")
+        advanceUntilIdle()
+
+        controller.verifyEmailCode("000000")
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertTrue(controller.state.value.emailSignIn.awaitingCode)
+        assertTrue(controller.state.value.emailSignIn.feedback.orEmpty().contains("Incorrect verification code"))
+        assertTrue(bridge.recordedSignInCalls.none { it.first == "verifyCode" })
+
+        controller.verifyEmailCode("123456")
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isSignedIn)
+        assertTrue(controller.state.value.emailSignIn.awaitingSecondFactor)
+        assertEquals("sms", controller.state.value.emailSignIn.secondFactorMethod)
+        assertTrue(bridge.recordedSignInCalls.any { it.first == "sendFactorCode" })
+
+        controller.verifyEmailCode("999888")
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isSignedIn)
+        assertFalse(controller.state.value.emailSignIn.active)
+        assertEquals("owner@alpha.test", controller.state.value.profile?.email)
+        assertTrue(bridge.recordedSignInCalls.all { it.first in allowedMethods })
         controller.close()
     }
 }

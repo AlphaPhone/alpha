@@ -31,4 +31,6 @@ interface IAlphaPlatformBroker {
     String transcribeSavedNoteWindow(String requestId, in ParcelFileDescriptor audio, int byteCount, IAlphaSavedNoteVisit visit);
     boolean openAlphaQuickSettingsAssist();
     boolean openCameraCapture(String claim, String kind, IAlphaCameraCaptureSource source);
+    void registerSpeechObserver(IAlphaEventCallback cb);
+    void unregisterSpeechObserver(IAlphaEventCallback cb);
 }

@@ -211,6 +211,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     },
                     onDeleteVoiceClip = ::deleteVoiceClip,
                     onDismissVoiceStatus = store::clearVoiceStatusMessage,
+                    onSelectFolder = store::selectFolder,
+                    onCreateFolder = store::createFolder,
+                    onRenameFolder = store::renameFolder,
+                    onDeleteFolder = store::deleteFolder,
+                    onMoveNoteToFolder = store::moveNoteToFolder,
                 )
                 SideEffect {
                     displayedNotes = uiState
@@ -272,6 +277,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         contextPublisher.close()
         database.close()
         super.onDestroy()
+    }
+
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenFrames.searchPills.foregroundChanged(topResumed)
     }
 
     override fun currentScreen(): NotesScreenFrame? {

@@ -1,8 +1,10 @@
 // spec/app/settings/preferences.md, "The agent is launched allowed to change Gmail and Calendar exactly as the phone last read or saved, allowed neither once it could not read them, and Alpha says nothing of it before the first answer"; spec/agent/index.md, "The agent changes the owner's mail and calendar through Google only where the launch consents, and the pack's host file consents to neither"
 package ai.alphacompute.alphaphone.ipc;
 
+import static org.junit.Assert.assertArrayEquals;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
@@ -11,9 +13,13 @@ import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
 import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
+import ai.eliza.plugins.signin.CloudRequestPolicy;
+import android.Manifest;
 import android.app.Application;
 import android.content.Context;
 import android.content.SharedPreferences;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
 import org.json.JSONObject;
 import org.junit.After;
 import org.junit.Before;
@@ -22,7 +28,9 @@ import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowSettings;
 
 /**
  * Verifies {@link AlphaPlatformBrokerService#keepGoogleConsent(boolean, boolean)} delegates to
@@ -138,5 +146,75 @@ public final class AlphaPlatformBrokerConsentTest {
         assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope(null, "GET"));
         assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", ""));
         assertFalse(AlphaAgentBrokerService.isValidRequestEnvelope("call-1", null));
+    }
+
+    @Test
+    public void diagnosticsFactsJsonReportsCoreOverlayAndMicPermissionStates() throws Exception {
+        ShadowSettings.setCanDrawOverlays(false);
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO);
+        AlphaPlatformBrokerService broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+
+        JSONObject denied = new JSONObject(broker.buildDiagnosticsFactsJson());
+        assertFalse(denied.getBoolean("overlayPermissionGranted"));
+        assertFalse(denied.getBoolean("recordAudioPermissionGranted"));
+
+        ShadowSettings.setCanDrawOverlays(true);
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.RECORD_AUDIO);
+
+        JSONObject granted = new JSONObject(broker.buildDiagnosticsFactsJson());
+        assertTrue(granted.getBoolean("overlayPermissionGranted"));
+        assertTrue(granted.getBoolean("recordAudioPermissionGranted"));
+    }
+
+    @Test
+    public void normalizeCloudRequestBodyTurnsEmptyArrayIntoNullForRouteGateGetAdmission() {
+        assertNull(AlphaPlatformBrokerService.normalizeCloudRequestBody(null));
+        assertNull(AlphaPlatformBrokerService.normalizeCloudRequestBody(new byte[0]));
+        byte[] jsonBytes = "{\"code\":\"ABC\"}".getBytes(StandardCharsets.UTF_8);
+        assertArrayEquals(jsonBytes, AlphaPlatformBrokerService.normalizeCloudRequestBody(jsonBytes));
+
+        CloudRequestPolicy policy = new CloudRequestPolicy(
+            "[{\"prefixes\":[\"/api\"],\"id\":\"[A-Za-z0-9._:@+-]{1,512}\",\"routes\":["
+                + "{\"method\":\"GET\",\"path\":\"/api/v1/user\"},"
+                + "{\"method\":\"GET\",\"path\":\"/api/v1/billing/limits\"}"
+                + "]}]"
+        );
+        assertTrue(policy.loaded());
+        CloudRequestPolicy.Holding signedInKey = new CloudRequestPolicy.Holding(1, false, false, false, false);
+        CloudRequestPolicy.Origin origin = CloudRequestPolicy.originOf("https://cloud.alphaphone.dev");
+
+        CloudRequestPolicy.Planned rawEmptyUser = policy.plan(
+            signedInKey,
+            origin,
+            "GET",
+            "/api/v1/user",
+            Map.of(),
+            new byte[0]
+        );
+        assertTrue(rawEmptyUser.plan() instanceof CloudRequestPolicy.Refuse);
+        assertEquals(
+            CloudRequestPolicy.Refusal.NOT_LISTED,
+            ((CloudRequestPolicy.Refuse) rawEmptyUser.plan()).why()
+        );
+
+        CloudRequestPolicy.Planned normalizedUser = policy.plan(
+            signedInKey,
+            origin,
+            "GET",
+            "/api/v1/user",
+            Map.of(),
+            AlphaPlatformBrokerService.normalizeCloudRequestBody(new byte[0])
+        );
+        assertTrue(normalizedUser.plan() instanceof CloudRequestPolicy.Send);
+
+        CloudRequestPolicy.Planned normalizedLimits = policy.plan(
+            signedInKey,
+            origin,
+            "GET",
+            "/api/v1/billing/limits",
+            Map.of(),
+            AlphaPlatformBrokerService.normalizeCloudRequestBody(new byte[0])
+        );
+        assertTrue(normalizedLimits.plan() instanceof CloudRequestPolicy.Send);
     }
 }

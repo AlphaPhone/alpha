@@ -4,9 +4,9 @@ import type { Actor, Kind } from "../../gen/app__notes__note.effect.vibe"
 import type { Agent } from "../platform/index.vibe"
 import { NoteDevice } from "../platform/index.vibe"
 import { ownerAt } from "../platform/index.vibe"
-import { type Job, answer, reacting, type SentBy } from "../runtime/index.vibe"
+import { type Job, answer, readLoaded, reacting, type SentBy } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
-import { numberOf, readLoaded } from "./content.vibe"
+import { numberOf } from "./content.vibe"
 import { From } from "../runtime/index.vibe"
 
 const phone = From.phone
@@ -106,7 +106,7 @@ function carry(fx: Previous.Effect): Job<Previous.Event, NoteDevice | Agent | Pr
 export effect function earlierReadLoaded(request: Previous.Effect): boolean!!(Previous.Machine) {
   const machine = try Previous.Machine
   return try readLoaded(machine, (state) => state.showing && state.owner === request.owner && state.asked === request.owner
-    && state.read.ticket === request.ticket)
+    && state.read.ticket === request.ticket, (state) => state.read.status)
 }
 
 /** Read only from the device's previous Notes store, and start clean when ownership changes. */

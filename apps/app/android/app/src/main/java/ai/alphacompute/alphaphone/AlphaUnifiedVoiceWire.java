@@ -16,7 +16,9 @@ import org.json.JSONObject;
 final class AlphaUnifiedVoiceWire {
  static final int INPUT_SAMPLE_RATE = 16_000;
  static final int DEFAULT_OUTPUT_SAMPLE_RATE = 24_000;
- static final int PCM_FRAME_BYTES = 1_024;
+ static final int PCM_FRAME_MS = 20;
+ static final int PCM_FRAME_BYTES = (INPUT_SAMPLE_RATE * 2 * PCM_FRAME_MS) / 1_000;
+ static final int BURST_FLUSH_FRAME_BYTES = 8_192;
  static final int MAX_AUDIO_FRAME_BYTES = 131_072;
  static final int MAX_TURN_AUDIO_BYTES = 2 * 1024 * 1024;
  static final String STREAM_PATH = "/api/v1/alpha/voice/stream";

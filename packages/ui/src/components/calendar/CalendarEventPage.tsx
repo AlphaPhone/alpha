@@ -13,6 +13,8 @@ export type CalendarEventPageProps = Omit<ComponentProps<"div">, "title"> & {
   backLayer?: string;
   /** Binds Back to the mounted calendar that it returns to. */
   backRef?: RefCallback<HTMLButtonElement>;
+  /** Keeps the event body on the device when Ask Alpha describes the rendered view. */
+  privateScreenDetails?: boolean;
   /** The event's actions at the top end, such as its Edit and Delete menu. */
   actions?: ReactNode;
   /** When it is, such as "3:00 – 4:00 PM". */
@@ -32,7 +34,7 @@ export type CalendarEventPageProps = Omit<ComponentProps<"div">, "title"> & {
 };
 
 /** An event, rising over the days as Alpha's earlier build drew it (v119 45f6bed30 template.html:1277 `class="enter"`): Back and its actions, its title, time, day and calendar, then what it holds. */
-export function CalendarEventPage({ title, onBack, backLayer, backRef, actions, when, day, source, repeat, dot = "primary", notes, className, children, ...props }: CalendarEventPageProps) {
+export function CalendarEventPage({ title, onBack, backLayer, backRef, privateScreenDetails, actions, when, day, source, repeat, dot = "primary", notes, className, children, ...props }: CalendarEventPageProps) {
   const dotClass = cn("size-2 shrink-0 rounded-full", dot === "primary" ? "bg-primary" : "bg-foreground");
   return (
     <div data-alpha-subview="calendar-detail" className={cn("absolute inset-0 z-20 flex flex-col bg-background motion-safe:animate-rise", className)} {...props}>
@@ -41,7 +43,8 @@ export function CalendarEventPage({ title, onBack, backLayer, backRef, actions, 
         <span className="grow" />
         {actions}
       </div>
-      <div className={cn(dockClearance, "min-w-0 grow touch-pan-y overflow-y-auto px-6 pt-1 wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
+      <div data-screen-withheld={privateScreenDetails ? "" : undefined}
+        className={cn(dockClearance, "min-w-0 grow touch-pan-y overflow-y-auto px-6 pt-1 wrap-anywhere [scrollbar-width:none] [&::-webkit-scrollbar]:hidden")}>
         <h1 className="m-0 font-display text-display font-light">{title}</h1>
         <div className="mt-3.5 text-lg leading-plain">{when}</div>
         <div className="mt-1 flex items-center gap-2 text-sm leading-plain text-muted-foreground"><span aria-hidden className={dotClass} />{day}</div>
