@@ -520,9 +520,19 @@ Ask Alpha described the Calendar day and the blank editor, opened **New
 event**, filled **Title**, and pressed **Back to calendar**. A new screen
 description omitted the title value. The day showed no saved event. The
 lab reopened the exact unsaved draft, discarded it, and restored the
-original Calendar grants and Android roles. During the denied-access
-replay, the editor showed **No access** and both Fill and Back left it
-unchanged.
+original Calendar grants and Android roles.
+
+Android's permission dialog can take focus while the Calendar form
+remains visible behind it. While the dialog held focus, the Launcher had
+the exact pending Title proposal but Android refused foreground
+authority and the Launcher left the form unchanged. After the owner
+chose **Don’t allow** in the system dialog, both Calendar permissions
+remained denied. On the same signed Launcher, Ask Alpha described the
+form, filled **Title**, and pressed **Back to calendar**. Each direct
+action had an applied device receipt. The next description omitted the
+title value, and the draft reopened with the exact unsaved title. The
+lab discarded only that draft and restored the original Android roles
+and Calendar permission flags.
 
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
