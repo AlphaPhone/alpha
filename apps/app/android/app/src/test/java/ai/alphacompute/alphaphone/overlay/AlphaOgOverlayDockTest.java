@@ -3,6 +3,7 @@ package ai.alphacompute.alphaphone.overlay;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotEquals;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
@@ -407,7 +408,7 @@ public final class AlphaOgOverlayDockTest {
             View root = controller.debugRootView();
             EditText input = root.findViewById(R.id.alpha_overlay_input);
             View send = root.findViewById(R.id.alpha_overlay_send);
-            View dockCancel = root.findViewById(R.id.alpha_overlay_cancel_control);
+            View dockCancel = controller.debugDockView().findViewById(R.id.alpha_overlay_cancel_control);
 
             send.performClick();
             assertTrue(controller.isTurnInFlight());
@@ -934,6 +935,153 @@ public final class AlphaOgOverlayDockTest {
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         } finally {
             controller.onOverlayEnvironmentChanged(false, false, false);
+            controller.onVoiceState(false, "");
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void overlapWindowHandoverKeepsDockOpaqueAndCleansUpWithoutLeak() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
+            drainFrame();
+
+            View dock = controller.debugDockView();
+            View pill = dock.findViewById(R.id.alpha_floating_pill);
+            assertNotNull(dock);
+            assertNotNull(pill);
+            assertFalse(controller.isSheetWindowAttached());
+            assertEquals(1f, pill.getAlpha(), 0.001f);
+
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertTrue(controller.isSheetWindowAttached());
+            View sheetRoot = controller.debugSheetWindowRoot();
+            assertNotNull(sheetRoot);
+            View sheetCard = sheetRoot.findViewById(R.id.alpha_floating_sheet);
+            assertNotNull(sheetCard);
+            assertEquals(1f, sheetCard.getAlpha(), 0.001f);
+            assertEquals(0f, sheetCard.getTranslationY(), 0.01f);
+
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(300));
+            drainFrame();
+            assertEquals(View.INVISIBLE, dock.getVisibility());
+            assertEquals(1f, sheetCard.getAlpha(), 0.001f);
+
+            controller.collapseSheet();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertEquals(View.VISIBLE, dock.getVisibility());
+            assertEquals(1f, pill.getAlpha(), 0.001f);
+            assertTrue(controller.isSheetWindowAttached());
+
+            controller.expandFromAssist("launcher", "", false);
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(80));
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertTrue(controller.isSheetWindowAttached());
+            assertEquals(View.INVISIBLE, dock.getVisibility());
+
+            controller.collapseSheet();
+            assertTrue(controller.isSheetWindowAttached());
+            controller.onOverlayEnvironmentChanged(true, false, false);
+            drainFrame();
+            assertFalse(controller.isSheetWindowAttached());
+
+            controller.onOverlayEnvironmentChanged(false, false, false);
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(100));
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(controller.isSheetWindowAttached());
+            assertEquals(View.VISIBLE, dock.getVisibility());
+            assertEquals(1f, pill.getAlpha(), 0.001f);
+        } finally {
+            Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            assertFalse(controller.isSheetWindowAttached());
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void dynamicIslandPillWidthMorphAnimatesMonotonicallyWithoutAlphaFade() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
+            drainFrame();
+
+            View dock = controller.debugDockView();
+            View pill = dock.findViewById(R.id.alpha_floating_pill);
+            View micBtn = dock.findViewById(R.id.alpha_overlay_mic);
+            assertNotNull(pill);
+            assertNotNull(micBtn);
+            int wideW = pill.getLayoutParams().width;
+            assertTrue(wideW > 200);
+            pill.layout(0, 0, wideW, 120);
+
+            controller.tuckBarToCompactPillForTest();
+            assertTrue(controller.isPillWidthAnimating());
+            assertEquals(1f, pill.getAlpha(), 0.001f);
+            assertEquals(1f, pill.getScaleX(), 0.001f);
+            assertEquals(1f, micBtn.getAlpha(), 0.001f);
+
+            for (int frame = 0; frame < 6; frame++) {
+                ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+            }
+            int midW = pill.getLayoutParams().width;
+            assertTrue(midW < wideW);
+            assertEquals(1f, pill.getAlpha(), 0.001f);
+            assertEquals(1f, pill.getScaleX(), 0.001f);
+            assertEquals(1f, micBtn.getAlpha(), 0.001f);
+
+            for (int frame = 0; frame < 18; frame++) {
+                ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+            }
+            assertFalse(controller.isPillWidthAnimating());
+            int tuckedW = pill.getLayoutParams().width;
+            assertTrue(tuckedW <= midW);
+            assertTrue(tuckedW < wideW);
+            assertEquals(0, dock.getMinimumWidth());
+            assertEquals(1f, pill.getAlpha(), 0.001f);
+
+            controller.onVoiceState(true, "");
+            drainFrame();
+            assertEquals(1f, pill.getAlpha(), 0.001f);
+            for (int frame = 0; frame < 20; frame++) {
+                ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+            }
+            assertEquals(wideW, pill.getLayoutParams().width);
+            assertEquals(0, dock.getMinimumWidth());
+            assertEquals(1f, pill.getAlpha(), 0.001f);
+        } finally {
+            Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
             controller.onVoiceState(false, "");
             controller.collapseToPill();
             controller.resetCustomPosition();
