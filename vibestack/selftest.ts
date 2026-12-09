@@ -3728,7 +3728,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
       'const task = await toolchainFingerprint();',
       'const proof = await entry(".", "prove", "same obligation", { key: "same obligation" }).then(() => "accepted", (error) => error.message);',
       'console.log(JSON.stringify({ task, proof }));',
-    ].join("\n")], root, { ...process.env, PATH: path.join(root, "without-verifiers") });
+    ].join("\n")], root, { ...process.env, HOME: root, USERPROFILE: root, XDG_CACHE_HOME: path.join(root, "cache"), PATH: path.join(root, "without-verifiers") });
     assert.equal(unavailable.status, 0, unavailable.stderr);
     const omitted = JSON.parse(unavailable.stdout);
     assert.equal(omitted.task.dafny, null);
