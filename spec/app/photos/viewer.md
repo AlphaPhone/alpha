@@ -171,6 +171,12 @@ in the Photos the owner is looking at, never from the lock screen and never
 while a change of the agent's waits for the owner; neither replaces an item
 being edited. When asked for the newest item, Photos opens the highest numbered
 item in the current grid that matches the requested media kind, if given.
+In a loaded ordinary album on the phone, Ask Alpha can press **Open media in
+position N** for a fully visible tile. The position includes earlier tiles in
+the same album even when they are outside the viewport. The offer shows no
+filename or storage identity. Photos uses the same open action as a tap and
+confirms after the matching read shows the original decoded photo or paused
+video. Back returns to the same album grid.
 Standalone Photos may also show the single capture released by the verified
 Camera activity. That temporary identity stays outside the library grid.
 The signed capture activity describes a borrowed still as **Camera photo**
@@ -208,6 +214,9 @@ the shell's trail if Camera is directly behind Photos. Crop, edit and item
 info take Back first. An item opened from the grid returns to the grid.
 Back from a borrowed Camera capture releases the temporary read and leaves
 its dedicated Photos activity, returning to the same Camera task.
+The borrowed viewer reads only the exact granted file. Each video byte
+range reports its real length and ends at the requested byte or the end of
+that file. Closing the viewer retires the stream, including pending reads.
 Ask Alpha can press the borrowed viewer's visible **Back to Camera** button.
 Photos releases that capture by its current read ticket and sends a one-use
 return witness to the exact Camera activity that supplied it. The agent turn

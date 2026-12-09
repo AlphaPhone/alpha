@@ -46,6 +46,13 @@ listing or position is refused. A failed PDF read never opens Android's
 external chooser or confirms that the page has drawn. The filename, path
 and document contents stay on the phone.
 
+In Files in the Launcher and as its own app, **Open image in position N**
+uses the same numbered row in a settled storage listing. The phone's file
+type must be an image. Alpha confirms the press after that file's image
+appears in its own preview at the listed revision. A missing or broken
+image never confirms the press or opens another app. The filename, path
+and image stay on the phone. Closing brings back the same listing.
+
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 
 Viewers are numbered as they open; no viewer is showing when the number is
@@ -228,9 +235,12 @@ app can describe its preview as Audio preview or Video preview. Ask Alpha
 can press Play audio or Play video and, during playback, Pause audio or
 Pause video. The offered button must be fully visible. The phone confirms
 only after the same mounted player and file show the corresponding
-playback state, with the decoded media playing or paused. Switching files
-or closing the preview retires the offer. The file name, location and
-media stay on the phone.
+playback state, with the decoded media playing or paused. For the same
+player, Ask Alpha can press Mute audio or Mute video, or Unmute audio or
+Unmute video when muted. The phone confirms when the mounted player's
+mute state and the visible control agree. Muting does not change whether
+the player is playing. Switching files, covering the preview or closing
+it retires the offer. The file name, location and media stay on the phone.
 
 ```quint
 pure def canPlay(s: Preview, by: Actor): bool = by == Owner and loaded(s) and s.kind == Media

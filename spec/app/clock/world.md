@@ -75,7 +75,8 @@ Clock names each opener **City options in position N** and describes the
 open menu without the city name. **Move up** and **Move down** are offered
 when the matching neighbor exists. A move expires when the menu visit or
 pinned order changes. Confirmation waits for the same World Clock to show
-the same city cards in the new order.
+the same city cards in the new order after the menu closes. Launcher
+checks that result while the same Ask Alpha turn remains current.
 
 ```quint
 pure def placedCity(cities: List[int], cityId: int, onto: int, behind: bool): List[int] =

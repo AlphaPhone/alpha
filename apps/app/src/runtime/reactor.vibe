@@ -116,6 +116,19 @@ export function answer<Ev, R, By extends ReadonlyArray<unknown>>(key: string, an
   return stream(key, Stream.fromEffect(answered), lost, ...by)
 }
 
+/** Waits for the matching read state to leave Loading, returning whether it reached Loaded. */
+export effect function readLoaded<State>(
+  machine: { readonly get: () => State!!; readonly changes: Stream.Stream<State> },
+  current: (state: State) => boolean,
+  status: (state: State) => string,
+): boolean!! {
+  const ended = (state: State) => !current(state) || status(state) !== "Loading"
+  const before = try machine.get()
+  const after = ended(before) ? before : Option.getOrUndefined(Option.flatten(try Effect.timeoutOption(
+    Stream.runHead(Stream.filter(machine.changes, ended)), "4 seconds")))
+  return after !== undefined && current(after) && status(after) === "Loaded"
+}
+
 /** `answered`, filing the receipt of the item it carries out with `filed` where `happened` says its answer is that the item happened. */
 export effect function receipted<Ev, R>(answered: Ev!!R, happened: (answer: Ev) => boolean, filed: () => unknown): Ev!!R {
   const said = try answered

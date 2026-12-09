@@ -133,10 +133,10 @@ fun MaterialPillSearchBar(
     leadingContent: (@Composable () -> Unit)? = null,
     trailingContent: (@Composable RowScope.() -> Unit)? = null,
 ) {
-    val queryPresent by rememberUpdatedState(query.isNotEmpty())
+    val currentQuery by rememberUpdatedState(query)
     val clearQuery by rememberUpdatedState(newValue = { onQueryChange("") })
     val placement = remember { SearchPillPlacement() }
-    val mount = remember { MountedSearchPill({ placement.drawn(queryPresent) }, { clearQuery() }) }
+    val mount = remember { MountedSearchPill { placement.drawn(currentQuery) } }
     val reportPlacement by rememberUpdatedState(onPlaced)
     DisposableEffect(mount) { onDispose { reportPlacement(mount, false) } }
     SideEffect { reportPlacement(mount, true) }
@@ -187,6 +187,10 @@ fun MaterialPillSearchBar(
                 BasicTextField(
                     value = query,
                     onValueChange = onQueryChange,
+                    onTextLayout = {
+                        placement.laidOutText = it.layoutInput.text.text
+                        reportPlacement(mount, true)
+                    },
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = MaterialTheme.colorScheme.onSurface,
@@ -226,12 +230,15 @@ private class SearchPillPlacement {
     var field: LayoutCoordinates? = null
     var clear: LayoutCoordinates? = null
     var placeholder: LayoutCoordinates? = null
+    var laidOutText: String? = null
 
-    fun drawn(hasQuery: Boolean): SearchPillDrawing? = when {
-        field?.fullyDrawn() != true -> null
-        hasQuery && clear?.fullyDrawn() == true -> SearchPillDrawing.CLEARABLE
-        !hasQuery && clear?.isAttached != true && placeholder?.fullyDrawn() == true -> SearchPillDrawing.EMPTY
-        else -> null
+    fun drawn(query: String): SearchPillDrawing? {
+        if (field?.fullyDrawn() != true || laidOutText != query) return null
+        return SearchPillDrawing(
+            text = query,
+            clearVisible = query.isNotEmpty() && clear?.fullyDrawn() == true,
+            emptyHintVisible = query.isEmpty() && clear?.isAttached != true && placeholder?.fullyDrawn() == true,
+        )
     }
 
     private fun LayoutCoordinates.fullyDrawn(): Boolean {

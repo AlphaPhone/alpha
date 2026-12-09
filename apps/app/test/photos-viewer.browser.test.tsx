@@ -4,7 +4,7 @@ import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import { page, userEvent } from "vitest/browser";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Library } from "../gen/app__photos.effect.vibe";
-import { Machine as Viewer } from "../gen/app__photos__viewer.effect.vibe";
+import { Machine as Viewer, parseState as parseViewerState } from "../gen/app__photos__viewer.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
 import { photoAction as agentAsks } from "../src/photos/agent.vibe";
 import { seeScreen } from "../src/assistant/screen-dom.ts";
@@ -182,6 +182,12 @@ it.each(["photo", "video"] as const)('Displays a borrowed Camera %s without libr
     claimId: claim, switched: true, errorCode: "", result: '{"cameraCapture":"drawn"}',
   });
   expect(sourceAtReceipt).toBe(source);
+  const heldViewer = localStorage.getItem("alpha/app/photos/viewer@1");
+  expect(parseViewerState(JSON.parse(heldViewer ?? "null"))).toMatchObject({
+    origin: "BorrowedCameraCapture", read: { status: "Loaded" },
+  });
+  expect(heldViewer).not.toContain(claim);
+  expect(heldViewer).not.toContain(source);
   await expect.element(access).not.toBeInTheDocument();
   await expect.element(page.getByRole("button", { name: /^(Edit (photo|video)|Share|Photo actions|Video info|Photo info)$/u })).not.toBeInTheDocument();
   const bridge = host.alphaThinScreen;
@@ -533,11 +539,13 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   const world = { ...scene(), phone: true };
   const albumId = "album-outdoors";
   const clipId = "m:external_primary:v:9";
+  const sameNameAlbumId = "private-album-also-called-favorites";
   world.photos.albums.push(
     { id: albumId, name: "Outdoor walks", revision: "1", count: 1, memberIds: [clipId] },
     { id: "album-empty", name: "Private empty album", revision: "1", count: 0, memberIds: [] },
+    { id: sameNameAlbumId, name: "Favorites", revision: "1", count: 1, memberIds: [clipId] },
   );
-  world.photos.albumMembers = (id) => id === albumId ? [clipId] : [];
+  world.photos.albumMembers = (id) => id === albumId || id === sameNameAlbumId ? [clipId] : [];
   const originalCanvas = Object.assign(document.createElement("canvas"), { width: 16, height: 10 });
   const originalPixels = originalCanvas.getContext("2d");
   if (!originalPixels) throw new Error("The test photo needs a canvas");
@@ -549,7 +557,7 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   originalPixels.fillRect(0, 0, 4, 4);
   const original = originalCanvas.toDataURL("image/png");
   for (const row of world.photos.rows) {
-    if (row.name === "Camera.jpg") Object.assign(row, { image: original, width: originalCanvas.width, height: originalCanvas.height });
+    if (row.name === "Camera.jpg") Object.assign(row, { image: original, width: originalCanvas.width, height: originalCanvas.height, favorite: true });
   }
   const opening = Promise.withResolvers<void>();
   const filtering = Promise.withResolvers<void>();
@@ -961,11 +969,168 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await pressOffered("Albums");
   const album = page.getByRole("button", { name: "Outdoor walks", exact: true });
   await expect.element(album).toBeVisible();
+  const favoritesCards = page.getByRole("button", { name: "Favorites", exact: true });
+  await expect.poll(() => favoritesCards.elements().length).toBe(2);
+  const standardAlbums = bridge?.read();
+  expect(standardAlbums?.offer).toMatchObject({ view: "photos", layer: "photos-sections" });
+  expect(standardAlbums?.offer?.controls.filter(({ label }) => label.startsWith("Open "))
+    .map(({ label, role, id: handle, ...metadata }) => [label, role, typeof handle, metadata]).toSorted()).toEqual([
+    ["Open Camera album", "button", "string", {}],
+    ["Open Favorites album", "button", "string", {}],
+    ["Open Videos album", "button", "string", {}],
+  ]);
+  expect(standardAlbums?.reviewOffer).toBeUndefined();
+  expect(JSON.stringify(standardAlbums)).not.toMatch(/Outdoor walks|Private empty album|private-album-also-called-favorites|Camera\.jpg|Clip\.mp4|data:image|memberIds/u);
+
+  const videoAlbum = page.getByRole("button", { name: "Videos", exact: true });
+  const wholeVideoAlbum = id("Open Videos album");
+  expect(wholeVideoAlbum).not.toBe("");
+  const clippedHeight = Math.round(videoAlbum.element().getBoundingClientRect().bottom) - 10;
+  await page.viewport(560, clippedHeight);
+  try {
+    await expect.poll(() => {
+      const { top, bottom } = videoAlbum.element().getBoundingClientRect();
+      return top < window.innerHeight && bottom > window.innerHeight;
+    }).toBe(true);
+    expect(bridge?.perform(wholeVideoAlbum)).toBe("refused");
+    expect(id("Open Videos album")).toBe("");
+  } finally {
+    await page.viewport(560, 915);
+  }
+
+  await expect.poll(() => id("Open Favorites album")).not.toBe("");
+  const openFavorites = id("Open Favorites album");
+  const favoriteRead = Promise.withResolvers<void>();
+  const albumRecords = structuredClone(world.photos.albums);
+  const photoRecords = structuredClone(world.photos.rows);
+  const priorSaves = structuredClone(world.photos.saves);
+  const favoritePhoto = page.getByRole("button", { name: "Camera.jpg", exact: true });
+  const customAlbumPhoto = page.getByRole("button", { name: "Clip.mp4", exact: true });
+  world.photos.listGate = () => favoriteRead.promise;
+  try {
+    expect(bridge?.perform(openFavorites)).toBe("pending");
+    await expect.element(page.getByRole("status", { name: "Loading photos", exact: true })).toBeVisible();
+    await expect.element(favoritePhoto).not.toBeInTheDocument();
+    expect(bridge?.status(openFavorites)).toBe("pending");
+  } finally {
+    favoriteRead.resolve();
+    delete world.photos.listGate;
+  }
+  await expect.poll(() => bridge?.status(openFavorites)).toBe("applied");
+  await expect.element(page.getByRole("heading", { name: "Favorites", exact: true })).toBeVisible();
+  await expect.element(favoritePhoto).toBeVisible();
+  await expect.element(customAlbumPhoto).not.toBeInTheDocument();
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-album-grid" });
+  const openFirstMedia = "Open media in position 1";
+  await expect.poll(() => id(openFirstMedia)).not.toBe("");
+  const favoritesGrid = grid();
+  const favoriteMedia = id(openFirstMedia);
+  const drawn = seeScreen(document);
+  expect(drawn?.controls.some(({ control }) => control.label === openFirstMedia)).toBe(true);
+  expect(JSON.stringify([bridge?.read(), drawn?.text, drawn?.controls.map(({ control }) => control)]))
+    .not.toMatch(/Camera\.jpg|Clip\.mp4|data:image/u);
+
+  const favoriteTileBottom = favoritePhoto.element().getBoundingClientRect().bottom;
+  try {
+    await page.viewport(560, Math.round(favoriteTileBottom) - 12);
+    await expect.poll(() => id(openFirstMedia)).toBe("");
+    expect(bridge?.perform(favoriteMedia)).toBe("refused");
+  } finally {
+    await page.viewport(560, 915);
+  }
+
+  const photoRead = Promise.withResolvers<void>();
+  world.photos.readGate = photoRead.promise;
+  await expect.poll(() => id(openFirstMedia)).not.toBe("");
+  const photoHandle = id(openFirstMedia);
+  try {
+    expect(bridge?.perform(photoHandle)).toBe("pending");
+    await until(alpha, runtime, Viewer, (state) => state.read.status === "Loading" && state.kind === "Still");
+    expect(bridge?.status(photoHandle)).toBe("pending");
+  } finally {
+    delete world.photos.readGate;
+    photoRead.resolve();
+  }
+
+  await expect.poll(() => bridge?.status(photoHandle)).toBe("applied");
+  const mountedPhoto = viewer()?.querySelector<HTMLImageElement>("img[alt='Camera.jpg']");
+  expect([mountedPhoto?.currentSrc, mountedPhoto?.naturalWidth, mountedPhoto?.naturalHeight])
+    .toEqual([original, originalCanvas.width, originalCanvas.height]);
+  expect(offer()).toMatchObject({ view: "photos", layer: "photos-still-viewer" });
+  expect(JSON.stringify(bridge?.read())).not.toMatch(/Camera\.jpg|Clip\.mp4|data:image/u);
+  await goBack();
+  await expect.element(favoritePhoto).toBeVisible();
+  expect(grid()).toBe(favoritesGrid);
+  expect(bridge?.perform(photoHandle)).toBe("refused");
+  await pressOffered("Back to albums");
+  await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect.poll(() => favoritesCards.elements().length).toBe(2);
+  expect([world.photos.albums, world.photos.saves, world.photos.rows]).toEqual([albumRecords, priorSaves, photoRecords]);
+
+  const onlyFavorite = world.photos.rows.find(({ name, favorite }) => name === "Camera.jpg" && favorite === true);
+  if (!onlyFavorite) throw new Error("The synthetic library needs its favorite photo");
+  const changeFixtureFavorite = async (favorite: boolean) => {
+    const before = await runtime.runPromise(Effect.flatMap(Library, (machine) => machine.get()));
+    onlyFavorite.favorite = favorite;
+    world.photos.changed();
+    await until(alpha, runtime, Library, (state) => state.library.ticket > before.library.ticket && state.library.status === "Loaded");
+  };
+  try {
+    await changeFixtureFavorite(false);
+    await expect.poll(() => favoritesCards.elements().length).toBe(2);
+    const openEmptyFavorites = id("Open Favorites album");
+    expect(openEmptyFavorites).not.toBe("");
+    const emptyRead = Promise.withResolvers<void>();
+    world.photos.listGate = () => emptyRead.promise;
+    try {
+      expect(bridge?.perform(openEmptyFavorites)).toBe("pending");
+      await expect.element(page.getByRole("status", { name: "Loading photos", exact: true })).toBeVisible();
+      expect(bridge?.status(openEmptyFavorites)).toBe("pending");
+    } finally {
+      emptyRead.resolve();
+      delete world.photos.listGate;
+    }
+
+    const noPhotos = page.getByText("No photos", { exact: true });
+    await expect.element(noPhotos).toBeVisible();
+    await Promise.all(grid()?.getAnimations().map((animation) => animation.finished) ?? []);
+    const emptyPanel = noPhotos.element().closest("[data-alpha-photos-empty]");
+    if (!emptyPanel) throw new Error("The empty result must be drawn in the album");
+    const messageBottom = noPhotos.element().getBoundingClientRect().bottom;
+    const panelBottom = emptyPanel.getBoundingClientRect().bottom;
+    await page.viewport(560, Math.floor((messageBottom + panelBottom) / 2));
+    await expect.poll(() => {
+      const message = noPhotos.element();
+      const viewportBottom = window.innerHeight;
+      const { top, bottom } = message.getBoundingClientRect();
+      return top >= 0 && bottom <= viewportBottom && seenOf(message).height === box(message).height
+        && emptyPanel.getBoundingClientRect().bottom > viewportBottom;
+    }).toBe(true);
+    await expect.poll(() => bridge?.status(openEmptyFavorites)).toBe("applied");
+    await expect.element(page.getByRole("heading", { name: "Favorites", exact: true })).toBeVisible();
+    await expect.element(favoritePhoto).not.toBeInTheDocument();
+    await pressOffered("Back to albums");
+    await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
+  } finally {
+    await page.viewport(560, 915);
+    await changeFixtureFavorite(true);
+  }
+  expect([world.photos.albums, world.photos.saves, world.photos.rows]).toEqual([albumRecords, priorSaves, photoRecords]);
+
+  const staleFavorite = id("Open Favorites album");
+  expect(staleFavorite).not.toBe("");
   await album.click();
   await until(alpha, runtime, Library, (state) => state.album !== 0 && state.library.status === "Loaded");
+  expect(bridge?.perform(staleFavorite)).toBe("refused");
+  await expect.element(customAlbumPhoto).toBeVisible();
   const origin = await runtime.runPromise(Library.use((machine) => machine.get()));
-  await press("Clip.mp4");
+  await expect.poll(() => id(openFirstMedia)).not.toBe("");
+  await pressOffered(openFirstMedia);
   await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded" && state.kind === "Clip");
+  const mountedClip = viewer()?.querySelector("video");
+  expect(mountedClip?.currentSrc).toBe(clip);
+  expect(mountedClip?.videoWidth).toBeGreaterThan(0);
+  expect([mountedClip?.paused, mountedClip?.currentTime]).toEqual([true, 0]);
   await readInfo("Video info", "Clip.mp4", "photos-video-info");
   await goBack();
   const returned = await runtime.runPromise(Library.use((machine) => machine.get()));
@@ -976,25 +1141,35 @@ it("Look at a photo in Photos as an app of its own (spec/app/photos/viewer.md, \
   await expect.element(page.getByRole("button", { name: albumBack.label, exact: true })).toBeEnabled();
   expect(albumRead?.offer).toMatchObject({ view: "photos", layer: "photos-album-grid", controls: [
     albumBack, { label: "Photos tools", role: "button", id: expect.any(String) as unknown },
+    { label: openFirstMedia, role: "button", id: expect.any(String) as unknown },
   ] });
   expect(JSON.stringify(albumRead)).not.toMatch(/Outdoor walks|Clip\.mp4|Camera\.jpg/u);
   expect(albumRead?.reviewOffer).toBeUndefined();
   await selectionRoundTrip("Clip.mp4", true);
   const retired = id(albumBack.label);
   const loadingAlbums = Promise.withResolvers<void>();
+  const newAlbumTitle = "Fresh private album";
+  const newAlbumCard = page.getByRole("button", { name: newAlbumTitle, exact: true });
+  const oldGrid = grid();
   world.photos.albumList = async () => {
     await loadingAlbums.promise;
-    return { items: world.photos.albums };
+    return { items: [{ id: "fresh-private-album", name: newAlbumTitle, revision: "1", count: 0, memberIds: [] }, ...world.photos.albums] };
   };
   try {
     expect(bridge?.perform(retired)).toBe("pending");
+    const pressed = performance.now();
     await until(alpha, runtime, Library, (state) => state.album === 0 && state.library.status === "Loading");
+    await expect.element(newAlbumCard).not.toBeInTheDocument();
+    await expect.poll(() => performance.now() - pressed, { timeout: 2_500 }).toBeGreaterThan(1_250);
     expect(bridge?.status(retired)).toBe("pending");
   } finally {
     loadingAlbums.resolve();
     world.photos.albumList = undefined;
   }
   await expect.poll(() => bridge?.status(retired)).toBe("applied");
+  await expect.element(newAlbumCard).toBeVisible();
+  expect(oldGrid?.isConnected).toBe(false);
+  expect(JSON.stringify(bridge?.read())).not.toMatch(/Fresh private album|fresh-private-album/u);
   await expect.element(album).toBeVisible();
   await expect.element(page.getByRole("tab", { name: "Albums", exact: true })).toHaveAttribute("aria-selected", "true");
   await press("Private empty album");

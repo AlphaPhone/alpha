@@ -3989,7 +3989,7 @@ describe('Duplex unified voice transitions and 0-RTT auto-commit (spec/app/voice
     expect(world.voice.unifiedMutes).toEqual([]);
   });
 
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A network failure that says the account is out of funds ends voice quietly and tells the owner"
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
   it("cancels a 0-RTT auto-committed turn for resident-agent actions, commits audio-only endpoint turns, and ends quietly on idle insufficient_credits", async () => {
     const { world, alpha, area } = await startUnifiedComposer({ mounts: only("notice") });
     await drawnUntil(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.network);

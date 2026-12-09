@@ -122,6 +122,12 @@ pure def sometimesARemovedWorkflowKeepsItsHistory(s: Sheet): bool = s.removed an
 
 ### Opening a run reads its output, and notes the workflow's newest version
 
+In Launcher and standalone Workflows, Ask Alpha can open a fully visible
+finished run by its position in a routine's Run history. The app checks that the same
+run still occupies that position and confirms when its output or empty
+result appears in Run details. Opening the sheet reads the existing run.
+The offer shares the position without the run's identity, date or output.
+
 ```quint
 pure def canOpenRun(s: Sheet, runId: U::RunId, status: U::Status, version: int, newest: int): bool =
   runId >= 1 and status != U::NoRun and version >= 1 and newest >= version and s.owner >= 1

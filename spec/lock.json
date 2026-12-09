@@ -348,19 +348,19 @@
         "88173c85c590"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
-        "429cf7e30424",
-        "a4c446b61f97",
+        "759c8226595b",
+        "156996ac25e9",
         "cbf7f53581cf"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
-        "a0e6594c1123",
+        "ded78383e1ab",
         "bcd1b83a0537",
-        "bf1872961ddb"
+        "538cf995a31f"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "33ff433ecf2d"
+        "a4e8338818bc"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
         "484e9c1a508f",
@@ -4297,7 +4297,7 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "bce4a4cd7cc5",
+        "b63783bab47d",
         "357025e750fc",
         "e74ec73b2f8e"
       ],
@@ -4306,7 +4306,7 @@
         "7a8a8092e880"
       ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "5ece668f986b",
+        "68667400badc",
         "c64f79cef094",
         "0e43c039a31a"
       ],
@@ -5537,7 +5537,7 @@
         "f572a25ad185"
       ],
       "Story: Open, pick and close tabs / Picking another open tab shows it and uncovers the page": [
-        "e3b0c44298fc",
+        "c4961a88472b",
         "5664e20b0478",
         "f572a25ad185"
       ],
@@ -7001,7 +7001,7 @@
         "6cfb96992678"
       ],
       "Story: Look at an event / An event opens from the rows shown, with what it offers": [
-        "87c6eb2888a9",
+        "3829c6b7dc1e",
         "4d607a2a7ac8",
         "c52489901244"
       ],
@@ -8014,7 +8014,7 @@
         "687d7cf48e9b"
       ],
       "Story: Take photos and videos / The last capture opens in Photos": [
-        "20f3b1676e33",
+        "627a000a5968",
         "621d4e93ad9a",
         "687d7cf48e9b"
       ],
@@ -8117,7 +8117,7 @@
         "0935c4000ef5"
       ],
       "## Story: Manage my alarms": [
-        "b67a70e3af0a"
+        "6749b4a4bf12"
       ],
       "Story: Manage my alarms / Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases": [
         "e3b0c44298fc",
@@ -8326,7 +8326,7 @@
         "b5aaff0965aa"
       ],
       "Story: Track times around the world / Moving a city places it immediately before or after another pinned city without changing the set of cities": [
-        "7e01fecff37b",
+        "7eaa16fefa0f",
         "9e74a79f5153",
         "b5aaff0965aa"
       ],
@@ -8613,7 +8613,7 @@
         "861cd78b9a75"
       ],
       "Story: Look at one contact / Opening a contact reads it from the phone afresh": [
-        "260ef90a3e41",
+        "042ecff79bb8",
         "a2a86cdb4a96",
         "f5885884c91b"
       ],
@@ -8792,51 +8792,51 @@
         "a2ca8fb00661"
       ],
       "## Story: Control a third-party app within an owner-approved lease": [
-        "4e88d1e5bc08"
+        "ad360c93510a"
       ],
       "Story: Control a third-party app within an owner-approved lease / The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch": [
         "e3b0c44298fc",
-        "85c26ca2bc6e"
+        "59be429c0583"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work": [
         "e3b0c44298fc",
         "b95c0cb37bd7",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock": [
         "e3b0c44298fc",
         "2b48220240c6",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / Only the owner may grant a bounded dual-mode lease for a target app while the screen is clear, unblocked, idle, reconciled, and backed by a matching tier": [
         "49ef5737097e",
         "6471b59319b2",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation": [
-        "adf316ab298f",
-        "a31200d2c65e",
-        "7d0968140ce4"
+        "9bff55b077e1",
+        "7d610f6c4848",
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry": [
-        "e3b0c44298fc",
-        "cedaf83b5ce2",
-        "7d0968140ce4"
+        "28ddd9e82137",
+        "e20021ef21c3",
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming": [
         "51ce2b1886be",
         "e1c00360294a",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / An expired lease is revoked, releases any virtual display, and halts any in-flight operation": [
         "e3b0c44298fc",
         "35b93de69f0a",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay": [
         "e3b0c44298fc",
         "26525490786f",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "## Story: Enforce formal safety guarantees over external app control": [
         "e0805454456c"
@@ -8844,42 +8844,42 @@
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active on a protected screen, while killed, unreconciled, paused for takeover, or without a live control tier": [
         "e3b0c44298fc",
         "219d08307632",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app": [
         "b63fbf79ba45",
         "4d0c202fcc11",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every active snapshot-bound operation matches the foreground app and carries a positive snapshot id no newer than the current observation": [
         "e3b0c44298fc",
         "78f5327871be",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every lease stays within its operation budget, virtual display mode requires privileged tier and positive display id, and any active operation belongs to the active lease": [
         "e3b0c44298fc",
         "018eb63e61bf",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / The kill-switch and takeover pause halt immediately, and every dispatched effect honors exact live snapshot, reconciliation, takeover, dual-mode, lease, and screen safety": [
         "e3b0c44298fc",
-        "5b108edd210b",
-        "7d0968140ce4"
+        "6f68ca5978c8",
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / Protected screens, blocked apps, stale snapshots, exhausted leases, and engaged kill-switches always refuse dispatch": [
         "e3b0c44298fc",
         "a7cad231e91c",
-        "233a66cf997c"
+        "a33863e23aca"
       ],
-      "Story: Enforce formal safety guarantees over external app control / Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and a UI step completes only with observed readback": [
+      "Story: Enforce formal safety guarantees over external app control / Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and completing a UI step requires observed readback and verification for named presses and text entry": [
         "e3b0c44298fc",
-        "f4232126a54a",
-        "ad9931ca906f"
+        "d8c517876370",
+        "2a4836c924d5"
       ],
       "Story: Enforce formal safety guarantees over external app control / The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, and halt on the kill-switch": [
         "e3b0c44298fc",
-        "36c66851137b",
-        "7d0968140ce4"
+        "d410768bcaac",
+        "6531c3c0e176"
       ]
     },
     "spec/app/control/overlay.md": {
@@ -9794,7 +9794,7 @@
         "7b6a9e49caee"
       ],
       "Story: Let the agent read my files / The agent opens a file the owner is shown, as listed or found now, when no file is open over Files; otherwise it is told it failed": [
-        "e8371233204a",
+        "378bedd40564",
         "b94b9e83857b",
         "3c29a3530277"
       ],
@@ -9933,7 +9933,7 @@
         "1532c6a00728"
       ],
       "## Story: Look at a file": [
-        "9c6673a1c01e"
+        "bac066c33b25"
       ],
       "Story: Look at a file / The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries": [
         "3de91b955fe5",
@@ -9985,7 +9985,7 @@
         "7ce75e8eb493"
       ],
       "Story: Look at a file / The owner plays and pauses a recording or a video once it is read": [
-        "cb651efb8f24",
+        "07f8b58fc5c1",
         "ffd88eb08a7b",
         "e7619ef8a467"
       ],
@@ -14082,7 +14082,7 @@
         "25bbc2c1bcbe"
       ],
       "Story: Move between the screen's modes / The sheet can be raised or lowered in search, on a place and on directions": [
-        "aa181dcc5dac",
+        "f13cf0bd3f19",
         "4573a0e747d1",
         "25bbc2c1bcbe"
       ],
@@ -18375,7 +18375,7 @@
     },
     "spec/app/phone/index.md": {
       "@document": [
-        "4bbe9c6a0d23"
+        "2cd677ef75c3"
       ],
       "## Domain": [
         "e3b0c44298fc"
@@ -18395,7 +18395,7 @@
         "317ef8dbfbde"
       ],
       "## Story: See my recent calls": [
-        "01c180eb504c"
+        "b37ee0f303dd"
       ],
       "Story: See my recent calls / Phone reads the call log whenever Recents comes to the front": [
         "96ecbe8593c7",
@@ -19188,7 +19188,7 @@
         "7061f662d324"
       ],
       "Story: Browse the library / An album opens from the albums listed, and closes back to them": [
-        "e3b0c44298fc",
+        "8dd6d221fccc",
         "37247d7eba70",
         "7061f662d324"
       ],
@@ -19570,12 +19570,12 @@
         "921b3474479e"
       ],
       "Story: Look at a photo or video / An item opens from what Photos lists, and is read from the phone; from the lock screen only one of that session's captures opens": [
-        "af2a55973f25",
+        "3e765b6ccbaa",
         "83dde4f8b62a",
         "325db788c59d"
       ],
       "Story: Look at a photo or video / Back from a Camera capture returns to Camera": [
-        "a9786294c734",
+        "98b292f679b4",
         "022b9d9ef5ce",
         "4e52d09b4eac"
       ],
@@ -20042,7 +20042,7 @@
         "e907f8576bcf"
       ],
       "Story: Create and edit a reminder safely / Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision": [
-        "14dee2ef4bae",
+        "e2e7359f4192",
         "daec3362354a",
         "a2b1d3c42d0d"
       ],
@@ -20100,7 +20100,7 @@
         "581e991688b4"
       ],
       "Story: Organize reminders across smart views and custom lists / Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": [
-        "dc53b10f44c1",
+        "a537afb955c7",
         "138fa21850c3",
         "a60c7bb3a782"
       ],
@@ -25471,7 +25471,7 @@
         "a0d6624c4406"
       ],
       "Story: Read a run's sheet / Opening a run reads its output, and notes the workflow's newest version": [
-        "e3b0c44298fc",
+        "df9b5b4e128c",
         "e883d6465ad3",
         "4a612115b34c"
       ],

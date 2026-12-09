@@ -1,4 +1,4 @@
-import { type ComponentProps, memo, type ReactNode, useCallback, useState } from "react";
+import { type ComponentProps, memo, type MouseEventHandler, type ReactNode, type RefCallback, useCallback, useState } from "react";
 import { cn, focusRing } from "../../lib/cn.ts";
 import { dockClearance } from "../../lib/styles.ts";
 
@@ -27,6 +27,13 @@ export interface CalendarBlock {
   stripe?: "primary" | "foreground";
   /** Opens the event; left out where it cannot be opened now. */
   onOpen?: () => void;
+  /** Binds the event's own button to the screen action it offers. */
+  screen?: {
+    label: string;
+    destination: string;
+    bind: RefCallback<HTMLButtonElement>;
+    press: MouseEventHandler<HTMLButtonElement>;
+  };
 }
 
 /** A block's place and size in a day `first` hour on, as inline geometry. */
@@ -51,15 +58,19 @@ export function CalendarEventBlock({ block, first, showTime = true, className, s
   const label = [block.title, detail, showTime ? block.time : undefined].filter(Boolean).join(", ");
   const description = !showTime || block.label !== `${block.title}, ${block.time}` ? block.label : undefined;
   return (
-    <button type="button" aria-label={label} aria-description={description} disabled={!block.onOpen} onClick={block.onOpen} style={{ top, height, ...style }}
+    <button type="button" aria-label={label} aria-description={description} disabled={!block.onOpen}
+      ref={block.screen?.bind} onClick={block.screen?.press ?? block.onOpen} style={{ top, height, ...style }}
+      data-screen-label={block.screen?.label} data-alpha-thin-control={block.screen?.destination}
+      data-screen-press-receipt={block.screen ? "" : undefined} data-screen-fully-visible={block.screen ? "" : undefined}
+      data-screen-withheld={block.screen ? undefined : ""}
       className={cn(focusRing, "absolute box-border flex items-center gap-2 rounded-md pr-3 pl-4 text-left focus-visible:-outline-offset-focus disabled:cursor-default",
         short ? "py-0 before:absolute before:inset-x-0 before:top-1/2 before:min-h-11 before:-translate-y-1/2" : "py-2", invite ? "border-[1.5px] border-dashed border-muted-foreground bg-background" : "bg-secondary", className)} {...props}>
       <span aria-hidden className={cn("absolute top-1.5 bottom-1.5 left-1.5 w-0.75 rounded-full", invite || !block.stripe ? "bg-transparent" : block.stripe === "primary" ? "bg-primary" : "bg-foreground")} />
-      <span className="flex min-h-0 min-w-0 grow flex-col flex-wrap justify-center self-stretch overflow-hidden">
+      <span data-screen-withheld="" className="flex min-h-0 min-w-0 grow flex-col flex-wrap justify-center self-stretch overflow-hidden">
         <span className="w-full shrink-0 truncate text-sm leading-plain font-semibold">{block.title}</span>
         {detail ? <>{" "}<span className="mt-0.75 w-full shrink-0 truncate text-xs leading-plain opacity-85">{detail}</span></> : null}
       </span>{" "}
-      {showTime ? <span className="text-xs leading-plain whitespace-nowrap opacity-75">{block.time}</span> : null}
+      {showTime ? <span data-screen-withheld="" className="text-xs leading-plain whitespace-nowrap opacity-75">{block.time}</span> : null}
     </button>
   );
 }
@@ -107,7 +118,7 @@ function TimelineDay({ hours, blocks, now, empty, columns }: Pick<CalendarTimeli
       {blocks.map((block) => {
         const lanes = Math.max(1, block.lanes);
         return (
-          <CalendarEventBlock key={block.key} block={block} first={first} showTime={lanes <= 2}
+          <CalendarEventBlock key={block.key} block={block} first={first} showTime={lanes <= 2} data-alpha-thin-row=""
             style={{ left: `calc(60px + ${block.lane} * (100% - 76px) / ${lanes})`, width: `calc((100% - 76px) / ${lanes} - 4px)` }} />
         );
       })}

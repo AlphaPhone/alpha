@@ -1,7 +1,7 @@
 // spec/app/reminders/editor.md, "Story: Create and edit a reminder safely"
 import type { ReminderItemRecord } from "@repo/launcher-records"
 import * as KeyValueStore from "effect/persistence/KeyValueStore"
-import { morningMinute } from "../../gen/app__reminders.effect.vibe"
+import { Machine as Desk, morningMinute } from "../../gen/app__reminders.effect.vibe"
 import * as Editor from "../../gen/app__reminders__editor.effect.vibe"
 import { contained, fieldsOf, filledStore, reacting, started, together, withoutFields } from "../runtime/index.vibe"
 import { civilDateAt, civilDayFromString, formatCivilDate, reminderRecurrences } from "./recurrence.ts"
@@ -54,20 +54,33 @@ export effect function clearPersistedDraft(): void!!(KeyValueStore.KeyValueStore
 }
 
 /** Close the editor page cleanly and discard any persisted draft in `KeyValueStore`. */
-export effect function closeReminderEditor(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
+export effect function closeReminderEditor(current?: (state: Editor.Editor) => boolean): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
   const editor = try Editor.Machine
   const state = try editor.get()
   if (!Editor.canClose(state)) return false
-  try contained(editor.send({ type: "close" }), "closing reminder editor")
+  if (!(try contained(editor.send({ type: "close" }, current), "closing reminder editor"))) return false
+  if ((try editor.get()).open) return false
   try clearPersistedDraft()
   return true
 }
 
 /** Back from the editor: from a page of choices to the form, and from the form out of the editor. */
-export effect function backFromReminderEditor(): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf) {
+export effect function backFromReminderEditor(): boolean!!(Editor.Machine | Desk | KeyValueStore.KeyValueStore | EditorDraftShelf) {
   const editor = try Editor.Machine
-  if (!Editor.canClosePage(try editor.get())) return try closeReminderEditor()
-  try contained(editor.send({ type: "closePage" }), "returning to the reminder form")
+  const state = try editor.get()
+  const drafts = (try EditorDraftShelf).shelf
+  const before = drafts.snapshot()
+  const current = (live: Editor.Editor) => live.itemId === state.itemId && live.page === state.page
+    && live.draft.base === state.draft.base && live.draft.edits === state.draft.edits && drafts.snapshot() === before
+  if (Editor.canClosePage(state)) return try contained(editor.send({ type: "closePage" }, current), "returning to the reminder form")
+  const desk = try Desk
+  const selection = try desk.get()
+  if (!(try closeReminderEditor(current))) return false
+  if (state.itemId !== 0 && selection.selectedId === state.itemId) {
+    const closed = drafts.snapshot()
+    try contained(desk.send({ type: "closeItem" }, (live) => live.owner === selection.owner && live.selectedId === state.itemId
+      && drafts.snapshot() === closed), "closing reminder selection")
+  }
   return true
 }
 
@@ -185,19 +198,21 @@ export effect function beginNewReminder(
 }
 
 /** Open the editor for an existing reminder item. */
-export effect function beginEditReminder(item: ReminderItemRecord): void!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
+export effect function beginEditReminder(item: ReminderItemRecord, current?: () => boolean): boolean!!(Editor.Machine | KeyValueStore.KeyValueStore | EditorDraftShelf | RemindersShelf) {
   const editor = try Editor.Machine
   const store = (try RemindersShelf).store
   const cur = try editor.get()
-  if (cur.open && Editor.canClose(cur)) try contained(editor.send({ type: "close" }), "closing previous editor")
-  const itemSpecId = Math.max(1, store.specIdForItem(item.id))
-  const listSpecId = Math.max(1, store.specIdForList(item.listId))
+  if (cur.open && (current !== undefined || !(try closeReminderEditor()))) return false
+  const itemSpecId = store.specIdForItem(item.id)
+  if (itemSpecId <= 0) return false
+  const listSpecId = current === undefined ? Math.max(1, store.specIdForList(item.listId)) : store.snapshot().listSpecIds.get(item.listId)
+  if (listSpecId === undefined || listSpecId <= 0) return false
   const hasDueDate = item.dueDate !== null
   const dueDay = civilDayFromString(item.dueDate) ?? 0
   const hasDueTime = hasDueDate && item.dueMinute !== null
   const dueMinute = hasDueTime ? (item.dueMinute ?? 540) : 0
   const hasRepeat = hasDueDate && item.recurrence !== "none"
-  try contained(editor.send({
+  const opened = editor.send({
     type: "openExisting",
     itemId: itemSpecId,
     base: Math.max(1, item.revision),
@@ -207,8 +222,16 @@ export effect function beginEditReminder(item: ReminderItemRecord): void!!(Edito
     hasDueTime,
     dueMinute,
     hasRepeat,
-  }), "opening reminder editor")
+  }, () => {
+    if (current === undefined) return true
+    const live = store.findItem(item.id)
+    const snapshot = store.snapshot()
+    return current() && store.specIdForItem(item.id) === itemSpecId && snapshot.listSpecIds.get(item.listId) === listSpecId
+      && live?.revision === item.revision && live.listId === item.listId && !snapshot.hiddenIds.has(item.id)
+  }) catch () => undefined
+  if (opened === undefined) return false
   try persistEditorDraft(fieldsFromItem(item))
+  return true
 }
 
 const restoredDraft = started(effect {

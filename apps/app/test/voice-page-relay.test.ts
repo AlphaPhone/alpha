@@ -604,7 +604,7 @@ describe("Talk in a page over its own relay (spec/app/voice/index.md, \"Story: H
     await page.stop();
   });
 
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "A network failure that says the account is out of funds ends voice quietly and tells the owner"
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
   it("adopts 0-RTT auto-committed browser turns without duplicate commit, survives rapid barge-in cascades, and surfaces idle insufficient_credits", async () => {
     PageAudio.autoFinishPlayback = false;
     const pcmChunk = new Uint8Array(VOICE_FRAME_BYTES);
@@ -911,7 +911,7 @@ describe("Android unified voice bridge over ElizaCloudSpeech (spec/app/voice/ind
     }
   });
 
-  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A network failure that says the account is out of funds ends voice quietly and tells the owner"
+  // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does"
   it("handles Android 0-RTT auto-commit adoption, endpoint/interim/resume events, idle insufficient_credits, and toPhone teardown", async () => {
     const { world, runtime, bridge, events, dispose } = await openAndroidUnifiedBridge();
     const previews: string[] = [];

@@ -46,7 +46,8 @@ module held {
   }
 
   let made: AlphaTabHost | undefined
-  let front: { readonly session: string; readonly id: string | null } | undefined
+  let latestPresentation = 0
+  let front: { readonly session: string; readonly id: string | null; readonly ticket: number } | undefined
   /**
    * eliza's client of Alpha's tab host, made once: Capacitor registers a plugin a single time for the life of the page.
    * It remembers the tab the host last drew, as the host does, once the host took it.
@@ -57,7 +58,12 @@ module held {
     const plugin = capacitorPlugin<AlphaTabHost>(name)
     made = new Proxy(plugin, {
       get: (target, key) => key === "present"
-        ? (options: Parameters<BrowserTabHostPlugin["present"]>[0]) => target.present(options).then(() => { front = { session: options.session, id: options.id } })
+        ? (options: Parameters<BrowserTabHostPlugin["present"]>[0]) => {
+          const ticket = ++latestPresentation
+          return target.present(options).then(() => {
+            if (ticket === latestPresentation) front = { session: options.session, id: options.id, ticket }
+          })
+        }
         : Reflect.get(target, key),
     })
     return made
@@ -66,12 +72,33 @@ module held {
   export function presented(session: string): string | undefined {
     return front?.session === session ? front.id ?? undefined : undefined
   }
+  /** The most recent placement requested through Alpha's native tab host. @throws {never} */
+  export function browserPresentationTicket(): number {
+    return latestPresentation
+  }
+  /** Whether the latest request placed this tab after `ticket` and the native host acknowledged it. @throws {never} */
+  export function browserPresentedAfter(session: string, id: string, ticket: number): boolean {
+    return front !== undefined && front.ticket === latestPresentation && front.ticket > ticket && front.session === session && front.id === id
+  }
   /** eliza's record of the tabs one launch of the Browser holds, which takes each event of the tab host only once and in order. @throws {never} */
   export function session(): BrowserTabSession {
     return new BrowserTabSession()
   }
 }
-import { type AlphaTabHost, type BrowserFindStep, client, presented, session } from held
+import { type AlphaTabHost, type BrowserFindStep, browserPresentationTicket, browserPresentedAfter, client, presented, session } from held
+export { browserPresentationTicket, browserPresentedAfter }
+
+/** Wait for a native presentation while its owner tab stays selected. */
+export effect function waitForBrowserPresentation(
+  session: string, id: string, ticket: number, current: () => boolean
+): boolean!! {
+  for (let check = 0; check < 80; check += 1) {
+    if (!current()) return false
+    if (browserPresentedAfter(session, id, ticket)) return true
+    try Effect.sleep("50 millis")
+  }
+  return false
+}
 
 /** The tab host refused, broke or is absent: `method` is the plugin's method, `cause` what it said. */
 export error TabHostFailed { method: string; cause: unknown }
