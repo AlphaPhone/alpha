@@ -1,13 +1,18 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 import type { AgentPlugin, ModuleContext, ModuleFactory } from "@elizaos/agent-host";
 import { Effect } from "effect";
+import {
+  ALPHA_APP_GUIDE_SECTIONS, ALPHA_DEFERRED_PROVIDER_NAMES, ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_LAYER0_CORE_TOOLS, ALPHA_LAYER0_DOMAIN_TOOLS, ALPHA_LAYER0_META_TOOLS,
+  type AlphaAppGuideSection, type AlphaPlannerProfile, registerAlphaHybridConfig, searchAlphaAppGuide,
+} from "./app-guide.ts";
 import { DestructiveActionGate } from "./ask-first.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
 import { AlphaControlCoordinator, controlActions, controlProvider, controlRoutes } from "./control.ts";
 import { type CloudAccount, importLegacyStoreForRuntime, type LegacyStoreOpener, parseEarlierOwner } from "./legacy-import.ts";
 import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from "./local-llm.ts";
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
-import { decidePendingReviewAction, pendingReviewsProvider } from "./pending-reviews.ts";
+import { decidePendingReviewAction, pendingReviewsProvider, readPendingReviews } from "./pending-reviews.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
 import { SignalCoordinator, signalActions, signalProvider, signalRoutes } from "./signal/index.ts";
 import { AlphaAppsStore } from "./store.ts";
@@ -31,6 +36,7 @@ export function createAlphaAppsPlugin(options: {
   readonly launchBackend?: string;
   readonly environment?: Readonly<Record<string, string>>;
   readonly controlWaitTimeoutMs?: number;
+  readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
   readonly earlierImport?: {
     readonly legacyStoreDir?: string;
     readonly owner?: CloudAccount;
@@ -67,6 +73,31 @@ export function createAlphaAppsPlugin(options: {
     description: "Alpha first-party Clock, Reminders, Signal, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
       registerLocalLlmModels(runtime, localLlm);
+      registerAlphaHybridConfig(runtime, {
+        hostApi: options.configurePlannerProfile === undefined ? undefined : { configurePlannerProfile: options.configurePlannerProfile },
+        liveContextScopes: [
+          {
+            name: "pending_reviews",
+            description: "Currently pending inline review cards awaiting owner approval or choice (never Wallet transfers).",
+            read: (_rt, message) => ({ pendingReviews: readPendingReviews(message) }),
+          },
+          {
+            name: "external_app",
+            description: "Foreground external app control lease and visible UI state.",
+            read: (rt, message) => controlProvider(control).get(rt, message as never, {} as never),
+          },
+          {
+            name: "clock",
+            description: "Current local clock, alarms, active timers, stopwatch, and world cities.",
+            read: (rt, message) => clockProvider(store, timeZone).get(rt, message as never, {} as never),
+          },
+          {
+            name: "reminders",
+            description: "Current reminder lists and items.",
+            read: (rt, message) => remindersProvider(store, timeZone).get(rt, message as never, {} as never),
+          },
+        ],
+      });
       const contexts = (runtime as { contexts?: { tryRegister?: (ctx: unknown) => void } } | undefined)?.contexts;
       contexts?.tryRegister?.({
         id: "clock",
@@ -130,7 +161,10 @@ export function createAlphaAppsPlugin(options: {
  * the launch names, so it is brought in only for its owner.
  * @public
  */
-export function alphaAppsModuleWith(options: { readonly openLegacyStore?: LegacyStoreOpener } = {}): ModuleFactory<never> {
+export function alphaAppsModuleWith(options: {
+  readonly openLegacyStore?: LegacyStoreOpener;
+  readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
+} = {}): ModuleFactory<never> {
   return (context: ModuleContext) => {
     const environment = context.launch.environment;
     const launch = context.launch as { readonly model?: { readonly backend?: string } } | undefined;
@@ -143,6 +177,7 @@ export function alphaAppsModuleWith(options: { readonly openLegacyStore?: Legacy
       storageKey,
       launchBackend: launch?.model?.backend,
       environment,
+      configurePlannerProfile: options.configurePlannerProfile,
       earlierImport: {
         legacyStoreDir: environment?.ALPHA_LEGACY_STORE_DIR,
         owner: parseEarlierOwner(environment?.ALPHA_LEGACY_OWNER),
@@ -186,3 +221,16 @@ export { withSlackActions } from "./slack.vibe";
 
 /** @public Used by the generated host entry to gate NOTES_DELETE when Ask before Alpha acts is on. */
 export { DestructiveActionGate, askBeforeActingOf, withNotesAskFirst } from "./ask-first.ts";
+
+/** @public Path E Layer-0 core tool manifest, direct device ops, and searchable Alpha App Guide. */
+export {
+  ALPHA_APP_GUIDE_SECTIONS,
+  ALPHA_DEFERRED_PROVIDER_NAMES,
+  ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_LAYER0_CORE_TOOLS,
+  ALPHA_LAYER0_DOMAIN_TOOLS,
+  ALPHA_LAYER0_META_TOOLS,
+  registerAlphaHybridConfig,
+  searchAlphaAppGuide,
+  type AlphaAppGuideSection,
+};

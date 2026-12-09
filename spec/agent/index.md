@@ -127,17 +127,30 @@ picks an option on a waiting review card rather than re-proposing, while
 keeping Wallet transfers tap-only. Asked how or where to do something, the
 model gave a generic phone's steps, invented controls (a Camera scan mode, a
 three-dots menu in Notes, a block option in Phone), or did the thing instead
-(switched dark mode, made a wallet, read the day), so the prompt also holds
-a guide to Alpha's apps by their own on-screen labels, from Clock's Add alarm
-to Settings → General → Carrier & SIM setup, and tells the agent that a
-question how or where the owner does something asks for the way and not the
-deed: it is answered from that guide, with no action, view or proposal, even
+(switched dark mode, made a wallet, read the day), so the Alpha product plugin
+holds the guide to Alpha's apps by their own on-screen labels, from Clock's Add
+alarm to Settings → General → Carrier & SIM setup (`ALPHA_APP_GUIDE_SECTIONS`,
+22 structured sections queried on demand through `tool_search(kind="app_guide")`),
+keeping the Layer-0 system prompt compact and prefix-cache-stable while folding
+the voice-vs-typed reply rule directly into Layer 0. The prompt tells the agent
+that a question how or where the owner does something asks for the way and not
+the deed: it is answered from that guide, with no action, view or proposal, even
 where another sentence says to show a view or change a setting when asked;
 it names no control, menu, gesture or other phone's steps the guide, the
 paths above or a screen description do not give, and says plainly that
-Alpha cannot block a number yet, naming no other app or Android setting to block it with. The model still decides what a request
-means; nothing matches the owner's words, and nothing is taken out of a
-reply. The words are in `apps/agent/host/character.json`.
+Alpha cannot block a number yet, naming no other app or Android setting to block
+it with. To keep the session's top-level tool prefix immutable across turns,
+Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
+`CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `NOTES_CREATE`,
+`PROPOSE_DEVICE_ACTION` with its top 18 direct device operations,
+`REMINDERS_MANAGE`, `VIEWS`, `WORKFLOW`, plus `get_live_context`, `run_action`,
+and `tool_search`) while
+deferring remaining actions, rare device operations, and volatile context
+providers for on-demand discovery; safe, non-destructive Clock and Reminders
+mutations set `turnComplete: true` for 1-hop completion without bypassing
+`askFirst` confirmations or outward review cards. The model still decides what
+a request means; nothing matches the owner's words, and nothing is taken out of
+a reply. The words are in `apps/agent/host/character.json`.
 
 The model searches from the phone's current location for nearby places,
 chooses the first matching result in distance order for a nearest place,
