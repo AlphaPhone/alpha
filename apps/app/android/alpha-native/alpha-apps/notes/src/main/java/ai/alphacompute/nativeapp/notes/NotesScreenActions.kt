@@ -213,7 +213,7 @@ internal fun NotesStore.notesScreenSurface(frame: NotesScreenFrame): ScreenSurfa
         }
         if (state.recentlyDeletedNote == null) {
             val cards = visible.filterIsInstance<NotesScreenControl.SavedCard>().associateBy { it.position }
-            val notes = NotesOrganizer.filterAndPartition(state.notes, state.searchQuery)
+            val notes = NotesOrganizer.filterAndPartition(state.notes, state.searchQuery, state.selectedFolderId)
             for ((index, note) in (notes.pinned + notes.others).withIndex()) {
                 val position = index + 1
                 if (note.hasContent && cards[position]?.note === note) {
