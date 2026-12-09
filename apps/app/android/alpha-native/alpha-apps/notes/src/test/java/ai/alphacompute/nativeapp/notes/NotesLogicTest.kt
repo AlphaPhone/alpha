@@ -863,4 +863,165 @@ class NotesLogicTest {
         val decoded = NotesDbSchema.deserializeChecklist(encoded)
         assertEquals(items, decoded)
     }
+
+    @Test
+    fun databaseSchemaV3DefinesFoldersTableAndFolderIdMigration() {
+        assertEquals(3, NotesDbSchema.DB_VERSION)
+        assertTrue(NotesDbSchema.CREATE_NOTES_TABLE_SQL.contains("folder_id TEXT DEFAULT NULL"))
+        assertTrue(NotesDbSchema.ALTER_ADD_FOLDER_ID_SQL.contains("ALTER TABLE notes ADD COLUMN folder_id"))
+        assertTrue(NotesDbSchema.CREATE_FOLDERS_TABLE_SQL.contains("CREATE TABLE IF NOT EXISTS folders"))
+        assertEquals("f-trips", NotesDbSchema.normalizeStoredFolderId("  f-trips  "))
+        assertNull(NotesDbSchema.normalizeStoredFolderId("   "))
+        assertNull(NotesDbSchema.normalizeStoredFolderId("bad\u0000id"))
+    }
+
+    @Test
+    fun folderLifecycleFilterCreateRenameDeleteAndRestartPersistence() {
+        val sharedDb = InMemoryNotesPersistence()
+        val store = createStore(persistence = sharedDb, initialSeedNotes = fixtureNotes())
+
+        assertNull(store.createFolder("   "))
+        assertNull(store.createFolder("x".repeat(NoteFolderRules.MAX_NAME_LENGTH + 1)))
+        val trips = requireNotNull(store.createFolder("  Summer   Trips "))
+        assertEquals("Summer Trips", trips.name)
+        assertTrue(NoteFolderRules.isValidFolderId(trips.id))
+        assertNull(store.createFolder("summer trips"))
+
+        val work = requireNotNull(store.createFolder("Work"))
+        assertEquals(listOf(trips.id, work.id), store.uiState.value.folders.map { it.id })
+
+        assertTrue(store.moveNoteToFolder("note-packing", trips.id))
+        assertTrue(store.moveNoteToFolder("note-groceries", trips.id))
+        assertTrue(store.moveNoteToFolder("note-design-sync", work.id))
+        assertFalse(store.moveNoteToFolder("note-coffee", "missing-folder"))
+
+        store.selectFolder(trips.id)
+        val tripsPartition = NotesOrganizer.filterAndPartition(
+            store.uiState.value.notes,
+            "",
+            store.uiState.value.selectedFolderId,
+        )
+        assertEquals(listOf("note-groceries"), tripsPartition.pinned.map { it.id })
+        assertEquals(listOf("note-packing"), tripsPartition.others.map { it.id })
+
+        val filteredSearch = NotesOrganizer.filterAndPartition(
+            store.uiState.value.notes,
+            "passport",
+            store.uiState.value.selectedFolderId,
+        )
+        assertTrue(filteredSearch.pinned.isEmpty())
+        assertEquals(listOf("note-packing"), filteredSearch.others.map { it.id })
+
+        val createdInFolder = store.createNote(initialTitle = "Hotel Confirmation", initialBody = "Check-in 3 PM", openInEditor = false)
+        assertEquals(trips.id, store.uiState.value.notes.first { it.id == createdInFolder }.folderId)
+
+        assertNull(store.renameFolder(trips.id, "WORK"))
+        val renamed = requireNotNull(store.renameFolder(trips.id, "Holidays"))
+        assertEquals(trips.id, renamed.id)
+        assertEquals("Holidays", renamed.name)
+        assertEquals(3, NotesOrganizer.folderNoteCounts(store.uiState.value.notes)[trips.id])
+
+        val relaunched = createStore(persistence = sharedDb)
+        assertEquals(listOf("Holidays", "Work"), relaunched.uiState.value.folders.map { it.name })
+        assertEquals(trips.id, relaunched.uiState.value.notes.first { it.id == "note-packing" }.folderId)
+        assertEquals(work.id, relaunched.uiState.value.notes.first { it.id == "note-design-sync" }.folderId)
+
+        relaunched.selectFolder(trips.id)
+        assertTrue(relaunched.deleteFolder(trips.id))
+        assertNull(relaunched.uiState.value.selectedFolderId)
+        assertEquals(listOf(work.id), relaunched.uiState.value.folders.map { it.id })
+        assertNull(relaunched.uiState.value.notes.first { it.id == "note-packing" }.folderId)
+        assertEquals(work.id, relaunched.uiState.value.notes.first { it.id == "note-design-sync" }.folderId)
+
+        assertTrue(relaunched.moveNoteToFolder("note-design-sync", null))
+        assertNull(relaunched.uiState.value.notes.first { it.id == "note-design-sync" }.folderId)
+    }
+
+    @Test
+    fun agentOpenClearsFolderFilterForHiddenNoteAndSupportsFolderDeepLinks() = runTest {
+        val store = createStore(initialSeedNotes = fixtureNotes())
+        val trips = requireNotNull(store.createFolder("Trips"))
+        val work = requireNotNull(store.createFolder("Work"))
+        assertTrue(store.moveNoteToFolder("note-packing", trips.id))
+        assertTrue(store.moveNoteToFolder("note-design-sync", work.id))
+
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val openFolder = VerifiedAgentOpen(
+            uri = "alpha://notes/folder/Trips",
+            claimId = "f-1",
+            ticket = 1,
+            nonce = "fn-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, openFolder))
+        assertEquals(trips.id, store.uiState.value.selectedFolderId)
+        assertEquals(true to null, replies.last())
+
+        val openOtherNote = VerifiedAgentOpen(
+            uri = "alpha://notes/note/note-design-sync",
+            claimId = "f-2",
+            ticket = 2,
+            nonce = "fn-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, openOtherNote))
+        assertEquals("note-design-sync", store.uiState.value.editingNoteId)
+        assertNull(store.uiState.value.selectedFolderId)
+
+        val openMissingFolder = VerifiedAgentOpen(
+            uri = "alpha://notes/folder/Nonexistent",
+            claimId = "f-3",
+            ticket = 3,
+            nonce = "fn-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertFalse(NotesAgentOpenHandler.apply(store, openMissingFolder))
+        assertEquals(false to "NotFound", replies.last())
+
+        val createInWork = VerifiedAgentOpen(
+            uri = "alpha://notes/new?title=Standup&folder=Work",
+            claimId = "f-4",
+            ticket = 4,
+            nonce = "fn-4",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, createInWork))
+        assertEquals(work.id, store.uiState.value.editingNote?.folderId)
+        assertEquals("Standup", store.uiState.value.editingNote?.title)
+    }
+
+    @Test
+    fun contextBuilderAndScreenActionsRespectActiveFolderFilter() = runTest {
+        val store = createStore(initialSeedNotes = fixtureNotes())
+        val trips = requireNotNull(store.createFolder("Trips"))
+        assertTrue(store.moveNoteToFolder("note-packing", trips.id))
+        store.selectFolder(trips.id)
+
+        val listCtx = NotesContextBuilder.fromState(store.uiState.value)
+        assertEquals("1", listCtx.metadata["folderCount"])
+        assertEquals(trips.id, listCtx.metadata["selectedFolderId"])
+        assertEquals("Trips", listCtx.metadata["selectedFolderName"])
+        assertTrue(listCtx.summary.contains("filtered"))
+
+        val assistant = Any()
+        val actions = ScreenActions<Any, NotesScreenFrame>(store::notesScreenSurface)
+        val frames = NotesScreenFrames { _, _ -> true }
+        val packing = store.uiState.value.notes.first { it.id == "note-packing" }
+        val placed = setOf<NotesScreenControl>(NotesScreenControl.SavedCard(packing, 1))
+        val offer = requireNotNull(actions.offer(assistant, frames.capture(store.uiState.value, placed)))
+        assertEquals(
+            listOf("Open note in position 1"),
+            offer.targets.filter { it.label.startsWith("Open note in position ") }.map { it.label },
+        )
+
+        store.openNote("note-packing")
+        val editorCtx = NotesContextBuilder.fromState(store.uiState.value)
+        assertEquals(trips.id, editorCtx.metadata["folderId"])
+        assertEquals("Trips", editorCtx.metadata["folderName"])
+        assertFalse(editorCtx.toBoundedSnapshotJson().contains("Passport"))
+    }
 }

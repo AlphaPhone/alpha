@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import java.text.Normalizer
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -65,6 +66,65 @@ data class VoicePlaybackUiState(
     val durationMs: Long = 0L,
 )
 
+data class NoteFolder(
+    val id: String,
+    val name: String,
+    val createdEpochSec: Long = 0L,
+)
+
+object NoteFolderRules {
+    const val MAX_NAME_LENGTH = 40
+    const val MAX_ID_LENGTH = 128
+    const val MAX_FOLDERS = 100
+
+    private val FOLDER_ID_PATTERN = Regex("^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
+    private val WHITESPACE_RUN = Regex("\\s+")
+    private val SEPARATORS = Regex("[-_]+")
+
+    fun normalizeName(raw: String?): String? {
+        if (raw == null) return null
+        val collapsed = raw.replace(WHITESPACE_RUN, " ").trim()
+        if (collapsed.isEmpty() || collapsed.length > MAX_NAME_LENGTH || collapsed.contains('\u0000')) {
+            return null
+        }
+        return collapsed
+    }
+
+    fun canonicalNameKey(name: String): String =
+        Normalizer.normalize(name, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+
+    fun isValidFolderId(id: String?): Boolean =
+        !id.isNullOrBlank() && FOLDER_ID_PATTERN.matches(id)
+
+    fun deriveFallbackName(folderId: String): String {
+        val stripped = folderId.trim()
+            .removePrefix("folder-")
+            .removePrefix("folder_")
+            .removePrefix("f-")
+            .replace(SEPARATORS, " ")
+            .replace(WHITESPACE_RUN, " ")
+            .trim()
+        val candidate = stripped.ifEmpty { "Folder" }
+        val capitalized = candidate.replaceFirstChar { ch ->
+            if (ch.isLowerCase()) ch.titlecase(Locale.ROOT) else ch.toString()
+        }
+        return capitalized.take(MAX_NAME_LENGTH).trim().ifEmpty { "Folder" }
+    }
+
+    fun deduplicateUniqueName(baseName: String, existing: List<NoteFolder>): String {
+        val cleanBase = normalizeName(baseName) ?: "Folder"
+        val usedKeys = existing.mapTo(HashSet()) { canonicalNameKey(it.name) }
+        if (canonicalNameKey(cleanBase) !in usedKeys) return cleanBase
+        for (suffix in 2..MAX_FOLDERS + 2) {
+            val tag = " ($suffix)"
+            val prefix = cleanBase.take((MAX_NAME_LENGTH - tag.length).coerceAtLeast(1)).trimEnd()
+            val candidate = "$prefix$tag"
+            if (canonicalNameKey(candidate) !in usedKeys) return candidate
+        }
+        return cleanBase.take(MAX_NAME_LENGTH)
+    }
+}
+
 data class NoteEntry(
     val id: String,
     val title: String,
@@ -75,6 +135,7 @@ data class NoteEntry(
     val updatedEpochSec: Long,
     val editedLabel: String,
     val voiceClips: List<VoiceNoteClip> = emptyList(),
+    val folderId: String? = null,
 ) {
     val uncheckedItems: List<ChecklistItem>
         get() = checklist.filterNot { it.checked }
@@ -127,12 +188,20 @@ data class NotesUiState(
     val hasRecordAudioPermission: Boolean = false,
     val isSyncing: Boolean = false,
     val agentLive: Boolean = false,
+    val folders: List<NoteFolder> = emptyList(),
+    val selectedFolderId: String? = null,
 ) {
     val editingNoteId: String?
         get() = editor?.noteId
 
     val editingNote: NoteEntry?
         get() = editingNoteId?.let { id -> notes.firstOrNull { it.id == id } }
+
+    val selectedFolder: NoteFolder?
+        get() = selectedFolderId?.let { id -> folders.firstOrNull { it.id == id } }
+
+    fun folderFor(note: NoteEntry): NoteFolder? =
+        note.folderId?.let { id -> folders.firstOrNull { it.id == id } }
 }
 
 object NotesShareFormatter {
@@ -231,12 +300,21 @@ object NotesIntentParser {
  * Pure-Kotlin note filtering, pinning partition, and checklist mutations.
  */
 object NotesOrganizer {
-    fun filterAndPartition(notes: List<NoteEntry>, query: String): NotesPartitions {
-        val trimmed = query.trim().lowercase()
-        val matching = if (trimmed.isEmpty()) {
+    fun filterAndPartition(
+        notes: List<NoteEntry>,
+        query: String,
+        folderId: String? = null,
+    ): NotesPartitions {
+        val folderScoped = if (folderId.isNullOrBlank()) {
             notes
         } else {
-            notes.filter { note ->
+            notes.filter { it.folderId == folderId }
+        }
+        val trimmed = query.trim().lowercase()
+        val matching = if (trimmed.isEmpty()) {
+            folderScoped
+        } else {
+            folderScoped.filter { note ->
                 note.title.lowercase().contains(trimmed) ||
                     note.body.lowercase().contains(trimmed) ||
                     note.checklist.any { it.text.lowercase().contains(trimmed) } ||
@@ -248,6 +326,23 @@ object NotesOrganizer {
             pinned = sorted.filter { it.isPinned },
             others = sorted.filterNot { it.isPinned },
         )
+    }
+
+    fun moveToFolder(note: NoteEntry, folderId: String?, updatedEpochSec: Long): NoteEntry {
+        return note.copy(
+            folderId = folderId,
+            updatedEpochSec = updatedEpochSec,
+            editedLabel = "Edited just now",
+        )
+    }
+
+    fun folderNoteCounts(notes: List<NoteEntry>): Map<String, Int> {
+        val counts = LinkedHashMap<String, Int>()
+        for (note in notes) {
+            val id = note.folderId ?: continue
+            counts[id] = (counts[id] ?: 0) + 1
+        }
+        return counts
     }
 
     fun toggleChecklistItem(note: NoteEntry, itemId: String, updatedEpochSec: Long): NoteEntry {
@@ -289,6 +384,7 @@ class NotesStore(
     private val syncedRemoteIds = LinkedHashSet<String>()
     private val dirtyNoteIds = LinkedHashSet<String>()
     private val pendingDeleteIds = LinkedHashSet<String>()
+    private val retiredFolderIds = LinkedHashSet<String>()
     private var remoteRevision: Int? = null
 
     private var idCounter = 200
@@ -303,20 +399,53 @@ class NotesStore(
                 emptyList()
             }
         }
+        val retiredAtInit = LinkedHashSet<String>()
         synchronized(metaLock) {
             syncedRemoteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_REMOTE_IDS))
             dirtyNoteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_DIRTY_IDS))
             pendingDeleteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_PENDING_DELETES))
+            retiredFolderIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_RETIRED_FOLDER_IDS))
+            retiredAtInit += retiredFolderIds
             remoteRevision = persistence.loadMeta(META_SYNC_REVISION)?.toIntOrNull()
         }
-        val maxExistingEpoch = loaded.maxOfOrNull { it.updatedEpochSec } ?: 0L
+        val loadedFolders = persistence.loadFolders()
+            .filterNot { it.id in retiredAtInit }
+            .toMutableList()
+        val knownFolderIds = loadedFolders.mapTo(HashSet()) { it.id }
+        val maxExistingEpoch = maxOf(
+            loaded.maxOfOrNull { it.updatedEpochSec } ?: 0L,
+            loadedFolders.maxOfOrNull { it.createdEpochSec } ?: 0L,
+        )
         if (epochClock <= maxExistingEpoch) {
             epochClock = maxExistingEpoch + 1L
         }
+        val reconciledNotes = loaded.map { note ->
+            val fid = note.folderId
+            if (fid != null && fid in retiredAtInit) {
+                note.copy(folderId = null).also { persistence.upsert(it) }
+            } else {
+                if (fid != null && fid !in knownFolderIds && loadedFolders.size < NoteFolderRules.MAX_FOLDERS) {
+                    epochClock += 1L
+                    val discovered = NoteFolder(
+                        id = fid,
+                        name = NoteFolderRules.deduplicateUniqueName(
+                            NoteFolderRules.deriveFallbackName(fid),
+                            loadedFolders,
+                        ),
+                        createdEpochSec = epochClock,
+                    )
+                    loadedFolders += discovered
+                    knownFolderIds += fid
+                    persistence.upsertFolder(discovered)
+                }
+                note
+            }
+        }
         _uiState = MutableStateFlow(
             NotesUiState(
-                notes = loaded,
+                notes = reconciledNotes,
                 agentLive = agentClient?.isLive == true,
+                folders = loadedFolders,
             ),
         )
         uiState = _uiState.asStateFlow()
@@ -332,6 +461,154 @@ class NotesStore(
 
     fun toggleLayoutMode() {
         _uiState.update { it.copy(isGridMode = !it.isGridMode) }
+    }
+
+    fun selectFolder(folderId: String?) {
+        _uiState.update { state ->
+            val resolved = folderId?.takeIf { id -> state.folders.any { it.id == id } }
+            state.copy(selectedFolderId = resolved)
+        }
+    }
+
+    fun toggleFolderFilter(folderId: String) {
+        _uiState.update { state ->
+            if (state.selectedFolderId == folderId) {
+                state.copy(selectedFolderId = null)
+            } else if (state.folders.any { it.id == folderId }) {
+                state.copy(selectedFolderId = folderId)
+            } else {
+                state
+            }
+        }
+    }
+
+    fun clearFolderFilterIfNoteHidden(noteId: String) {
+        _uiState.update { state ->
+            val activeFilter = state.selectedFolderId ?: return@update state
+            val note = state.notes.firstOrNull { it.id == noteId } ?: return@update state
+            if (note.folderId == activeFilter) state else state.copy(selectedFolderId = null)
+        }
+    }
+
+    fun resolveFolderByIdOrName(idOrName: String?): NoteFolder? {
+        val raw = idOrName?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val folders = _uiState.value.folders
+        folders.firstOrNull { it.id == raw }?.let { return it }
+        val normalized = NoteFolderRules.normalizeName(raw) ?: return null
+        val wantedKey = NoteFolderRules.canonicalNameKey(normalized)
+        return folders.firstOrNull { NoteFolderRules.canonicalNameKey(it.name) == wantedKey }
+    }
+
+    fun createFolder(rawName: String): NoteFolder? {
+        val cleanName = NoteFolderRules.normalizeName(rawName) ?: return null
+        val currentFolders = _uiState.value.folders
+        if (currentFolders.size >= NoteFolderRules.MAX_FOLDERS) return null
+        val targetKey = NoteFolderRules.canonicalNameKey(cleanName)
+        if (currentFolders.any { NoteFolderRules.canonicalNameKey(it.name) == targetKey }) {
+            return null
+        }
+        epochClock += 1L
+        val retiredSnapshot = synchronized(metaLock) { retiredFolderIds.toSet() }
+        val existingIds = currentFolders.mapTo(HashSet()) { it.id }
+        var candidateId: String
+        do {
+            candidateId = "f-${epochClock}-${++idCounter}"
+        } while (candidateId in retiredSnapshot || candidateId in existingIds)
+        val created = NoteFolder(
+            id = candidateId,
+            name = cleanName,
+            createdEpochSec = epochClock,
+        )
+        persistence.upsertFolder(created)
+        _uiState.update { state ->
+            state.copy(folders = state.folders + created)
+        }
+        return created
+    }
+
+    fun renameFolder(folderId: String, rawName: String): NoteFolder? {
+        val cleanName = NoteFolderRules.normalizeName(rawName) ?: return null
+        val currentFolders = _uiState.value.folders
+        val existing = currentFolders.firstOrNull { it.id == folderId } ?: return null
+        val targetKey = NoteFolderRules.canonicalNameKey(cleanName)
+        if (currentFolders.any { it.id != folderId && NoteFolderRules.canonicalNameKey(it.name) == targetKey }) {
+            return null
+        }
+        val renamed = existing.copy(name = cleanName)
+        persistence.upsertFolder(renamed)
+        _uiState.update { state ->
+            state.copy(
+                folders = state.folders.map { folder ->
+                    if (folder.id == folderId) renamed else folder
+                },
+            )
+        }
+        return renamed
+    }
+
+    fun deleteFolder(folderId: String): Boolean {
+        val currentState = _uiState.value
+        if (currentState.folders.none { it.id == folderId }) return false
+        persistence.deleteFolder(folderId)
+        synchronized(metaLock) {
+            retiredFolderIds.add(folderId)
+            persistSyncMetaLocked()
+        }
+        val affectedNotes = mutableListOf<NoteEntry>()
+        _uiState.update { state ->
+            val updatedNotes = state.notes.map { note ->
+                if (note.folderId == folderId) {
+                    epochClock += 1L
+                    NotesOrganizer.moveToFolder(note, null, epochClock).also { affectedNotes += it }
+                } else {
+                    note
+                }
+            }
+            state.copy(
+                notes = updatedNotes,
+                folders = state.folders.filterNot { it.id == folderId },
+                selectedFolderId = if (state.selectedFolderId == folderId) null else state.selectedFolderId,
+            )
+        }
+        if (affectedNotes.isNotEmpty()) {
+            persistence.upsertAll(affectedNotes)
+            affectedNotes.forEach { note ->
+                if (note.hasContent) {
+                    markDirty(note.id, immediate = true)
+                }
+            }
+        }
+        return true
+    }
+
+    fun moveNoteToFolder(noteId: String, folderId: String?): Boolean {
+        val currentState = _uiState.value
+        val existing = currentState.notes.firstOrNull { it.id == noteId } ?: return false
+        if (folderId != null && currentState.folders.none { it.id == folderId }) {
+            return false
+        }
+        if (existing.folderId == folderId) return true
+        epochClock += 1L
+        var updatedNote: NoteEntry? = null
+        _uiState.update { state ->
+            state.copy(
+                notes = state.notes.map { note ->
+                    if (note.id == noteId) {
+                        NotesOrganizer.moveToFolder(note, folderId, epochClock).also { updatedNote = it }
+                    } else {
+                        note
+                    }
+                },
+            )
+        }
+        updatedNote?.let { note ->
+            persistence.upsert(note)
+            if (note.hasContent) {
+                markDirty(note.id, immediate = true)
+            }
+        }
+        return true
     }
 
     fun openNote(noteId: String) {
@@ -396,15 +673,20 @@ class NotesStore(
         initialTitle: String = "",
         initialBody: String = "",
         openInEditor: Boolean = true,
+        folderId: String? = _uiState.value.selectedFolderId,
     ): String {
         epochClock += 1L
         val id = "note-${epochClock}-${++idCounter}"
+        val resolvedFolderId = folderId?.takeIf { candidate ->
+            _uiState.value.folders.any { it.id == candidate }
+        }
         val fresh = NoteEntry(
             id = id,
             title = initialTitle,
             body = initialBody,
             updatedEpochSec = epochClock,
             editedLabel = "Edited just now",
+            folderId = resolvedFolderId,
         )
         persistence.upsert(fresh)
         _uiState.update { state ->
@@ -557,7 +839,13 @@ class NotesStore(
     }
 
     fun undoDelete() {
-        val deleted = _uiState.value.recentlyDeletedNote ?: return
+        val rawDeleted = _uiState.value.recentlyDeletedNote ?: return
+        val activeFolderIds = _uiState.value.folders.mapTo(HashSet()) { it.id }
+        val deleted = if (rawDeleted.folderId != null && rawDeleted.folderId !in activeFolderIds) {
+            rawDeleted.copy(folderId = null)
+        } else {
+            rawDeleted
+        }
         val trashedEntry = _uiState.value.trashedNotes.firstOrNull { it.note.id == deleted.id }
         persistence.upsert(deleted)
         val isRemoteOrTrashed = synchronized(metaLock) {
@@ -1261,21 +1549,62 @@ class NotesStore(
         val remoteIds = LinkedHashSet<String>()
         val merged = LinkedHashMap<String, NoteEntry>()
 
-        val (knownSynced, dirtySnapshot, pendingDelSnapshot) = synchronized(metaLock) {
-            Triple(syncedRemoteIds.toSet(), dirtyNoteIds.toSet(), pendingDeleteIds.toSet())
+        val knownSynced: Set<String>
+        val dirtySnapshot: Set<String>
+        val pendingDelSnapshot: Set<String>
+        val retiredSnapshot: Set<String>
+        synchronized(metaLock) {
+            knownSynced = syncedRemoteIds.toSet()
+            dirtySnapshot = dirtyNoteIds.toSet()
+            pendingDelSnapshot = pendingDeleteIds.toSet()
+            retiredSnapshot = retiredFolderIds.toSet()
+        }
+
+        val updatedFolders = currentState.folders.toMutableList()
+        val folderIdsPresent = updatedFolders.mapTo(HashSet()) { it.id }
+        val newlyDiscoveredFolders = mutableListOf<NoteFolder>()
+
+        fun ensureDiscoveredFolder(folderId: String?) {
+            if (folderId == null || folderId in retiredSnapshot || folderId in folderIdsPresent) return
+            if (updatedFolders.size >= NoteFolderRules.MAX_FOLDERS) return
+            epochClock += 1L
+            val preferredName = snapshot.discoveredFolders[folderId]
+                ?: NoteFolderRules.deriveFallbackName(folderId)
+            val uniqueName = NoteFolderRules.deduplicateUniqueName(preferredName, updatedFolders)
+            val created = NoteFolder(
+                id = folderId,
+                name = uniqueName,
+                createdEpochSec = epochClock,
+            )
+            updatedFolders += created
+            folderIdsPresent += folderId
+            newlyDiscoveredFolders += created
+        }
+
+        for ((remoteFolderId, _) in snapshot.discoveredFolders) {
+            ensureDiscoveredFolder(remoteFolderId)
         }
 
         for (remote in snapshot.notes) {
             remoteIds.add(remote.id)
             if (remote.id in pendingDelSnapshot) continue
             val local = existingById[remote.id]
+            val effectiveFolderId = remote.folderId?.takeUnless { it in retiredSnapshot }
             val resolved = if (local != null && remote.id in dirtySnapshot) {
                 local
             } else {
-                remote.copy(voiceClips = local?.voiceClips.orEmpty())
+                ensureDiscoveredFolder(effectiveFolderId)
+                remote.copy(
+                    folderId = effectiveFolderId,
+                    voiceClips = local?.voiceClips.orEmpty(),
+                )
             }
             merged[resolved.id] = resolved
             persistence.upsert(resolved)
+        }
+
+        if (newlyDiscoveredFolders.isNotEmpty()) {
+            persistence.upsertFolders(newlyDiscoveredFolders)
         }
 
         val removedIds = mutableSetOf<String>()
@@ -1305,10 +1634,13 @@ class NotesStore(
 
         _uiState.update { state ->
             val nextEditor = state.editor?.takeUnless { it.noteId in removedIds }
+            val nextSelectedFolder = state.selectedFolderId?.takeIf { id -> updatedFolders.any { it.id == id } }
             state.copy(
                 notes = sortedNotes,
                 trashedNotes = snapshot.trash,
                 editor = nextEditor,
+                folders = updatedFolders,
+                selectedFolderId = nextSelectedFolder,
             )
         }
     }
@@ -1326,6 +1658,7 @@ class NotesStore(
         persistence.putMeta(META_SYNC_REMOTE_IDS, NotesJsonCodec.encodeStringSet(syncedRemoteIds))
         persistence.putMeta(META_SYNC_DIRTY_IDS, NotesJsonCodec.encodeStringSet(dirtyNoteIds))
         persistence.putMeta(META_SYNC_PENDING_DELETES, NotesJsonCodec.encodeStringSet(pendingDeleteIds))
+        persistence.putMeta(META_RETIRED_FOLDER_IDS, NotesJsonCodec.encodeStringSet(retiredFolderIds))
         remoteRevision?.let { rev ->
             persistence.putMeta(META_SYNC_REVISION, rev.toString())
         }
@@ -1337,6 +1670,7 @@ class NotesStore(
         private const val META_SYNC_REMOTE_IDS = "sync_remote_ids"
         private const val META_SYNC_DIRTY_IDS = "sync_dirty_ids"
         private const val META_SYNC_PENDING_DELETES = "sync_pending_deletes"
+        private const val META_RETIRED_FOLDER_IDS = "sync_retired_folder_ids"
         private const val META_SYNC_REVISION = "sync_remote_revision"
     }
 }
@@ -1348,6 +1682,19 @@ object NotesContextBuilder {
             return ForegroundContextSnapshot(view = "notes", route = "/notes/editor", screen = "editor", summary = "Note editor")
         }
         return if (editing != null) {
+            val folder = state.folderFor(editing)
+            val meta = buildMap {
+                put("pinned", editing.isPinned.toString())
+                put("checklistCount", editing.checklist.size.toString())
+                put("uncheckedCount", editing.uncheckedItems.size.toString())
+                put("voiceClipCount", editing.voiceClips.size.toString())
+                if (editing.folderId != null) {
+                    put("folderId", editing.folderId)
+                }
+                if (folder != null) {
+                    put("folderName", folder.name)
+                }
+            }
             ForegroundContextSnapshot(
                 view = "notes",
                 route = "/notes/${editing.id}",
@@ -1355,29 +1702,32 @@ object NotesContextBuilder {
                 focusedEntityId = editing.id,
                 summary = editing.title.ifBlank { "Untitled note" },
                 sensitive = false,
-                metadata = mapOf(
-                    "pinned" to editing.isPinned.toString(),
-                    "checklistCount" to editing.checklist.size.toString(),
-                    "uncheckedCount" to editing.uncheckedItems.size.toString(),
-                    "voiceClipCount" to editing.voiceClips.size.toString(),
-                ),
+                metadata = meta,
             )
         } else {
+            val activeFolder = state.selectedFolder
+            val isFiltered = state.searchQuery.isNotBlank() || activeFolder != null
+            val meta = buildMap {
+                put("layout", if (state.isGridMode) "grid" else "list")
+                put("noteCount", state.notes.size.toString())
+                put("searchActive", state.searchQuery.isNotBlank().toString())
+                put("folderCount", state.folders.size.toString())
+                if (activeFolder != null) {
+                    put("selectedFolderId", activeFolder.id)
+                    put("selectedFolderName", activeFolder.name)
+                }
+            }
             ForegroundContextSnapshot(
                 view = "notes",
                 route = "/notes",
                 screen = "list",
-                summary = if (state.searchQuery.isNotBlank()) {
+                summary = if (isFiltered) {
                     "${state.notes.size} notes (filtered)"
                 } else {
                     "${state.notes.size} notes"
                 },
                 sensitive = false,
-                metadata = mapOf(
-                    "layout" to if (state.isGridMode) "grid" else "list",
-                    "noteCount" to state.notes.size.toString(),
-                    "searchActive" to state.searchQuery.isNotBlank().toString(),
-                ),
+                metadata = meta,
             )
         }
     }
@@ -1399,8 +1749,16 @@ object NotesAgentOpenHandler {
         val firstLower = first?.lowercase(Locale.ROOT)
         val createTitle = target.queryOrPayload("title").orEmpty()
         val createBody = target.queryOrPayload("body").orEmpty()
+        val requestedFolder = target.queryOrPayload("folder", "folderId")
         if (firstLower == "new") {
-            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = true)
+            val targetFolderId = store.resolveFolderByIdOrName(requestedFolder)?.id
+                ?: store.uiState.value.selectedFolderId
+            store.createNote(
+                initialTitle = createTitle,
+                initialBody = createBody,
+                openInEditor = true,
+                folderId = targetFolderId,
+            )
             verified.reply(true, """{"view":"notes","action":"create"}""", null)
             return true
         }
@@ -1409,6 +1767,25 @@ object NotesAgentOpenHandler {
             val search = target.queryOrPayload("search", "q")
             if (!search.isNullOrBlank()) {
                 store.updateSearch(search)
+            }
+            if (!requestedFolder.isNullOrBlank()) {
+                store.resolveFolderByIdOrName(requestedFolder)?.let { store.selectFolder(it.id) }
+            }
+            verified.reply(true, """{"view":"notes"}""", null)
+            return true
+        }
+        if (firstLower == "folder") {
+            store.closeEditor()
+            val folderArg = target.secondSegment() ?: requestedFolder
+            if (folderArg.isNullOrBlank() || folderArg.equals("all", ignoreCase = true)) {
+                store.selectFolder(null)
+            } else {
+                val matched = store.resolveFolderByIdOrName(folderArg)
+                if (matched == null) {
+                    verified.reply(false, null, "NotFound")
+                    return false
+                }
+                store.selectFolder(matched.id)
             }
             verified.reply(true, """{"view":"notes"}""", null)
             return true
@@ -1433,12 +1810,20 @@ object NotesAgentOpenHandler {
                 verified.reply(false, null, "NotFound")
                 return false
             }
+            store.clearFolderFilterIfNoteHidden(explicitNoteId)
             store.openNote(explicitNoteId)
             verified.reply(true, """{"view":"notes","noteId":"${BinderJsonCodec.escape(explicitNoteId)}"}""", null)
             return true
         }
         if (firstLower == null && (createTitle.isNotEmpty() || createBody.isNotEmpty())) {
-            store.createNote(initialTitle = createTitle, initialBody = createBody, openInEditor = true)
+            val targetFolderId = store.resolveFolderByIdOrName(requestedFolder)?.id
+                ?: store.uiState.value.selectedFolderId
+            store.createNote(
+                initialTitle = createTitle,
+                initialBody = createBody,
+                openInEditor = true,
+                folderId = targetFolderId,
+            )
             verified.reply(true, """{"view":"notes","action":"create"}""", null)
             return true
         }
@@ -1446,6 +1831,10 @@ object NotesAgentOpenHandler {
         if (!search.isNullOrBlank()) {
             store.closeEditor()
             store.updateSearch(search)
+        }
+        if (!requestedFolder.isNullOrBlank()) {
+            store.closeEditor()
+            store.resolveFolderByIdOrName(requestedFolder)?.let { store.selectFolder(it.id) }
         }
         verified.reply(true, """{"view":"notes"}""", null)
         return true

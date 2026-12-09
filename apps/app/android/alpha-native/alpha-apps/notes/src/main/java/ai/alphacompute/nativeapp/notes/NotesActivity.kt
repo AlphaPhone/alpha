@@ -211,6 +211,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     },
                     onDeleteVoiceClip = ::deleteVoiceClip,
                     onDismissVoiceStatus = store::clearVoiceStatusMessage,
+                    onSelectFolder = store::selectFolder,
+                    onCreateFolder = store::createFolder,
+                    onRenameFolder = store::renameFolder,
+                    onDeleteFolder = store::deleteFolder,
+                    onMoveNoteToFolder = store::moveNoteToFolder,
                 )
                 SideEffect {
                     displayedNotes = uiState
