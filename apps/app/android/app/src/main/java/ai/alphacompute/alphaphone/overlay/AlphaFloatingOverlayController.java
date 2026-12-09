@@ -2481,7 +2481,6 @@ public final class AlphaFloatingOverlayController implements
             expandFromAssist(transcript, PillAction.OPEN, null);
             return;
         }
-        if (turnInFlight) cancelActiveTurnAndResetUi();
         boolean opening = mode != Mode.SHEET;
         boolean typed = inputField.length() != 0;
         if (opening) expandSheet(null, PillAction.OPEN, null);
@@ -2491,6 +2490,7 @@ public final class AlphaFloatingOverlayController implements
             keepSpokenWords(transcript);
             return;
         }
+        if (turnInFlight) cancelActiveTurnAndResetUi();
         inputField.setText(transcript);
         inputField.setSelection(inputField.length());
         submitCurrentInput(true);

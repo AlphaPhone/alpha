@@ -2994,7 +2994,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void playbackEnded(String playbackId) {
-        if (!playbackId.isEmpty() && sounding.compareAndSet(playbackId, null)) setSpeakingState(false);
+        String current = sounding.get();
+        boolean ends = current != null && (playbackId.isEmpty() || current.equals(playbackId));
+        if (ends && sounding.compareAndSet(current, null)) setSpeakingState(false);
     }
 
     boolean speakText(String text) {

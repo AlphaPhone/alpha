@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.util.Log
 import android.view.PixelCopy
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
@@ -291,9 +292,13 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private fun isActivityStarted() = lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)
 
     private fun handOffVoice(conversation: String?, heard: String) {
-        runCatching {
-            startForegroundService(buildVoiceHandoffIntent("native-assistant", conversation, heard))
-        }
+        val handoff = buildVoiceHandoffIntent("native-assistant", conversation, heard)
+        runCatching { startForegroundService(handoff) }
+            .recoverCatching { refused ->
+                Log.w(TAG, "Voice hand-off refused as a foreground start; asking the running overlay", refused)
+                startService(handoff)
+            }
+            .onFailure { Log.w(TAG, "Voice hand-off to Core failed", it) }
     }
 
     override fun onDestroy() {
@@ -673,6 +678,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     companion object {
+        private const val TAG = "AlphaAssistant"
         const val EXTRA_PROMPT: String = "prompt"
         const val EXTRA_LEGACY_INITIAL_QUERY: String = "alpha.overlay.initialQuery"
         const val EXTRA_START_VOICE: String = "start_voice"

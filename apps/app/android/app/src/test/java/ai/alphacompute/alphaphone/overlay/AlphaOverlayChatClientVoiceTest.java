@@ -1492,6 +1492,12 @@ public final class AlphaOverlayChatClientVoiceTest {
             client.handleSpeechEvent("playbackEnded", new JSONObject().put("playbackId", "cloud-reply-1"), 0L);
             assertEquals(List.of(true, false), listener.playbackStates);
             assertFalse(client.isVoiceActivityActive());
+
+            client.speakText("Opening Signal again.");
+            assertTrue(client.isVoiceActivityActive());
+            client.handleSpeechEvent("playbackStopped", new JSONObject().put("requestId", "host-without-playback-id"), 0L);
+            assertEquals(List.of(true, false, true, false), listener.playbackStates);
+            assertFalse(client.isVoiceActivityActive());
         }
     }
 
