@@ -56,7 +56,7 @@ final class LauncherUpdatePolicy {
  static final long UPDATE_DEADLINE_NANOS = TimeUnit.HOURS.toNanos(6);
 
  static final Pattern UPDATE_BINDING = Pattern.compile(
-  "alpha-update://([^/]+)/([1-9][0-9]{0,17})/[0-9a-f]{64}/([0-9a-f]{64})/([0-9]+)(/intent)?(/automatic)?");
+  "alpha-update://([^/]+)/([1-9][0-9]{0,17})/[0-9a-f]{64}/([0-9a-f]{64})/([0-9]+)(/intent(?:/core)?)?(/automatic)?");
 
  private static final Pattern CONTENT_RANGE = Pattern.compile("^bytes\\s+([0-9]+)-([0-9]+)/([0-9]+)$");
  private static final Pattern FAILURE_JSON = Pattern.compile(

@@ -9,6 +9,8 @@ import java.util.regex.Pattern;
 /** Shared IPC constants, authorities, actions, size limits, and signature verification for the Alpha NEXT app suite. */
 public final class AlphaIpcContract {
     public static final String CORE_PACKAGE = "ai.alphacompute.alphaphone";
+    public static final String CORE_UPDATE_CONFIRMATION_ACTIVITY = CORE_PACKAGE + ".AlphaUpdateConfirmationActivity";
+    public static final String EXTRA_UPDATE_ACTIVATION_ID = "alpha.updateActivationId";
     public static final String OS_OVERLAY_PACKAGE = "ai.alphacompute.os.overlay";
     public static final String LEGACY_MESSAGES_DRAFT_PLUGIN = "AlphaLegacyMessagesDraft";
     public static final String LEGACY_MESSAGES_DRAFT_PRESENCE = "presence";
