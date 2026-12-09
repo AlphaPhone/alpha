@@ -6,17 +6,21 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.NoteAgentAnalysis
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 
 sealed interface NotesSyncEvent {
     data class Upsert(val noteId: String, val immediate: Boolean = false) : NotesSyncEvent
@@ -277,6 +281,10 @@ class NotesStore(
     val uiState: StateFlow<NotesUiState>
 
     private val syncMutex = Mutex()
+    private val syncCoalesceLock = Any()
+    private var inFlightSync: CompletableDeferred<Boolean>? = null
+    private var inFlightSyncToken: Long = 0L
+    private var syncTokenCounter: Long = 0L
     private val metaLock = Any()
     private val syncedRemoteIds = LinkedHashSet<String>()
     private val dirtyNoteIds = LinkedHashSet<String>()
@@ -844,58 +852,123 @@ class NotesStore(
             _uiState.update { it.copy(agentLive = false, isSyncing = false) }
             return false
         }
+        val (deferred, isLeader) = synchronized(syncCoalesceLock) {
+            val existing = inFlightSync
+            if (existing != null && existing.isActive) {
+                existing to false
+            } else {
+                val created = CompletableDeferred<Boolean>()
+                inFlightSync = created
+                inFlightSyncToken = ++syncTokenCounter
+                created to true
+            }
+        }
+        if (!isLeader) {
+            return deferred.await()
+        }
+        var ok = false
+        try {
+            ok = runSyncPass(client)
+            return ok
+        } finally {
+            synchronized(syncCoalesceLock) {
+                if (inFlightSync === deferred) {
+                    inFlightSync = null
+                }
+            }
+            deferred.complete(ok)
+        }
+    }
+
+    suspend fun syncBeforeExplicitNoteOpen(
+        noteId: String,
+        brokerWaitTimeoutMs: Long = COLD_OPEN_BROKER_WAIT_MS,
+        syncTimeoutMs: Long = COLD_OPEN_SYNC_TIMEOUT_MS,
+    ): Boolean {
+        if (uiState.value.notes.any { it.id == noteId }) return true
+        val client = agentClient ?: return false
+        val requestToken = synchronized(syncCoalesceLock) { ++syncTokenCounter }
+        if (!client.isLive) {
+            val connected = withTimeoutOrNull(brokerWaitTimeoutMs.coerceAtLeast(0L)) {
+                transport.connectionState.first {
+                    it.mode == TransportMode.BINDER_LIVE || client.isLive
+                }
+                true
+            } == true
+            if (!connected && !client.isLive) {
+                return uiState.value.notes.any { it.id == noteId }
+            }
+        }
+        val joinedPreExistingSync = synchronized(syncCoalesceLock) {
+            inFlightSync?.isActive == true && inFlightSyncToken < requestToken
+        }
+        withTimeoutOrNull(syncTimeoutMs.coerceAtLeast(0L)) {
+            syncWithAgent()
+        }
+        if (uiState.value.notes.any { it.id == noteId }) return true
+        if (joinedPreExistingSync && client.isLive) {
+            withTimeoutOrNull(syncTimeoutMs.coerceAtLeast(0L)) {
+                syncWithAgent()
+            }
+        }
+        return uiState.value.notes.any { it.id == noteId }
+    }
+
+    private suspend fun runSyncPass(client: NotesAgentClient): Boolean {
         return syncMutex.withLock {
             _uiState.update { it.copy(isSyncing = true, agentLive = true) }
-            val initialSnapshot = client.fetchState()
-            if (initialSnapshot == null) {
+            try {
+                val initialSnapshot = client.fetchState()
+                if (initialSnapshot == null) {
+                    return@withLock false
+                }
+                var snapshot: NotesRemoteSnapshot = initialSnapshot
+                synchronized(metaLock) {
+                    remoteRevision = snapshot.revision
+                    persistSyncMetaLocked()
+                }
+
+                val deletesToFlush = synchronized(metaLock) { pendingDeleteIds.toList() }
+                for (delId in deletesToFlush) {
+                    val presentRemotely = snapshot.notes.any { it.id == delId }
+                    if (!presentRemotely) {
+                        synchronized(metaLock) {
+                            pendingDeleteIds.remove(delId)
+                            syncedRemoteIds.remove(delId)
+                            persistSyncMetaLocked()
+                        }
+                        continue
+                    }
+                    val outcome = deleteWithConflictRetryLocked(client, delId)
+                    if (outcome.ok || outcome.notFound) {
+                        synchronized(metaLock) {
+                            pendingDeleteIds.remove(delId)
+                            syncedRemoteIds.remove(delId)
+                            outcome.snapshot?.let { remoteRevision = it.revision }
+                            persistSyncMetaLocked()
+                        }
+                        outcome.snapshot?.let { snapshot = it }
+                    }
+                }
+
+                val localNotes = _uiState.value.notes
+                val toPush = synchronized(metaLock) {
+                    localNotes.filter { note ->
+                        note.hasContent && (note.id in dirtyNoteIds || note.id !in syncedRemoteIds)
+                    }
+                }
+                for (local in toPush) {
+                    val pushed = pushUpsertInternalLocked(client, local.id)
+                    if (pushed != null) {
+                        snapshot = pushed
+                    }
+                }
+
+                applyRemoteSnapshotLocked(snapshot)
+                true
+            } finally {
                 _uiState.update { it.copy(isSyncing = false, agentLive = client.isLive) }
-                return@withLock false
             }
-            var snapshot: NotesRemoteSnapshot = initialSnapshot
-            synchronized(metaLock) {
-                remoteRevision = snapshot.revision
-                persistSyncMetaLocked()
-            }
-
-            val deletesToFlush = synchronized(metaLock) { pendingDeleteIds.toList() }
-            for (delId in deletesToFlush) {
-                val presentRemotely = snapshot.notes.any { it.id == delId }
-                if (!presentRemotely) {
-                    synchronized(metaLock) {
-                        pendingDeleteIds.remove(delId)
-                        syncedRemoteIds.remove(delId)
-                        persistSyncMetaLocked()
-                    }
-                    continue
-                }
-                val outcome = deleteWithConflictRetryLocked(client, delId)
-                if (outcome.ok || outcome.notFound) {
-                    synchronized(metaLock) {
-                        pendingDeleteIds.remove(delId)
-                        syncedRemoteIds.remove(delId)
-                        outcome.snapshot?.let { remoteRevision = it.revision }
-                        persistSyncMetaLocked()
-                    }
-                    outcome.snapshot?.let { snapshot = it }
-                }
-            }
-
-            val localNotes = _uiState.value.notes
-            val toPush = synchronized(metaLock) {
-                localNotes.filter { note ->
-                    note.hasContent && (note.id in dirtyNoteIds || note.id !in syncedRemoteIds)
-                }
-            }
-            for (local in toPush) {
-                val pushed = pushUpsertInternalLocked(client, local.id)
-                if (pushed != null) {
-                    snapshot = pushed
-                }
-            }
-
-            applyRemoteSnapshotLocked(snapshot)
-            _uiState.update { it.copy(isSyncing = false, agentLive = true) }
-            true
         }
     }
 
@@ -1259,6 +1332,8 @@ class NotesStore(
     }
 
     companion object {
+        const val COLD_OPEN_BROKER_WAIT_MS = 2_500L
+        const val COLD_OPEN_SYNC_TIMEOUT_MS = 5_000L
         private const val META_SYNC_REMOTE_IDS = "sync_remote_ids"
         private const val META_SYNC_DIRTY_IDS = "sync_dirty_ids"
         private const val META_SYNC_PENDING_DELETES = "sync_pending_deletes"
@@ -1309,7 +1384,12 @@ object NotesContextBuilder {
 }
 
 object NotesAgentOpenHandler {
-    fun apply(store: NotesStore, verified: VerifiedAgentOpen): Boolean {
+    suspend fun apply(
+        store: NotesStore,
+        verified: VerifiedAgentOpen,
+        brokerWaitTimeoutMs: Long = NotesStore.COLD_OPEN_BROKER_WAIT_MS,
+        syncTimeoutMs: Long = NotesStore.COLD_OPEN_SYNC_TIMEOUT_MS,
+    ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "notes")) {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
@@ -1339,7 +1419,16 @@ object NotesAgentOpenHandler {
             else -> target.queryOrPayload("id", "noteId")
         }
         if (!explicitNoteId.isNullOrBlank()) {
-            val exists = store.uiState.value.notes.any { it.id == explicitNoteId }
+            val exists = try {
+                store.syncBeforeExplicitNoteOpen(
+                    noteId = explicitNoteId,
+                    brokerWaitTimeoutMs = brokerWaitTimeoutMs,
+                    syncTimeoutMs = syncTimeoutMs,
+                )
+            } catch (e: CancellationException) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                throw e
+            }
             if (!exists) {
                 verified.reply(false, null, "NotFound")
                 return false

@@ -1,13 +1,21 @@
 package ai.alphacompute.nativeapp.notes
 
+import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -15,13 +23,26 @@ class NotesAgentSyncTest {
 
     private class FakeNotesBrokerProbe(
         var connected: Boolean = true,
-        var handler: (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
+        var handler: suspend (BrokerRequestFrame) -> BrokerResponseFrame? = { null },
     ) : BinderBrokerProbe {
         val requests = mutableListOf<BrokerRequestFrame>()
+        private var onConnectedCallback: ((String?) -> Unit)? = null
         override val isConnected: Boolean
             get() = connected
 
-        override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = connected
+        override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+            onConnectedCallback = onConnected
+            if (connected) {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+            }
+            return true
+        }
+
+        fun simulateConnected() {
+            connected = true
+            onConnectedCallback?.invoke("""{"model":"Gemma 4 E2B"}""")
+        }
+
         override fun unbind() = Unit
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
@@ -355,5 +376,125 @@ class NotesAgentSyncTest {
         assertEquals(setOf("remote-keep", "remote-offline-1"), finalIds)
         assertFalse("remote-del" in remoteNotes)
         assertTrue("remote-offline-1" in remoteNotes)
+    }
+
+    @Test
+    fun coldLaunchExplicitNoteOpenAwaitsBinderSyncsOnceAndOpensAgentCreatedNote() = runTest {
+        val stateGate = CompletableDeferred<Unit>()
+        val probe = FakeNotesBrokerProbe(connected = false) { frame ->
+            when {
+                frame.method == "GET" && frame.path == NotesApiRoutes.STATE -> {
+                    stateGate.await()
+                    BrokerResponseFrame(
+                        callId = frame.callId,
+                        status = 200,
+                        bodyJson = """{"success":true,"data":{"notes":[{"id":"taco-night-1","title":"Taco Night","body":"Bring limes and salsa","color":"yellow","createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"}],"revision":2,"trash":[]}}""",
+                    )
+                }
+                else -> BrokerResponseFrame(frame.callId, 404, """{"error":"not_found"}""")
+            }
+        }
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        val store = NotesStore(
+            transport = transport,
+            persistence = InMemoryNotesPersistence(),
+            agentClient = NotesAgentClient(probe = probe, nowEpochSecProvider = { 1_765_240_000L }),
+        )
+
+        val replies = mutableListOf<Triple<Boolean, String?, String?>>()
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://notes/note/taco-night-1",
+            claimId = "claim-taco-1",
+            ticket = 1,
+            nonce = "n-taco",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, resultJson, err ->
+                replies += Triple(switched, resultJson, err)
+            },
+        )
+
+        val openJob = async { NotesAgentOpenHandler.apply(store, verified) }
+        val connectJob = launch {
+            delay(50L)
+            probe.simulateConnected()
+            val collectorSync = launch { store.syncWithAgent() }
+            delay(50L)
+            stateGate.complete(Unit)
+            collectorSync.join()
+        }
+
+        assertTrue(openJob.await())
+        connectJob.join()
+        assertEquals("taco-night-1", store.uiState.value.editingNoteId)
+        assertEquals("Taco Night", store.uiState.value.editingNote?.title)
+        assertEquals(1, probe.requests.count { it.method == "GET" && it.path == NotesApiRoutes.STATE })
+        assertEquals(1, replies.size)
+        assertTrue(replies.single().first)
+        assertNull(replies.single().third)
+    }
+
+    @Test
+    fun coldLaunchExplicitNoteOpenStillMissingAfterSyncRepliesNotFound() = runTest {
+        val probe = FakeNotesBrokerProbe(connected = true) { frame ->
+            if (frame.method == "GET" && frame.path == NotesApiRoutes.STATE) {
+                BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 200,
+                    bodyJson = """{"success":true,"data":{"notes":[{"id":"other-note","title":"Other","body":"Body","color":"yellow","createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"}],"revision":1,"trash":[]}}""",
+                )
+            } else {
+                BrokerResponseFrame(frame.callId, 404, """{"error":"not_found"}""")
+            }
+        }
+        val store = buildStore(probe)
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+        val verified = VerifiedAgentOpen(
+            uri = "alpha://notes/note/missing-note-99",
+            claimId = "claim-missing",
+            ticket = 2,
+            nonce = "n-miss",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+
+        assertFalse(NotesAgentOpenHandler.apply(store, verified))
+        assertNull(store.uiState.value.editingNoteId)
+        assertEquals(listOf("other-note"), store.uiState.value.notes.map { it.id })
+        assertEquals(1, probe.requests.count { it.method == "GET" && it.path == NotesApiRoutes.STATE })
+        assertEquals(listOf(false to "NotFound"), replies)
+    }
+
+    @Test
+    fun concurrentSyncWithAgentDeduplicatesInFlightBrokerRequests() = runTest {
+        val firstGate = CompletableDeferred<Unit>()
+        var stateCalls = 0
+        val probe = FakeNotesBrokerProbe(connected = true) { frame ->
+            if (frame.method == "GET" && frame.path == NotesApiRoutes.STATE) {
+                stateCalls += 1
+                if (stateCalls == 1) {
+                    firstGate.await()
+                }
+                BrokerResponseFrame(
+                    callId = frame.callId,
+                    status = 200,
+                    bodyJson = """{"success":true,"data":{"notes":[{"id":"sync-1","title":"Synced","body":"Ok","color":"yellow","createdAt":"2026-12-09T10:00:00Z","updatedAt":"2026-12-09T10:00:00Z"}],"revision":$stateCalls,"trash":[]}}""",
+                )
+            } else {
+                BrokerResponseFrame(frame.callId, 404, """{"error":"not_found"}""")
+            }
+        }
+        val store = buildStore(probe)
+
+        val d1 = async { store.syncWithAgent() }
+        val d2 = async { store.syncWithAgent() }
+        val d3 = async { store.syncWithAgent() }
+        delay(20L)
+        firstGate.complete(Unit)
+
+        assertEquals(listOf(true, true, true), awaitAll(d1, d2, d3))
+        assertEquals(1, stateCalls)
+        assertTrue(store.syncWithAgent())
+        assertEquals(2, stateCalls)
     }
 }

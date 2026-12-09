@@ -22,6 +22,7 @@ import android.os.Bundle;
 import android.os.UserManager;
 import android.util.Log;
 import java.io.ByteArrayOutputStream;
+import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -126,6 +127,20 @@ public final class AlphaHeadlessViewOpenHandler {
         }
     }
 
+    /** Prepared Resident Agent {@code BROWSER_OPEN} navigation binding extracted from {@code actionResults}. */
+    public record PreparedBrowserOpen(
+        String url,
+        boolean atOnce,
+        String clientId,
+        String requestKey
+    ) {}
+
+    /** Review callback surfaced when {@code BROWSER_OPEN} requests owner approval ({@code atOnce == false}). */
+    @FunctionalInterface
+    public interface BrowserOpenReviewer {
+        void review(String title, String detail, String approveLabel, String cancelLabel, Consumer<Boolean> choose);
+    }
+
     /** Launcher app entry matched against user prompts for installed third-party apps. */
     public record LauncherAppEntry(String packageName, String label) {}
 
@@ -151,12 +166,14 @@ public final class AlphaHeadlessViewOpenHandler {
         CompletableFuture<AgentChannel.Response> request(String method, String path, byte[] body);
     }
 
-    /** Incremental line-buffered SSE scanner extracting {@code VIEWS} handoffs without retaining whole streams. */
+    /** Incremental line-buffered SSE scanner extracting {@code VIEWS} and {@code BROWSER_OPEN} handoffs. */
     public static final class SseViewScanner {
         private final String expectedClientId;
+        private final String streamScope = UUID.randomUUID().toString();
         private final ByteArrayOutputStream lineBuffer = new ByteArrayOutputStream();
         private boolean lineOverflow;
         private PreparedView latest;
+        private PreparedBrowserOpen latestBrowserOpen;
 
         public SseViewScanner(String expectedClientId) {
             this.expectedClientId = expectedClientId;
@@ -192,6 +209,10 @@ public final class AlphaHeadlessViewOpenHandler {
             return latest;
         }
 
+        public PreparedBrowserOpen latestBrowserOpen() {
+            return latestBrowserOpen;
+        }
+
         private void appendBounded(byte[] data, int offset, int length) {
             if (length <= 0 || lineOverflow) return;
             if (lineBuffer.size() + length > MAX_SSE_LINE_BYTES) {
@@ -211,7 +232,15 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             String line = new String(lineBuffer.toByteArray(), StandardCharsets.UTF_8).trim();
             lineBuffer.reset();
-            return parseSseLine(line, expectedClientId);
+            JSONObject obj = parseSsePayloadObject(line);
+            if (obj == null) return null;
+            JSONArray actionResults = obj.optJSONArray("actionResults");
+            String turnKey = extractTurnKey(obj, streamScope);
+            PreparedBrowserOpen browserOpen = extractPreparedBrowserOpen(actionResults, expectedClientId, turnKey);
+            if (browserOpen != null) {
+                latestBrowserOpen = browserOpen;
+            }
+            return extractPreparedView(actionResults, expectedClientId);
         }
     }
 
@@ -257,6 +286,14 @@ public final class AlphaHeadlessViewOpenHandler {
     });
 
     private static final Set<String> CLAIMED_REQUEST_IDS = Collections.synchronizedSet(
+        Collections.newSetFromMap(new LinkedHashMap<String, Boolean>(64, 0.75f, false) {
+            @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                return size() > MAX_RECENT_REQUEST_IDS;
+            }
+        })
+    );
+
+    private static final Set<String> CLAIMED_BROWSER_OPEN_KEYS = Collections.synchronizedSet(
         Collections.newSetFromMap(new LinkedHashMap<String, Boolean>(64, 0.75f, false) {
             @Override protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
                 return size() > MAX_RECENT_REQUEST_IDS;
@@ -616,6 +653,114 @@ public final class AlphaHeadlessViewOpenHandler {
         }
     }
 
+    /** Extracts the bound view client ID from an outgoing conversation turn body, if present. */
+    public static String extractBoundClientId(byte[] body) {
+        if (body == null || body.length == 0) return null;
+        try {
+            JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            JSONObject meta = payload.optJSONObject("metadata");
+            if (meta == null) return null;
+            String direct = meta.optString("viewClientId", "").trim();
+            if (!direct.isEmpty() && CLIENT_ID_PATTERN.matcher(direct).matches()) {
+                return direct;
+            }
+            JSONObject voiceUi = meta.optJSONObject("voiceUi");
+            if (voiceUi != null) {
+                String nested = voiceUi.optString("uiClientId", "").trim();
+                if (!nested.isEmpty() && CLIENT_ID_PATTERN.matcher(nested).matches()) {
+                    return nested;
+                }
+            }
+            return null;
+        } catch (JSONException notJson) {
+            return null;
+        }
+    }
+
+    /** Validates and normalizes an {@code http://} or {@code https://} URL for {@code BROWSER_OPEN}, rejecting all other schemes and credentials. */
+    public static String sanitizeBrowserOpenUrl(String rawUrl) {
+        if (rawUrl == null) return null;
+        String trimmed = rawUrl.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 4096) return null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch <= 0x20 || ch == 0x7F) return null;
+        }
+        try {
+            URI uri = new URI(trimmed);
+            String scheme = uri.getScheme();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                return null;
+            }
+            String host = uri.getHost();
+            String authority = uri.getRawAuthority();
+            if (host == null || host.isBlank() || authority == null || authority.isBlank()) {
+                return null;
+            }
+            if (uri.getRawUserInfo() != null || authority.indexOf('@') >= 0) {
+                return null;
+            }
+            return trimmed;
+        } catch (Exception malformed) {
+            return null;
+        }
+    }
+
+    /** Extracts the final prepared {@code BROWSER_OPEN} handoff matching {@code expectedClientId}, if any. */
+    public static PreparedBrowserOpen extractPreparedBrowserOpen(JSONArray actionResults, String expectedClientId) {
+        return extractPreparedBrowserOpen(actionResults, expectedClientId, "");
+    }
+
+    /** Extracts the final prepared {@code BROWSER_OPEN} handoff scoped to {@code turnKey} so new turns may reopen the same URL. */
+    public static PreparedBrowserOpen extractPreparedBrowserOpen(
+        JSONArray actionResults,
+        String expectedClientId,
+        String turnKey
+    ) {
+        if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
+        String safeTurnKey = turnKey == null ? "" : turnKey.trim();
+        PreparedBrowserOpen matched = null;
+        for (int index = 0; index < actionResults.length(); index++) {
+            JSONObject entry = actionResults.optJSONObject(index);
+            if (entry == null || !"BROWSER_OPEN".equals(entry.optString("action", ""))) continue;
+            JSONObject data = entry.optJSONObject("data");
+            if (data == null) continue;
+            JSONObject scope = data;
+            if (!"BROWSER_OPEN".equals(scope.optString("actionName", ""))) {
+                JSONObject values = data.optJSONObject("values");
+                if (values == null || !"BROWSER_OPEN".equals(values.optString("actionName", ""))) {
+                    continue;
+                }
+                scope = values;
+            }
+            if (!"open".equals(scope.optString("mode", ""))) continue;
+            String clientId = scope.optString("clientId", "").trim();
+            if (!expectedClientId.equals(clientId)) continue;
+            JSONObject operation = scope.optJSONObject("operation");
+            if (operation == null || !"browser_navigate".equals(operation.optString("type", ""))) continue;
+            String safeUrl = sanitizeBrowserOpenUrl(operation.optString("url", ""));
+            if (safeUrl == null) continue;
+            boolean atOnce = Boolean.TRUE.equals(scope.opt("atOnce"));
+            String requestId = scope.optString("requestId", entry.optString("id", "")).trim();
+            String scopeToken = !requestId.isEmpty() ? requestId : safeTurnKey;
+            String requestKey = clientId + "|" + (scopeToken.isEmpty() ? safeUrl : scopeToken + "|" + safeUrl)
+                + "|" + (atOnce ? "1" : "0");
+            matched = new PreparedBrowserOpen(safeUrl, atOnce, clientId, requestKey);
+        }
+        return matched;
+    }
+
+    /** Extracts a per-turn identifier ({@code messageId} or {@code userMessageId}) from an agent reply or SSE event. */
+    public static String extractTurnKey(JSONObject event, String fallbackScope) {
+        if (event != null) {
+            String messageId = event.optString("messageId", "").trim();
+            if (!messageId.isEmpty()) return messageId;
+            String userMessageId = event.optString("userMessageId", "").trim();
+            if (!userMessageId.isEmpty()) return userMessageId;
+        }
+        return fallbackScope == null ? "" : fallbackScope.trim();
+    }
+
     /** Extracts the final prepared {@code VIEWS} handoff matching {@code expectedClientId}, if any. */
     public static PreparedView extractPreparedView(JSONArray actionResults, String expectedClientId) {
         if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
@@ -663,28 +808,142 @@ public final class AlphaHeadlessViewOpenHandler {
         });
     }
 
-    /** Dispatches any prepared {@code VIEWS} handoff found inside an SSE event on a background thread. */
+    /** Dispatches a prepared {@code BROWSER_OPEN} handoff asynchronously, gating non-{@code atOnce} opens behind owner review. */
+    public static void dispatchBrowserOpenAsync(
+        Context context,
+        PreparedBrowserOpen prepared,
+        BrowserOpenReviewer reviewer
+    ) {
+        if (context == null || prepared == null) return;
+        String safeUrl = sanitizeBrowserOpenUrl(prepared.url());
+        if (safeUrl == null) return;
+        if (!prepared.atOnce() && reviewer == null) return;
+        if (!browserOpenDedupAllow(prepared.requestKey())) return;
+        Context appContext = context.getApplicationContext();
+        if (prepared.atOnce()) {
+            VIEW_EXECUTOR.execute(() -> {
+                AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+                launchBrowserUrl(policy, createAndroidExecutor(appContext), safeUrl);
+            });
+            return;
+        }
+        reviewer.review("Open this page?", safeUrl, "Open", "Cancel", approved -> {
+            if (!Boolean.TRUE.equals(approved)) return;
+            VIEW_EXECUTOR.execute(() -> {
+                AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+                launchBrowserUrl(policy, createAndroidExecutor(appContext), safeUrl);
+            });
+        });
+    }
+
+    /** Executes a {@code BROWSER_OPEN} handoff synchronously (immediate when {@code atOnce}, else owner-reviewed). */
+    public static boolean executeBrowserOpen(
+        PreparedBrowserOpen prepared,
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        BrowserOpenReviewer reviewer
+    ) {
+        if (prepared == null || policy == null || executor == null) return false;
+        String safeUrl = sanitizeBrowserOpenUrl(prepared.url());
+        if (safeUrl == null) return false;
+        if (prepared.atOnce()) {
+            return launchBrowserUrl(policy, executor, safeUrl);
+        }
+        if (reviewer == null) {
+            return false;
+        }
+        boolean[] opened = new boolean[] { false };
+        reviewer.review("Open this page?", safeUrl, "Open", "Cancel", approved -> {
+            if (Boolean.TRUE.equals(approved)) {
+                opened[0] = launchBrowserUrl(policy, executor, safeUrl);
+            }
+        });
+        return opened[0];
+    }
+
+    /** Opens a validated {@code http://} or {@code https://} URL inside the signed native Alpha Browser app. */
+    public static boolean launchBrowserUrl(
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        String rawUrl
+    ) {
+        if (policy == null || executor == null) return false;
+        String safeUrl = sanitizeBrowserOpenUrl(rawUrl);
+        if (safeUrl == null) return false;
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "browser");
+        if (candidates.isEmpty()) return false;
+        String encodedUrl = URLEncoder.encode(safeUrl, StandardCharsets.UTF_8).replace("+", "%20");
+        String deepUri = AlphaIpcContract.SCHEME_ALPHA + "://browser/open?url=" + encodedUrl;
+        String payloadJson;
+        try {
+            payloadJson = new JSONObject().put("view", "Browser").put("url", safeUrl).toString();
+        } catch (JSONException ignored) {
+            payloadJson = "";
+        }
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!executor.isSignedAlphaInstalled(pkg)) continue;
+            if (executor.launchAgentOpen(pkg, deepUri, null, payloadJson, null)) {
+                executor.collapseOverlay();
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Dispatches any prepared {@code VIEWS} or {@code BROWSER_OPEN} handoff found inside an SSE event on a background thread. */
     public static void handleSseEventAsync(
         Context context,
         AgentChannel channel,
         JSONObject event,
         String expectedClientId
     ) {
+        handleSseEventAsync(context, channel, event, expectedClientId, null);
+    }
+
+    /** Dispatches any prepared {@code VIEWS} or {@code BROWSER_OPEN} handoff found inside an SSE event on a background thread. */
+    public static void handleSseEventAsync(
+        Context context,
+        AgentChannel channel,
+        JSONObject event,
+        String expectedClientId,
+        BrowserOpenReviewer reviewer
+    ) {
         if (context == null || channel == null || event == null || expectedClientId == null || expectedClientId.isBlank()) {
             return;
         }
-        PreparedView prepared = extractPreparedView(event.optJSONArray("actionResults"), expectedClientId);
+        JSONArray actionResults = event.optJSONArray("actionResults");
+        PreparedView prepared = extractPreparedView(actionResults, expectedClientId);
         if (prepared != null) {
             dispatchPreparedAsync(context, channel, prepared);
         }
+        PreparedBrowserOpen browserOpen = extractPreparedBrowserOpen(
+            actionResults,
+            expectedClientId,
+            extractTurnKey(event, UUID.randomUUID().toString())
+        );
+        if (browserOpen != null) {
+            dispatchBrowserOpenAsync(context, browserOpen, reviewer);
+        }
     }
 
-    /** Dispatches any prepared {@code VIEWS} handoff found inside a unary JSON reply body on a background thread. */
+    /** Dispatches any prepared {@code VIEWS} or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
     public static void handleUnaryReplyBytesAsync(
         Context context,
         AgentChannel channel,
         byte[] replyBody,
         String expectedClientId
+    ) {
+        handleUnaryReplyBytesAsync(context, channel, replyBody, expectedClientId, null);
+    }
+
+    /** Dispatches any prepared {@code VIEWS} or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
+    public static void handleUnaryReplyBytesAsync(
+        Context context,
+        AgentChannel channel,
+        byte[] replyBody,
+        String expectedClientId,
+        BrowserOpenReviewer reviewer
     ) {
         if (context == null || channel == null || replyBody == null || replyBody.length == 0
             || expectedClientId == null || expectedClientId.isBlank()) {
@@ -692,12 +951,32 @@ public final class AlphaHeadlessViewOpenHandler {
         }
         try {
             JSONObject root = new JSONObject(new String(replyBody, StandardCharsets.UTF_8));
-            PreparedView prepared = extractPreparedView(root.optJSONArray("actionResults"), expectedClientId);
+            JSONArray actionResults = root.optJSONArray("actionResults");
+            PreparedView prepared = extractPreparedView(actionResults, expectedClientId);
             if (prepared != null) {
                 dispatchPreparedAsync(context, channel, prepared);
             }
+            PreparedBrowserOpen browserOpen = extractPreparedBrowserOpen(
+                actionResults,
+                expectedClientId,
+                extractTurnKey(root, UUID.randomUUID().toString())
+            );
+            if (browserOpen != null) {
+                dispatchBrowserOpenAsync(context, browserOpen, reviewer);
+            }
         } catch (JSONException ignored) {
         }
+    }
+
+    /** Extracts the last matching prepared {@code BROWSER_OPEN} handoff across SSE lines. */
+    public static PreparedBrowserOpen extractPreparedBrowserOpenFromSseText(String sseText, String expectedClientId) {
+        if (sseText == null || sseText.isEmpty() || expectedClientId == null || expectedClientId.isBlank()) {
+            return null;
+        }
+        SseViewScanner scanner = new SseViewScanner(expectedClientId);
+        scanner.acceptChunk(sseText.getBytes(StandardCharsets.UTF_8));
+        scanner.finish();
+        return scanner.latestBrowserOpen();
     }
 
     /** Extracts the last matching prepared {@code VIEWS} handoff across SSE lines. */
@@ -711,13 +990,12 @@ public final class AlphaHeadlessViewOpenHandler {
         return scanner.latest();
     }
 
-    private static PreparedView parseSseLine(String line, String expectedClientId) {
+    private static JSONObject parseSsePayloadObject(String line) {
         if (line == null || line.isEmpty() || line.startsWith(":") || line.startsWith("event:")) return null;
         String payload = line.startsWith("data:") ? line.substring(5).trim() : line;
         if (payload.isEmpty() || "[DONE]".equals(payload)) return null;
         try {
-            JSONObject obj = new JSONObject(payload);
-            return extractPreparedView(obj.optJSONArray("actionResults"), expectedClientId);
+            return new JSONObject(payload);
         } catch (JSONException ignored) {
             return null;
         }
@@ -726,6 +1004,11 @@ public final class AlphaHeadlessViewOpenHandler {
     private static boolean claimDedupAllow(String requestId) {
         if (requestId == null || requestId.isBlank()) return false;
         return CLAIMED_REQUEST_IDS.add(requestId);
+    }
+
+    private static boolean browserOpenDedupAllow(String requestKey) {
+        if (requestKey == null || requestKey.isBlank()) return false;
+        return CLAIMED_BROWSER_OPEN_KEYS.add(requestKey);
     }
 
     /** Executes the full claim -> native launch + overlay collapse -> interact-result handoff synchronously. */
@@ -1137,10 +1420,16 @@ public final class AlphaHeadlessViewOpenHandler {
             if (activeContext != null && !activeContext.isBlank()) {
                 JSONObject root = new JSONObject(activeContext);
                 JSONObject snapshot = root.optJSONObject("snapshot");
-                JSONObject meta = snapshot == null ? null : snapshot.optJSONObject("metadata");
+                JSONObject meta = snapshot == null
+                    ? null
+                    : (snapshot.optJSONObject("meta") != null
+                        ? snapshot.optJSONObject("meta")
+                        : snapshot.optJSONObject("metadata"));
+                String route = root.optString("route", "").trim();
                 if (root.optBoolean("sensitive", false)
                     || (snapshot != null && snapshot.optBoolean("sensitive", false))
-                    || (meta != null && "true".equalsIgnoreCase(meta.optString("private", "")))) {
+                    || (meta != null && "true".equalsIgnoreCase(meta.optString("private", "")))
+                    || "/browser/private".equals(route)) {
                     return true;
                 }
             }
