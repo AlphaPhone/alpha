@@ -4,7 +4,8 @@ import { Effect } from "effect";
 import {
   ALPHA_APP_GUIDE_SECTIONS, ALPHA_DEFERRED_PROVIDER_NAMES, ALPHA_DIRECT_DEVICE_OPS,
   ALPHA_LAYER0_CORE_TOOLS, ALPHA_LAYER0_DOMAIN_TOOLS, ALPHA_LAYER0_META_TOOLS,
-  type AlphaAppGuideSection, type AlphaPlannerProfile, registerAlphaHybridConfig, searchAlphaAppGuide,
+  ALPHA_MACOS_LAYER0_DOMAIN_TOOLS, type AlphaAppGuideSection, type AlphaPlannerProfile,
+  registerAlphaHybridConfig, searchAlphaAppGuide, selectAlphaCoreTools,
 } from "./app-guide.ts";
 import { DestructiveActionGate } from "./ask-first.ts";
 import { clockActions, clockProvider, clockRoutes } from "./clock.ts";
@@ -79,21 +80,29 @@ export function createAlphaAppsPlugin(options: {
           {
             name: "pending_reviews",
             description: "Currently pending inline review cards awaiting owner approval or choice (never Wallet transfers).",
+            minRole: "OWNER",
+            ownerExclusive: true,
             read: (_rt, message) => ({ pendingReviews: readPendingReviews(message) }),
           },
           {
             name: "external_app",
             description: "Foreground external app control lease and visible UI state.",
+            minRole: "OWNER",
+            ownerExclusive: true,
             read: (rt, message) => controlProvider(control).get(rt, message as never, {} as never),
           },
           {
             name: "clock",
             description: "Current local clock, alarms, active timers, stopwatch, and world cities.",
+            minRole: "OWNER",
+            ownerExclusive: true,
             read: (rt, message) => clockProvider(store, timeZone).get(rt, message as never, {} as never),
           },
           {
             name: "reminders",
             description: "Current reminder lists and items.",
+            minRole: "OWNER",
+            ownerExclusive: true,
             read: (rt, message) => remindersProvider(store, timeZone).get(rt, message as never, {} as never),
           },
         ],
@@ -230,7 +239,9 @@ export {
   ALPHA_LAYER0_CORE_TOOLS,
   ALPHA_LAYER0_DOMAIN_TOOLS,
   ALPHA_LAYER0_META_TOOLS,
+  ALPHA_MACOS_LAYER0_DOMAIN_TOOLS,
   registerAlphaHybridConfig,
   searchAlphaAppGuide,
+  selectAlphaCoreTools,
   type AlphaAppGuideSection,
 };

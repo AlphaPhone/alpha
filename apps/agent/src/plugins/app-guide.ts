@@ -21,6 +21,15 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "WORKFLOW",
 ] as const;
 
+export const ALPHA_MACOS_LAYER0_DOMAIN_TOOLS = [
+  "COMPUTER_USE",
+  "EDIT",
+  "FILE",
+  "READ",
+  "SHELL",
+  "WRITE",
+] as const;
+
 export const ALPHA_LAYER0_META_TOOLS = [
   "get_live_context",
   "run_action",
@@ -54,21 +63,31 @@ export const ALPHA_DIRECT_DEVICE_OPS = [
 ] as const;
 
 export const ALPHA_DEFERRED_PROVIDER_NAMES = [
+  "ACTIVE_WORKFLOWS",
+  "ALPHA_REMINDERS_SUMMARY",
+  "AVAILABLE_CODING_TOOLS",
+  "CALENDAR_CONTEXT",
   "CLOCK_CONTEXT",
-  "REMINDERS_CONTEXT",
-  "DEVICE_CONTROL_CONTEXT",
+  "CURRENT_TODOS",
+  "INBOX_ACCESS",
+  "MAPS_PHONE_POSITION",
   "MEMORY_GRAPH_CONTEXT",
   "PENDING_REVIEWS",
-  "SIGNAL_CONTEXT",
-  "NOTES_CONTEXT",
-  "FILES_CONTEXT",
-  "CALENDAR_CONTEXT",
-  "INBOX_CONTEXT",
-  "MAPS_CONTEXT",
-  "BROWSER_CONTEXT",
+  "PERSONAL_ASSISTANT_CLOCK",
+  "PERSONAL_ASSISTANT_GOALS",
+  "PERSONAL_ASSISTANT_REMINDERS",
+  "PERSONAL_ASSISTANT_ROUTINES",
+  "SAVED_NOTES",
+  "SHELL_HISTORY",
+  "SIGNAL_ACCOUNT",
+  "SLACK_ACCESS",
+  "TELEGRAM_ACCOUNT",
   "WALLET_CONTEXT",
-  "SLACK_CONTEXT",
-  "TELEGRAM_CONTEXT",
+  "alpha_device_control",
+  "computerCapabilities",
+  "computerState",
+  "scene",
+  "workflow_status",
 ] as const;
 
 export const ALPHA_APP_GUIDE_SECTIONS: readonly AlphaAppGuideSection[] = [
@@ -553,9 +572,13 @@ export function searchAlphaAppGuide(query: string, limit = 3): readonly AlphaApp
     .map((entry) => entry.section);
 }
 
+export type AlphaLiveContextRole = "OWNER" | "ADMIN" | "USER" | "MEMBER" | "GUEST";
+
 export interface AlphaLiveContextScope {
   readonly name: string;
   readonly description?: string;
+  readonly minRole?: AlphaLiveContextRole;
+  readonly ownerExclusive?: boolean;
   readonly read: (runtime: AgentRuntimeLike, message: unknown) => unknown;
 }
 
@@ -574,7 +597,19 @@ interface AgentHostHybridApi {
 }
 
 interface HybridRuntimeLike {
+  readonly actions?: readonly { readonly name?: string }[];
   readonly setSetting?: (key: string, value: string, secret?: boolean) => void;
+}
+
+const MACOS_ACTION_SET: ReadonlySet<string> = new Set(ALPHA_MACOS_LAYER0_DOMAIN_TOOLS);
+
+export function selectAlphaCoreTools(runtime: AgentRuntimeLike | undefined): readonly string[] {
+  const registered = (runtime as unknown as HybridRuntimeLike | undefined)?.actions ?? [];
+  const isMacOs = registered.some((action) => typeof action.name === "string" && MACOS_ACTION_SET.has(action.name));
+  const combined = isMacOs
+    ? [...ALPHA_LAYER0_DOMAIN_TOOLS, ...ALPHA_MACOS_LAYER0_DOMAIN_TOOLS]
+    : [...ALPHA_LAYER0_DOMAIN_TOOLS];
+  return combined.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 export function registerAlphaHybridConfig(
@@ -586,13 +621,14 @@ export function registerAlphaHybridConfig(
 ): void {
   if (runtime === undefined) return;
   const target = runtime as unknown as HybridRuntimeLike;
-  target.setSetting?.("ELIZA_CORE_TOOLS", ALPHA_LAYER0_DOMAIN_TOOLS.join(","), false);
+  const coreTools = selectAlphaCoreTools(runtime);
+  target.setSetting?.("ELIZA_CORE_TOOLS", coreTools.join(","), false);
   target.setSetting?.("ELIZA_DIRECT_DEVICE_OPS", ALPHA_DIRECT_DEVICE_OPS.join(","), false);
   target.setSetting?.("ELIZA_DEFERRED_PROVIDERS", ALPHA_DEFERRED_PROVIDER_NAMES.join(","), false);
   target.setSetting?.("ELIZA_APP_GUIDE_SECTIONS", JSON.stringify(ALPHA_APP_GUIDE_SECTIONS), false);
 
   const profile: AlphaPlannerProfile = {
-    coreTools: ALPHA_LAYER0_DOMAIN_TOOLS,
+    coreTools,
     directDeviceOps: ALPHA_DIRECT_DEVICE_OPS,
     appGuideSections: ALPHA_APP_GUIDE_SECTIONS,
     deferredProviders: ALPHA_DEFERRED_PROVIDER_NAMES,

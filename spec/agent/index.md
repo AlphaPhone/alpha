@@ -144,11 +144,14 @@ Alpha registers its frozen ASCII-sorted Layer-0 core tool set (`CLOCK_ALARM`,
 `CLOCK_STOPWATCH`, `CLOCK_TIMER`, `DECIDE_PENDING_REVIEW`, `NOTES_CREATE`,
 `PROPOSE_DEVICE_ACTION` with its top 18 direct device operations,
 `REMINDERS_MANAGE`, `VIEWS`, `WORKFLOW`, plus `get_live_context`, `run_action`,
-and `tool_search`) while
-deferring remaining actions, rare device operations, and volatile context
-providers for on-demand discovery; safe, non-destructive Clock and Reminders
-mutations set `turnComplete: true` for 1-hop completion without bypassing
-`askFirst` confirmations or outward review cards. The model still decides what
+and `tool_search`, and on macOS desktop builds the registered coding/desktop
+tools `COMPUTER_USE`, `EDIT`, `FILE`, `READ`, `SHELL`, `WRITE`) while
+deferring remaining actions, rare device operations, and the 25 registered
+volatile context providers behind owner-exclusive `get_live_context` scopes
+and on-demand `tool_search` discovery; safe, non-destructive Clock, Reminders,
+and non-blocked `NOTES_CREATE` mutations set `turnComplete: true` for 1-hop
+completion without bypassing `askFirst` confirmations (`NOTES_DELETE`) or
+outward review cards. The model still decides what
 a request means; nothing matches the owner's words, and nothing is taken out of
 a reply. The words are in `apps/agent/host/character.json`.
 

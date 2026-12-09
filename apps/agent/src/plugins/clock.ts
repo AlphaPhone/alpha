@@ -768,7 +768,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
     noted(makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
-      "Alpha Clock countdown timers. start makes a new timer of the length the owner gave and runs it at once, with no review: also show the Timers view with VIEWS. pause_all pauses every running timer, for pausing all of them. cancel_all cancels every timer for good, only when the owner asks to cancel, delete or clear all of them. The stopwatch is no timer: CLOCK_STOPWATCH runs it.",
+      "Alpha Clock countdown timers. action:'start' with durationSeconds creates and starts a timer immediately with no review (also show Timers via VIEWS). pause_all pauses running timers; cancel_all cancels all timers when explicitly asked. Use CLOCK_STOPWATCH for stopwatch.",
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "pause_all", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
         { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
@@ -781,7 +781,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
     makeClockAction(
       "CLOCK_STOPWATCH",
       ["START_STOPWATCH", "STOP_STOPWATCH", "LAP_STOPWATCH", "RESET_STOPWATCH"],
-      "Alpha Clock's stopwatch, run at once with no review: start (resumes a paused one), stop (pauses), lap, reset, status. Also show the Stopwatch view with VIEWS. Tell the owner only the state this action reports.",
+      "Alpha Clock stopwatch, immediate with no review: start (or resume), stop (pause), lap, reset (stops and resets to zero in one call), status. Also show Stopwatch via VIEWS. Report only the returned state.",
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "stop", "lap", "reset", "status"] } },
       ],
