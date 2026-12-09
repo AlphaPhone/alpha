@@ -158,10 +158,10 @@ describe('External app control from the overlay (spec/app/control/overlay.md, "S
       expect({ asked: asked.shown.asked, leased: asked.shown.leased, approve: Overlay.canApprove(asked, asked.shown.asked, asked.shown.askedAt) }).toEqual({ asked: "org.mozilla.firefox", leased: false, approve: true })
 
       const approved = try sent({ type: "approve", app: "org.mozilla.firefox", askedAt: 1_000 })
-      expect(agent.leases).toEqual([{ packageName: "org.mozilla.firefox", maxOps: 6, durationMs: 60_000 }])
+      expect(agent.leases).toEqual([{ packageName: "org.mozilla.firefox", maxOps: 40, durationMs: 300_000 }])
       expect({ grant: approved.grant.outcome, shown: approved.shown }).toEqual({
         grant: "Confirmed",
-        shown: { leased: true, acting: false, app: "org.mozilla.firefox", usedOps: 0, maxOps: 6, asked: "", askedAt: 0 },
+        shown: { leased: true, acting: false, app: "org.mozilla.firefox", usedOps: 0, maxOps: 40, asked: "", askedAt: 0 },
       })
 
       agent.acts()
