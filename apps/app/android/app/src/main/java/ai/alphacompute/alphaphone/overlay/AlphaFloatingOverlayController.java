@@ -3338,12 +3338,12 @@ public final class AlphaFloatingOverlayController implements
 
     private void toggleCurrentVoice() {
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
-        if (!currentComposer(visit) && !(isSheetTalkVoiceActive() && shownOnSheet(sheetVoiceBar))) return;
+        if (!currentComposer(visit, true)) return;
         EditText composer = visit.field();
         var window = composer.getWindowToken();
         long revision = composerRevision;
         chatClient.toggleVoiceInput(transcript -> {
-            if (!currentComposer(visit) || composer.getWindowToken() != window
+            if (!currentComposer(visit, true) || composer.getWindowToken() != window
                 || composerRevision != revision || composer.length() != 0) return;
             composer.setText(transcript);
             composer.setSelection(composer.length());
@@ -3914,6 +3914,10 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean currentComposer(ComposerVisit visit) {
+        return currentComposer(visit, false);
+    }
+
+    private boolean currentComposer(ComposerVisit visit, boolean voiceBarStandsIn) {
         var composer = visit.field();
         var sheet = visit.sheet();
         var assist = visit.assist();
@@ -3921,7 +3925,8 @@ public final class AlphaFloatingOverlayController implements
             && pendingLeasePackage.isEmpty() && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
             && visit.presentation() != null && visit.presentation() == sheetPresentation
             && assist == coreAssistVisit && (assist == null || assist.open()) && sheet == sheetCard && composer == inputField
-            && shownOnSheet(sheet) && shownOnSheet(composer) && composer.isEnabled()
+            && shownOnSheet(sheet) && composer.isEnabled()
+            && (shownOnSheet(composer) || voiceBarStandsIn && isSheetTalkVoiceActive() && shownOnSheet(sheetVoiceBar))
             && sheet.getWindowToken() != null && sheet.getWindowToken() == composer.getWindowToken();
     }
 
