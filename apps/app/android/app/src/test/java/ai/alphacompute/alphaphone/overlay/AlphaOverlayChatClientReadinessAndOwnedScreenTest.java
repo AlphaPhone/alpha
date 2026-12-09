@@ -49,6 +49,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     private static final class RecordingListener implements AlphaOverlayChatClient.Listener {
         final List<String> replies = new CopyOnWriteArrayList<>();
         final List<String> errors = new CopyOnWriteArrayList<>();
+        final List<String> leases = new CopyOnWriteArrayList<>();
         final CountDownLatch settled = new CountDownLatch(1);
         final AtomicReference<CountDownLatch> nextSettled = new AtomicReference<>(settled);
 
@@ -65,7 +66,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
 
         @Override public void onVoiceState(boolean listening, String statusText) {}
-        @Override public void onLeaseRequested(String packageName, String appLabel) {}
+        @Override public void onLeaseRequested(String packageName, String appLabel) {
+            leases.add(packageName);
+        }
         @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
     }
 
@@ -122,6 +125,44 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertTrue(fallback.ownedDirectActionApp);
             assertFalse(fallback.blockedTarget);
             assertEquals("", fallback.summary);
+        }
+    }
+
+    @Test
+    public void leaseRequiredOffersNoAccessibilityLeaseOverOwnedDirectActionApps() throws Exception {
+        RecordingListener listener = new RecordingListener();
+        JSONObject leaseRequired = new JSONObject().put("type", "error_hint").put("code", "LEASE_REQUIRED");
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            for (String pkg : List.of(
+                "ai.alphacompute.native.notes",
+                "ai.alphacompute.native.phone",
+                "ai.alphacompute.native.messages"
+            )) {
+                AlphaOverlayChatClient.ScreenSnapshot owned = AlphaOverlayChatClient.snapshotFromObservation(
+                    pkg,
+                    "App",
+                    pkg + ".MainActivity",
+                    AlphaControlPolicy.ScreenProtection.ScreenClear,
+                    null,
+                    Collections.emptyList(),
+                    ""
+                );
+                assertTrue(owned.canShare());
+                client.consumeEventObject(leaseRequired, new AlphaOverlayChatClient.StreamedReply("Press Send"), owned, false);
+            }
+            assertTrue(listener.leases.isEmpty());
+
+            AlphaOverlayChatClient.ScreenSnapshot thirdParty = AlphaOverlayChatClient.snapshotFromObservation(
+                "com.example.reader",
+                "Reader",
+                "ReaderActivity",
+                AlphaControlPolicy.ScreenProtection.ScreenClear,
+                null,
+                Collections.emptyList(),
+                ""
+            );
+            client.consumeEventObject(leaseRequired, new AlphaOverlayChatClient.StreamedReply("Press Send"), thirdParty, false);
+            assertEquals(List.of("com.example.reader"), listener.leases);
         }
     }
 

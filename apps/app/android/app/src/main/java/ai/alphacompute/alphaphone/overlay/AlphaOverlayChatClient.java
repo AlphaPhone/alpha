@@ -1559,7 +1559,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
         }
         String code = obj.optString("code", "");
-        if ("LEASE_REQUIRED".equals(code) && screen != null && screen.canShare()) {
+        if ("LEASE_REQUIRED".equals(code) && screen != null && screen.canShare() && !screen.ownedDirectActionApp) {
             listener.onLeaseRequested(screen.packageName, screen.appLabel);
         }
         return false;
