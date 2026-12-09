@@ -163,11 +163,40 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
 
         public PreparedObservation refreshFocused(BooleanSupplier current, int maxNodes) {
+            return refreshFocused(current, maxNodes, false);
+        }
+
+        public PreparedObservation readFocused(BooleanSupplier current, int maxNodes) {
+            return refreshFocused(current, maxNodes, true);
+        }
+
+        private PreparedObservation refreshFocused(BooleanSupplier current, int maxNodes, boolean waitForVisibleNodes) {
             if (maxNodes <= 0 || !awaitFocusedCurrent(current)) return null;
-            PreparedObservation fresh = service.prepareOwnerObservation(maxNodes, this);
-            return fresh != null && fresh.isFocusedCurrent() && !Thread.currentThread().isInterrupted() && current.getAsBoolean() ? fresh : null;
+            long deadline = SystemClock.elapsedRealtime() + OWNER_SCREEN_SETTLE_LIMIT_MS;
+            while (!Thread.currentThread().isInterrupted() && current.getAsBoolean()) {
+                OwnerCapture sample = service.sampleOwnerObservation(maxNodes, this);
+                if (sample instanceof ObservedOwnerWindow visible) {
+                    PreparedObservation fresh = visible.prepared();
+                    return fresh.isFocusedCurrent() && !Thread.currentThread().isInterrupted() && current.getAsBoolean() ? fresh : null;
+                }
+                if (!waitForVisibleNodes || sample != UnavailableOwnerWindow.EMPTY_TREE || !isFocusedCurrent()) return null;
+                long remaining = deadline - SystemClock.elapsedRealtime();
+                if (remaining <= 0) return null;
+                try {
+                    Thread.sleep(Math.min(remaining, ACTION_SAMPLE_INTERVAL_MS));
+                } catch (InterruptedException canceled) {
+                    Thread.currentThread().interrupt();
+                    return null;
+                }
+                if (SystemClock.elapsedRealtime() > deadline) return null;
+            }
+            return null;
         }
     }
+
+    private sealed interface OwnerCapture permits ObservedOwnerWindow, UnavailableOwnerWindow {}
+    private record ObservedOwnerWindow(PreparedObservation prepared) implements OwnerCapture {}
+    private enum UnavailableOwnerWindow implements OwnerCapture { EMPTY_TREE, REFUSED }
 
     /** Result of a Tier-1 AccessibilityService screenshot capture. */
     public static final class ScreenshotCapture {
@@ -190,6 +219,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final long ACTION_FOCUS_LIMIT_MS = 500L;
+    private static final long OWNER_SCREEN_SETTLE_LIMIT_MS = 150L;
     private static final long TEXT_READBACK_LIMIT_MS = 350L;
     private static final long ACTION_SAMPLE_INTERVAL_MS = 25L;
     private static final AtomicReference<AlphaAccessibilityService> LIVE = new AtomicReference<>();
@@ -426,11 +456,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     /** Capture only the current visible external application without replacing any native observation. */
     public PreparedObservation prepareOwnerObservation(int maxNodes) {
-        return prepareOwnerObservation(maxNodes, null);
+        OwnerCapture sample = sampleOwnerObservation(maxNodes, null);
+        return sample instanceof ObservedOwnerWindow visible ? visible.prepared() : null;
     }
 
-    private PreparedObservation prepareOwnerObservation(int maxNodes, PreparedObservation original) {
-        if (maxNodes <= 0 || LIVE.get() != this) return null;
+    private OwnerCapture sampleOwnerObservation(int maxNodes, PreparedObservation original) {
+        if (maxNodes <= 0 || LIVE.get() != this) return UnavailableOwnerWindow.REFUSED;
         List<AccessibilityWindowInfo> windows = getWindows();
         AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
         if (primary == null || primary.getId() <= 0 || (!primary.isActive() && !primary.isFocused())
@@ -452,17 +483,21 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (bounds.isEmpty()) return ownerObservationUnavailable("empty_window");
         collectNodes(root, primary.getId(), false, Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES),
             visible, nodes, pkg, bounds);
-        if (visible.isEmpty() || LIVE.get() != this) return ownerObservationUnavailable("no_visible_nodes");
+        if (LIVE.get() != this) return UnavailableOwnerWindow.REFUSED;
+        if (visible.isEmpty()) {
+            Log.d(TAG_SERVICE, "event=owner_screen_capture status=no_visible_nodes");
+            return UnavailableOwnerWindow.EMPTY_TREE;
+        }
         String activity = pkg.equals(activePackage) ? activeActivity : "";
         var observation = new CapturedObservation(0, pkg, activity, null, AlphaControlPolicy.ScreenProtection.ScreenClear,
             windows.size(), primary.getId(), List.copyOf(visible));
         Log.d(TAG_SERVICE, "event=owner_screen_capture status=available");
-        return new PreparedObservation(this, observation, root, nodes);
+        return new ObservedOwnerWindow(new PreparedObservation(this, observation, root, nodes));
     }
 
-    private static PreparedObservation ownerObservationUnavailable(String status) {
+    private static UnavailableOwnerWindow ownerObservationUnavailable(String status) {
         Log.d(TAG_SERVICE, "event=owner_screen_capture status=" + status);
-        return null;
+        return UnavailableOwnerWindow.REFUSED;
     }
 
     boolean preparedOwnerCurrent(PreparedObservation prepared) {

@@ -749,7 +749,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         Runnable restore = reveal.get();
         if (restore == null) return SCREEN_UNAVAILABLE;
         try {
-            var prepared = source.prepared.refreshFocused(current, 120);
+            var prepared = source.prepared.readFocused(current, 120);
             var shown = prepared == null ? null : summarizeExternalScreen(prepared, source.appLabel);
             String status = shown == null ? "window_changed" : shown.readableNodes == 0 ? "no_visible_text" : "available";
             Log.d(TAG, "event=external_screen_read status=" + status);

@@ -266,6 +266,9 @@ An exact **Describe the screen**, **Press** or **Fill** request briefly
 exposes the underlying app and checks that Android gives focus to the same
 clear window on the default display. Core reads its current controls. A
 changed window ends the request. The read stays local for a description.
+If the focused description has no visible nodes on its first read, Core
+briefly waits for a fresh observation while that same clear window stays
+focused and the owner's request is still current.
 For a press or fill, Core publishes the fresh observation and the resident
 probes the acknowledged snapshot for the uniquely labeled control.
 A missing lease produces an approval request with no operation queued.
