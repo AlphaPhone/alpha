@@ -23548,7 +23548,7 @@
         "38a3e68e1e35"
       ],
       "Story: Hold a spoken conversation / On-device Talk audio stays in the current owner's native capture and resident recognizer": [
-        "b7b0618403d2",
+        "a98470af7064",
         "bfe5cc521209",
         "c449f9dbccab"
       ],
@@ -23582,7 +23582,7 @@
         "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / The microphone opens for the current session only, and a microphone that cannot open fails the conversation": [
-        "2b291d90dde4",
+        "f2a4fdbfaf63",
         "d5bc71e902db",
         "fa3ca25f5f4a"
       ],
@@ -23592,14 +23592,14 @@
         "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": [
-        "72c4757c00a6",
-        "6d4d73c7e3ac",
+        "98c1720287b3",
+        "8c5b79b73bc5",
         "52a4c13f24c3"
       ],
       "Story: Hold a spoken conversation / Pressing Send while listening commits what was captured at once without waiting for silence": [
-        "8b3794b04a35",
-        "8607b8e530b8",
-        "869d3b33524f"
+        "298bf8c55f37",
+        "24ebed3b470c",
+        "dadc62a86a3a"
       ],
       "Story: Hold a spoken conversation / What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": [
         "01a635563b9c",
@@ -23612,7 +23612,7 @@
         "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": [
-        "e91b00a7c0d2",
+        "c6c5acfab953",
         "4a4b1b05d4c9",
         "4a4a6694fd74"
       ],
@@ -23656,7 +23656,7 @@
         "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / Talk keeps what it sends in the selected Ask Alpha conversation": [
-        "cca62a80e823",
+        "0b8668b46da1",
         "36129c722b9b",
         "4a4a6694fd74"
       ],
@@ -23689,7 +23689,7 @@
         "4a4a6694fd74"
       ],
       "Story: Mute, interrupt and stop / Only admitted speech interrupts Alpha's thinking or spoken reply": [
-        "a08713648a13",
+        "e4953c8e9290",
         "e7fda1ed1b79",
         "9cfcd4ee7ad1"
       ],

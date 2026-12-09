@@ -193,6 +193,7 @@ describe("Loud-room voice protection, preview safety, and draining over Local Ta
     expect(world.ask.said).toEqual(["Check the weather", "Wait what time is it"]);
 
     const thirdCaptureId = world.voice.activeMicSession;
+    vi.useFakeTimers({ toFake: ["Date"] });
     try {
       vi.setSystemTime(Date.now() + 1000);
       emitLocalLevels(world, thirdCaptureId, 0.45, 3, true);

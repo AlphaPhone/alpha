@@ -4,6 +4,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.SpokenDomainNormalizer;
+import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
@@ -1282,7 +1283,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
             while (isTurnCurrent(turnGen)) {
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
-                Map<String, Object> turnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
+                Map<String, Object> rawTurnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
+                Map<String, Object> turnHeaders = AlphaAgentBrokerService.alignClientIdHeader(rawTurnHeaders, headlessViewClientId);
                 StreamTurnResult result = streamTurnInternal(
                     turnGen,
                     channel,
@@ -1916,6 +1918,44 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     void handleSpeechEvent(String eventName, JSONObject data, long timestampMs) {
+        if ("liveCaptureBargeIn".equals(eventName)) {
+            if (speaking.get()) {
+                interruptSpeechAndListen();
+            }
+            return;
+        }
+        if ("liveCaptureFrames".equals(eventName) && data != null) {
+            double peak = data.optDouble("peak", data.optDouble("level", data.optDouble("rms", 0.0)));
+            float rawLevel = (float) Math.max(0.0, Math.min(1.0, peak));
+            AlphaVoiceNoiseGate.LevelBargeInGuard.LevelOutcome outcome =
+                bargeInGuard.onLevelSample(rawLevel, timestampMs, speaking.get());
+            lastAdjustedVoiceLevel = outcome.normalizedDisplayLevel();
+            listener.onVoiceLevelChanged(outcome.normalizedDisplayLevel());
+            if (speaking.get() && outcome.shouldBargeIn()) {
+                interruptSpeechAndListen();
+            }
+            return;
+        }
+        if ("liveCaptureTranscript".equals(eventName) && data != null) {
+            JSONObject soFar = data.optJSONObject("soFar");
+            if (soFar != null) {
+                String partial = soFar.optString("text", "").trim();
+                if (!partial.isEmpty()) {
+                    listener.onVoicePartialTranscript(partial);
+                    if (speaking.get() && bargeInGuard.shouldAcceptTranscriptBargeIn(partial, lastAdjustedVoiceLevel)) {
+                        interruptSpeechAndListen();
+                    }
+                }
+            }
+            JSONObject finalObj = data.optJSONObject("final");
+            if (finalObj != null) {
+                String text = SpokenDomainNormalizer.normalize(finalObj.optString("text", "").trim());
+                if (!text.isEmpty()) {
+                    listener.onVoiceTranscript(text);
+                }
+            }
+            return;
+        }
         if ("transcript".equals(eventName) && data != null) {
             String text = SpokenDomainNormalizer.normalize(data.optString("text", "").trim());
             if (!text.isEmpty()) {

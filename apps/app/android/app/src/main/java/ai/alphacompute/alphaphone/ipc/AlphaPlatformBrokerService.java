@@ -70,7 +70,9 @@ public final class AlphaPlatformBrokerService extends Service {
     private volatile boolean destroyed;
     private final ExecutorService workers = PfdStreams.newBoundedDaemonPool(4, 64, "AlphaPlatformBroker");
     private final RemoteCallbackList<IAlphaEventCallback> signInObservers = new RemoteCallbackList<>();
+    private final RemoteCallbackList<IAlphaEventCallback> speechObservers = new RemoteCallbackList<>();
     private final AtomicLong signInEventSeq = new AtomicLong();
+    private final AtomicLong speechEventSeq = new AtomicLong();
     private final List<SpeechCapture> activeSpeechCaptures = new CopyOnWriteArrayList<>();
     private final AtomicBoolean recognizingSavedNote = new AtomicBoolean(false);
 
@@ -83,8 +85,13 @@ public final class AlphaPlatformBrokerService extends Service {
     private AutoCloseable localLlmProgressSubscription;
 
     private static final class SpeechCapture {
+        final String pluginName;
         final List<JSONObject> events = new CopyOnWriteArrayList<>();
         final AtomicBoolean playbackStopped = new AtomicBoolean(false);
+
+        SpeechCapture(String pluginName) {
+            this.pluginName = pluginName;
+        }
     }
 
     private final IAlphaPlatformBroker.Stub binder = new IAlphaPlatformBroker.Stub() {
@@ -260,6 +267,20 @@ public final class AlphaPlatformBrokerService extends Service {
             }
         }
 
+        @Override public void registerSpeechObserver(IAlphaEventCallback cb) {
+            requireAuthorizedPackage();
+            if (cb != null) {
+                speechObservers.register(cb);
+            }
+        }
+
+        @Override public void unregisterSpeechObserver(IAlphaEventCallback cb) {
+            requireAuthorizedPackage();
+            if (cb != null) {
+                speechObservers.unregister(cb);
+            }
+        }
+
         @Override public boolean launchSiblingApp(String targetPackage, String uri, String extrasJson) {
             requireAuthorizedPackage();
             return AlphaCorePluginDispatch.launchSiblingApp(
@@ -335,6 +356,7 @@ public final class AlphaPlatformBrokerService extends Service {
         closeAutoQuietly(localLlmProgressSubscription);
         localLlmProgressSubscription = null;
         signInObservers.kill();
+        speechObservers.kill();
         closeSpeechHost();
         activeSpeechCaptures.clear();
         PfdStreams.shutdownAndClosePending(workers);
@@ -430,6 +452,7 @@ public final class AlphaPlatformBrokerService extends Service {
     }
 
     private void handleSpeechEvent(String pluginName, String eventName, JSONObject data) {
+        String resolvedPlugin = (pluginName == null || pluginName.isBlank()) ? "AlphaVoiceCloud" : pluginName;
         String name = eventName == null ? "" : eventName;
         JSONObject payload = data == null ? new JSONObject() : data;
         if (!name.isEmpty() && !activeSpeechCaptures.isEmpty()) {
@@ -440,6 +463,7 @@ public final class AlphaPlatformBrokerService extends Service {
             }
             boolean stopped = "playbackStopped".equals(name) || "playbackEnded".equals(name) || "playbackFailed".equals(name);
             for (SpeechCapture capture : activeSpeechCaptures) {
+                if (!resolvedPlugin.equals(capture.pluginName)) continue;
                 if (captured != null && capture.events.size() < MAX_CAPTURED_SPEECH_EVENTS) {
                     capture.events.add(captured);
                 }
@@ -449,17 +473,31 @@ public final class AlphaPlatformBrokerService extends Service {
             }
         }
         if (!name.isEmpty()) {
-            broadcastSignInEvent(name, payload);
             try {
-                broadcastSignInEvent(
-                    "speechEvent",
+                broadcastSpeechEvent(
                     new JSONObject()
-                        .put("plugin", pluginName == null ? "AlphaVoiceCloud" : pluginName)
+                        .put("plugin", resolvedPlugin)
                         .put("name", name)
                         .put("payload", payload)
                 );
             } catch (JSONException ignored) {
             }
+        }
+    }
+
+    private void broadcastSpeechEvent(JSONObject wrapper) {
+        long seq = speechEventSeq.incrementAndGet();
+        String payload = wrapper == null ? "{}" : wrapper.toString();
+        int count = speechObservers.beginBroadcast();
+        try {
+            for (int index = 0; index < count; index++) {
+                try {
+                    speechObservers.getBroadcastItem(index).onEvent("speechEvent", seq, payload);
+                } catch (RemoteException ignored) {
+                }
+            }
+        } finally {
+            speechObservers.finishBroadcast();
         }
     }
 
@@ -474,7 +512,7 @@ public final class AlphaPlatformBrokerService extends Service {
         } catch (JSONException malformed) {
             options = new JSONObject();
         }
-        SpeechCapture capture = new SpeechCapture();
+        SpeechCapture capture = new SpeechCapture(pluginName);
         activeSpeechCaptures.add(capture);
         CompletableFuture<String> pending = new CompletableFuture<>();
         try {

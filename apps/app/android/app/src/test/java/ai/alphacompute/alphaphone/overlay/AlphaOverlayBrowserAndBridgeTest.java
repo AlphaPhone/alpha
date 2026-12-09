@@ -216,6 +216,8 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             );
 
         assertEquals(clientId, prepared.viewClientId());
+        assertEquals(clientId, prepared.headers().get("x-elizaos-client-id"));
+        assertEquals("agent-1", prepared.headers().get("x-eliza-device-id"));
         JSONObject enriched = new JSONObject(new String(prepared.body(), StandardCharsets.UTF_8));
         JSONObject meta = enriched.getJSONObject("metadata");
         assertEquals("completed-action", meta.getString("viewDelivery"));

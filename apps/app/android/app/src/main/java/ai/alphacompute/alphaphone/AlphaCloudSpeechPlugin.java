@@ -98,9 +98,10 @@ public class AlphaCloudSpeechPlugin extends SpeechStreamBridgePlugin {
 
  @Override @PluginMethod public void prewarmCloudSpeech(PluginCall call) {
   String environment = call.getString("environment");
+  String credentialId = call.getString("credentialId");
   AlphaUnifiedVoiceBridge bridge = unifiedBridge;
   if (bridge != null && environment != null && !environment.isBlank()) {
-   bridge.prewarm(environment);
+   bridge.prewarm(environment, credentialId);
   }
   super.prewarmCloudSpeech(call);
  }
