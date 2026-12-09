@@ -61,6 +61,7 @@ object AlphaOverlayBrokerProtocol {
     const val MAX_METADATA_BYTES: Int = 64 * 1024
     const val NO_AI_ENGINE_MESSAGE: String =
         "No AI engine configured. Sign in to Alpha Cloud or add an API key in Alpha Settings."
+    const val EMPTY_RESPONSE_MESSAGE: String = "Alpha Core returned an empty response."
     const val INSUFFICIENT_CREDITS_MESSAGE: String =
         "Alpha Cloud balance is empty. Add credits or add an API key in Alpha Settings."
 
@@ -452,7 +453,7 @@ object AlphaOverlayBrokerProtocol {
                 detailLower.contains("sign in") ->
                 NO_AI_ENGINE_MESSAGE
             httpStatus in 200..299 ->
-                NO_AI_ENGINE_MESSAGE
+                EMPTY_RESPONSE_MESSAGE
             rawDetail.isNotEmpty() && !RAW_ERROR_TOKEN_REGEX.matches(rawDetail) ->
                 rawDetail
             httpStatus == 503 ->

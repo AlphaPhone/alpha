@@ -1473,7 +1473,7 @@ class OverlayStateTest {
             ),
         )
         assertEquals(
-            AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
+            AlphaOverlayBrokerProtocol.EMPTY_RESPONSE_MESSAGE,
             AlphaOverlayBrokerProtocol.formatChatFailureMessage(200, """{"text":""}"""),
         )
         assertEquals(
