@@ -538,4 +538,113 @@ class MapsLogicTest {
         assertEquals("Tartine Bakery", store.uiState.value.selectedPlace?.name)
         assertEquals(MapsSheet.PLACE_DETAIL, store.uiState.value.activeSheet)
     }
+
+    @Test
+    fun agentOpenRerouteAndStopControlActiveNavigationAndFailClosedWhenIdle() = runTest {
+        val requestedOrigins = mutableListOf<GeoPoint>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(emptyList(), MapsDataSource.ALPHA_CLOUD, "Alpha Cloud Maps")
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
+                requestedOrigins += from
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = MapsProjection.haversineMeters(from, to),
+                    durationSeconds = 300.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(
+                        RouteStep("Head north", "depart", 300.0, from),
+                        RouteStep("Turn right", "turn", 200.0, to),
+                        RouteStep("Arrive", "arrive", 0.0, to),
+                    ),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+
+        val store = MapsStore(remoteService = remote)
+        var idleRerouteErr: String? = null
+        val idleReroute = VerifiedAgentOpen(
+            uri = "alpha://maps/reroute",
+            claimId = "rr-idle",
+            ticket = 1,
+            nonce = "n-rr-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> idleRerouteErr = err },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(store, idleReroute) { GeoPoint(37.7749, -122.4194) })
+        assertEquals("NotNavigating", idleRerouteErr)
+
+        var idleStopErr: String? = null
+        val idleStop = VerifiedAgentOpen(
+            uri = "alpha://maps/stop",
+            claimId = "st-idle",
+            ticket = 2,
+            nonce = "n-st-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> idleStopErr = err },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(store, idleStop) { GeoPoint(37.7749, -122.4194) })
+        assertEquals("NotNavigating", idleStopErr)
+
+        val originA = GeoPoint(37.7749, -122.4194)
+        val navOpen = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37.7955&lng=-122.3937&name=Ferry%20Building&mode=drive",
+            claimId = "nav-start",
+            ticket = 3,
+            nonce = "n-nav-3",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { originA })
+        assertTrue(store.uiState.value.isNavigating)
+        store.advanceNavigationStep()
+        assertEquals(1, store.uiState.value.activeStepIndex)
+
+        val originB = GeoPoint(37.7810, -122.4100)
+        var rerouteResult: String? = null
+        val activeReroute = VerifiedAgentOpen(
+            uri = "alpha://maps/reroute",
+            claimId = "rr-active",
+            ticket = 4,
+            nonce = "n-rr-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, res, _ -> rerouteResult = res },
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, activeReroute) { originB })
+        assertTrue(store.uiState.value.isNavigating)
+        assertEquals(0, store.uiState.value.activeStepIndex)
+        assertEquals(originB.latitude, requestedOrigins.last().latitude, 0.0001)
+        assertTrue(rerouteResult.orEmpty().contains(""""state":"navigating""""))
+
+        var stopResult: String? = null
+        val activeStop = VerifiedAgentOpen(
+            uri = "alpha://maps/stop",
+            claimId = "st-active",
+            ticket = 5,
+            nonce = "n-st-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, res, _ -> stopResult = res },
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, activeStop) { originB })
+        assertFalse(store.uiState.value.isNavigating)
+        assertTrue(stopResult.orEmpty().contains(""""state":"stopped""""))
+
+        var noLocErr: String? = null
+        val noLocStore = MapsStore(remoteService = remote)
+        assertTrue(MapsAgentOpenHandler.apply(noLocStore, navOpen) { originA })
+        val missingLocReroute = VerifiedAgentOpen(
+            uri = "alpha://maps/reroute",
+            claimId = "rr-noloc",
+            ticket = 6,
+            nonce = "n-rr-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> noLocErr = err },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(noLocStore, missingLocReroute) { null })
+        assertEquals("LocationUnavailable", noLocErr)
+    }
 }

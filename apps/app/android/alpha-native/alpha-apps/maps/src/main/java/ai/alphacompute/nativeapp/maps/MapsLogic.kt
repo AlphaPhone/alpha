@@ -380,6 +380,68 @@ class MapsStore(
         _uiState.update { it.copy(isNavigating = false, isFollowingUser = false) }
     }
 
+    suspend fun rerouteActiveNavigation(explicitOrigin: GeoPoint? = null): RoutePlan? {
+        val stateBefore = _uiState.value
+        val destination = stateBefore.selectedPlace ?: return null
+        if (!stateBefore.isNavigating) return null
+        val origin = explicitOrigin ?: stateBefore.userLocation ?: return null
+        if (MapsProjection.haversineMeters(origin, destination.point) < MIN_ROUTE_ORIGIN_DISTANCE_METERS) {
+            _uiState.update {
+                it.copy(
+                    userLocation = origin,
+                    isLoadingRoute = false,
+                    statusMessage = "Already at ${destination.name}.",
+                )
+            }
+            return stateBefore.activeRoute
+        }
+        _uiState.update {
+            it.copy(
+                userLocation = origin,
+                isLoadingRoute = true,
+                statusMessage = null,
+            )
+        }
+        val route = try {
+            remoteService.fetchRoute(origin, destination.point, stateBefore.travelMode)
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(isLoadingRoute = false) }
+            throw e
+        } catch (_: Throwable) {
+            _uiState.update {
+                it.copy(
+                    isLoadingRoute = false,
+                    statusMessage = "Unable to reroute right now.",
+                )
+            }
+            return null
+        }
+        if (route == null) {
+            _uiState.update {
+                it.copy(
+                    isLoadingRoute = false,
+                    statusMessage = "No alternate route available.",
+                )
+            }
+            return null
+        }
+        _uiState.update { state ->
+            state.copy(
+                userLocation = origin,
+                isLoadingRoute = false,
+                activeRoute = route,
+                activeStepIndex = 0,
+                isNavigating = true,
+                isFollowingUser = true,
+                cameraCenter = origin,
+                zoom = state.zoom.coerceAtLeast(16.0),
+                activeSheet = MapsSheet.DIRECTIONS,
+                statusMessage = "Route updated.",
+            )
+        }
+        return route
+    }
+
     fun clearDirections() {
         _uiState.update { state ->
             state.copy(
@@ -593,7 +655,12 @@ object MapsAgentOpenHandler {
                     val origin = preOrigin ?: store.uiState.value.userLocation ?: awaitLocation()
                     val route = store.requestDirectionsToSelected(mode, explicitOrigin = origin)
                     if (segment == "navigate" && route != null) store.startNavigation()
-                    verified.reply(true, """{"view":"maps","action":"$segment"}""", null)
+                    val navState = when {
+                        segment == "navigate" && route != null -> "navigating"
+                        origin == null -> "awaiting-location"
+                        else -> "awaiting-confirmation"
+                    }
+                    verified.reply(true, """{"view":"maps","action":"$segment","state":"$navState"}""", null)
                     return true
                 }
                 if (!query.isNullOrBlank()) {
@@ -604,12 +671,50 @@ object MapsAgentOpenHandler {
                         val origin = preOrigin ?: store.uiState.value.userLocation ?: awaitLocation()
                         val route = store.requestDirectionsToSelected(mode, explicitOrigin = origin)
                         if (segment == "navigate" && route != null) store.startNavigation()
-                        verified.reply(true, """{"view":"maps","action":"$segment","place":"${BinderJsonCodec.escape(first.name)}"}""", null)
+                        val navState = when {
+                            segment == "navigate" && route != null -> "navigating"
+                            origin == null -> "awaiting-location"
+                            else -> "awaiting-confirmation"
+                        }
+                        verified.reply(true, """{"view":"maps","action":"$segment","state":"$navState","place":"${BinderJsonCodec.escape(first.name)}"}""", null)
                         return true
                     }
                 }
                 verified.reply(false, null, "NotFound")
                 return false
+            }
+            "reroute", "recalculate" -> {
+                val current = store.uiState.value
+                if (!current.isNavigating || current.selectedPlace == null) {
+                    verified.reply(false, """{"view":"maps","action":"reroute","error":"NotNavigating"}""", "NotNavigating")
+                    return false
+                }
+                val origin = awaitLocation() ?: current.userLocation
+                if (origin == null) {
+                    verified.reply(
+                        false,
+                        """{"view":"maps","action":"reroute","state":"awaiting-location"}""",
+                        "LocationUnavailable",
+                    )
+                    return false
+                }
+                val updated = store.rerouteActiveNavigation(explicitOrigin = origin)
+                if (updated != null) {
+                    verified.reply(true, """{"view":"maps","action":"reroute","state":"navigating"}""", null)
+                    return true
+                }
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            "stop", "stop-navigation", "cancel-navigation" -> {
+                val current = store.uiState.value
+                if (!current.isNavigating) {
+                    verified.reply(false, """{"view":"maps","action":"stop","error":"NotNavigating"}""", "NotNavigating")
+                    return false
+                }
+                store.stopNavigation()
+                verified.reply(true, """{"view":"maps","action":"stop","state":"stopped"}""", null)
+                return true
             }
             "place", null -> {
                 if (lat != null && lng != null && lat in -90.0..90.0 && lng in -180.0..180.0) {

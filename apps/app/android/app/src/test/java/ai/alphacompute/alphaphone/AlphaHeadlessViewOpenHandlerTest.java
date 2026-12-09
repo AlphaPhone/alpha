@@ -38,6 +38,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         final List<AlphaHeadlessViewOpenHandler.LauncherAppEntry> launcherApps;
         boolean allowAgentOpen = true;
         Boolean callbackOutcome = Boolean.TRUE;
+        AlphaHeadlessViewOpenHandler.ActionOpenReceipt nextReceipt;
         boolean allowSettingsRoute = true;
         boolean allowSystemSettings = true;
         boolean allowLaunchPackage = true;
@@ -77,6 +78,34 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             agentOpenHadCallback.add(onCallbackResult != null);
             if (callbackOutcome != null && onCallbackResult != null) {
                 onCallbackResult.accept(callbackOutcome);
+            }
+            return true;
+        }
+
+        @Override public boolean launchAgentOpenWithReceipt(
+            String packageName,
+            String rawUri,
+            String claimId,
+            String payloadJson,
+            Consumer<AlphaHeadlessViewOpenHandler.ActionOpenReceipt> onReceipt
+        ) {
+            if (!allowAgentOpen) return false;
+            agentOpenPackages.add(packageName);
+            agentOpenUris.add(rawUri);
+            agentOpenPayloads.add(payloadJson == null ? "" : payloadJson);
+            agentOpenHadCallback.add(onReceipt != null);
+            if (onReceipt != null) {
+                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt = nextReceipt;
+                if (receipt != null) {
+                    nextReceipt = null;
+                    onReceipt.accept(receipt);
+                } else if (callbackOutcome != null) {
+                    onReceipt.accept(new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+                        Boolean.TRUE.equals(callbackOutcome),
+                        null,
+                        null
+                    ));
+                }
             }
             return true;
         }
@@ -1175,6 +1204,141 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(forwardView, policy, browserExec, rpc));
         assertTrue(rpcPaths.isEmpty());
         assertEquals("alpha://browser/forward", browserExec.agentOpenUris.get(2));
+    }
+
+    @Test public void mapsNavigationOperationSupportsRerouteStopStartAndSelectReceipts() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        RecordingExecutor mapsExec = new RecordingExecutor(Set.of("ai.alphacompute.native.maps"));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true,
+            "{\"view\":\"maps\",\"action\":\"reroute\",\"state\":\"navigating\"}",
+            null
+        );
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteOk =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNotNull(rerouteOk.status());
+        assertEquals("navigating", rerouteOk.status().getString("state"));
+        assertEquals("alpha://maps/reroute", mapsExec.agentOpenUris.get(0));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            false,
+            "{\"view\":\"maps\",\"action\":\"reroute\",\"state\":\"awaiting-location\"}",
+            "LocationUnavailable"
+        );
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteNoLoc =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNotNull(rerouteNoLoc.status());
+        assertEquals("awaiting-location", rerouteNoLoc.status().getString("state"));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "NotNavigating");
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteIdle =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNull(rerouteIdle.status());
+        assertEquals("MAPS_DEVICE_UNAVAILABLE", rerouteIdle.failureCode());
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "NotFound");
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteNotFound =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNull(rerouteNotFound.status());
+        assertEquals("MAPS_NOT_FOUND", rerouteNotFound.failureCode());
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true,
+            "{\"view\":\"maps\",\"action\":\"stop\",\"state\":\"stopped\"}",
+            null
+        );
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome stopOk =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "stop"),
+                policy,
+                mapsExec
+            );
+        assertNotNull(stopOk.status());
+        assertEquals("stopped", stopOk.status().getString("state"));
+        assertEquals("alpha://maps/stop", mapsExec.agentOpenUris.get(4));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "NotNavigating");
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome stopIdle =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "stop"),
+                policy,
+                mapsExec
+            );
+        assertNull(stopIdle.status());
+        assertEquals("MAPS_DEVICE_UNAVAILABLE", stopIdle.failureCode());
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(
+            true,
+            "{\"view\":\"maps\",\"action\":\"navigate\",\"state\":\"awaiting-confirmation\"}",
+            null
+        );
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome startOk =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject()
+                    .put("kind", "start")
+                    .put("request", new JSONObject()
+                        .put("travelMode", "walk")
+                        .put("destination", new JSONObject()
+                            .put("name", "Ferry Building")
+                            .put("coordinates", new JSONObject().put("latitude", 37.7955).put("longitude", -122.3937)))),
+                policy,
+                mapsExec
+            );
+        assertNotNull(startOk.status());
+        assertEquals("awaiting-confirmation", startOk.status().getString("state"));
+        assertEquals("walk", startOk.status().getString("travelMode"));
+        assertEquals("Ferry Building", startOk.status().getString("placeName"));
+
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(true, "{\"view\":\"maps\"}", null);
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome selectOk =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject()
+                    .put("kind", "select")
+                    .put("place", new JSONObject()
+                        .put("name", "Tartine Bakery")
+                        .put("coordinates", new JSONObject().put("latitude", 37.7614).put("longitude", -122.4241))),
+                policy,
+                mapsExec
+            );
+        assertNotNull(selectOk.status());
+        assertEquals("selected", selectOk.status().getString("state"));
+        assertEquals("Tartine Bakery", selectOk.status().getString("placeName"));
+
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome invalidOp =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "unknown"),
+                policy,
+                mapsExec
+            );
+        assertNull(invalidOp.status());
+        assertEquals("MAPS_INVALID_INPUT", invalidOp.failureCode());
+
+        RecordingExecutor uninstalled = new RecordingExecutor(Set.of());
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome missingApp =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "stop"),
+                policy,
+                uninstalled
+            );
+        assertNull(missingApp.status());
+        assertEquals("MAPS_DEVICE_UNAVAILABLE", missingApp.failureCode());
     }
 
     private static JSONObject browserOpenResult(
