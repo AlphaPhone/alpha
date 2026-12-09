@@ -1,0 +1,990 @@
+/* Alpha Prototype — Communications, Inbox & Messaging Domain Styles
+   Strict token parity with prototype/tokens.css & packages/ui */
+
+/* Home cards now use the unified canonical .home-card primitive in shell-domains.css */
+
+/* ============================================================================
+   Shared PhoneTabs, CommsBar & CallStrip (Phone / Messages / Contacts)
+   ============================================================================ */
+.phone-tabs-header {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 3.5rem;
+  padding: max(0.75rem, var(--alpha-safe-top)) 0.5rem 0.25rem;
+  flex-shrink: 0;
+  background: var(--background);
+}
+
+.phone-tabs-start { display: flex; align-items: center; justify-content: flex-start; }
+.phone-tabs-center { display: flex; align-items: center; justify-content: center; }
+.phone-tabs-end { display: flex; align-items: center; justify-content: flex-end; gap: 0.125rem; }
+
+.phone-icon-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  border-radius: var(--radius-panel);
+  background: var(--secondary);
+}
+
+.phone-icon-tab {
+  position: relative;
+  width: 3rem;
+  height: 2.75rem;
+  border-radius: var(--radius-panel);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--foreground);
+  transition: background var(--duration-fast) var(--ease-standard), color var(--duration-fast);
+}
+
+.phone-icon-tab.active,
+.phone-icon-tab[aria-selected="true"] {
+  background: var(--foreground);
+  color: var(--background);
+}
+
+.phone-icon-tab-dot {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.625rem;
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 999px;
+  background: var(--primary);
+}
+
+.comms-dock-wrap {
+  flex-shrink: 0;
+  padding: 0.5rem 0.875rem max(1rem, var(--alpha-safe-bottom));
+  background: var(--background);
+}
+
+.comms-dock {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  min-height: 4rem;
+  padding: 0.375rem 0.5rem 0.375rem 0.5625rem;
+  border-radius: var(--radius-dock);
+  background: var(--secondary);
+  box-shadow: var(--shadow-dock);
+}
+
+.comms-dock.person-ring {
+  box-shadow: none;
+  outline: 1.5px solid var(--primary);
+  outline-offset: -1.5px;
+}
+
+.comms-dock-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 0;
+  background: transparent;
+  padding: 0.5rem 0.25rem 0.5rem 0.5rem;
+  font-size: var(--text-body);
+  line-height: var(--leading-field);
+  color: var(--foreground);
+  outline: none;
+}
+
+.comms-dock-input::placeholder { color: var(--muted-foreground); }
+
+/* CallStrip (stage & overlay) */
+.call-strip-stage {
+  padding: max(0.5rem, var(--alpha-safe-top)) 0.75rem 0.375rem;
+  background: var(--background);
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.call-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 3.25rem;
+  padding: 0.125rem;
+  border-radius: 999px;
+  background: var(--call);
+  color: var(--alpha-foreground);
+  box-shadow: var(--shadow-bar);
+}
+
+.call-strip.ended { background: var(--call-ended); }
+.call-strip.held { background: var(--warn); }
+
+.call-strip-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 3rem;
+  padding: 0 0.75rem;
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  text-align: left;
+  font-size: var(--text-base);
+  font-weight: var(--weight-semibold);
+  color: var(--alpha-foreground);
+}
+
+.call-strip-end {
+  width: 3rem;
+  height: 3rem;
+  min-width: 3rem;
+  border-radius: 999px;
+  background: var(--hangup);
+  color: var(--alpha-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.call-stage-card {
+  border-radius: var(--radius-group);
+  background: var(--secondary);
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.625rem;
+}
+
+.call-stage-controls {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 0.5rem;
+}
+
+.call-ctrl-btn {
+  min-height: 3.5rem;
+  border-radius: var(--radius-action);
+  background: var(--background);
+  color: var(--foreground);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.25rem;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-medium);
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+
+.call-ctrl-btn.active {
+  background: var(--foreground);
+  color: var(--background);
+}
+
+.call-ctrl-btn.danger {
+  background: var(--hangup);
+  color: var(--alpha-foreground);
+}
+
+/* ============================================================================
+   Phone (Recents, Keypad, Voicemail)
+   ============================================================================ */
+.phone-row {
+  width: 100%;
+  min-height: 4rem;
+  padding: 0.5rem 1.25rem;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: left;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+
+.phone-row:hover { background: var(--accent); }
+.phone-row-title { font-size: var(--text-md); font-weight: var(--weight-semibold); color: var(--foreground); }
+.phone-row-title.missed { color: var(--hangup); }
+.phone-row-meta { display: inline-flex; align-items: center; gap: 0.375rem; font-size: var(--text-sm); color: var(--muted-foreground); }
+
+.keypad-wrap {
+  max-width: 24rem;
+  margin: 0 auto;
+  padding: 0.25rem 1.5rem 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.keypad-display {
+  width: 100%;
+  min-height: 4.5rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+}
+
+.keypad-input {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: center;
+  font-size: var(--text-keypad-number);
+  font-weight: var(--weight-medium);
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+  outline: none;
+}
+
+.keypad-match-pill {
+  max-width: 100%;
+  min-height: 2.5rem;
+  padding: 0.25rem 0.875rem;
+  border-radius: 999px;
+  background: var(--secondary);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--text-sm);
+}
+
+.keypad-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  justify-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
+.keypad-key {
+  width: 4.5rem;
+  height: 4.5rem;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--foreground);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.0625rem;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+
+.keypad-key:hover { background: var(--accent); }
+.keypad-digit { font-size: var(--text-keypad-digit); font-weight: var(--weight-medium); line-height: 1; }
+.keypad-letters { font-size: var(--text-keypad-letters); font-weight: var(--weight-semibold); color: var(--muted-foreground); min-height: 0.75rem; }
+
+.keypad-foot {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  align-items: center;
+  justify-items: center;
+  padding-top: 0.25rem;
+}
+
+.keypad-dial-btn {
+  grid-column: 2;
+  width: 4.5rem;
+  height: 4.5rem;
+  border-radius: 999px;
+  background: var(--dial);
+  color: var(--dial-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.keypad-bksp-btn { grid-column: 3; }
+
+.voicemail-card {
+  margin: 0.5rem 1rem;
+  padding: 0.875rem;
+  border-radius: var(--radius-panel);
+  background: var(--secondary);
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.voicemail-transcript {
+  margin: 0;
+  font-size: var(--text-base);
+  line-height: var(--leading-transcript);
+  color: var(--foreground);
+}
+
+.voicemail-player {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.voicemail-slider {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--foreground);
+}
+
+.voicemail-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.voicemail-actions > * { flex: 1; }
+
+/* ============================================================================
+   Messages (SMS/MMS) & Shared Chat Timeline (Telegram / Slack / Signal)
+   ============================================================================ */
+.faces-stack {
+  position: relative;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex-shrink: 0;
+}
+
+.faces-stack .face-a {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1.875rem;
+  height: 1.875rem;
+}
+
+.faces-stack .face-b {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 1.875rem;
+  height: 1.875rem;
+  border-radius: 999px;
+  box-shadow: 0 0 0 2px var(--background);
+}
+
+.chat-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+  padding: 0.5rem 1rem 1rem;
+}
+
+.chat-date-divider {
+  align-self: center;
+  margin: 0.5rem 0 0.25rem;
+  padding: 0.1875rem 0.625rem;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--muted-foreground);
+  font-size: var(--text-2xs);
+  font-weight: var(--weight-semibold);
+}
+
+.msg-wrap {
+  display: flex;
+  flex-direction: column;
+  max-width: 82%;
+  gap: 0.125rem;
+}
+
+.msg-wrap.out { align-self: flex-end; align-items: flex-end; }
+.msg-wrap.in { align-self: flex-start; align-items: flex-start; }
+
+.msg-sender {
+  font-size: var(--text-caption);
+  font-weight: var(--weight-semibold);
+  color: var(--muted-foreground);
+  padding: 0.25rem 0.375rem 0;
+}
+
+.msg-bubble-btn {
+  text-align: left;
+  border-radius: var(--radius-tile);
+  padding: 0.625rem 0.9375rem;
+  font-size: var(--text-body);
+  line-height: var(--leading-detail);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  transition: outline var(--duration-fast);
+}
+
+.msg-wrap.out .msg-bubble-btn {
+  background: var(--foreground);
+  color: var(--background);
+}
+
+.msg-wrap.in .msg-bubble-btn {
+  background: var(--secondary);
+  color: var(--secondary-foreground);
+}
+
+.msg-bubble-btn.highlighted {
+  outline: 2px solid var(--alpha);
+  outline-offset: 2px;
+}
+
+.msg-quote-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.0625rem;
+  padding: 0.25rem 0.5rem;
+  margin-bottom: 0.375rem;
+  border-left: 2px solid var(--primary);
+  border-radius: var(--radius-box);
+  background: color-mix(in oklch, var(--foreground) 8%, transparent);
+  font-size: var(--text-xs);
+  text-align: left;
+}
+
+.msg-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0 0.375rem;
+  font-size: var(--text-2xs);
+  color: var(--muted-foreground);
+}
+
+.msg-meta.failed { color: var(--hangup); }
+
+.msg-reactions {
+  display: inline-flex;
+  gap: 0.25rem;
+  margin-top: 0.125rem;
+}
+
+.msg-reaction-pill {
+  min-height: 1.75rem;
+  padding: 0 0.5rem;
+  border-radius: 999px;
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  font-size: var(--text-xs);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.msg-reaction-pill.mine {
+  border-color: var(--alpha);
+  background: color-mix(in oklch, var(--alpha) 14%, var(--secondary));
+}
+
+.msg-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  padding: 0.25rem;
+  margin-top: 0.25rem;
+  border-radius: var(--radius-md);
+  background: var(--popover);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+
+.msg-action-item {
+  min-height: 2.25rem;
+  padding: 0 0.625rem;
+  border-radius: var(--radius-option);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.msg-action-item:hover { background: var(--accent); }
+.msg-action-item.danger { color: var(--hangup); }
+
+.alpha-draft-bubble {
+  align-self: flex-end;
+  max-width: 86%;
+  margin: 0.5rem 0.75rem 0.25rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: var(--radius-xl);
+  border-bottom-right-radius: var(--radius-box);
+  border: 1.5px dashed var(--alpha);
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.alpha-draft-head {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+}
+
+.alpha-draft-mark {
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 999px;
+  background: var(--alpha);
+  color: var(--alpha-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.alpha-draft-mark svg { width: 100%; height: 100%; transform: scale(1.18); }
+
+.msg-accessories {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.25rem 1rem;
+  font-size: var(--text-caption);
+  color: var(--muted-foreground);
+}
+
+.mention-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.0625rem 0.375rem;
+  border-radius: var(--radius-box);
+  background: color-mix(in oklch, var(--primary) 16%, transparent);
+  color: var(--primary);
+  font-weight: var(--weight-semibold);
+  font-size: inherit;
+}
+
+.thread-reply-pill {
+  margin-top: 0.25rem;
+  min-height: 2rem;
+  padding: 0 0.625rem;
+  border-radius: 999px;
+  background: color-mix(in oklch, var(--primary) 12%, transparent);
+  color: var(--primary);
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+/* ============================================================================
+   Contacts Detail, Full-Screen Editor & Review Card
+   ============================================================================ */
+.contact-hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1.25rem 1rem;
+  text-align: center;
+}
+
+.contact-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.75rem;
+}
+
+.contact-action-circle {
+  width: 3.5rem;
+  height: 3.5rem;
+  border-radius: 999px;
+  background: var(--secondary);
+  color: var(--foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.contact-action-circle:hover { background: var(--accent); }
+
+.contact-confirm-bar {
+  display: flex;
+  gap: 0.5rem;
+  padding: 0 1rem 0.5rem;
+}
+
+.contact-confirm-bar .btn-keep { flex: 1; }
+.contact-confirm-bar .btn-del { flex: 2; }
+
+.contact-diff-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+  padding: 0.75rem;
+  border-radius: var(--radius-md);
+  background: var(--background);
+  border: 1px solid var(--border);
+}
+
+.diff-line { font-size: var(--text-sm); overflow-wrap: anywhere; }
+.diff-line.removed { color: var(--muted-foreground); text-decoration: line-through; }
+.diff-line.added { color: var(--foreground); font-weight: var(--weight-semibold); }
+
+.choice-row-btn {
+  width: 100%;
+  min-height: 3.5rem;
+  padding: 0.625rem 0.875rem;
+  border-radius: var(--radius-action);
+  border: 1px solid var(--border);
+  background: var(--background);
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  text-align: left;
+}
+
+.choice-row-btn:hover { background: var(--accent); }
+
+.full-overlay-pane {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-50);
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ============================================================================
+   Inbox (Rows, Multi-Select, Message View, Full-Screen Composer)
+   ============================================================================ */
+.mail-row-wrap {
+  display: flex;
+  align-items: stretch;
+  border-bottom: 1px solid color-mix(in oklch, var(--border) 50%, transparent);
+}
+
+.mail-row {
+  flex: 1;
+  min-width: 0;
+  padding: 0.75rem 1rem;
+  display: grid;
+  grid-template-columns: 0.625rem minmax(0, 1fr) auto;
+  gap: 0.625rem;
+  align-items: start;
+  text-align: left;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+
+.mail-row:hover { background: color-mix(in oklch, var(--accent) 50%, transparent); }
+.mail-row.selected { background: color-mix(in oklch, var(--alpha) 10%, var(--background)); }
+
+.mail-unread-dot {
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-top: 0.375rem;
+  border-radius: 999px;
+  background: var(--alpha);
+  display: block;
+}
+
+.mail-sender {
+  font-size: var(--text-base);
+  font-weight: var(--weight-medium);
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-row.unread .mail-sender,
+.mail-row.unread .mail-subject { font-weight: var(--weight-bold); }
+
+.mail-subject {
+  font-size: var(--text-subject);
+  color: var(--foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-snippet {
+  font-size: var(--text-snippet);
+  color: var(--muted-foreground);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mail-row-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 0.375rem;
+  font-size: var(--text-xs);
+  color: var(--muted-foreground);
+}
+
+.mail-select-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 1rem 0.5rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--secondary);
+}
+
+.mail-options-menu {
+  position: absolute;
+  top: calc(max(0.75rem, var(--alpha-safe-top)) + 3.25rem);
+  right: 0.75rem;
+  z-index: var(--z-sheet);
+  width: 15.5rem;
+  border-radius: var(--radius-panel);
+  background: var(--popover);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-menu);
+  padding: 0.375rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.125rem;
+}
+
+.mail-menu-item {
+  width: 100%;
+  min-height: 2.75rem;
+  padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-option);
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  text-align: left;
+  font-size: var(--text-sm);
+  color: var(--foreground);
+}
+
+.mail-menu-item:hover { background: var(--accent); }
+.mail-menu-item.danger { color: var(--destructive); }
+
+.inbox-search-header {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  min-height: 3.5rem;
+  padding: max(0.75rem, var(--alpha-safe-top)) 0.5rem 0.375rem;
+  background: var(--background);
+}
+
+.recipient-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem;
+  padding: 0.375rem 0.625rem;
+  border-radius: var(--radius-lg);
+  background: var(--secondary);
+}
+
+.recipient-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1875rem 0.375rem 0.1875rem 0.625rem;
+  border-radius: 999px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  font-size: var(--text-xs);
+}
+
+.recipient-chip.invalid {
+  border-color: var(--destructive);
+  color: var(--destructive);
+}
+
+.recipient-inline-input {
+  flex: 1;
+  min-width: 7rem;
+  min-height: 2.25rem;
+  border: 0;
+  background: transparent;
+  font-size: var(--text-sm);
+  outline: none;
+}
+
+/* ============================================================================
+   Messaging (Telegram, Slack, Signal) — AuthStepFrame, Pinned, Composer, QR
+   ============================================================================ */
+.auth-step-frame {
+  padding: 1.5rem 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  max-width: 24rem;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.auth-step-platform {
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  letter-spacing: var(--tracking-caps);
+  text-transform: uppercase;
+  color: var(--primary);
+}
+
+.qr-frame {
+  padding: 1rem;
+  border-radius: var(--radius-lg);
+  background: var(--background);
+  border: 1px solid var(--border);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+}
+
+.pinned-msg-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  padding: 0.375rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  background: var(--secondary);
+  flex-shrink: 0;
+}
+
+.pinned-msg-bar-accent {
+  width: 3px;
+  height: 1.75rem;
+  border-radius: 999px;
+  background: var(--primary);
+  flex-shrink: 0;
+}
+
+.chat-composer-wrap {
+  flex-shrink: 0;
+  padding: 0.5rem 0.75rem max(0.875rem, var(--alpha-safe-bottom));
+  border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+  background: var(--background);
+  display: flex;
+  flex-direction: column;
+  gap: 0.375rem;
+}
+
+.chat-composer-bar {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.25rem 0.375rem;
+  border-radius: var(--radius-dock);
+  background: var(--secondary);
+}
+
+.chat-composer-input {
+  flex: 1;
+  min-width: 0;
+  min-height: 2.75rem;
+  border: 0;
+  background: transparent;
+  padding: 0.5rem 0.375rem;
+  font-size: var(--text-body);
+  outline: none;
+}
+
+.chat-composer-input::placeholder { color: var(--muted-foreground); }
+
+.jump-latest-wrap {
+  position: sticky;
+  bottom: 0.75rem;
+  display: flex;
+  justify-content: flex-end;
+  padding-right: 0.75rem;
+  pointer-events: none;
+}
+
+.jump-latest-btn {
+  pointer-events: auto;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 999px;
+  background: var(--popover);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-md);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.unread-pill {
+  min-width: 1.375rem;
+  height: 1.375rem;
+  padding: 0 0.4375rem;
+  border-radius: 999px;
+  background: var(--alpha);
+  color: var(--alpha-foreground);
+  font-size: var(--text-badge);
+  font-weight: var(--weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.mention-badge {
+  min-width: 1.375rem;
+  height: 1.375rem;
+  padding: 0 0.375rem;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: var(--text-badge);
+  font-weight: var(--weight-bold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.saved-badge {
+  width: 2.75rem;
+  height: 2.75rem;
+  border-radius: 999px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.draft-review-card {
+  border-radius: var(--radius-tile);
+  background: var(--secondary);
+  border: 1px solid color-mix(in oklch, var(--alpha) 35%, var(--border));
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.draft-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.625rem 0.875rem 0.25rem;
+  font-size: var(--text-xs);
+  font-weight: var(--weight-semibold);
+  color: var(--primary);
+}
+
+.draft-review-body {
+  padding: 0.25rem 0.875rem 0.75rem;
+  font-size: var(--text-sm);
+  line-height: var(--leading-normal);
+  color: var(--foreground);
+  white-space: pre-wrap;
+}
+
+.draft-review-foot {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.5rem 0.875rem;
+  border-top: 1px solid color-mix(in oklch, var(--border) 60%, transparent);
+}

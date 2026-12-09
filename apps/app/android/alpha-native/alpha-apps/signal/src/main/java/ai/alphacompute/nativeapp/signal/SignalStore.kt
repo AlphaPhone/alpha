@@ -33,6 +33,10 @@ data class SignalUiState(
     val inChatSearchQuery: String = "",
     val inChatSearchResults: List<SignalSearchResult> = emptyList(),
     val composerText: String = "",
+    val pendingAttachments: List<PendingSignalAttachment> = emptyList(),
+    val attachmentPayloads: Map<String, SignalAttachmentPayload> = emptyMap(),
+    val loadingAttachmentIds: Set<String> = emptySet(),
+    val attachmentErrors: Map<String, String> = emptyMap(),
     val sendingMessage: Boolean = false,
     val draftingReply: Boolean = false,
     val pendingProposal: SignalSendProposal? = null,
@@ -52,6 +56,9 @@ data class SignalUiState(
 
     val activeChat: SignalChat?
         get() = activeChatId?.let { id -> chats.firstOrNull { it.id == id } }
+
+    val canSendMessage: Boolean
+        get() = (composerText.isNotBlank() || pendingAttachments.isNotEmpty()) && !sendingMessage
 }
 
 class SignalStore(
@@ -203,6 +210,10 @@ class SignalStore(
                         activeChatId = null,
                         messages = emptyList(),
                         composerText = "",
+                        pendingAttachments = emptyList(),
+                        attachmentPayloads = emptyMap(),
+                        loadingAttachmentIds = emptySet(),
+                        attachmentErrors = emptyMap(),
                         pendingProposal = null,
                         statusMessage = if (res.value) "Signal device unlinked and local keys wiped." else "Signal device unlinked.",
                         errorBanner = null,
@@ -285,6 +296,10 @@ class SignalStore(
                 inChatSearchQuery = "",
                 inChatSearchResults = emptyList(),
                 composerText = prefillDraft?.trim() ?: "",
+                pendingAttachments = emptyList(),
+                attachmentPayloads = emptyMap(),
+                loadingAttachmentIds = emptySet(),
+                attachmentErrors = emptyMap(),
                 statusMessage = null,
                 errorBanner = null,
             )
@@ -302,6 +317,10 @@ class SignalStore(
                 inChatSearchQuery = "",
                 inChatSearchResults = emptyList(),
                 composerText = "",
+                pendingAttachments = emptyList(),
+                attachmentPayloads = emptyMap(),
+                loadingAttachmentIds = emptySet(),
+                attachmentErrors = emptyMap(),
                 statusMessage = null,
             )
         }
@@ -312,14 +331,120 @@ class SignalStore(
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
     }
 
+    fun addPendingAttachment(attachment: PendingSignalAttachment): Boolean {
+        val current = _uiState.value.pendingAttachments
+        if (current.size >= MAX_PENDING_ATTACHMENTS) {
+            _uiState.update { it.copy(errorBanner = "Up to $MAX_PENDING_ATTACHMENTS attachments can be sent at once.") }
+            return false
+        }
+        if (attachment.bytes.isEmpty()) {
+            _uiState.update { it.copy(errorBanner = "Selected file is empty.") }
+            return false
+        }
+        val currentBytes = current.sumOf { it.sizeBytes.toLong() }
+        if (currentBytes + attachment.sizeBytes > MAX_MESSAGE_ATTACHMENT_BYTES) {
+            _uiState.update { it.copy(errorBanner = "Attachments in one message cannot exceed 4 MiB in total.") }
+            return false
+        }
+        _uiState.update { state ->
+            state.copy(
+                pendingAttachments = state.pendingAttachments + attachment,
+                errorBanner = null,
+            )
+        }
+        return true
+    }
+
+    fun removePendingAttachment(localId: String) {
+        _uiState.update { state ->
+            state.copy(
+                pendingAttachments = state.pendingAttachments.filterNot { it.localId == localId },
+                errorBanner = null,
+            )
+        }
+    }
+
+    fun reportStatusMessage(message: String) {
+        _uiState.update { it.copy(statusMessage = message, errorBanner = null) }
+    }
+
+    fun reportError(message: String) {
+        _uiState.update { it.copy(errorBanner = message) }
+    }
+
+    suspend fun loadAttachment(attachmentId: String): Boolean {
+        val safeId = attachmentId.trim()
+        if (safeId.isEmpty()) return false
+        val snapshot = _uiState.value
+        if (snapshot.attachmentPayloads.containsKey(safeId)) return true
+        if (snapshot.loadingAttachmentIds.contains(safeId)) return false
+        val chatId = snapshot.activeChatId
+        _uiState.update { state ->
+            state.copy(
+                loadingAttachmentIds = state.loadingAttachmentIds + safeId,
+                attachmentErrors = state.attachmentErrors - safeId,
+            )
+        }
+        return when (val res = api.getAttachment(safeId)) {
+            is SignalApiResult.Ok -> {
+                _uiState.update { state ->
+                    if (state.activeChatId != chatId) {
+                        state
+                    } else {
+                        state.copy(
+                            attachmentPayloads = withCachedPayload(state.attachmentPayloads, safeId, res.value),
+                            loadingAttachmentIds = state.loadingAttachmentIds - safeId,
+                            attachmentErrors = state.attachmentErrors - safeId,
+                        )
+                    }
+                }
+                true
+            }
+            is SignalApiResult.Error -> {
+                _uiState.update { state ->
+                    state.copy(
+                        loadingAttachmentIds = state.loadingAttachmentIds - safeId,
+                        attachmentErrors = state.attachmentErrors + (safeId to res.message),
+                    )
+                }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { state ->
+                    state.copy(
+                        loadingAttachmentIds = state.loadingAttachmentIds - safeId,
+                        attachmentErrors = state.attachmentErrors + (safeId to res.message),
+                        unreachable = true,
+                    )
+                }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { state ->
+                    state.copy(
+                        loadingAttachmentIds = state.loadingAttachmentIds - safeId,
+                        notOffered = true,
+                    )
+                }
+                false
+            }
+        }
+    }
+
     suspend fun sendMessage(userInitiatedTap: Boolean = true): Boolean {
         if (!userInitiatedTap) return false
         val state = _uiState.value
         val chatId = state.activeChatId ?: return false
         val text = state.composerText.trim()
-        if (text.isEmpty() || state.sendingMessage) return false
+        val attachments = state.pendingAttachments
+        if ((text.isEmpty() && attachments.isEmpty()) || state.sendingMessage) return false
         _uiState.update { it.copy(sendingMessage = true, errorBanner = null) }
-        return when (val res = api.sendMessage(chatId, text)) {
+        val res = if (attachments.isNotEmpty()) {
+            api.sendMediaMessage(chatId, text, attachments)
+        } else {
+            api.sendMessage(chatId, text)
+        }
+        return when (res) {
             is SignalApiResult.Ok -> {
                 val sent = res.value
                 _uiState.update { current ->
@@ -327,15 +452,25 @@ class SignalStore(
                         .sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
                     val updatedChats = current.chats.map { row ->
                         if (row.id == chatId) {
-                            row.copy(lastMessage = sent.text, lastMessageAt = sent.timestamp, unreadCount = 0)
+                            row.copy(lastMessage = sent.previewLabel, lastMessageAt = sent.timestamp, unreadCount = 0)
                         } else {
                             row
                         }
+                    }
+                    val nextPayloads = if (attachments.size == sent.attachments.size) {
+                        sent.attachments.indices.fold(current.attachmentPayloads) { cached, i ->
+                            val remoteAtt = sent.attachments[i]
+                            withCachedPayload(cached, remoteAtt.id, SignalAttachmentPayload(remoteAtt, attachments[i].bytes))
+                        }
+                    } else {
+                        current.attachmentPayloads
                     }
                     current.copy(
                         messages = merged,
                         chats = sortChats(updatedChats),
                         composerText = "",
+                        pendingAttachments = emptyList(),
+                        attachmentPayloads = nextPayloads,
                         sendingMessage = false,
                         errorBanner = null,
                     )
@@ -517,6 +652,29 @@ class SignalStore(
     }
 
     companion object {
+        const val MAX_PENDING_ATTACHMENTS = 4
+        const val MAX_MESSAGE_ATTACHMENT_BYTES = 4 * 1024 * 1024
+        const val MAX_CACHED_ATTACHMENT_BYTES = 16L * 1024 * 1024
+        const val AUTO_LOAD_IMAGE_MAX_BYTES = 1024 * 1024
+
+        fun withCachedPayload(
+            payloads: Map<String, SignalAttachmentPayload>,
+            attachmentId: String,
+            payload: SignalAttachmentPayload,
+        ): Map<String, SignalAttachmentPayload> {
+            val kept = LinkedHashMap(payloads - attachmentId)
+            kept[attachmentId] = payload
+            var total = kept.values.sumOf { it.bytes.size.toLong() }
+            val oldest = kept.keys.iterator()
+            while (total > MAX_CACHED_ATTACHMENT_BYTES && oldest.hasNext()) {
+                val id = oldest.next()
+                if (id == attachmentId) continue
+                total -= kept.getValue(id).bytes.size
+                oldest.remove()
+            }
+            return kept
+        }
+
         fun sortChats(chats: List<SignalChat>): List<SignalChat> =
             chats.sortedWith(
                 compareByDescending<SignalChat> { it.lastMessageAt ?: 0L }
@@ -527,7 +685,15 @@ class SignalStore(
         fun isSensitiveThread(chatId: String, messages: List<SignalMessage>): Boolean =
             OtpRedactionGuard.looksLikeSensitiveThread(
                 chatId = chatId,
-                recentBodies = messages.filterNot { it.isOutbound }.map { it.text },
+                recentBodies = messages.filterNot { it.isOutbound }.flatMap { msg ->
+                    buildList {
+                        if (msg.text.isNotBlank()) add(msg.text)
+                        for (att in msg.attachments) {
+                            att.caption?.takeIf { it.isNotBlank() }?.let(::add)
+                            att.fileName?.takeIf { it.isNotBlank() }?.let(::add)
+                        }
+                    }
+                },
             )
     }
 }

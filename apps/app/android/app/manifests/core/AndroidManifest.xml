@@ -25,6 +25,17 @@
   <package android:name="com.android.systemui" />
  </queries>
  <application>
+  <service android:name=".AlphaKeyboardDictationService" android:label="@string/alpha_keyboard_dictation_name"
+   android:exported="true" android:permission="android.permission.BIND_INPUT_METHOD">
+   <intent-filter><action android:name="android.view.InputMethod" /></intent-filter>
+   <meta-data android:name="android.view.im" android:resource="@xml/alpha_keyboard_dictation" />
+  </service>
+  <service android:name=".AlphaQuickSettingsTile" android:enabled="false" android:label="@string/alpha_quick_settings_label"
+   android:icon="@drawable/notification_icon" android:exported="true"
+   android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+   <intent-filter><action android:name="android.service.quicksettings.action.QS_TILE" /></intent-filter>
+   <meta-data android:name="android.service.quicksettings.TOGGLEABLE_TILE" android:value="false" />
+  </service>
   <activity android:name=".AlphaUpdateConfirmationActivity" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC" android:excludeFromRecents="true" android:noHistory="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
   <activity android:name=".MainActivity" android:exported="false" android:excludeFromRecents="true" tools:replace="android:exported" />
   <activity android:name=".AlphaHeadlessNoticeActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay" />

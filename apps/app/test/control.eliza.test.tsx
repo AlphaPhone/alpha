@@ -5,7 +5,7 @@ import { owned } from "@repo/eliza-harness";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { Machine as Ask } from "../gen/app__ask.effect.vibe";
 import ask from "../src/ask/index.tsx";
-import { askExample, askExampleLines, closeAll, fill, openOver, press, underAct, until } from "./alpha.tsx";
+import { askExample, askExampleLines, button, closeAll, drawn, fill, openOver, press, underAct, until } from "./alpha.tsx";
 import { elizaWorld } from "./eliza/world.vibe";
 
 type OwnedHarness = Awaited<ReturnType<typeof owned>>;
@@ -43,6 +43,7 @@ interface ControlStatePayload {
     readonly opId: number;
     readonly outcome: string;
     readonly postSnapshotId?: number;
+    readonly pressAccepted?: true;
   }[];
 }
 
@@ -83,24 +84,27 @@ function flattenedMessageText(messages: readonly { readonly role: string; readon
 }
 
 // spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease"
-it('runs the resident agent DEVICE_CONTROL loop with alpha_device_control context, lease approval, postSnapshotId receipt, and safety refusals (spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
-  const { alpha } = await openOver(elizaWorld(mine), askExample);
+it('keeps the external screen private before approving Phone Use and verifies the resulting action (spec/app/control/index.md, "Story: Control a third-party app within an owner-approved lease")', async () => {
+  const { alpha } = await openOver(elizaWorld(mine), askExample, { surface: { mode: "overlay" } });
   const asking = ask.runtime(alpha);
   await until(alpha, asking, Ask, (state) => state.conversation !== "");
 
+  const fixtureUrl = "https://example.org/alpha-phone-use-private-fixture";
+  const fixtureNode = "w7_n41";
+  const fixtureLink = "Alpha fixture details link";
   const obs1 = await mine.agentSays<{ readonly snapshotId: number }>("/api/alpha-control/observe", {
     tier: "TierAccessibility",
     capabilities: ["ui.observe.v1", "ui.act.v1", "app.launch.v1", "ui.screenshot.throttled.v1"],
     packageName: "org.mozilla.firefox",
     activityName: "org.mozilla.fenix.HomeActivity",
-    webUri: "https://example.org",
+    webUri: fixtureUrl,
     protection: "ScreenClear",
     windowCount: 1,
     nodes: [
       {
-        nodeId: "w1_n0",
+        nodeId: fixtureNode,
         role: "Link",
-        text: "More information",
+        text: fixtureLink,
         bounds: { left: 24, top: 320, right: 420, bottom: 392 },
         clickable: true,
         editable: false,
@@ -118,19 +122,19 @@ it('runs the resident agent DEVICE_CONTROL loop with alpha_device_control contex
     foreground: {
       snapId: snap1,
       packageName: "org.mozilla.firefox",
-      webUri: "https://example.org/",
+      webUri: fixtureUrl,
       targetKind: "AllowedApp",
       protection: "ScreenClear",
     },
     leaseRequest: null,
   });
 
-  const prompt1 = "Click More information in Firefox.";
-  const reply1 = "I could not click that yet because Firefox needs your permission first.";
+  const prompt1 = "Read the currently visible Firefox screen.";
+  const reply1 = "I need your permission before reading Firefox.";
   await mine.script({
     kind: "tool",
     name: "DEVICE_CONTROL",
-    input: { op: { type: "ui_click", snapshotId: snap1, expectedPackage: "org.mozilla.firefox", nodeId: "w1_n0" } },
+    input: { op: { type: "ui_read_tree", includeNonInteractive: false, maxNodes: 80 } },
   }, prompt1);
   await mine.script({
     kind: "text",
@@ -143,44 +147,46 @@ it('runs the resident agent DEVICE_CONTROL loop with alpha_device_control contex
   const askedAfterFirst = await mine.asked();
   const afterLeaseRequired = await mine.agentSays<ControlStatePayload>("/api/alpha/control/state");
   expect(askExampleLines()).toContain(reply1);
-  expect(afterLeaseRequired.leaseRequest).toMatchObject({
-    packageName: "org.mozilla.firefox",
-    requestedOp: "ui_click",
+  expect(afterLeaseRequired).toMatchObject({
+    lease: { status: "LeaseInactive" },
+    leaseRequest: { packageName: "org.mozilla.firefox", requestedOp: "ui_read_tree" },
+    pending: null,
   });
+  expect(afterLeaseRequired.leaseRequest?.requestedAt).toBeGreaterThan(0);
 
-  const sawControlContext = askedAfterFirst.some((messages) => {
-    const joined = flattenedMessageText(messages);
-    return joined.includes("org.mozilla.firefox")
-      && joined.includes("https://example.org/")
-      && joined.includes(`snapshotId=${snap1}`)
-      && joined.includes("w1_n0")
-      && joined.includes("More information");
-  });
-  expect(sawControlContext).toBe(true);
-  expect(afterLeaseRequired.pending).toBeNull();
+  const modelInputBeforeApproval = askedAfterFirst.map(flattenedMessageText).join("\n");
+  expect(modelInputBeforeApproval).toContain(prompt1);
+  for (const privateValue of [fixtureUrl, fixtureNode, fixtureLink, `snapshotId=${snap1}`]) {
+    expect(modelInputBeforeApproval).not.toContain(privateValue);
+  }
 
-  const granted = await mine.agentSays<{ readonly lease: ControlStatePayload["lease"] }>("/api/alpha/control/lease", {
-    packageName: "org.mozilla.firefox",
-    maxOps: 4,
-    durationMs: 60_000,
-  });
-  expect(granted.lease).toMatchObject({
-    packageName: "org.mozilla.firefox",
-    maxOps: 4,
-    status: "LeaseActive",
-  });
-  const afterGrantState = await mine.agentSays<ControlStatePayload>("/api/alpha/control/state");
-  expect(afterGrantState.leaseRequest).toBeNull();
+  await vi.waitFor(async () => {
+    await drawn(() => undefined);
+    expect(document.querySelector("[data-alpha-control-lease-request]")?.textContent).toContain("Allow Alpha in org.mozilla.firefox");
+    expect(button("Approve")?.disabled).toBe(false);
+  }, { timeout: 10_000, interval: 100 });
+  await press("Approve");
+  await vi.waitFor(async () => {
+    const afterGrantState = await mine.agentSays<ControlStatePayload>("/api/alpha/control/state");
+    expect(afterGrantState).toMatchObject({
+      lease: { packageName: "org.mozilla.firefox", maxOps: 6, usedOps: 0, status: "LeaseActive" },
+      leaseRequest: null,
+      pending: null,
+    });
+    await drawn(() => undefined);
+    expect(document.querySelector("[data-alpha-control-banner]")?.textContent).toContain("0/6");
+  }, { timeout: 10_000, interval: 100 });
 
-  const prompt2 = "Go ahead and click More information now.";
+  const prompt2 = "Go ahead and click the fixture link in Firefox now.";
+  const reply2 = `I clicked ${fixtureLink} in Firefox.`;
   await mine.script({
     kind: "tool",
     name: "DEVICE_CONTROL",
-    input: { op: { type: "ui_click", snapshotId: snap1, expectedPackage: "org.mozilla.firefox", nodeId: "w1_n0" } },
+    input: { op: { type: "ui_click", snapshotId: snap1, expectedPackage: "org.mozilla.firefox", nodeId: fixtureNode } },
   }, prompt2);
   await mine.script({
     kind: "text",
-    parts: ["[answer] I clicked More information in Firefox."],
+    parts: [`[answer] ${reply2}`],
   }, prompt2);
 
   let observedOpId = 0;
@@ -217,19 +223,20 @@ it('runs the resident agent DEVICE_CONTROL loop with alpha_device_control contex
     });
     postSnapshotId = refreshed.snapshotId;
 
-    const receipt = await mine.agentSays<{ readonly receipt: { readonly opId: number; readonly postSnapshotId?: number } }>("/api/alpha-control/receipt", {
+    const receipt = await mine.agentSays<{ readonly receipt: ControlStatePayload["recentReceipts"][number] }>("/api/alpha-control/receipt", {
       opId: queued.opId,
       outcome: "done",
       postSnapshotId,
+      pressAccepted: true,
     });
-    expect(receipt.receipt.postSnapshotId).toBe(postSnapshotId);
+    expect(receipt.receipt).toMatchObject({ postSnapshotId, pressAccepted: true });
   }, { timeout: 30_000, interval: 50 });
 
   await fill("Ask Alpha", prompt2);
   await press("Send");
   await nativeExecutor;
   await until(alpha, asking, Ask, (state) => state.turn.outcome === "Confirmed");
-  expect(askExampleLines()).toContain("I clicked More information in Firefox.");
+  expect(askExampleLines()).toContain(reply2);
 
   const afterClickState = await mine.agentSays<ControlStatePayload>("/api/alpha/control/state");
   expect(afterClickState.pending).toBeNull();
@@ -239,6 +246,7 @@ it('runs the resident agent DEVICE_CONTROL loop with alpha_device_control contex
     opId: observedOpId,
     outcome: "done",
     postSnapshotId,
+    pressAccepted: true,
   }));
 
   // spec/app/control/index.md, "Protected screens, blocked apps, stale snapshots, exhausted leases, and engaged kill-switches always refuse dispatch"

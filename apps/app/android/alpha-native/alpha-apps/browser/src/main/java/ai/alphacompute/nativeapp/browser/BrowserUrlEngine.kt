@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import java.net.URI
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
@@ -41,13 +42,27 @@ object BrowserUrlEngine {
     const val MAX_INPUT_LENGTH = 8_192
     const val DESKTOP_USER_AGENT =
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+    const val MOBILE_FALLBACK_USER_AGENT =
+        "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
 
     private val SCHEME_PREFIX = Regex("^([A-Za-z][A-Za-z0-9+.-]*):(.*)$")
+    private val WEBVIEW_WV_TOKEN_PATTERN = Regex(";\\s*wv(?=\\s*[;)])", RegexOption.IGNORE_CASE)
+    private val WEBVIEW_VERSION_TOKEN_PATTERN = Regex("\\bVersion/\\d+(?:\\.\\d+)*\\s+(?=Chrome/)", RegexOption.IGNORE_CASE)
+    private val MULTI_SPACE_PATTERN = Regex("\\s{2,}")
     private val HOST_PATTERN = Regex(
         "^(localhost|\\[[0-9a-fA-F:.]+\\]|(?:[A-Za-z0-9-]+\\.)+[A-Za-z]{2,63}|(?:\\d{1,3}\\.){3}\\d{1,3})(?::\\d{1,5})?(?:[/?#].*)?$",
     )
     private val EMAIL_PATTERN = Regex("^[^\\s/@:?#%]+@[^\\s/@:?#%]+\\.[^\\s/@:?#%]+$")
-    private val ALLOWED_EXTERNAL_SCHEMES = setOf("mailto", "tel", "sms", "geo")
+    private val ALLOWED_EXTERNAL_SCHEMES = setOf("mailto", "tel", "sms", "geo", "alphaphone", "slack")
+    private val ALPHA_APP_LINK_HOSTS = setOf(
+        "cloud.alphaphone.dev",
+        "cloud-staging.alphaphone.dev",
+    )
+    private val ALPHA_APP_LINK_CALLBACK_PATHS = setOf(
+        "/alphaphone/auth/callback",
+        "/alphaphone/connect/return",
+        "/alphaphone/billing/return",
+    )
     private val BLOCKED_SCHEMES = setOf(
         "file",
         "content",
@@ -177,20 +192,50 @@ object BrowserUrlEngine {
         return parsed.toASCIIString()
     }
 
+    fun sanitizeMobileUserAgent(rawUserAgent: String?): String {
+        val trimmed = rawUserAgent?.trim().orEmpty()
+        if (trimmed.isEmpty()) return MOBILE_FALLBACK_USER_AGENT
+        val withoutWv = WEBVIEW_WV_TOKEN_PATTERN.replace(trimmed, "")
+        val withoutVersion = WEBVIEW_VERSION_TOKEN_PATTERN.replace(withoutWv, "")
+        return MULTI_SPACE_PATTERN.replace(withoutVersion, " ").trim().ifEmpty { MOBILE_FALLBACK_USER_AGENT }
+    }
+
+    fun isAlphaAppLinkCallback(rawUrl: String?): Boolean {
+        val clean = sanitizeWebUrl(rawUrl) ?: return false
+        val parsed = runCatching { URI(clean) }.getOrNull() ?: return false
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        if (parsed.port != -1 && parsed.port != 443) return false
+        val host = parsed.host?.lowercase(Locale.ROOT).orEmpty()
+        if (host !in ALPHA_APP_LINK_HOSTS) return false
+        val rawPath = parsed.rawPath.orEmpty()
+        return rawPath in ALPHA_APP_LINK_CALLBACK_PATHS
+    }
+
+    fun targetPackageForExternalHandoff(rawUrl: String?): String? =
+        if (isAlphaAppLinkCallback(rawUrl)) AlphaBinderContract.CORE_PACKAGE else null
+
     fun classifyNavigationUrl(rawUrl: String?): WebNavigationPolicy {
         val trimmed = rawUrl?.trim().orEmpty()
-        if (trimmed.isEmpty()) return WebNavigationPolicy.BLOCK
+        if (trimmed.isEmpty() || trimmed.length > MAX_INPUT_LENGTH) return WebNavigationPolicy.BLOCK
+        if (trimmed.any { it.code < 0x20 || it.code == 0x7F }) return WebNavigationPolicy.BLOCK
         val parsed = runCatching { URI(trimmed) }.getOrNull() ?: return WebNavigationPolicy.BLOCK
         val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return WebNavigationPolicy.BLOCK
         return when {
             scheme == "http" || scheme == "https" -> {
-                if (sanitizeWebUrl(trimmed) != null) {
-                    WebNavigationPolicy.ALLOW_IN_WEBVIEW
+                val clean = sanitizeWebUrl(trimmed) ?: return WebNavigationPolicy.BLOCK
+                if (isAlphaAppLinkCallback(clean)) {
+                    WebNavigationPolicy.EXTERNAL_HANDOFF
                 } else {
-                    WebNavigationPolicy.BLOCK
+                    WebNavigationPolicy.ALLOW_IN_WEBVIEW
                 }
             }
-            scheme in ALLOWED_EXTERNAL_SCHEMES -> WebNavigationPolicy.EXTERNAL_HANDOFF
+            scheme in ALLOWED_EXTERNAL_SCHEMES -> {
+                if (parsed.rawSchemeSpecificPart.isNullOrBlank()) return WebNavigationPolicy.BLOCK
+                if ((scheme == "alphaphone" || scheme == "slack") && !parsed.rawUserInfo.isNullOrEmpty()) {
+                    return WebNavigationPolicy.BLOCK
+                }
+                WebNavigationPolicy.EXTERNAL_HANDOFF
+            }
             else -> WebNavigationPolicy.BLOCK
         }
     }
@@ -202,6 +247,7 @@ object BrowserUrlEngine {
 
     fun isSensitivePageUrl(rawUrl: String?): Boolean {
         val clean = sanitizeWebUrl(rawUrl) ?: return true
+        if (isAlphaAppLinkCallback(clean)) return true
         val parsed = runCatching { URI(clean) }.getOrNull() ?: return true
         val scheme = parsed.scheme?.lowercase(Locale.ROOT) ?: return true
         if (scheme != "http" && scheme != "https") return true

@@ -320,15 +320,3 @@ export const noteContent = Layer.effect(NoteContent, effect {
       }),
   }
 })
-
-/** Waits for the matching read state to leave Loading, returning whether it reached Loaded. */
-export effect function readLoaded<State extends { readonly read: { readonly status: string } }>(
-  machine: { readonly get: () => State!!; readonly changes: Stream.Stream<State> },
-  current: (state: State) => boolean,
-): boolean!! {
-  const ended = (state: State) => !current(state) || state.read.status !== "Loading"
-  const before = try machine.get()
-  const after = ended(before) ? before : Option.getOrUndefined(Option.flatten(try Effect.timeoutOption(
-    Stream.runHead(Stream.filter(machine.changes, ended)), "4 seconds")))
-  return after !== undefined && current(after) && after.read.status === "Loaded"
-}

@@ -6,6 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Scan } from "../gen/app__files__scan.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import filesArea from "../src/files/index.tsx";
 import { changeDraft, readDraft, type StoredPage } from "../src/files/scanStore.vibe";
@@ -46,7 +47,30 @@ function silentRecording() {
   head.setUint32(40, count, true);
   return String.fromCharCode(...bytes.slice(0, 48_000)) + String.fromCharCode(...bytes.slice(48_000));
 }
+
+async function videoRecording() {
+  const response = await fetch(new URL("./fakes/img/clip-minute.webm", import.meta.url));
+  if (!response.ok) throw new Error("The video fixture could not be read");
+  return Array.from(new Uint8Array(await response.arrayBuffer()), (byte) => String.fromCharCode(byte)).join("");
+}
+
 type FilesScene = ReturnType<typeof scene> & { phone: true; image: true };
+
+async function openFilesDocuments(
+  launcher: Awaited<ReturnType<typeof openLauncherFiles>> | undefined,
+  world: FilesScene,
+  seed: (world: FilesScene) => void,
+) {
+  if (launcher === undefined) {
+    seed(world);
+    await page.viewport(390, 844);
+    await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
+  }
+  await page.getByRole("button", { name: "Internal storage", exact: true }).click();
+  const listing = page.getByRole("group", { name: "Listed", exact: true });
+  await listing.getByRole("button", { name: "Documents", exact: true }).click();
+  return listing;
+}
 
 async function openLauncherFiles(
   operationId: string,
@@ -183,76 +207,221 @@ function folderDraftHandles(draft: ReturnType<typeof page.getByRole>) {
 }
 
 // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
-it.each(["Launcher", "standalone Files"] as const)('Plays and pauses local audio in %s (spec/app/files/preview.md, "Story: Look at a file")', async (surface) => {
-  const name = "Private playback fixture.wav";
+it.each([
+  { surface: "Launcher", kind: "audio" }, { surface: "standalone Files", kind: "audio" },
+  { surface: "Launcher", kind: "video" }, { surface: "standalone Files", kind: "video" },
+] as const)('Plays, pauses and mutes local $kind in $surface (spec/app/files/preview.md, "Story: Look at a file")', async ({ surface, kind }) => {
+  const audio = kind === "audio";
+  const name = audio ? "Private playback fixture.wav" : "Private playback fixture.webm";
   const path = `Documents/${name}`;
-  const bytes = silentRecording();
+  const title = audio ? "Audio preview" : "Video preview";
+  const layer = `files-preview-${kind}`;
+  const bytes = audio ? silentRecording() : await videoRecording();
   const seed = (world: FilesScene) => {
     world.files.drawsPages = true;
     world.files.texts[path] = bytes;
-    world.files.stored.push({ volume: "primary", path, directory: false, mimeType: "audio/wav", size: bytes.length, modified: 6 });
+    world.files.stored.push({ volume: "primary", path, directory: false, mimeType: audio ? "audio/wav" : "video/webm", size: bytes.length, modified: 6 });
   };
   try {
-    const start = { type: "screen_press", label: "Play audio" } as const;
-    const launcher = surface === "Launcher" ? await openLauncherFiles("start-files-audio", start, seed) : undefined;
+    const start = { type: "screen_press", label: `Play ${kind}` } as const;
+    const launcher = surface === "Launcher" ? await openLauncherFiles(`start-files-${kind}`, start, seed) : undefined;
     const world: FilesScene = launcher?.world ?? { ...scene(), phone: true, image: true };
-    if (!launcher) {
-      seed(world);
-      await page.viewport(390, 844);
-      await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
-    }
-    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
-    const listing = page.getByRole("group", { name: "Listed", exact: true });
-    await listing.getByRole("button", { name: "Documents", exact: true }).click();
+    const listing = await openFilesDocuments(launcher, world, seed);
     const row = listing.getByRole("button", { name, exact: true });
-    await row.click();
-    const preview = page.getByRole("dialog", { name: "Audio preview", exact: true });
-    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
-    const player = preview.element().querySelector("audio");
-    if (player === null) throw new Error("Files did not mount the recording");
-    await expect.poll(() => player.readyState).toBeGreaterThanOrEqual(HTMLMediaElement.HAVE_METADATA);
+    await expect.element(row).toBeVisible();
+    const rows = listing.element();
+    const button = row.element();
+    const position = Array.from(rows.children).findIndex((entry) => entry.contains(button)) + 1;
+    expect(position).toBeGreaterThan(0);
+    const openLabel = `Open ${kind} in position ${position}`;
     const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
     const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
-    const press = async (label: "Play audio" | "Pause audio", operation: string) => {
+    const submitLauncher = async (label: string, operation: string) => {
+      if (launcher === undefined) throw new Error("Files is not mounted in Launcher");
+      const review = textReview(world.notes.owner, operation, { type: "screen_press", label });
+      world.telephony.textReview = review;
+      const open = dock.getByRole("button", { name: "Open conversation", exact: true });
+      if (open.query() !== null) await open.click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Ready."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
+      return world.ask.metadata?.at(-1);
+    };
+    let openId: string | undefined;
+    if (launcher !== undefined) {
+      const metadata = await submitLauncher(openLabel, `open-files-${kind}`);
+      const expectedOpenControls: unknown = expect.arrayContaining([{ role: "button", label: openLabel }]);
+      expect(metadata).toMatchObject({ screen: { view: "files", controls: expectedOpenControls } });
+      expect(JSON.stringify(metadata)).not.toMatch(/Private playback fixture|data:(?:audio|video)/u);
+    } else {
+      await expect.poll(() => bridge?.read()?.offer?.controls.find(({ label }) => label === openLabel)?.id).toBeDefined();
+      const offer = bridge?.read()?.offer;
+      openId = offer?.controls.find(({ label }) => label === openLabel)?.id;
+      if (bridge === undefined || openId === undefined) throw new Error("Files did not offer the visible recording");
+      expect(JSON.stringify(offer)).not.toMatch(/Private playback fixture|data:(?:audio|video)/u);
+      const initial = bridge.perform(openId);
+      await expect.poll(() => initial === "pending" ? bridge.status(openId ?? "") : initial).toBe("applied");
+      expect(bridge.perform(openId)).toBe("refused");
+    }
+    const preview = page.getByRole("dialog", { name: title, exact: true });
+    await expect.element(preview.getByRole("button", { name: start.label, exact: true })).toBeVisible();
+    const player = preview.element().querySelector(kind);
+    if (player === null) throw new Error("Files did not mount the recording");
+    await expect.poll(() => player.readyState).toBeGreaterThanOrEqual(HTMLMediaElement.HAVE_METADATA);
+    expect({ paused: player.paused, position: player.currentTime, autoplay: player.autoplay, bytes: world.files.texts[path] })
+      .toEqual({ paused: true, position: 0, autoplay: false, bytes });
+    const press = async (label: `${"Play" | "Pause" | "Mute" | "Unmute"} ${typeof kind}`, operation: string) => {
+      const role = label.startsWith("Play") || label.startsWith("Pause") ? "button" : "toggle";
       if (launcher !== undefined) {
         expect(dock.element().closest("[data-alpha-assistant-host]")?.closest("main")).toBe(player.closest("[data-alpha-view='Files']")?.closest("main"));
-        const review = await sendFilesScreenPress(world, dock, operation, label, "Ready.");
-        await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: operation })]);
-        const metadata = world.ask.metadata?.at(-1);
-        expect(metadata).toMatchObject({ screen: { view: "files", layer: "Audio preview", controls: expect.arrayContaining([expect.objectContaining({ label })]) as unknown } });
-        expect(JSON.stringify(metadata)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:audio/u);
+        const metadata = await submitLauncher(label, operation);
+        const control: unknown = expect.objectContaining({ role, label });
+        const controls: unknown = expect.arrayContaining([control]);
+        expect(metadata).toMatchObject({ screen: { view: "files", layer: title, controls } });
+        expect(JSON.stringify(metadata)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:(?:audio|video)/u);
         return undefined;
       }
       const offer = () => bridge?.read()?.offer;
-      await expect.poll(offer).toMatchObject({ layer: "files-preview-audio", controls: expect.arrayContaining([expect.objectContaining({ label, id: expect.any(String) as unknown })]) as unknown });
+      const idShape: unknown = expect.any(String);
+      const control: unknown = expect.objectContaining({ role, label, id: idShape });
+      const controls: unknown = expect.arrayContaining([control]);
+      await expect.poll(offer).toMatchObject({ layer, controls });
       const observed = offer();
-      expect(JSON.stringify(observed)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:audio/u);
+      expect(JSON.stringify(observed)).not.toMatch(/Private playback fixture|Internal storage|Documents|data:(?:audio|video)/u);
       const id = observed?.controls.find((control) => control.label === label)?.id;
-      if (id === undefined || bridge === undefined) throw new Error("Files did not offer the mounted playback control");
+      if (id === undefined || bridge === undefined) throw new Error("Files did not offer the mounted media control");
       const result = bridge.perform(id);
       await expect.poll(() => result === "pending" ? bridge.status(id) : result).toBe("applied");
       return id;
     };
-    const playId = await press("Play audio", "start-files-audio");
+    const playId = await press(start.label, `start-files-${kind}`);
     await expect.poll(() => player.currentTime).toBeGreaterThan(0);
-    await expect.element(preview.getByRole("button", { name: "Pause audio", exact: true })).toBeVisible();
-    const pauseId = await press("Pause audio", "pause-files-audio");
-    expect(player.paused).toBe(true);
-    expect(preview.element().querySelector("audio")).toBe(player);
-    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
+    if (player instanceof HTMLVideoElement) expect(player.videoWidth).toBeGreaterThan(0);
+    await expect.element(preview.getByRole("button", { name: `Mute ${kind}`, exact: true })).toBeVisible();
+    expect({ muted: player.muted, paused: player.paused, nativeControls: player.controls })
+      .toEqual({ muted: false, paused: false, nativeControls: true });
+    await press(`Mute ${kind}`, `mute-files-${kind}`);
+    expect({ muted: player.muted, paused: player.paused }).toEqual({ muted: true, paused: false });
+    const pauseId = await press(`Pause ${kind}`, `pause-files-${kind}`);
+    expect({ muted: player.muted, paused: player.paused }).toEqual({ muted: true, paused: true });
+    await press(`Unmute ${kind}`, `unmute-files-${kind}`);
+    expect({ muted: player.muted, paused: player.paused }).toEqual({ muted: false, paused: true });
+    expect(preview.element().querySelector(kind)).toBe(player);
+    await expect.element(preview.getByRole("button", { name: start.label, exact: true })).toBeVisible();
     if (launcher !== undefined) {
       await minimizeFilesChat(dock);
-      expect(preview.element().querySelector("audio")).toBe(player);
+      expect(preview.element().querySelector(kind)).toBe(player);
     }
+    const staleMute = bridge?.read()?.offer?.controls.find((control) => control.label === `Mute ${kind}`)?.id;
     await preview.getByRole("button", { name: "Close", exact: true }).click();
     await expect.element(preview).not.toBeInTheDocument();
     expect(player.isConnected).toBe(false);
+    expect(listing.element()).toBe(rows);
     await row.click();
-    await expect.element(preview.getByRole("button", { name: "Play audio", exact: true })).toBeVisible();
+    await expect.element(preview.getByRole("button", { name: start.label, exact: true })).toBeVisible();
     if (bridge !== undefined && playId !== undefined && pauseId !== undefined) {
-      expect([bridge.perform(playId), bridge.perform(pauseId)]).toEqual(["refused", "refused"]);
+      if (staleMute === undefined) throw new Error("Files did not offer mute before leaving the preview");
+      expect([bridge.perform(playId), bridge.perform(pauseId), bridge.perform(staleMute)]).toEqual(["refused", "refused", "refused"]);
     }
     expect(world.files.texts[path]).toBe(bytes);
+  } finally {
+    await closeAll();
+  }
+}, 30_000);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Launcher", "standalone Files"] as const)('Opens a visible stored image in %s (spec/app/files/preview.md, "Story: Look at a file")', async (surface) => {
+  const name = "Private preview fixture.png";
+  const brokenName = "Private unreadable fixture.png";
+  const bytes = String.fromCharCode(...new Uint8Array(await (await scannedPage(23)).arrayBuffer()));
+  const seed = (world: FilesScene) => {
+    world.files.drawsPages = true;
+    for (const [file, data] of [[name, bytes], [brokenName, "Invalid local PNG"]] as const) {
+      const path = `Documents/${file}`;
+      world.files.texts[path] = data;
+      world.files.stored.push({ volume: "primary", path, directory: false, mimeType: "image/png", size: data.length, modified: 8 });
+    }
+  };
+  try {
+    const opening = "open-listed-image";
+    const launcher = surface === "Launcher" ? await openLauncherFiles(opening, { type: "screen_press", label: "Open image in position 1" }, seed) : undefined;
+    const world: FilesScene = launcher?.world ?? { ...scene(), phone: true, image: true };
+    const listing = await openFilesDocuments(launcher, world, seed);
+    const labelFor = async (file: string) => {
+      const row = listing.getByRole("button", { name: file, exact: true });
+      await expect.element(row).toBeVisible();
+      return `Open image in position ${Array.from(listing.element().children).findIndex((entry) => entry.contains(row.element())) + 1}`;
+    };
+    const label = await labelFor(name);
+    const retained = listing.element();
+    const stored = structuredClone(world.files.stored);
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const offered = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label)?.id;
+    const closedExternal = [...world.files.opened];
+    const privateDetails = /Private (preview|unreadable) fixture|Documents\/|data:image/u;
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    let handle: string | undefined;
+    if (launcher !== undefined) {
+      const review = textReview(world.notes.owner, opening, { type: "screen_press", label });
+      world.telephony.textReview = review;
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Opening the image."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: opening })]);
+      const metadata = world.ask.metadata?.at(-1);
+      const expectedControls: unknown = expect.arrayContaining([{ role: "button", label }]);
+      expect(metadata).toMatchObject({ screen: { view: "files", controls: expectedControls } });
+      expect(JSON.stringify(metadata)).not.toMatch(privateDetails);
+    } else {
+      await expect.poll(() => offered(label)).toBeDefined();
+      const offer = bridge?.read()?.offer;
+      handle = offer?.controls.find((control) => control.label === label)?.id;
+      if (bridge === undefined || handle === undefined) throw new Error("Files did not offer the visible stored image");
+      expect(JSON.stringify(offer)).not.toMatch(privateDetails);
+      const result = bridge.perform(handle);
+      await expect.poll(() => result === "pending" ? bridge.status(handle ?? "") : result).toBe("applied");
+    }
+    const preview = page.getByRole("dialog", { name: "Image preview", exact: true });
+    const picture = preview.getByRole("img", { name, exact: true });
+    await expect.element(picture).toBeVisible();
+    const img = picture.element();
+    if (!(img instanceof HTMLImageElement)) throw new Error("Files did not mount an image");
+    expect([img.complete, img.naturalWidth, img.naturalHeight, img.currentSrc]).toEqual([true, 23, 50, `data:image/png;base64,${btoa(bytes)}`]);
+    const screen = seeScreen(document);
+    expect(screen?.root).toBe(preview.element());
+    expect(screen?.layer).toBe("Image preview");
+    await expect.element(preview.getByRole("button", { name: `Rename ${name}`, exact: true })).toBeEnabled();
+    expect(screen?.controls.some(({ control }) => control.role === "button" && control.label === "Rename")).toBe(true);
+    expect(JSON.stringify([screen?.text, screen?.controls.map(({ control }) => control)])).not.toMatch(/Private (preview|unreadable) fixture|Internal storage|Documents|data:image/u);
+    if (launcher !== undefined) await minimizeFilesChat(dock);
+    await preview.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.element(preview).not.toBeInTheDocument();
+    expect([img.isConnected, listing.element()]).toEqual([false, retained]);
+    if (bridge !== undefined && handle !== undefined) {
+      expect(bridge.perform(handle)).toBe("refused");
+      const broken = await labelFor(brokenName);
+      await expect.poll(() => offered(broken)).toBeDefined();
+      const brokenHandle = offered(broken);
+      if (brokenHandle === undefined) throw new Error("Files did not offer the visible image before reading it");
+      expect(bridge.perform(brokenHandle)).toBe("pending");
+      const brokenPicture = preview.getByRole("img", { name: brokenName, exact: true });
+      await expect.element(brokenPicture).toBeVisible();
+      await expect.poll(() => {
+        const img = brokenPicture.element();
+        return img instanceof HTMLImageElement && img.complete && img.naturalWidth === 0;
+      }).toBe(true);
+      await expect.poll(() => bridge.status(brokenHandle), { timeout: 6_000 }).toBe("uncertain");
+      await preview.getByRole("button", { name: "Close", exact: true }).click();
+      await expect.element(preview).not.toBeInTheDocument();
+      expect(listing.element()).toBe(retained);
+    }
+    expect([world.files.opened, world.files.stored, world.files.texts[`Documents/${name}`]]).toEqual([closedExternal, stored, bytes]);
   } finally {
     await closeAll();
   }

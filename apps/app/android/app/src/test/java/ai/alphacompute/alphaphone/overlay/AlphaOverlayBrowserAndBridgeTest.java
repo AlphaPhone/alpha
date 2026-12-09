@@ -50,7 +50,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         @Override public void onAssistantDone(String finalText, boolean spoken) {}
         @Override public void onAssistantError(String message) {}
         @Override public void onVoiceState(boolean listening, String statusText) {}
-        @Override public void onLeaseRequested(String packageName, String appLabel, long askedAt) {}
+        @Override public void onLeaseRequested(String packageName, String appLabel) {}
         @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
     };
 
@@ -216,6 +216,8 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             );
 
         assertEquals(clientId, prepared.viewClientId());
+        assertEquals(clientId, prepared.headers().get("x-elizaos-client-id"));
+        assertEquals("agent-1", prepared.headers().get("x-eliza-device-id"));
         JSONObject enriched = new JSONObject(new String(prepared.body(), StandardCharsets.UTF_8));
         JSONObject meta = enriched.getJSONObject("metadata");
         assertEquals("completed-action", meta.getString("viewDelivery"));

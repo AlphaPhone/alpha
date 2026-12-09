@@ -13,6 +13,7 @@ import {
   prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
+import { NATIVE_CAMERA_PACKAGE, checkPlatformModule, renderNativeSecureCameraOverlay, type CheckedPlatformModule } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import {
@@ -291,7 +292,7 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
   {
     moduleName: "AlphaCamera",
     apkName: "AlphaCamera.apk",
-    applicationId: "ai.alphacompute.native.camera",
+    applicationId: NATIVE_CAMERA_PACKAGE,
     partition: "product",
     privileged: false,
     overrides: ["Camera2"],
@@ -364,7 +365,6 @@ export const NATIVE_SUITE_APKS: readonly NativeSuiteApkSpec[] = [
 const NATIVE_SUITE_STOCK_OVERRIDES = new Set(NATIVE_SUITE_APKS.flatMap((spec) => spec.overrides));
 const FORBIDDEN_BINARY_EXTENSIONS = new Set([".apk", ".apex", ".jar", ".dex", ".so", ".vdex", ".odex"]);
 const ANDROID_PACKAGE_ID = /^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)+$/;
-const HEX_40 = /^[0-9a-f]{40}$/;
 const HEX_64 = /^[0-9a-f]{64}$/;
 const PRIVILEGED_SUITE_PERMISSIONS = new Set([
   "android.permission.INSTALL_SELF_UPDATES",
@@ -1466,11 +1466,6 @@ export function parseSuiteRegistry(raw: unknown): { readonly registry?: SuiteReg
   return { registry: { schemaVersion: 1, corePackage, ipcPermission, apps: parsedApps }, problems };
 }
 
-function signerBytesInSource(source: string, expectedHex: string): boolean {
-  const bytes = [...source.matchAll(/\(byte\)\s*0x([0-9a-fA-F]{2})/g)].map((match) => (match[1] ?? "").toLowerCase());
-  return bytes.length === 32 && bytes.join("") === expectedHex.toLowerCase();
-}
-
 function checkModuleFiles(
   label: string,
   requiredFiles: readonly string[],
@@ -1498,85 +1493,10 @@ function moduleCheck(enabled: boolean, present: boolean, makefile: string, bluep
   };
 }
 
-function validateControlBridgeModule(enabled: boolean, signerHex: string): ModuleCheck {
-  const makefile = `${SUITE_CONTROL_BRIDGE_DIR}/control-bridge.mk`;
-  const blueprint = `${SUITE_CONTROL_BRIDGE_DIR}/Android.bp`;
-  const requiredFiles = [
-    blueprint,
-    makefile,
-    `${SUITE_CONTROL_BRIDGE_DIR}/AndroidManifest.xml`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/privapp-permissions-alpha-control.xml`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/aidl/ai/alphacompute/control/IAlphaControlBridge.aidl`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/src/ai/alphacompute/control/AlphaControlBridgeService.java`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/alpha_control_bridge.te`,
-    `${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/seapp_contexts`,
-  ];
-  const { present, problems } = checkModuleFiles("control-bridge", requiredFiles, enabled);
-  if (enabled && present) {
-    const manifest = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/AndroidManifest.xml`), "utf8");
-    if (manifest.includes("android.permission.INTERNET")) problems.push("control-bridge manifest must not request INTERNET");
-    const sepolicy = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/sepolicy/alpha_control_bridge.te`), "utf8");
-    if (!sepolicy.includes("neverallow alpha_control_bridge") || sepolicy.includes("net_domain(")) {
-      problems.push("control-bridge sepolicy must deny network sockets via neverallow");
-    }
-    const service = readFileSync(place(`${SUITE_CONTROL_BRIDGE_DIR}/src/ai/alphacompute/control/AlphaControlBridgeService.java`), "utf8");
-    if (!service.includes("CAPTURE_SECURE_LAYERS = false")) problems.push("control-bridge must hardcode CAPTURE_SECURE_LAYERS = false");
-    if (!signerBytesInSource(service, signerHex)) problems.push("control-bridge ALPHA_SIGNER_SHA256 does not match release-signer.json");
-  }
-  return moduleCheck(enabled, present, makefile, blueprint, problems);
-}
-
-function validateSandboxedPlayModule(enabled: boolean): ModuleCheck {
-  const makefile = `${SUITE_SANDBOXED_PLAY_DIR}/sandboxed-play.mk`;
-  const blueprint = `${SUITE_SANDBOXED_PLAY_DIR}/Android.bp`;
-  const pinFile = `${SUITE_SANDBOXED_PLAY_DIR}/gmscompat-pin.json`;
-  const requiredFiles = [
-    blueprint,
-    makefile,
-    `${SUITE_SANDBOXED_PLAY_DIR}/privapp-permissions-alpha-play.xml`,
-    pinFile,
-    `${SUITE_SANDBOXED_PLAY_DIR}/manifests/AlphaWebViewConfigOverlay.xml`,
-    `${SUITE_SANDBOXED_PLAY_DIR}/overlay/frameworks/base/core/res/res/xml/config_webview_packages.xml`,
-    `${SUITE_SANDBOXED_PLAY_DIR}/installer/AndroidManifest.xml`,
-    `${SUITE_SANDBOXED_PLAY_DIR}/installer/src/ai/alphacompute/playinstaller/PlayPackageVerifier.java`,
-    `${SUITE_SANDBOXED_PLAY_DIR}/installer/src/ai/alphacompute/playinstaller/AlphaPlayInstallerService.java`,
-  ];
-  const { present, problems } = checkModuleFiles("sandboxed-play", requiredFiles, enabled);
-  if (enabled) {
-    for (const file of walkFiles(place(SUITE_SANDBOXED_PLAY_DIR))) {
-      const lower = file.toLowerCase();
-      if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => lower.endsWith(suffix))) {
-        problems.push(`sandboxed-play must not contain binary artifact ${file}`);
-      }
-    }
-    if (present) {
-      const privapp = readFileSync(place(`${SUITE_SANDBOXED_PLAY_DIR}/privapp-permissions-alpha-play.xml`), "utf8");
-      if (privapp.includes("com.google.android") || privapp.includes("com.android.vending")) {
-        problems.push("sandboxed-play privapp-permissions must never grant privileges to Google packages");
-      }
-      const pinRaw = json(pinFile);
-      if (placeholders(pinRaw) > 0) problems.push("gmscompat-pin.json contains placeholder values");
-      if (!isRecord(pinRaw) || pinRaw.schemaVersion !== 1 || pinRaw.failClosed !== true || pinRaw.proprietaryBinariesInRepo !== false) {
-        problems.push("gmscompat-pin.json must declare schemaVersion 1, failClosed true, proprietaryBinariesInRepo false");
-      } else if (!isRecord(pinRaw.repositories)) {
-        problems.push("gmscompat-pin.json must declare repositories");
-      } else {
-        for (const key of ["GmsCompat", "GmsCompatConfig", "frameworksBaseGmsCompat"]) {
-          const entry = pinRaw.repositories[key];
-          if (!isRecord(entry) || typeof entry.commit !== "string" || !HEX_40.test(entry.commit) || !Array.isArray(entry.verifiedFiles) || entry.verifiedFiles.length === 0) {
-            problems.push(`gmscompat-pin.json repository ${key} must pin a 40-char commit and verifiedFiles`);
-            continue;
-          }
-          for (const verified of entry.verifiedFiles) {
-            if (!isRecord(verified) || typeof verified.sha256 !== "string" || !HEX_64.test(verified.sha256)) {
-              problems.push(`gmscompat-pin.json repository ${key} has invalid verifiedFiles sha256`);
-            }
-          }
-        }
-      }
-    }
-  }
-  return moduleCheck(enabled, present, makefile, blueprint, problems);
+function validatePlatformModule(enabled: boolean, module: CheckedPlatformModule, signerHex: string): ModuleCheck {
+  const directory = `aosp/${module}`;
+  const { present, problems } = checkPlatformModule(module, place(directory), signerHex);
+  return moduleCheck(enabled, present, `${directory}/${module}.mk`, `${directory}/Android.bp`, enabled ? problems : []);
 }
 
 function validateThemesModule(enabled: boolean): ModuleCheck {
@@ -2090,6 +2010,20 @@ export function renderNativePartnerDefaultLayout(baseXml: string): string {
   return updated;
 }
 
+function stageBrandingDirectory(output: string, withNativeUi: boolean): boolean {
+  if (!existsSync(place(SUITE_BRANDING_DIR))) return false;
+  copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
+  if (withNativeUi) {
+    const secureCameraOverlay = join(
+      output,
+      "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml",
+    );
+    if (!existsSync(secureCameraOverlay)) throw new Error(`Missing staged secure-camera overlay: ${secureCameraOverlay}`);
+    writeFileSync(secureCameraOverlay, renderNativeSecureCameraOverlay(readFileSync(secureCameraOverlay, "utf8")));
+  }
+  return true;
+}
+
 function resolveNativeApkSource(nativeApksDir: string, spec: NativeSuiteApkSpec, sharedWithThinDir: boolean): string | undefined {
   const candidates = [
     spec.apkName,
@@ -2180,8 +2114,8 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
   const parsed = parseSuiteRegistry(JSON.parse(readFileSync(registryPath, "utf8")) as unknown);
   const signerHex = readReleaseSignerSha256();
   const launcher3 = validateLauncher3Module(options.selection.launcher3);
-  const controlBridge = validateControlBridgeModule(options.selection.controlBridge, signerHex);
-  const sandboxedPlay = validateSandboxedPlayModule(options.selection.sandboxedPlay);
+  const controlBridge = validatePlatformModule(options.selection.controlBridge, "control-bridge", signerHex);
+  const sandboxedPlay = validatePlatformModule(options.selection.sandboxedPlay, "sandboxed-play", signerHex);
   const themes = validateThemesModule(options.selection.themes);
   const nativeSuite = validateNativeSuiteModule(options.selection.nativeSuite === true);
   const problems = [...parsed.problems, ...launcher3.problems, ...controlBridge.problems, ...sandboxedPlay.problems, ...themes.problems, ...nativeSuite.problems];
@@ -2548,8 +2482,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       const stagedDirs: string[] = [];
       const stageOutputs = yield* attempt(() => {
         mkdirSync(output, { recursive: true });
-        if (existsSync(place(SUITE_BRANDING_DIR))) {
-          copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
+        if (stageBrandingDirectory(output, withNativeUi)) {
           stagedDirs.push("branding");
         }
         if (checked.modules.launcher3.enabled && existsSync(place(SUITE_LAUNCHER3_DIR))) {

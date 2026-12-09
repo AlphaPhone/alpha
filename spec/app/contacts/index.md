@@ -328,6 +328,11 @@ however often it is read again.
 When the current signed standalone Contacts app offers its open screen,
 Core describes it as Contacts, Contact details, New contact or Edit contact.
 These titles disclose no contact names, saved values or draft values.
+In the loaded standalone list, Ask Alpha can press **Open contact in
+position N** for a fully visible row in the current displayed order. The
+name stays on the owner's button and the screen offer carries only the
+position. The press uses the ordinary contact read and confirms when the
+same contact's newly loaded card and Back to contacts are visible.
 
 ```quint
 pure def canOpenContact(s: Contacts, contact: str): bool = readable(s) and s.rows > 0 and not(s.opened) and s.form == Shut and contact != ""

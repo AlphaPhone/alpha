@@ -91,10 +91,18 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         currentScreen()
                     },
                     onToggleExpandRecent = store::toggleExpandedRecent,
+                    onRecentRowDrawn = { mount, row ->
+                        mounts.recentRow(mount, row)
+                        currentScreen()
+                    },
                     onEnrichRecent = { entryId ->
                         lifecycleScope.launch { store.enrichRecentInsight(entryId) }
                     },
                     onSelectContact = store::openContactDetail,
+                    onContactRowDrawn = { mounted, visible ->
+                        mounts.contactRow(mounted, visible)
+                        currentScreen()
+                    },
                     onOpenRecentContact = { target -> store.openRecentContactDetail(target) },
                     onRecentContactDrawn = { mounted, drawn ->
                         mounts.recentContact(mounted, drawn)
@@ -102,7 +110,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     },
                     onCloseContactDetail = { store.closeContactDetail(it) },
                     onContactDetailDrawn = { visit, drawn ->
-                        if (!drawn || store.uiState.value.contactDetail?.visit == visit) mounts.contactDetail(visit, drawn)
+                        if (drawn == null || store.uiState.value.contactDetail?.visit == visit) mounts.contactDetail(visit, drawn)
                         currentScreen()
                     },
                     onToggleFavorite = store::toggleFavorite,
@@ -230,10 +238,17 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         val state = store.uiState.value.takeIf {
             it === renderedState && TelecomCallBridge.liveCall.value == null
         }
-        return mounts.frame(state).also(::screenRendered)
+        return mounts.frame(
+            state,
+            allowsRecentRows = state != null && store.canUseRecentRows(state),
+            allowsContactRows = state != null && store.canReadContactRows(state),
+        ).also(::screenRendered)
     }
 
-    protected override fun onAppBarForegroundChanged(topResumed: Boolean) = foregroundAppBar.setTopResumed(topResumed)
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        mounts.foregroundChanged(topResumed)
+        foregroundAppBar.setTopResumed(topResumed)
+    }
 
     override fun describeScreen(state: PhoneScreenFrame) = store.phoneScreenSurface(state, mounts)
 

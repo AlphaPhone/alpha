@@ -16,5 +16,6 @@
         <item>com.android.inputmethod.latin/com.android.inputmethod.latin.setup.SetupActivity</item>
         <item>com.android.stk/com.android.stk.StkMain</item>
         <item>com.android.threadnetwork.demoapp/com.android.threadnetwork.demoapp.MainActivity</item>
+        <item>ai.alphacompute.os.overlay/ai.alphacompute.os.overlay.AlphaAssistSheetActivity</item>
     </string-array>
 </resources>

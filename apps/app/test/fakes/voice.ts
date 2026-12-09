@@ -69,8 +69,10 @@ export interface VoiceScene {
   unifiedCloud?: boolean;
   unifiedStartGate?: () => Promise<void>;
   readonly unifiedStarts: { readonly sessionId?: string; readonly environment?: string; readonly credentialId?: string }[];
+  readonly unifiedContexts: Record<string, unknown>[];
   readonly unifiedCommits: { readonly sessionId?: string; readonly turnId?: string; readonly text?: string; readonly tts?: boolean }[];
   readonly unifiedCancels: { readonly sessionId?: string; readonly turnId?: string; readonly discardAudio?: boolean }[];
+  readonly unifiedMutes: { readonly sessionId?: string; readonly muted: boolean }[];
   readonly unifiedStops: (string | undefined)[];
   readonly unifiedTextTurns: { readonly sessionId?: string; readonly turnId: string; readonly text?: string; readonly credentialId?: string }[];
   readonly unifiedTextCancels: (string | undefined)[];
@@ -156,8 +158,10 @@ export function voiceScene(): VoiceScene {
     startCloudSpeechCalls: 0,
     relayEchoCancelled: true,
     unifiedStarts: [],
+    unifiedContexts: [],
     unifiedCommits: [],
     unifiedCancels: [],
+    unifiedMutes: [],
     unifiedStops: [],
     unifiedTextTurns: [],
     unifiedTextCancels: [],
@@ -462,7 +466,10 @@ export function elizaCloudSpeech(voice: VoiceScene): Faked {
         }
         return { sessionId: id, sampleRate: 16000, echoCancelled: voice.relayEchoCancelled, muted: muted === true, transport: "unified" };
       },
-      updateUnifiedContext: () => Promise.resolve({}),
+      updateUnifiedContext: (input) => {
+        voice.unifiedContexts.push(input);
+        return Promise.resolve({});
+      },
       commitUnifiedVoice: ({ sessionId, turnId, text, tts }) => {
         voice.unifiedCommits.push({ sessionId, turnId, text, tts });
         return Promise.resolve({});
@@ -478,7 +485,10 @@ export function elizaCloudSpeech(voice: VoiceScene): Faked {
         if (voice.activeMicSession === sessionId) voice.activeMicSession = undefined;
         return Promise.resolve({});
       },
-      setUnifiedVoiceMuted: () => Promise.resolve({}),
+      setUnifiedVoiceMuted: ({ sessionId, muted }) => {
+        voice.unifiedMutes.push({ sessionId, muted });
+        return Promise.resolve({});
+      },
       setUnifiedVoiceOutputMuted: ({ muted }) => {
         voice.speakerMuted = muted;
         return Promise.resolve({});

@@ -8,6 +8,7 @@ import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
@@ -928,7 +929,10 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 viewClientId = AlphaHeadlessViewOpenHandler.extractBoundClientId(outgoingBody);
             }
         }
-        return new PreparedAgentAsk(method, path, outgoingBody, headers, viewClientId);
+        Map<String, Object> alignedHeaders = viewClientId != null
+            ? AlphaAgentBrokerService.alignClientIdHeader(headers, viewClientId)
+            : headers;
+        return new PreparedAgentAsk(method, path, outgoingBody, alignedHeaders, viewClientId);
     }
 
     private AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer() {

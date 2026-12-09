@@ -344,10 +344,13 @@ function PinnedCityOptions({ runtime, city, index, cities, pane, up, down, remov
       event.preventDefault();
       const receipt = captureChange(item, change);
       if (!receipt) return Promise.resolve(false);
-      return sendChange(change, receipt).then((accepted) => accepted && (() => {
-        const anchor = visibleWorld(item.ownerDocument);
-        return anchor != null && receipt.arrived(anchor);
-      }));
+      return sendChange(change, receipt).then((accepted) => accepted && {
+        destination: "same-view" as const,
+        confirmed: () => {
+          const anchor = visibleWorld(item.ownerDocument);
+          return anchor != null && receipt.arrived(anchor);
+        },
+      });
     })) return;
     const receipt = pendingMoveRef.current;
     pendingMoveRef.current = undefined;

@@ -250,7 +250,8 @@ fun MapsScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(bottom = 84.dp),
         ) {
             if (uiState.activeSheet == MapsSheet.NONE) {
                 Surface(

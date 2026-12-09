@@ -6,6 +6,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -24,13 +25,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private lateinit var agentTransport: AlphaAgentTransport
     private lateinit var cloudProbe: AndroidPlatformCloudProbe
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cacheDb: AlphaInboxCacheDatabase
+    private lateinit var remoteImageLoader: InboxRemoteImageLoader
     private lateinit var store: InboxStore
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
@@ -44,6 +48,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         cloudProbe = AndroidPlatformCloudProbe(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "inbox")
         cacheDb = AlphaInboxCacheDatabase(applicationContext)
+        remoteImageLoader = InboxRemoteImageLoader()
         store = InboxStore(
             cloudClient = InboxCloudClient(cloudProbe),
             cache = SqliteInboxCachePersistence(cacheDb),
@@ -80,6 +85,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
                 InboxScreen(
                     uiState = uiState,
+                    remoteImageLoader = remoteImageLoader,
                     onSearchChange = store::updateSearchQuery,
                     onSearchSubmit = { lifecycleScope.launch { store.submitSearch() } },
                     onSelectAccount = { id -> lifecycleScope.launch { store.selectAccount(id) } },
@@ -88,6 +94,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         store.toggleUnreadOnly()
                         lifecycleScope.launch { store.refreshFolderList() }
                     },
+                    onShowImages = store::showImages,
                     onRefresh = { lifecycleScope.launch { store.refreshAll() } },
                     onLoadMore = { lifecycleScope.launch { store.refreshFolderList(loadMore = true) } },
                     onOpenMessage = { id -> lifecycleScope.launch { store.openMessage(id) } },
@@ -152,6 +159,11 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        lifecycleScope.launch {
+            val allowed = withContext(Dispatchers.IO) { AlphaShareChoices.readImagesAllowed(applicationContext) }
+            if (!allowed) remoteImageLoader.clear()
+            store.readSettingsImages(allowed)
+        }
         if (cloudProbe.isConnected) {
             lifecycleScope.launch { store.refreshAll() }
         }
@@ -171,6 +183,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onDestroy() {
+        remoteImageLoader.clear()
         contextPublisher.close()
         cacheDb.close()
         super.onDestroy()

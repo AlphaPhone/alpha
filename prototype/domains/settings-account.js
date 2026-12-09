@@ -1,0 +1,1941 @@
+(() => {
+const P = window.AlphaProto;
+const { ui } = P;
+const { esc } = ui;
+
+const PARENT_PAGE = {
+  Account: "Top",
+  General: "Top",
+  Privacy: "Top",
+  About: "Top",
+  Developer: "Top",
+  Carrier: "General",
+  Display: "General",
+  Notifications: "General",
+  Sound: "General",
+  Battery: "General",
+  Network: "General",
+  Phone: "General",
+  Permissions: "Privacy",
+  PrivacyInbox: "Privacy",
+  PrivacyCalendar: "Privacy",
+  Passwords: "Privacy",
+  PrivacyNotifications: "Permissions",
+  Activity: "About",
+  Licenses: "About",
+  LicenseDetail: "Licenses",
+  ProblemLog: "Developer",
+};
+
+const PAGE_TITLES = {
+  Top: "Settings",
+  Account: "Account",
+  General: "General",
+  Carrier: "Carrier & SIM setup",
+  Display: "Display",
+  Notifications: "Notifications",
+  Sound: "Sound",
+  Battery: "Battery",
+  Network: "Network",
+  Phone: "Phone",
+  Privacy: "Privacy",
+  Permissions: "Permissions",
+  PrivacyInbox: "Inbox",
+  PrivacyCalendar: "Calendar",
+  Passwords: "Password manager",
+  PrivacyNotifications: "Notifications access",
+  About: "About",
+  Activity: "Agent activity",
+  Licenses: "Licenses",
+  LicenseDetail: "License",
+  Developer: "Developer",
+  ProblemLog: "Problem log",
+};
+
+const THEME_SWATCHES = {
+  "crisp-light": "oklch(0.98 0 0)",
+  "ink-dark": "oklch(0.12 0 0)",
+  "tokyo-night": "oklch(0.26 0.032 272)",
+  "gruvbox": "oklch(0.30 0.012 70)",
+  "catppuccin": "oklch(0.28 0.026 280)",
+  "everforest": "oklch(0.30 0.018 205)",
+};
+
+function createSettingsState() {
+  return {
+    page: "Top",
+    micWarning: false,
+    carrier: {
+      showIds: false,
+      carrier: "Alpha Wireless",
+      sim: "Active · eSIM 1",
+      imei: "354829104829103",
+      iccid: "89014103211118510720",
+      mccMnc: "310-410",
+      eid: "89049032005008882600012345678901",
+    },
+    display: {
+      appearance: "light", // system | light | dark
+      brightness: 74,
+      legibleText: false,
+      notice: null,
+    },
+    notifications: {
+      alphaOn: true,
+      dnd: false,
+      channels: [
+        { id: "calls", label: "Calls & voicemail", on: true },
+        { id: "messages", label: "Messages & chat", on: true },
+        { id: "approvals", label: "Agent approvals", on: true },
+        { id: "reminders", label: "Alarms & reminders", on: true },
+      ],
+    },
+    sound: {
+      media: { level: 8, max: 15 },
+      ring: { level: 4, max: 7 },
+      alarm: { level: 5, max: 7 },
+    },
+    battery: {
+      pct: 84,
+      detail: "~19 hr remaining · Normal",
+      saver: false,
+    },
+    network: {
+      wifiOn: true,
+      btOn: true,
+      mobileOn: true,
+      airplane: false,
+      scanning: false,
+      joinId: null,
+      joinPass: "",
+      networks: [
+        { id: "w1", ssid: "Alpha-5G", security: "WPA3", connected: true },
+        { id: "w2", ssid: "Studio-Guest", security: "WPA2", connected: false },
+        { id: "w3", ssid: "CoffeeLab", security: "Open", connected: false },
+      ],
+    },
+    roles: {
+      homeApp: "Alpha Phone",
+      assistantApp: "Alpha",
+      defaultApps: "Browser, Phone, Messages",
+      screenLock: "Biometric + PIN",
+    },
+    update: {
+      auto: true,
+      permissionGranted: true,
+      status: "upToDate", // upToDate | checking | available | downloading | failed
+      currentVersion: "0.4.1",
+      currentBuild: 412,
+      nextVersion: "0.4.2",
+      nextBuild: 418,
+      notes: "Improves on-device Gemma 4 startup, Wallet NFC tap reliability, and offline calendar sync.",
+    },
+    privacy: {
+      permissions: [
+        { id: "camera", label: "Camera", status: "Allowed" },
+        { id: "mic", label: "Microphone", status: "Allowed" },
+        { id: "location", label: "Location", status: "While using" },
+        { id: "calendar", label: "Calendar", status: "Allowed" },
+        { id: "photos", label: "Photos", status: "Selected photos" },
+        { id: "files", label: "Files", status: "Allowed" },
+        { id: "notifications", label: "Notifications", status: "Allowed", opens: "PrivacyNotifications" },
+      ],
+      askBefore: { web: true, files: true, comms: true, calendar: true },
+      locationForAlpha: false,
+      browserForAlpha: true,
+      inboxLoadImages: false,
+      inboxBgWatch: true,
+      calBgSync: true,
+      listener: { on: true, paused: false, warning: false },
+      shares: { gmail: true, calendar: true, telegram: true, slack: true, signal: false },
+      devicePrefsFailed: false,
+    },
+    passwords: {
+      unlocked: false,
+      query: "",
+      adding: false,
+      draft: { site: "", user: "", pass: "" },
+      revealedId: null,
+      menuId: null,
+      autofill: true,
+      protonConnected: true,
+      entries: [
+        { id: "pw1", site: "alphacompute.ai", user: "alex@alphacompute.ai", pass: "alPha-94#kL2" },
+        { id: "pw2", site: "github.com", user: "alex-alpha", pass: "gh-88vR!mQ9" },
+        { id: "pw3", site: "stripe.com", user: "alex@alphacompute.ai", pass: "stR-42pZ@xW1" },
+      ],
+    },
+    activity: {
+      recovery: "Ready",
+      actions: [
+        { id: "act1", title: "Send email to Maya Chen", detail: "Draft queued · waiting for decision", status: "pending", reconciling: false },
+        { id: "act2", title: "Archive 3 newsletters", detail: "Sent to Gmail · outcome unconfirmed", status: "unconfirmed", reconciling: false },
+        { id: "act3", title: "Summarize unread Inbox", detail: "Read-only · 9:43 AM", status: "done", reconciling: false },
+      ],
+    },
+    licenses: {
+      query: "",
+      openId: null,
+      items: [
+        { id: "lic1", name: "Effect", spdx: "MIT", body: "Copyright (c) Effectful Technologies, Inc. Permission is hereby granted, free of charge, to any person obtaining a copy of this software..." },
+        { id: "lic2", name: "React", spdx: "MIT", body: "Copyright (c) Meta Platforms, Inc. and affiliates. This source code is licensed under the MIT license." },
+        { id: "lic3", name: "Radix Primitives", spdx: "MIT", body: "Copyright (c) WorkOS. Permission is hereby granted, free of charge..." },
+        { id: "lic4", name: "Public Sans", spdx: "OFL-1.1", body: "SIL Open Font License Version 1.1 — U.S. Web Design System." },
+        { id: "lic5", name: "Lucide Icons", spdx: "ISC", body: "ISC License — Copyright (c) Lucide Contributors." },
+      ],
+    },
+    problemLog: {
+      items: [
+        { id: "pl1", time: "9:31 AM", area: "Calendar", message: "Google OAuth token refreshed after sleep", brokenStore: false },
+        { id: "pl2", time: "Yesterday", area: "Home tiles", message: "Saved layout checksum recovered", brokenStore: true },
+      ],
+    },
+  };
+}
+
+function createAccountState() {
+  return {
+    tab: "overview", // overview | billing | ai | google
+    signedIn: true,
+    sheetOpen: false,
+    profileStatus: "ready", // ready | reading | unavailable
+    name: "Alex Mercer",
+    email: "alex@alphacompute.ai",
+    notice: null, // null | "Signed out" | "Sign-in ended" | "Earlier sign-in unconfirmed"
+    trouble: null,
+    records: {
+      agentState: "Ready", // Ready | Starting | Recovering | Stopped | Offline
+      reviewOpen: false,
+      archiveUnconfirmed: false,
+      count: 14,
+    },
+    billing: {
+      standing: "Active", // Active | Credits | NoPlan | OfflineGrace | Expired | Unavailable | BillingNeeded
+      plan: "Pro",
+      creditsUsd: "24.50",
+      graceUntil: "Dec 5",
+      waitingStripe: false,
+      purchasePlan: null,
+      stepUpOpen: false,
+      stepUpCode: "",
+      addAmount: "20",
+      giftCode: "",
+      friendCode: "",
+      ownReferral: "ALPHA-ALEX-42",
+      referralUsed: 3,
+      invoices: [
+        { id: "inv1", num: "INV-2026-11", date: "Nov 1, 2026", status: "Paid", amount: "$20.00" },
+        { id: "inv2", num: "INV-2026-10", date: "Oct 1, 2026", status: "Paid", amount: "$20.00" },
+      ],
+    },
+    ai: {
+      modelMode: "cloud", // local | cloud | key
+      voiceMode: "cloud", // local | cloud
+      paradeeReady: true,
+      activeModelId: "gemma-4-e2b",
+      models: [
+        { id: "gemma-4-e2b", name: "Gemma 4 E2B (Q4_K_M)", size: "1.6 GB", license: "Gemma", badges: ["Recommended", "Fits"], status: "active", progress: 100 },
+        { id: "gemma-4-e4b", name: "Gemma 4 E4B (Q4_K_M)", size: "3.1 GB", license: "Gemma", badges: ["Tight RAM"], status: "ready", progress: 100 },
+        { id: "nomic-embed", name: "Nomic Embed Text v1.5", size: "274 MB", license: "Apache-2.0", badges: ["Embeddings", "Fits"], status: "available", progress: 0 },
+        { id: "gemma-4-27b", name: "Gemma 4 27B (Q4)", size: "15.4 GB", license: "Gemma", badges: ["Needs more RAM"], status: "available", progress: 0 },
+      ],
+      keys: {
+        cerebras: { saved: false, editing: false, draft: "" },
+        voice: { saved: false, editing: false, draft: "" },
+      },
+    },
+    google: {
+      waitingBrowser: false,
+      accounts: [{ id: "g1", email: "alex@alphacompute.ai", rights: "Read · Modify · Send" }],
+      gmailChanges: true,
+      calendarEdits: true,
+    },
+    signIn: {
+      step: "Closed", // Closed | Choose | Browser | Code | Second
+      method: "Email", // Email | Phone
+      address: "alex@alphacompute.ai",
+      code: "",
+      resendCooldown: 0,
+      expired: false,
+      secondKind: "Authenticator", // Authenticator | SMS
+      secondCode: "",
+      trouble: null,
+    },
+  };
+}
+
+function accountStatusDot(S) {
+  const A = S.account;
+  const signedIn = A.signedIn && S.scenario !== "signed-out";
+  if (S.scenario === "offline") return ui.statusDot({ status: "warn", label: "Offline" });
+  if (signedIn) return ui.statusDot({ status: "ok", label: "Signed in" });
+  if (A.ai.modelMode === "local") return ui.statusDot({ status: "ok", label: "On-device AI" });
+  return ui.statusDot({ status: "idle", label: "Signed out" });
+}
+
+/* ============================================================================
+   Account Panel & SignInView (slots["settings/account"] + AccountSheetFrame)
+   ============================================================================ */
+function renderSignInView(S) {
+  const F = S.account.signIn;
+  return ui.card({
+    id: "account-signin-view",
+    body: `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+      <h3 class="card-title">Sign in to Alpha</h3>
+      ${ui.button({ label: "Back", size: "sm", variant: "ghost", act: "acct-signin-back", id: "acct-signin-back-btn" })}
+    </div>
+    ${S.scenario === "offline" ? ui.alert({ id: "acct-signin-offline", variant: "warn", text: "Offline — connect to Wi-Fi or mobile data to sign in." }) : ""}
+    ${F.trouble ? ui.alert({ id: "acct-signin-trouble", variant: "destructive", text: esc(F.trouble) }) : ""}
+    ${F.step === "Choose" ? `
+      <div class="sys-inline-actions" data-proto-id="acct-signin-methods">
+        ${ui.chip({ label: "Email", active: F.method === "Email", act: "acct-signin-method", attrs: { "data-method": "Email" }, id: "acct-method-email" })}
+        ${ui.chip({ label: "Phone", active: F.method === "Phone", act: "acct-signin-method", attrs: { "data-method": "Phone" }, id: "acct-method-phone" })}
+      </div>
+      <input class="field" placeholder="${F.method === "Phone" ? "+1 (415) 555-0199" : "name@example.com"}" value="${esc(F.address)}" data-input="acct-signin-address" data-proto-id="acct-signin-address-input" />
+      ${ui.button({ label: "Send code", full: true, act: "acct-signin-send", id: "acct-signin-send-btn" })}
+      ${ui.button({ label: "Continue with Google", variant: "outline", full: true, act: "acct-signin-google", id: "acct-signin-google-btn" })}
+    ` : F.step === "Browser" ? `
+      ${ui.alert({ id: "acct-signin-browser-wait", variant: "info", text: "Finish in browser…" })}
+      <div class="sys-inline-actions">
+        ${ui.button({ label: "Open browser again", size: "sm", variant: "secondary", act: "acct-signin-google", id: "acct-signin-browser-reopen" })}
+        ${ui.button({ label: "Complete sign-in", size: "sm", variant: "primary", act: "acct-signin-complete", id: "acct-signin-browser-done" })}
+      </div>
+    ` : F.step === "Code" ? `
+      <div style="font-size:var(--text-sm);color:var(--muted-foreground)">Enter the 6-digit code sent to ${esc(F.address)}.</div>
+      ${F.expired ? ui.alert({ id: "acct-signin-expired", variant: "warn", text: "Code expired — request a fresh code." }) : ""}
+      <input class="field mono" inputmode="numeric" placeholder="000000" value="${esc(F.code)}" data-input="acct-signin-code" data-proto-id="acct-signin-code-input" />
+      <div class="sys-inline-actions">
+        ${ui.button({ label: F.resendCooldown > 0 ? `Resend in ${F.resendCooldown}s` : "Resend code", size: "sm", variant: "secondary", disabled: F.resendCooldown > 0, act: "acct-signin-resend", id: "acct-signin-resend-btn" })}
+        ${ui.button({ label: "Verify", size: "sm", variant: "primary", disabled: F.expired, act: "acct-signin-verify", id: "acct-signin-verify-btn" })}
+      </div>
+    ` : `
+      <div class="sys-inline-actions">
+        ${ui.chip({ label: "Authenticator code", active: F.secondKind === "Authenticator", act: "acct-signin-second-kind", attrs: { "data-kind": "Authenticator" }, id: "acct-2fa-totp" })}
+        ${ui.chip({ label: "SMS code", active: F.secondKind === "SMS", act: "acct-signin-second-kind", attrs: { "data-kind": "SMS" }, id: "acct-2fa-sms" })}
+      </div>
+      <input class="field mono" inputmode="numeric" placeholder="${F.secondKind === "SMS" ? "SMS 6-digit code" : "Authenticator 6-digit code"}" value="${esc(F.secondCode)}" data-input="acct-signin-second" data-proto-id="acct-signin-second-input" />
+      ${ui.button({ label: "Confirm second factor", full: true, act: "acct-signin-complete", id: "acct-signin-confirm-2fa" })}
+    `}`,
+  });
+}
+
+function renderAccountOverview(S) {
+  const A = S.account;
+  const signedIn = A.signedIn && S.scenario !== "signed-out";
+  const modelSummary = A.ai.modelMode === "local" ? "This phone (Gemma 4)"
+    : A.ai.modelMode === "key" ? "Your key (Cerebras)"
+    : signedIn ? "Alpha Cloud" : "Sign in needed";
+  const rec = A.records;
+  const agentStatus = S.scenario === "offline" ? "Offline" : rec.agentState;
+  const agentDot = agentStatus === "Ready" ? "ok" : agentStatus === "Starting" || agentStatus === "Recovering" ? "busy" : "warn";
+
+  return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="account-overview">
+    ${A.notice ? ui.banner({ id: "account-session-notice", variant: "info", text: esc(A.notice), action: ui.button({ label: "Dismiss", size: "sm", variant: "ghost", act: "acct-dismiss-notice", id: "account-notice-dismiss" }) }) : ""}
+    ${A.trouble ? ui.banner({ id: "account-session-trouble", variant: "destructive", text: esc(A.trouble), action: ui.button({ label: "Try again", size: "sm", variant: "secondary", act: "acct-retry-session", id: "account-retry-btn" }) }) : ""}
+
+    ${ui.card({
+      id: "account-alpha-card",
+      body: `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+        <h3 class="card-title">Alpha account</h3>
+        ${accountStatusDot(S)}
+      </div>
+      ${S.scenario === "loading" || A.profileStatus === "reading"
+        ? `<div style="display:flex;align-items:center;gap:0.5rem;font-size:var(--text-sm);color:var(--muted-foreground)"><span class="spinner"></span>Reading account…</div>`
+        : A.profileStatus === "unavailable"
+          ? ui.alert({ id: "account-profile-unavail", variant: "warn", text: "Account unavailable" })
+          : `<div style="font-size:var(--text-sm);color:var(--muted-foreground)">${signedIn ? `${esc(A.name)} · ${esc(A.email)}` : "Sign in for Alpha Cloud, Billing, and synced services."}</div>`}
+      <div class="sys-inline-actions">
+        ${signedIn
+          ? ui.button({ label: "Sign out", size: "sm", variant: "secondary", act: "acct-ask-signout", id: "account-signout-btn" })
+          : ui.button({ label: "Sign in", size: "sm", variant: "primary", act: "acct-signin-begin", id: "account-signin-btn" })}
+      </div>`,
+    })}
+
+    ${ui.listGroup({
+      id: "account-model-shortcut",
+      rows: [ui.listRow({
+        id: "account-model-row",
+        title: "Language model",
+        detail: esc(modelSummary),
+        leading: ui.icon("cpu"),
+        trailing: ui.icon("chevronRight", "ico-sm"),
+        act: "acct-tab",
+        attrs: { "data-tab": "ai" },
+      })],
+    })}
+
+    ${ui.card({
+      id: "account-records-card",
+      body: `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+        <h3 class="card-title">Alpha assistant</h3>
+        ${ui.statusDot({ status: agentDot, label: agentStatus })}
+      </div>
+      <div style="font-size:var(--text-caption);color:var(--muted-foreground)">Kept on-device records: ${rec.count} items</div>
+      ${rec.archiveUnconfirmed ? ui.banner({ id: "account-archive-unconfirmed", variant: "warn", text: "Archive unconfirmed. Restart your phone." }) : ""}
+      <div class="sys-inline-actions">
+        ${agentStatus === "Stopped" || agentStatus === "Offline" ? ui.button({ label: "Start agent", size: "sm", variant: "primary", act: "acct-agent-start", id: "acct-agent-start-btn" }) : ""}
+        ${agentStatus === "Recovering" ? ui.button({ label: "Retry stop", size: "sm", variant: "secondary", act: "acct-agent-retry-stop", id: "acct-agent-retry-btn" }) : ""}
+        ${ui.button({ label: rec.reviewOpen ? "Hide kept records" : "Review kept records", size: "sm", variant: "secondary", act: "acct-toggle-records", id: "acct-review-records-btn" })}
+      </div>
+      ${rec.reviewOpen ? `<div style="display:flex;flex-direction:column;gap:0.5rem;padding-top:0.25rem" data-proto-id="account-records-review">
+        <div class="sys-kv-list">
+          <div class="sys-kv-row"><span class="sys-kv-key">Conversations</span><span class="sys-kv-val">9 threads</span></div>
+          <div class="sys-kv-row"><span class="sys-kv-key">Memories & drafts</span><span class="sys-kv-val">5 entries</span></div>
+        </div>
+        ${ui.button({ label: "Archive kept records", size: "sm", variant: "destructive", act: "acct-ask-archive-records", id: "acct-archive-records-btn" })}
+      </div>` : ""}`,
+    })}
+  </div>`;
+}
+
+function renderAccountBilling(S) {
+  const B = S.account.billing;
+  const signedIn = S.account.signedIn && S.scenario !== "signed-out";
+  const standing = !signedIn ? "SignInRefused"
+    : S.scenario === "offline" ? "OfflineGrace"
+    : S.scenario === "loading" ? "Checking"
+    : B.standing;
+
+  const aiDot = S.account.ai.modelMode === "local"
+    ? ui.statusDot({ status: "ok", label: "On-device AI" })
+    : standing === "Active" || standing === "Credits" || standing === "OfflineGrace"
+      ? ui.statusDot({ status: "ok", label: "AI on" })
+      : ui.statusDot({ status: "error", label: "AI off" });
+
+  const standingText = {
+    Checking: "Checking…",
+    Active: `Active · Alpha ${B.plan}`,
+    Credits: "Credits",
+    NoPlan: "No plan",
+    OfflineGrace: `Offline grace · until ${B.graceUntil}`,
+    Expired: "Plan check expired",
+    Unavailable: "Unavailable",
+    SignInRefused: "Sign-in required",
+    BillingNeeded: "Billing needed",
+  }[standing] || standing;
+
+  return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="account-billing">
+    ${B.waitingStripe ? ui.banner({ id: "billing-waiting-stripe", variant: "info", text: "Waiting for Stripe…", action: ui.button({ label: "Done", size: "sm", variant: "primary", act: "acct-stripe-done", id: "billing-stripe-done" }) }) : ""}
+
+    ${ui.card({
+      id: "billing-standing-card",
+      body: `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+        <h3 class="card-title">${esc(standingText)}</h3>
+        ${aiDot}
+      </div>
+      <div class="sys-kv-list">
+        <div class="sys-kv-row"><span class="sys-kv-key">Credits balance</span><span class="sys-kv-val tabular">$${esc(B.creditsUsd)} USD</span></div>
+        <div class="sys-kv-row"><span class="sys-kv-key">Current tier</span><span class="sys-kv-val">${standing === "Active" ? `Alpha ${esc(B.plan)} · ${B.plan === "Pro" ? "$20/mo" : "$10/mo"}` : "None"}</span></div>
+      </div>
+      <div class="sys-inline-actions">
+        ${standing === "Active" ? `
+          ${ui.button({ label: B.plan === "Pro" ? "Switch to Plus" : "Switch to Pro", size: "sm", variant: "secondary", act: "acct-ask-switch-plan", id: "billing-switch-plan-btn" })}
+          ${ui.button({ label: "Cancel plan", size: "sm", variant: "ghost", act: "acct-ask-cancel-plan", id: "billing-cancel-plan-btn" })}
+        ` : ui.button({ label: "Subscribe to Pro ($20/mo)", size: "sm", variant: "primary", act: "acct-purchase-review", attrs: { "data-plan": "Pro" }, id: "billing-subscribe-pro-btn" })}
+        ${ui.button({ label: "Manage billing", size: "sm", variant: "outline", act: "acct-stepup-open", id: "billing-manage-btn" })}
+      </div>`,
+    })}
+
+    ${B.purchasePlan ? ui.card({
+      id: "billing-purchase-review",
+      title: `Subscribe to Alpha ${B.purchasePlan}`,
+      body: `<div class="sys-kv-list">
+        <div class="sys-kv-row"><span class="sys-kv-key">Due today</span><span class="sys-kv-val tabular">${B.purchasePlan === "Pro" ? "$20.00" : "$10.00"}</span></div>
+        <div class="sys-kv-row"><span class="sys-kv-key">Recurring</span><span class="sys-kv-val">${B.purchasePlan === "Pro" ? "$20/mo" : "$10/mo"}</span></div>
+      </div>`,
+      footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-purchase-cancel", id: "billing-purchase-cancel" })}${ui.button({ label: "Continue to Stripe", size: "sm", variant: "primary", act: "acct-purchase-stripe", id: "billing-purchase-stripe" })}`,
+    }) : ""}
+
+    ${B.stepUpOpen ? ui.card({
+      id: "billing-stepup-card",
+      title: "Confirm it's you",
+      body: `<div style="font-size:var(--text-sm);color:var(--muted-foreground)">Verify before changing billing details in Stripe.</div>
+      <input class="field mono" placeholder="6-digit code" value="${esc(B.stepUpCode)}" data-input="acct-stepup-code" data-proto-id="billing-stepup-input" />`,
+      footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-stepup-cancel", id: "billing-stepup-cancel" })}${ui.button({ label: "Continue", size: "sm", variant: "primary", act: "acct-stepup-confirm", id: "billing-stepup-confirm" })}`,
+    }) : ""}
+
+    ${ui.card({
+      id: "billing-add-credits-card",
+      title: "Add credits",
+      body: `<div style="font-size:var(--text-caption);color:var(--muted-foreground)">Prepay $5 – $1000 for Alpha Cloud usage.</div>
+      <div style="display:flex;gap:0.5rem">
+        <input class="field tabular" inputmode="numeric" placeholder="$5 - $1000" value="${esc(B.addAmount)}" data-input="acct-add-amount" data-proto-id="billing-add-amount-input" />
+        ${ui.button({ label: "Add funds", variant: "primary", act: "acct-add-funds", id: "billing-add-funds-btn" })}
+      </div>`,
+    })}
+
+    ${ui.card({
+      id: "billing-codes-card",
+      title: "Gift & referral codes",
+      body: `<div style="display:flex;gap:0.5rem">
+        <input class="field mono" placeholder="Gift code" value="${esc(B.giftCode)}" data-input="acct-gift-code" data-proto-id="billing-gift-input" />
+        ${ui.button({ label: "Redeem code", size: "sm", variant: "secondary", act: "acct-redeem-gift", id: "billing-redeem-btn" })}
+      </div>
+      <div style="display:flex;gap:0.5rem">
+        <input class="field mono" placeholder="Friend's referral code" value="${esc(B.friendCode)}" data-input="acct-friend-code" data-proto-id="billing-friend-input" />
+        ${ui.button({ label: "Apply", size: "sm", variant: "secondary", act: "acct-apply-referral", id: "billing-apply-ref-btn" })}
+      </div>
+      <div class="sys-code-box" data-proto-id="billing-own-referral">
+        <span>Your code: <strong>${esc(B.ownReferral)}</strong> · ${B.referralUsed} used</span>
+        ${ui.button({ label: "Copy", size: "sm", variant: "ghost", act: "toast-msg", attrs: { "data-text": `Copied ${B.ownReferral}` }, id: "billing-copy-ref-btn" })}
+      </div>`,
+    })}
+
+    ${ui.listGroup({
+      id: "billing-invoices",
+      heading: "Invoices",
+      rows: B.invoices.map((inv) => ui.listRow({
+        id: `billing-inv-${inv.id}`,
+        title: `${esc(inv.num)} · ${esc(inv.amount)}`,
+        detail: `${esc(inv.date)} · ${esc(inv.status)}`,
+        trailing: ui.icon("external", "ico-sm"),
+        act: "toast-msg",
+        attrs: { "data-text": `Opened ${inv.num} in Browser` },
+      })),
+    })}
+  </div>`;
+}
+
+function renderAccountAi(S) {
+  const AI = S.account.ai;
+  const signedIn = S.account.signedIn && S.scenario !== "signed-out";
+  return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="account-ai">
+    ${ui.card({
+      id: "ai-model-mode-card",
+      title: "Language model",
+      body: `${ui.tabs({
+        id: "ai-model-mode-tabs",
+        ariaLabel: "Language model provider",
+        active: AI.modelMode,
+        act: "acct-ai-mode",
+        attrKey: "mode",
+        items: [["local", "On-Device"], ["cloud", "Alpha Cloud"], ["key", "Own API Key"]],
+      })}
+      <div style="font-size:var(--text-caption);color:var(--muted-foreground)">
+        ${AI.modelMode === "local" ? "On-Device (Gemma 4) — runs privately on this phone, even offline."
+          : AI.modelMode === "key" ? "Own API Key — uses your saved Cerebras text key."
+          : signedIn ? "Alpha Cloud — routed through your Alpha account." : "Sign in to Alpha to use Alpha Cloud."}
+      </div>
+      ${AI.modelMode === "cloud" && !signedIn ? ui.button({ label: "Sign in", size: "sm", variant: "primary", act: "acct-signin-begin", id: "ai-cloud-signin-btn" }) : ""}`,
+    })}
+
+    ${ui.card({
+      id: "ai-voice-mode-card",
+      title: "Voice",
+      body: `${ui.tabs({
+        id: "ai-voice-mode-tabs",
+        ariaLabel: "Voice engine",
+        active: AI.voiceMode,
+        act: "acct-voice-mode",
+        attrKey: "mode",
+        items: [["local", "On-Device (Paradee)"], ["cloud", "Alpha Cloud"]],
+      })}
+      <div style="display:flex;align-items:center;justify-content:space-between;font-size:var(--text-caption);color:var(--muted-foreground)">
+        <span>${AI.voiceMode === "local" ? "Paradee TTS & STT ready" : "Cloud speech relay with on-device fallback"}</span>
+        ${ui.statusDot({ status: "ok", label: AI.paradeeReady ? "Ready" : "Fallback" })}
+      </div>`,
+    })}
+
+    ${ui.listGroup({
+      id: "ai-local-models",
+      heading: "On-device models",
+      rows: AI.models.map((m) => `<div class="list-row" data-proto-id="ai-model-${esc(m.id)}">
+        <span class="list-row-body">
+          <span class="list-row-title">${esc(m.name)}</span>
+          <span class="list-row-sub">${esc(m.size)} · ${esc(m.license)}</span>
+          <div style="display:flex;flex-wrap:wrap;gap:0.25rem;margin-top:0.25rem">
+            ${m.status === "active" ? '<span class="sys-badge ok">Active</span>' : m.status === "ready" ? '<span class="sys-badge primary">Ready</span>' : ""}
+            ${m.badges.map((b) => `<span class="sys-badge${b === "Needs more RAM" ? " err" : b === "Tight RAM" ? " warn" : ""}">${esc(b)}</span>`).join("")}
+          </div>
+          ${m.status === "downloading" ? `<div style="margin-top:0.375rem">${ui.progress({ value: m.progress, label: `Downloading ${m.name}` })}</div>` : ""}
+        </span>
+        <span class="list-row-end">
+          ${m.status === "active"
+            ? ui.button({ label: "Unload", size: "sm", variant: "secondary", act: "acct-model-unload", attrs: { "data-id": m.id }, id: `ai-model-unload-${m.id}` })
+            : m.status === "ready"
+              ? `${ui.button({ label: "Activate", size: "sm", variant: "primary", act: "acct-model-activate", attrs: { "data-id": m.id }, id: `ai-model-act-${m.id}` })}${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${m.name}`, act: "acct-model-ask-delete", attrs: { "data-id": m.id }, id: `ai-model-del-${m.id}` })}`
+              : m.status === "downloading"
+                ? ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "acct-model-cancel", attrs: { "data-id": m.id }, id: `ai-model-cancel-${m.id}` })
+                : ui.button({ label: "Download", size: "sm", variant: "secondary", act: "acct-model-download", attrs: { "data-id": m.id }, id: `ai-model-dl-${m.id}` })}
+        </span>
+      </div>`),
+    })}
+
+    ${ui.listGroup({
+      id: "ai-saved-keys",
+      heading: "Saved keys",
+      rows: [
+        ["cerebras", "Cerebras text key"],
+        ["voice", "Voice key"],
+      ].map(([k, label]) => {
+        const slot = AI.keys[k];
+        return `<div class="list-row" style="flex-direction:column;align-items:stretch;gap:0.5rem" data-proto-id="ai-key-${k}">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+            <span class="list-row-body"><span class="list-row-title">${label}</span><span class="list-row-sub">${slot.saved ? "Saved on device" : "None"}</span></span>
+            <span class="list-row-end">
+              ${ui.button({ label: slot.saved ? "Replace" : "Add key", size: "sm", variant: "secondary", act: "acct-key-edit", attrs: { "data-key": k }, id: `ai-key-edit-${k}` })}
+              ${slot.saved ? ui.button({ label: "Remove", size: "sm", variant: "ghost", act: "acct-key-remove", attrs: { "data-key": k }, id: `ai-key-rm-${k}` }) : ""}
+            </span>
+          </div>
+          ${slot.editing ? `<div style="display:flex;gap:0.5rem">
+            <input class="field mono" type="password" placeholder="Paste API key" value="${esc(slot.draft)}" data-input="acct-key-draft" data-key="${k}" data-proto-id="ai-key-input-${k}" />
+            ${ui.button({ label: "Check key", size: "sm", variant: "primary", act: "acct-key-save", attrs: { "data-key": k }, id: `ai-key-save-${k}` })}
+          </div>` : ""}
+        </div>`;
+      }),
+    })}
+  </div>`;
+}
+
+function renderAccountGoogle(S) {
+  const G = S.account.google;
+  const signedIn = S.account.signedIn && S.scenario !== "signed-out";
+  return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="account-google">
+    ${!signedIn ? ui.alert({ id: "google-signed-out", variant: "info", text: "Sign in to your Alpha account to connect Gmail and Google Calendar." }) : ""}
+    ${G.waitingBrowser ? ui.banner({ id: "google-browser-wait", variant: "info", text: "Finish connecting Google in your browser…", action: ui.button({ label: "Check accounts", size: "sm", variant: "primary", act: "acct-google-check", id: "google-check-btn" }) }) : ""}
+
+    ${ui.button({ label: "Connect Google", icon: "plus", variant: "primary", disabled: !signedIn, act: "acct-google-connect", id: "google-connect-btn" })}
+
+    ${G.accounts.length > 0 ? ui.listGroup({
+      id: "google-connected-list",
+      heading: "Connected accounts",
+      rows: G.accounts.map((acc) => `<div class="list-row" data-proto-id="google-acc-${esc(acc.id)}">
+        <span class="list-row-body">
+          <span class="list-row-title">${esc(acc.email)}</span>
+          <span class="list-row-sub">${esc(acc.rights)}</span>
+        </span>
+        ${ui.button({ label: "Disconnect", size: "sm", variant: "secondary", act: "acct-google-ask-disconnect", attrs: { "data-id": acc.id }, id: `google-disconnect-${acc.id}` })}
+      </div>`),
+    }) : ui.emptyState({ id: "google-empty", icon: "inbox", title: "No Google accounts", detail: "Connect Google to read Gmail and sync Calendar." })}
+
+    ${ui.listGroup({
+      id: "google-agent-access",
+      heading: "Agent access",
+      rows: [
+        ui.listRow({
+          id: "google-access-gmail",
+          title: "Gmail changes",
+          detail: "Allow Alpha to draft and propose Gmail actions",
+          trailing: ui.switchEl({ checked: G.gmailChanges, ariaLabel: "Gmail changes", act: "acct-google-toggle", attrs: { "data-key": "gmailChanges" }, id: "google-sw-gmail" }),
+        }),
+        ui.listRow({
+          id: "google-access-calendar",
+          title: "Calendar edits",
+          detail: "Allow Alpha to propose Calendar event changes",
+          trailing: ui.switchEl({ checked: G.calendarEdits, ariaLabel: "Calendar edits", act: "acct-google-toggle", attrs: { "data-key": "calendarEdits" }, id: "google-sw-calendar" }),
+        }),
+      ],
+    })}
+  </div>`;
+}
+
+function renderAccountPanel(S) {
+  const A = S.account;
+  if (A.signIn.step !== "Closed") return renderSignInView(S);
+  return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="account-panel">
+    ${ui.tabs({
+      id: "account-tabs",
+      ariaLabel: "Account sections",
+      active: A.tab,
+      act: "acct-tab",
+      items: [["overview", "Overview"], ["billing", "Billing"], ["ai", "AI"], ["google", "Google"]],
+    })}
+    ${A.tab === "overview" ? renderAccountOverview(S)
+      : A.tab === "billing" ? renderAccountBilling(S)
+      : A.tab === "ai" ? renderAccountAi(S)
+      : renderAccountGoogle(S)}
+  </div>`;
+}
+
+/* ============================================================================
+   UpdateRows (slots["settings/update"], embedded inside Settings -> General)
+   ============================================================================ */
+function renderUpdateRows(S) {
+  const U = S.sys.update;
+  const checkText = U.status === "checking" ? "Checking…"
+    : U.status === "available" ? `Version ${U.nextVersion} (${U.nextBuild}) available`
+    : U.status === "downloading" ? `Downloading ${U.nextVersion}…`
+    : U.status === "failed" ? "Couldn't check for updates"
+    : "Nothing new";
+
+  return ui.listGroup({
+    id: "settings-update-rows",
+    heading: "Alpha updates",
+    rows: [
+      ui.listRow({
+        id: "update-auto-row",
+        title: "Automatic updates",
+        detail: U.auto ? "On · installs overnight when idle" : "Off",
+        trailing: ui.switchEl({ checked: U.auto, ariaLabel: "Automatic updates", act: "sys-update-toggle-auto", id: "update-auto-switch" }),
+      }),
+      ...(!U.permissionGranted ? [ui.listRow({
+        id: "update-allow-row",
+        title: "Allow automatic updates",
+        detail: "Required by Android to install Alpha updates",
+        trailing: ui.button({ label: "Allow", size: "sm", variant: "secondary", act: "sys-update-allow", id: "update-allow-btn" }),
+      })] : []),
+      ui.listRow({
+        id: "update-check-row",
+        title: "Check for updates",
+        detail: `Current: Version ${U.currentVersion} (${U.currentBuild})`,
+        trailing: U.status === "checking" ? '<span class="spinner" aria-label="Checking"></span>' : ui.button({ label: "Check", size: "sm", variant: "secondary", act: "sys-update-check", id: "update-check-btn" }),
+      }),
+      ui.listRow({
+        id: "update-status-row",
+        title: "Update check",
+        detail: esc(checkText),
+        trailing: ui.statusDot({ status: U.status === "failed" ? "warn" : U.status === "available" ? "busy" : "ok", label: U.status === "available" ? "Ready" : U.status === "failed" ? "Failed" : "OK" }),
+      }),
+      ...(U.status === "available" || U.status === "downloading" ? [
+        ui.listRow({
+          id: "update-install-row",
+          title: `Install update`,
+          detail: `Version ${U.nextVersion} (${U.nextBuild})`,
+          trailing: U.status === "downloading"
+            ? '<span class="spinner" aria-label="Downloading"></span>'
+            : ui.button({ label: "Install", size: "sm", variant: "primary", act: "sys-update-install", id: "update-install-btn" }),
+        }),
+        `<p class="sys-release-notes" data-proto-id="update-release-notes">${esc(U.notes)}</p>`,
+      ] : []),
+    ],
+  });
+}
+
+/* ============================================================================
+   Settings -> Activity Slot (slots["settings/activity"])
+   ============================================================================ */
+function renderActivitySlot(S) {
+  const chats = (S.assistant && Array.isArray(S.assistant.chats))
+    ? S.assistant.chats
+    : [
+        { id: "c1", title: "Morning brief & flight check", updated: "Now" },
+        { id: "c2", title: "Draft reply to Maya Chen", updated: "Yesterday" },
+      ];
+  return ui.listGroup({
+    id: "settings-activity-conversations",
+    heading: "Conversations",
+    rows: [
+      `<div class="list-row" data-proto-id="activity-conv-controls">
+        <span class="list-row-body"><span class="list-row-title">Ask Alpha history</span><span class="list-row-sub">${chats.length} saved conversations</span></span>
+        <span class="list-row-end">
+          ${ui.button({ label: "New", size: "sm", variant: "primary", act: "sys-activity-new-chat", id: "activity-new-chat-btn" })}
+          ${ui.button({ label: "History", size: "sm", variant: "secondary", act: "sys-activity-open-history", id: "activity-history-btn" })}
+        </span>
+      </div>`,
+      ...chats.slice(0, 3).map((c) => ui.listRow({
+        id: `activity-chat-${c.id}`,
+        title: esc(c.title),
+        detail: esc(c.updated || "Saved"),
+        trailing: ui.icon("chevronRight", "ico-sm"),
+        act: "sys-activity-open-history",
+      })),
+    ],
+  });
+}
+
+/* ============================================================================
+   Settings Pages Renderer (canonical hierarchy, depth <= 2)
+   ============================================================================ */
+function renderSettingsSubPage(S, ctx) {
+  const sys = S.sys;
+  const p = sys.page;
+
+  if (p === "Account") {
+    return renderAccountPanel(S);
+  }
+
+  if (p === "General") {
+    const net = sys.network;
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-general">
+      ${ui.listGroup({
+        id: "general-core-group",
+        rows: [
+          ui.listRow({ id: "gen-carrier-row", title: "Carrier & SIM setup", detail: esc(sys.carrier.carrier), leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Carrier" } }),
+          ui.listRow({ id: "gen-display-row", title: "Display", detail: `${esc(S.themePack)} · Text ${esc(S.textSize)}`, leading: ui.icon("sun"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Display" } }),
+          ui.listRow({ id: "gen-notif-row", title: "Notifications", detail: sys.notifications.dnd ? "Do Not Disturb on" : "Alpha notifications on", leading: ui.icon("bell"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Notifications" } }),
+          ui.listRow({ id: "gen-sound-row", title: "Sound", detail: `Media ${Math.round((sys.sound.media.level / sys.sound.media.max) * 100)}%`, leading: ui.icon("volume"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Sound" } }),
+          ui.listRow({ id: "gen-battery-row", title: "Battery", detail: `${sys.battery.pct}% · ${sys.battery.saver ? "Battery saver on" : "Normal"}`, leading: ui.icon("battery"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Battery" } }),
+          ui.listRow({ id: "gen-network-row", title: "Network", detail: S.scenario === "offline" || net.airplane ? "Offline" : "Alpha-5G · Wi-Fi", leading: ui.icon(S.scenario === "offline" ? "wifiOff" : "wifi"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Network" } }),
+          ui.listRow({ id: "gen-phone-row", title: "Phone", detail: "Calls, voicemail & SIM", leading: ui.icon("phone"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Phone" } }),
+        ],
+      })}
+
+      ${ui.listGroup({
+        id: "general-radios-group",
+        heading: "Android controls",
+        rows: [
+          ui.listRow({ id: "gen-wifi-sw", title: "Wi-Fi", trailing: ui.switchEl({ checked: net.wifiOn && !net.airplane, ariaLabel: "Wi-Fi", act: "sys-net-toggle", attrs: { "data-key": "wifiOn" }, id: "sw-wifi" }) }),
+          ui.listRow({ id: "gen-bt-sw", title: "Bluetooth", trailing: ui.switchEl({ checked: net.btOn && !net.airplane, ariaLabel: "Bluetooth", act: "sys-net-toggle", attrs: { "data-key": "btOn" }, id: "sw-bt" }) }),
+          ui.listRow({ id: "gen-mobile-sw", title: "Mobile data", trailing: ui.switchEl({ checked: net.mobileOn && !net.airplane, ariaLabel: "Mobile data", act: "sys-net-toggle", attrs: { "data-key": "mobileOn" }, id: "sw-mobile" }) }),
+          ui.listRow({ id: "gen-airplane-sw", title: "Airplane mode", trailing: ui.switchEl({ checked: net.airplane, ariaLabel: "Airplane mode", act: "sys-net-toggle", attrs: { "data-key": "airplane" }, id: "sw-airplane" }) }),
+        ],
+      })}
+
+      ${ui.listGroup({
+        id: "general-roles-group",
+        heading: "Device roles",
+        rows: [
+          ui.listRow({ id: "gen-role-home", title: "Home app", detail: esc(sys.roles.homeApp), trailing: ui.icon("external", "ico-sm"), act: "toast-msg", attrs: { "data-text": "Opened Android Home app role" } }),
+          ui.listRow({ id: "gen-role-asst", title: "Assistant app", detail: esc(sys.roles.assistantApp), trailing: ui.icon("external", "ico-sm"), act: "toast-msg", attrs: { "data-text": "Opened Android Assistant role" } }),
+          ui.listRow({ id: "gen-role-default", title: "Default apps", detail: esc(sys.roles.defaultApps), trailing: ui.icon("external", "ico-sm"), act: "toast-msg", attrs: { "data-text": "Opened Default apps" } }),
+          ui.listRow({ id: "gen-role-lock", title: "Screen lock", detail: esc(sys.roles.screenLock), trailing: ui.icon("external", "ico-sm"), act: "toast-msg", attrs: { "data-text": "Opened Screen lock settings" } }),
+        ],
+      })}
+
+      ${ctx.slot("settings/update")}
+
+      ${ui.listGroup({
+        id: "general-reset-group",
+        heading: "Reset",
+        rows: [ui.listRow({
+          id: "gen-erase-row",
+          title: '<span style="color:var(--destructive);font-weight:600">Erase all data</span>',
+          detail: "Clears local Alpha data and restores defaults",
+          leading: ui.icon("trash"),
+          act: "sys-ask-erase",
+        })],
+      })}
+    </div>`;
+  }
+
+  if (p === "Carrier") {
+    const c = sys.carrier;
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-carrier">
+      ${ui.listGroup({
+        id: "carrier-summary",
+        rows: [
+          ui.listRow({ id: "carrier-name", title: "Carrier", detail: esc(c.carrier) }),
+          ui.listRow({ id: "carrier-sim", title: "SIM status", detail: esc(c.sim) }),
+          ui.listRow({
+            id: "carrier-toggle-ids",
+            title: c.showIds ? "Hide identifiers" : "Show identifiers",
+            detail: "IMEI, ICCID, MCC-MNC, and EID",
+            trailing: ui.icon(c.showIds ? "chevronUp" : "chevronDown", "ico-sm"),
+            act: "sys-carrier-toggle-ids",
+          }),
+        ],
+      })}
+      ${c.showIds ? ui.listGroup({
+        id: "carrier-identifiers",
+        heading: "Identifiers",
+        rows: [
+          ["IMEI", c.imei],
+          ["ICCID", c.iccid],
+          ["MCC-MNC", c.mccMnc],
+          ["EID", c.eid],
+        ].map(([k, v]) => ui.listRow({
+          id: `carrier-id-${k.toLowerCase()}`,
+          title: `<span class="mono">${esc(v)}</span>`,
+          detail: k,
+          trailing: ui.icon("copy", "ico-sm"),
+          act: "toast-msg",
+          attrs: { "data-text": `Copied ${k}` },
+        })),
+      }) : ""}
+    </div>`;
+  }
+
+  if (p === "Display") {
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-display">
+      <div class="sys-aa-preview" data-proto-id="display-aa-preview">
+        <span class="sys-aa-glyph">Aa</span>
+        <span style="font-size:var(--text-sm);color:var(--muted-foreground)">Public Sans · Denton · ${esc(S.textSize)}</span>
+      </div>
+      ${sys.display.notice ? ui.alert({ id: "display-pref-notice", variant: "warn", text: esc(sys.display.notice) }) : ""}
+      ${ui.card({
+        id: "display-appearance-card",
+        title: "Theme",
+        body: `${ui.tabs({
+          id: "display-mode-tabs",
+          ariaLabel: "Appearance mode",
+          active: sys.display.appearance,
+          act: "sys-display-appearance",
+          attrKey: "mode",
+          items: [["system", "System"], ["light", "Light"], ["dark", "Dark"]],
+        })}
+        <div class="sys-theme-grid" data-proto-id="display-theme-packs">
+          ${P.THEME_PACKS.map((t) => `<button type="button" class="sys-theme-btn${S.themePack === t.id ? " active" : ""}" data-act="set-theme" data-theme="${esc(t.id)}" data-proto-id="display-pack-${esc(t.id)}">
+            <span class="sys-theme-swatch" style="background:${THEME_SWATCHES[t.id] || "var(--secondary)"}"></span>
+            <span>${esc(t.label)}</span>
+          </button>`).join("")}
+        </div>`,
+      })}
+      ${ui.card({
+        id: "display-text-size-card",
+        title: "Text size",
+        body: `<div class="sys-size-row" role="radiogroup" aria-label="Text size" data-proto-id="display-size-picker">
+          ${P.TEXT_SIZES.map((sz) => `<button type="button" class="sys-size-btn${S.textSize === sz.label ? " active" : ""}" role="radio" aria-checked="${S.textSize === sz.label}" data-act="set-text-size" data-size="${esc(sz.label)}" data-proto-id="display-size-${esc(sz.label.replace("%", ""))}">${esc(sz.label)}</button>`).join("")}
+        </div>`,
+      })}
+      ${ui.listGroup({
+        id: "display-more-rows",
+        rows: [
+          ui.listRow({ id: "display-brightness", title: "Brightness", detail: `${sys.display.brightness}% · Adaptive`, trailing: ui.button({ label: "Adjust", size: "sm", variant: "secondary", act: "sys-brightness-step", id: "display-brightness-btn" }) }),
+          ui.listRow({ id: "display-legible", title: "Legible text", detail: "High-contrast weights across menus", trailing: ui.switchEl({ checked: sys.display.legibleText, ariaLabel: "Legible text", act: "sys-toggle-legible", id: "display-legible-sw" }) }),
+          ui.listRow({ id: "display-android-row", title: "Display settings", detail: "Android screen timeout & refresh rate", trailing: ui.icon("external", "ico-sm"), act: "toast-msg", attrs: { "data-text": "Opened Android Display settings" } }),
+        ],
+      })}
+    </div>`;
+  }
+
+  if (p === "Notifications") {
+    const N = sys.notifications;
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-notifications">
+      ${ui.listGroup({
+        id: "notif-main-group",
+        rows: [
+          ui.listRow({ id: "notif-alpha-row", title: "Alpha notifications", trailing: ui.switchEl({ checked: N.alphaOn, ariaLabel: "Alpha notifications", act: "sys-notif-toggle", attrs: { "data-key": "alphaOn" }, id: "notif-alpha-sw" }) }),
+          ui.listRow({ id: "notif-dnd-row", title: "Do Not Disturb", detail: N.dnd ? "Silencing non-urgent alerts" : "Off", trailing: ui.switchEl({ checked: N.dnd, ariaLabel: "Do Not Disturb", act: "sys-notif-toggle", attrs: { "data-key": "dnd" }, id: "notif-dnd-sw" }) }),
+        ],
+      })}
+      ${ui.listGroup({
+        id: "notif-channels-group",
+        heading: "Channels",
+        rows: N.channels.map((ch) => ui.listRow({
+          id: `notif-ch-${ch.id}`,
+          title: esc(ch.label),
+          trailing: ui.switchEl({ checked: ch.on, ariaLabel: ch.label, act: "sys-notif-channel", attrs: { "data-id": ch.id }, id: `notif-sw-${ch.id}` }),
+        })),
+      })}
+      ${ctx.slot("settings/notification-collection")}
+    </div>`;
+  }
+
+  if (p === "Sound") {
+    const snd = sys.sound;
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-sound">
+      ${ui.listGroup({
+        id: "sound-volumes-group",
+        heading: "Volumes",
+        rows: [
+          ["media", "Media volume"],
+          ["ring", "Ring volume"],
+          ["alarm", "Alarm volume"],
+        ].map(([k, label]) => {
+          const v = snd[k];
+          const pct = Math.round((v.level / v.max) * 100);
+          return `<div class="list-row" data-proto-id="sound-row-${k}">
+            <span class="list-row-body"><span class="list-row-title">${label}</span><span class="list-row-sub tabular">${pct}% (${v.level}/${v.max})</span></span>
+            <span class="list-row-end">
+              ${ui.iconBtn({ icon: "minus", ariaLabel: `Lower ${label}`, act: "sys-vol-step", attrs: { "data-stream": k, "data-dir": "-1" }, id: `sound-dec-${k}` })}
+              ${ui.iconBtn({ icon: "plus", ariaLabel: `Raise ${label}`, act: "sys-vol-step", attrs: { "data-stream": k, "data-dir": "1" }, id: `sound-inc-${k}` })}
+            </span>
+          </div>`;
+        }),
+      })}
+      ${ui.listGroup({
+        id: "sound-more-group",
+        rows: [
+          ui.listRow({ id: "sound-dnd-row", title: "Do Not Disturb", trailing: ui.switchEl({ checked: sys.notifications.dnd, ariaLabel: "Do Not Disturb", act: "sys-notif-toggle", attrs: { "data-key": "dnd" }, id: "sound-dnd-sw" }) }),
+          ui.listRow({ id: "sound-android-row", title: "Sound settings", detail: "Ringtones & vibration in Android", trailing: ui.icon("external", "ico-sm"), act: "toast-msg", attrs: { "data-text": "Opened Android Sound settings" } }),
+        ],
+      })}
+    </div>`;
+  }
+
+  if (p === "Battery") {
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-battery">
+      ${ui.card({
+        id: "battery-summary-card",
+        body: `<div style="display:flex;align-items:baseline;justify-content:space-between">
+          <span class="wallet-amount-lg">${sys.battery.pct}%</span>
+          ${ui.statusDot({ status: "ok", label: sys.battery.saver ? "Battery saver" : "Normal" })}
+        </div>
+        ${ui.progress({ value: sys.battery.pct, label: "Battery level", id: "battery-progress" })}
+        <span style="font-size:var(--text-caption);color:var(--muted-foreground)">${esc(sys.battery.detail)}</span>`,
+      })}
+      ${ui.listGroup({
+        id: "battery-controls",
+        rows: [
+          ui.listRow({ id: "battery-saver-row", title: "Battery saver", detail: "Limits background sync when unplugged", trailing: ui.switchEl({ checked: sys.battery.saver, ariaLabel: "Battery saver", act: "sys-battery-saver", id: "battery-saver-sw" }) }),
+        ],
+      })}
+    </div>`;
+  }
+
+  if (p === "Network") {
+    const net = sys.network;
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-network">
+      ${ui.banner({
+        id: "network-status-banner",
+        variant: S.scenario === "offline" || net.airplane ? "warn" : "info",
+        text: S.scenario === "offline" || net.airplane ? "Offline" : "Online · Alpha-5G",
+        action: ui.button({ label: net.scanning ? "Scanning…" : "Rescan", size: "sm", variant: "secondary", act: "sys-wifi-rescan", id: "network-rescan-btn" }),
+      })}
+      ${ui.listGroup({
+        id: "network-wifi-list",
+        heading: "Wi-Fi networks",
+        rows: net.networks.map((w) => ui.listRow({
+          id: `wifi-row-${w.id}`,
+          title: esc(w.ssid),
+          detail: w.connected ? `Connected · ${w.security}` : w.security,
+          leading: ui.icon("wifi"),
+          trailing: `<span class="sys-badge${w.connected ? " ok" : ""}">${esc(w.connected ? "Connected" : w.security)}</span>`,
+          act: "sys-wifi-pick",
+          attrs: { "data-id": w.id },
+        })),
+      })}
+      ${net.joinId ? ui.card({
+        id: "network-join-card",
+        title: `Join ${esc((net.networks.find((w) => w.id === net.joinId) || {}).ssid || "network")}`,
+        body: `<input class="field" type="password" placeholder="Wi-Fi passphrase" value="${esc(net.joinPass)}" data-input="sys-wifi-pass" data-proto-id="network-join-pass-input" />`,
+        footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "sys-wifi-cancel", id: "network-join-cancel" })}${ui.button({ label: "Connect", size: "sm", variant: "primary", act: "sys-wifi-connect", id: "network-join-connect" })}`,
+      }) : ""}
+    </div>`;
+  }
+
+  if (p === "Phone") {
+    const phoneSlot = ctx.slot("settings/phone");
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-phone">
+      ${phoneSlot || ui.listGroup({
+        id: "settings-phone-fallback",
+        heading: "Phone & voicemail",
+        rows: [
+          ui.listRow({ id: "phone-set-line", title: "Active line", detail: "Alpha Wireless · +1 (415) 555-0100" }),
+          ui.listRow({ id: "phone-set-vm", title: "Visual voicemail", detail: "On · transcripts kept on device" }),
+          ui.listRow({ id: "phone-set-spam", title: "Caller ID & spam", detail: "Verified on device" }),
+        ],
+      })}
+    </div>`;
+  }
+
+  if (p === "Privacy") {
+    const pr = sys.privacy;
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-privacy">
+      ${pr.devicePrefsFailed ? ui.banner({ id: "privacy-prefs-failed", variant: "warn", text: "Couldn't read device settings.", action: ui.button({ label: "Recover", size: "sm", variant: "secondary", act: "sys-ask-recover-prefs", id: "privacy-recover-btn" }) }) : ""}
+
+      ${ui.listGroup({
+        id: "privacy-nav-group",
+        rows: [
+          ui.listRow({ id: "priv-perms-row", title: "Permissions", detail: "Camera, Microphone, Location, Calendar, Photos, Files, Notifications", leading: ui.icon("shieldCheck"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Permissions" } }),
+          ui.listRow({ id: "priv-inbox-row", title: "Inbox", detail: pr.inboxLoadImages ? "Remote images allowed" : "Remote images blocked", leading: ui.icon("inbox"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "PrivacyInbox" } }),
+          ui.listRow({ id: "priv-cal-row", title: "Calendar", detail: pr.calBgSync ? "Sync connected" : "Sync paused", leading: ui.icon("calendar"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "PrivacyCalendar" } }),
+          ui.listRow({ id: "priv-pw-row", title: "Password manager", detail: `${sys.passwords.entries.length} entries · Proton Pass`, leading: ui.icon("key"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Passwords" } }),
+          ui.listRow({ id: "priv-access-setup-row", title: "Access setup", detail: "Review Android permissions walkthrough", leading: ui.icon("shield"), trailing: ui.icon("chevronRight", "ico-sm"), act: "set-scenario", attrs: { "data-scenario": "startup" } }),
+        ],
+      })}
+
+      ${ui.listGroup({
+        id: "privacy-ask-before",
+        heading: "Ask before Alpha acts",
+        rows: [
+          ["web", "Web"],
+          ["files", "Files"],
+          ["comms", "Recent calls & texts"],
+          ["calendar", "Calendar"],
+        ].map(([k, label]) => ui.listRow({
+          id: `priv-ask-${k}`,
+          title: label,
+          trailing: ui.switchEl({ checked: pr.askBefore[k], ariaLabel: `Ask before ${label}`, act: "sys-priv-ask", attrs: { "data-key": k }, id: `priv-ask-sw-${k}` }),
+        })),
+      })}
+
+      ${ui.listGroup({
+        id: "privacy-context-group",
+        heading: "Context for Alpha",
+        rows: [
+          ui.listRow({ id: "priv-loc-row", title: "Location for Alpha", detail: "Never shared unless turned on", trailing: ui.switchEl({ checked: pr.locationForAlpha, ariaLabel: "Location for Alpha", act: "sys-priv-toggle", attrs: { "data-key": "locationForAlpha" }, id: "priv-loc-sw" }) }),
+          ui.listRow({ id: "priv-browser-row", title: "Browser page for Alpha", detail: "Private tabs are never shared", trailing: ui.switchEl({ checked: pr.browserForAlpha, ariaLabel: "Browser page for Alpha", act: "sys-priv-toggle", attrs: { "data-key": "browserForAlpha" }, id: "priv-browser-sw" }) }),
+        ],
+      })}
+
+      ${ctx.slot("settings/voice")}
+
+      ${ui.card({
+        id: "privacy-listener-card",
+        body: `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+          <h3 class="card-title">Listening</h3>
+          ${ui.statusDot({ status: pr.listener.on ? (pr.listener.paused ? "warn" : "ok") : "idle", label: pr.listener.on ? (pr.listener.paused ? "Paused" : "Listening") : "Off" })}
+        </div>
+        ${pr.listener.warning ? ui.banner({ id: "listener-warning-banner", variant: "warn", text: "Microphone may still be active", action: ui.button({ label: "Dismiss", size: "sm", variant: "ghost", act: "sys-listener-dismiss", id: "listener-dismiss-btn" }) }) : ""}
+        <div class="sys-inline-actions">
+          ${ui.switchEl({ checked: pr.listener.on, ariaLabel: "Listening", act: "sys-listener-toggle", id: "listener-sw" })}
+          ${pr.listener.on ? ui.button({ label: pr.listener.paused ? "Resume" : "Pause", size: "sm", variant: "secondary", act: "sys-listener-pause", id: "listener-pause-btn" }) : ""}
+          ${pr.listener.on ? ui.button({ label: "Turn off", size: "sm", variant: "ghost", act: "sys-listener-off", id: "listener-off-btn" }) : ""}
+          ${ui.button({ label: "Listening settings", size: "sm", variant: "ghost", act: "toast-msg", attrs: { "data-text": "Opened Listening settings" }, id: "listener-settings-btn" })}
+        </div>`,
+      })}
+
+      ${ui.listGroup({
+        id: "privacy-shares-group",
+        heading: "Connected app sharing",
+        rows: [
+          ["gmail", "Gmail changes"],
+          ["calendar", "Calendar edits"],
+          ["telegram", "Telegram screen"],
+          ["slack", "Slack screen"],
+          ["signal", "Signal screen"],
+        ].map(([k, label]) => ui.listRow({
+          id: `priv-share-${k}`,
+          title: label,
+          trailing: ui.switchEl({ checked: pr.shares[k], ariaLabel: label, act: "sys-priv-share", attrs: { "data-key": k }, id: `priv-share-sw-${k}` }),
+        })),
+      })}
+    </div>`;
+  }
+
+  if (p === "Permissions") {
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-permissions">
+      ${ui.listGroup({
+        id: "permissions-list",
+        rows: sys.privacy.permissions.map((perm) => ui.listRow({
+          id: `perm-row-${perm.id}`,
+          title: esc(perm.label),
+          detail: esc(perm.status),
+          trailing: perm.opens ? ui.icon("chevronRight", "ico-sm") : ui.statusDot({ status: perm.status === "Denied" ? "warn" : "ok", label: perm.status }),
+          act: perm.opens ? "sys-page" : "sys-perm-cycle",
+          attrs: perm.opens ? { "data-page": perm.opens } : { "data-id": perm.id },
+        })),
+      })}
+    </div>`;
+  }
+
+  if (p === "PrivacyNotifications") {
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-priv-notifications">
+      ${ui.alert({ id: "priv-notif-info", variant: "info", text: "Notifications access lets Alpha show urgent alarms, timers, and approval alerts." })}
+      ${ctx.slot("settings/notification-collection") || ui.listGroup({
+        id: "priv-notif-fallback",
+        rows: [ui.listRow({ id: "priv-notif-open-android", title: "Android notification access", detail: "Allowed for Alpha", trailing: ui.icon("external", "ico-sm"), act: "toast-msg", attrs: { "data-text": "Opened Android Notification access" } })],
+      })}
+    </div>`;
+  }
+
+  if (p === "PrivacyInbox") {
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-priv-inbox">
+      ${ui.listGroup({
+        id: "priv-inbox-list",
+        rows: [
+          ui.listRow({ id: "priv-inbox-img", title: "Load images", detail: "Remote images stay blocked by default", trailing: ui.switchEl({ checked: sys.privacy.inboxLoadImages, ariaLabel: "Load images", act: "sys-priv-toggle", attrs: { "data-key": "inboxLoadImages" }, id: "priv-inbox-img-sw" }) }),
+          ui.listRow({ id: "priv-inbox-watch", title: "Background watch", detail: "Keep Inbox summary fresh", trailing: ui.switchEl({ checked: sys.privacy.inboxBgWatch, ariaLabel: "Background watch", act: "sys-priv-toggle", attrs: { "data-key": "inboxBgWatch" }, id: "priv-inbox-watch-sw" }) }),
+          ui.listRow({ id: "priv-inbox-grants", title: "Account grants", detail: "Read · Modify · Send via Google", trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-open-google" }),
+        ],
+      })}
+    </div>`;
+  }
+
+  if (p === "PrivacyCalendar") {
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-priv-calendar">
+      ${ui.listGroup({
+        id: "priv-cal-list",
+        rows: [
+          ui.listRow({ id: "priv-cal-sync", title: "Background calendar sync", trailing: ui.switchEl({ checked: sys.privacy.calBgSync, ariaLabel: "Background calendar sync", act: "sys-priv-toggle", attrs: { "data-key": "calBgSync" }, id: "priv-cal-sync-sw" }) }),
+          ui.listRow({ id: "priv-cal-grants", title: "Connected Google Calendar", detail: "alex@alphacompute.ai · Reviewed before writing", trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-open-google" }),
+        ],
+      })}
+    </div>`;
+  }
+
+  if (p === "Passwords") {
+    const PW = sys.passwords;
+    const q = PW.query.trim().toLowerCase();
+    const list = PW.entries.filter((e) => !q || e.site.toLowerCase().includes(q) || e.user.toLowerCase().includes(q));
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-passwords">
+      ${ui.card({
+        id: "passwords-proton-card",
+        body: `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+          <h3 class="card-title">Proton Pass</h3>
+          ${ui.statusDot({ status: PW.protonConnected ? "ok" : "idle", label: PW.protonConnected ? "Connected" : "Off" })}
+        </div>
+        <div style="font-size:var(--text-caption);color:var(--muted-foreground)">Vault stays biometric-locked until you unlock it.</div>`,
+      })}
+
+      ${ui.listGroup({
+        id: "passwords-autofill-group",
+        rows: [
+          ui.listRow({ id: "pw-autofill-row", title: "Autofill service", detail: "Offer saved logins in Alpha Browser", trailing: ui.switchEl({ checked: PW.autofill, ariaLabel: "Autofill service", act: "sys-pw-autofill", id: "pw-autofill-sw" }) }),
+        ],
+      })}
+
+      ${!PW.unlocked ? ui.card({
+        id: "passwords-locked-card",
+        body: `<div style="display:flex;align-items:center;gap:0.75rem">${ui.icon("lock")}<span>Vault locked · ${PW.entries.length} saved entries</span></div>
+        ${ui.button({ label: "Unlock vault", full: true, act: "sys-pw-unlock", id: "pw-unlock-btn" })}`,
+      }) : `<div style="display:flex;flex-direction:column;gap:0.75rem" data-proto-id="passwords-unlocked">
+        <div class="sys-inline-actions" style="justify-content:space-between">
+          ${ui.button({ label: "Add entry", size: "sm", variant: "primary", icon: "plus", act: "sys-pw-open-add", id: "pw-add-btn" })}
+          ${ui.button({ label: "Lock", size: "sm", variant: "secondary", icon: "lock", act: "sys-pw-lock", id: "pw-lock-btn" })}
+        </div>
+        <input class="field" type="search" placeholder="Search passwords" value="${esc(PW.query)}" data-input="sys-pw-query" data-proto-id="pw-search-input" />
+        ${PW.adding ? ui.card({
+          id: "pw-add-form",
+          title: "New password",
+          body: `<input class="field" placeholder="Website (e.g. example.com)" value="${esc(PW.draft.site)}" data-input="sys-pw-draft" data-field="site" data-proto-id="pw-draft-site" />
+          <input class="field" placeholder="Username or email" value="${esc(PW.draft.user)}" data-input="sys-pw-draft" data-field="user" data-proto-id="pw-draft-user" />
+          <input class="field mono" placeholder="Password" value="${esc(PW.draft.pass)}" data-input="sys-pw-draft" data-field="pass" data-proto-id="pw-draft-pass" />`,
+          footer: `${ui.button({ label: "Cancel", size: "sm", variant: "secondary", act: "sys-pw-cancel-add", id: "pw-draft-cancel" })}${ui.button({ label: "Save", size: "sm", variant: "primary", act: "sys-pw-save", id: "pw-draft-save" })}`,
+        }) : ""}
+        ${ui.listGroup({
+          id: "pw-entries-list",
+          rows: list.map((e) => `<div class="list-row" style="flex-direction:column;align-items:stretch;gap:0.375rem" data-proto-id="pw-entry-${esc(e.id)}">
+            <div style="display:flex;align-items:center;gap:0.5rem">
+              <span class="list-row-body">
+                <span class="list-row-title">${esc(e.site)}</span>
+                <span class="list-row-sub">${esc(e.user)} · <span class="mono">${PW.revealedId === e.id ? esc(e.pass) : "••••••••••"}</span></span>
+              </span>
+              <span class="list-row-end">
+                ${ui.button({ label: PW.revealedId === e.id ? "Hide" : "Reveal", size: "sm", variant: "ghost", act: "sys-pw-reveal", attrs: { "data-id": e.id }, id: `pw-reveal-${e.id}` })}
+                ${ui.iconBtn({ icon: "copy", ariaLabel: `Copy password for ${e.site}`, act: "toast-msg", attrs: { "data-text": `Copied password for ${e.site}` }, id: `pw-copy-${e.id}` })}
+                ${ui.iconBtn({ icon: "trash", ariaLabel: `Delete ${e.site}`, act: "sys-pw-ask-delete", attrs: { "data-id": e.id }, id: `pw-del-${e.id}` })}
+              </span>
+            </div>
+          </div>`),
+        })}
+      </div>`}
+    </div>`;
+  }
+
+  if (p === "About") {
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-about">
+      <div class="sys-about-hero" data-proto-id="about-hero">
+        <span class="alpha-mark-pill" style="width:3.5rem;height:3.5rem">${ui.alphaMark()}</span>
+        <strong style="font-size:var(--text-xl)">Alpha Phone</strong>
+        <span style="font-size:var(--text-caption);color:var(--muted-foreground)">Version ${esc(sys.update.currentVersion)} (${sys.update.currentBuild})</span>
+      </div>
+      ${ui.listGroup({
+        id: "about-rows",
+        rows: [
+          ui.listRow({ id: "about-android-ver", title: "Android version", detail: "Android 15 · Security patch Dec 2026" }),
+          ui.listRow({ id: "about-activity-row", title: "Agent activity", detail: "Conversations, phone actions & recovery", leading: ui.icon("clipboardCheck"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Activity" } }),
+          ui.listRow({ id: "about-licenses-row", title: "Licenses", detail: "Open-source notices", leading: ui.icon("fileText"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Licenses" } }),
+        ],
+      })}
+    </div>`;
+  }
+
+  if (p === "Activity") {
+    const act = sys.activity;
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-activity">
+      ${ui.card({
+        id: "activity-recovery-card",
+        body: `<div style="display:flex;align-items:center;justify-content:space-between">
+          <h3 class="card-title">Resident agent</h3>
+          ${ui.statusDot({ status: "ok", label: act.recovery })}
+        </div>
+        <div style="font-size:var(--text-caption);color:var(--muted-foreground)">Every outward or destructive action requires your approval.</div>`,
+      })}
+
+      ${ctx.slot("settings/activity")}
+
+      <div style="display:flex;align-items:center;justify-content:space-between;padding:0 0.25rem">
+        <h2 class="list-heading" style="padding:0">Phone actions</h2>
+        ${ui.button({ label: "Refresh", size: "sm", variant: "ghost", icon: "refresh", act: "toast-msg", attrs: { "data-text": "Phone actions refreshed" }, id: "activity-refresh-btn" })}
+      </div>
+      ${act.actions.map((item) => ui.card({
+        id: `activity-action-${item.id}`,
+        body: `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem">
+          <strong>${esc(item.title)}</strong>
+          ${ui.statusDot({ status: item.status === "done" ? "ok" : item.status === "unconfirmed" ? "warn" : "busy", label: item.status === "done" ? "Allowed" : item.status === "unconfirmed" ? "Unconfirmed" : "Pending" })}
+        </div>
+        <span style="font-size:var(--text-caption);color:var(--muted-foreground)">${esc(item.detail)}</span>
+        ${item.status === "pending" ? `<div class="sys-inline-actions">
+          ${ui.button({ label: "Decline", size: "sm", variant: "secondary", act: "sys-act-decline", attrs: { "data-id": item.id }, id: `act-decline-${item.id}` })}
+        </div>` : item.status === "unconfirmed" ? (item.reconciling
+          ? `<div style="display:flex;align-items:center;justify-content:space-between;gap:0.5rem;padding-top:0.25rem">
+              <span style="font-size:var(--text-sm);font-weight:600">Did it happen?</span>
+              <span class="sys-inline-actions">
+                ${ui.button({ label: "Yes", size: "sm", variant: "primary", act: "sys-act-reconcile-ans", attrs: { "data-id": item.id, "data-ans": "yes" }, id: `act-rec-yes-${item.id}` })}
+                ${ui.button({ label: "No", size: "sm", variant: "secondary", act: "sys-act-reconcile-ans", attrs: { "data-id": item.id, "data-ans": "no" }, id: `act-rec-no-${item.id}` })}
+              </span>
+            </div>`
+          : `<div class="sys-inline-actions">
+              ${ui.button({ label: "Reconcile", size: "sm", variant: "secondary", act: "sys-act-reconcile", attrs: { "data-id": item.id }, id: `act-reconcile-${item.id}` })}
+            </div>`) : ""}`,
+      })).join("")}
+    </div>`;
+  }
+
+  if (p === "Licenses") {
+    const q = sys.licenses.query.trim().toLowerCase();
+    const list = sys.licenses.items.filter((l) => !q || l.name.toLowerCase().includes(q) || l.spdx.toLowerCase().includes(q));
+    return `<div style="display:flex;flex-direction:column;gap:0.75rem" data-proto-id="settings-licenses">
+      <input class="field" type="search" placeholder="Search licenses" value="${esc(sys.licenses.query)}" data-input="sys-lic-query" data-proto-id="licenses-search-input" />
+      ${ui.listGroup({
+        id: "licenses-list",
+        rows: list.map((l) => ui.listRow({
+          id: `lic-row-${l.id}`,
+          title: esc(l.name),
+          detail: esc(l.spdx),
+          trailing: ui.icon("chevronRight", "ico-sm"),
+          act: "sys-lic-open",
+          attrs: { "data-id": l.id },
+        })),
+      })}
+    </div>`;
+  }
+
+  if (p === "LicenseDetail") {
+    const lic = sys.licenses.items.find((l) => l.id === sys.licenses.openId) || sys.licenses.items[0];
+    return ui.card({
+      id: "settings-license-detail",
+      title: `${lic.name} (${lic.spdx})`,
+      body: `<p style="margin:0;font-size:var(--text-sm);line-height:var(--leading-relaxed);color:var(--muted-foreground)">${esc(lic.body)}</p>`,
+    });
+  }
+
+  if (p === "Developer") {
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-developer">
+      ${ui.listGroup({
+        id: "dev-rows",
+        rows: [
+          ui.listRow({ id: "dev-ver-row", title: "Build", detail: `Alpha ${sys.update.currentVersion} (${sys.update.currentBuild}) · Node 26` }),
+          ui.listRow({ id: "dev-export-row", title: "Export diagnostics", detail: "Redacted local bundle", leading: ui.icon("download"), act: "toast-msg", attrs: { "data-text": "Diagnostics exported to Files" } }),
+          ui.listRow({ id: "dev-log-row", title: "Problem log", detail: `${sys.problemLog.items.length} entries`, leading: ui.icon("terminal"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "ProblemLog" } }),
+        ],
+      })}
+    </div>`;
+  }
+
+  if (p === "ProblemLog") {
+    const items = sys.problemLog.items;
+    return `<div style="display:flex;flex-direction:column;gap:0.875rem" data-proto-id="settings-problem-log">
+      <div class="sys-inline-actions" style="justify-content:flex-end">
+        ${ui.button({ label: "Clear log", size: "sm", variant: "secondary", disabled: items.length === 0, act: "sys-ask-clear-log", id: "problog-clear-btn" })}
+      </div>
+      ${items.length === 0
+        ? ui.emptyState({ id: "problog-empty", icon: "checkCircle", title: "No problems recorded" })
+        : ui.listGroup({
+            id: "problog-list",
+            rows: items.map((item) => `<div class="list-row" data-proto-id="problog-${esc(item.id)}">
+              <span class="list-row-body">
+                <span class="list-row-title">${esc(item.area)} · ${esc(item.time)}</span>
+                <span class="list-row-sub">${esc(item.message)}</span>
+              </span>
+              ${item.brokenStore ? ui.button({ label: "Recover", size: "sm", variant: "primary", act: "sys-recover-store", attrs: { "data-id": item.id }, id: `problog-rec-${item.id}` }) : ""}
+            </div>`),
+          })}
+    </div>`;
+  }
+
+  return "";
+}
+
+function renderSettingsView(S, ctx) {
+  const sys = S.sys;
+  const p = sys.page;
+  const isTop = p === "Top";
+
+  if (!isTop) {
+    return `<div class="view-layer" data-proto-id="view-settings-${esc(p.toLowerCase())}">
+      ${ui.header({ title: PAGE_TITLES[p] || p, detail: true, back: true, backAct: "sys-back", id: `settings-header-${p.toLowerCase()}` })}
+      <div class="screen-scroll">
+        <div class="sys-stack">${renderSettingsSubPage(S, ctx)}</div>
+      </div>
+    </div>`;
+  }
+
+  const A = S.account;
+  const signedIn = A.signedIn && S.scenario !== "signed-out";
+
+  return `<div class="view-layer" data-proto-id="view-settings">
+    ${ui.header({ title: "Settings", view: "Settings", id: "settings-header" })}
+    <div class="screen-scroll">
+      <div class="sys-stack">
+        ${sys.micWarning ? ui.banner({ id: "settings-mic-warning", variant: "warn", text: "Microphone may be on", action: ui.button({ label: "Privacy", size: "sm", variant: "secondary", act: "sys-page", attrs: { "data-page": "Privacy" }, id: "settings-mic-open-priv" }) }) : ""}
+
+        <button type="button" class="card" style="flex-direction:row;align-items:center;gap:0.875rem;text-align:left" data-act="sys-page" data-page="Account" data-proto-id="settings-account-card">
+          <span class="alpha-mark-pill">${ui.alphaMark()}</span>
+          <span class="list-row-body">
+            <span class="list-row-title" style="font-weight:600">Account</span>
+            <span class="list-row-sub">${signedIn ? `${esc(A.email)} · ${esc(A.billing.plan)}` : "Sign in or use on-device AI"}</span>
+          </span>
+          <span class="list-row-end">${accountStatusDot(S)}${ui.icon("chevronRight", "ico-sm")}</span>
+        </button>
+
+        ${ui.listGroup({
+          id: "settings-top-list",
+          rows: [
+            ui.listRow({ id: "settings-row-general", title: "General", detail: "Display, Sound, Network, Updates & Reset", leading: ui.icon("sliders"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "General" } }),
+            ui.listRow({ id: "settings-row-privacy", title: "Privacy", detail: "Permissions, Passwords, Voice & Sharing", leading: ui.icon("shield"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Privacy" } }),
+            ui.listRow({ id: "settings-row-about", title: "About", detail: "Alpha Phone, Agent activity & Licenses", leading: ui.icon("info"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "About" } }),
+            ui.listRow({ id: "settings-row-developer", title: "Developer", detail: "Diagnostics & Problem log", leading: ui.icon("terminal"), trailing: ui.icon("chevronRight", "ico-sm"), act: "sys-page", attrs: { "data-page": "Developer" } }),
+            ui.listRow({ id: "settings-row-android", title: "Android settings", detail: "Open device system settings", leading: ui.icon("external"), trailing: ui.icon("external", "ico-sm"), act: "toast-msg", attrs: { "data-text": "Opened Android system settings" } }),
+          ],
+        })}
+      </div>
+    </div>
+  </div>`;
+}
+
+P.registerDomain("settings-account", {
+  state: () => ({
+    sys: createSettingsState(),
+    account: createAccountState(),
+  }),
+
+  views: {
+    Settings: renderSettingsView,
+  },
+
+  slots: {
+    "settings/account": (S) => renderAccountPanel(S),
+    "settings/update": (S) => renderUpdateRows(S),
+    "settings/activity": (S) => renderActivitySlot(S),
+  },
+
+  overlays: (S) => {
+    if (!S.account.sheetOpen) return null;
+    return {
+      modal: ui.sheet({
+        id: "account-overlay-sheet",
+        title: "Account",
+        closeAct: "acct-sheet-close",
+        scrimAct: "acct-sheet-close",
+        body: renderAccountPanel(S),
+      }),
+    };
+  },
+
+  scenarios: {
+    update: (S, ctx) => {
+      S.sys.update.status = "available";
+      S.sys.page = "General";
+      ctx.navTo("Settings", { settingsPage: "General" });
+    },
+    "signed-out": (S) => {
+      S.account.signedIn = false;
+      S.account.notice = "Signed out";
+    },
+    happy: (S) => {
+      S.account.signedIn = true;
+      S.account.notice = null;
+      S.account.trouble = null;
+      S.sys.update.status = "upToDate";
+    },
+    "*": (S, name) => {
+      if (name !== "update") {
+        S.updateHolding = false;
+        S.sys.update.status = "upToDate";
+      }
+      S.account.sheetOpen = false;
+      S.account.signIn.step = "Closed";
+      S.account.billing.stepUpOpen = false;
+      S.account.billing.purchasePlan = null;
+      S.account.billing.waitingStripe = false;
+      S.account.google.waitingBrowser = false;
+      S.sys.network.joinId = null;
+      S.sys.passwords.adding = false;
+      if (name !== "signed-out") {
+        S.account.signedIn = true;
+        S.account.notice = null;
+      }
+    },
+  },
+
+  onNavigate: (S, view, opts) => {
+    if (view === "Settings" && opts && opts.settingsPage) {
+      S.sys.page = opts.settingsPage;
+    }
+    if (opts && opts.accountTab) {
+      S.account.tab = opts.accountTab;
+    }
+  },
+
+  onBack: (S) => {
+    if (S.account.sheetOpen) { S.account.sheetOpen = false; return true; }
+    if (S.view === "Settings") {
+      if (S.account.signIn.step !== "Closed") {
+        S.account.signIn.step = "Closed";
+        return true;
+      }
+      if (S.sys.page !== "Top") {
+        S.sys.page = PARENT_PAGE[S.sys.page] || "Top";
+        return true;
+      }
+    }
+    return false;
+  },
+
+  tick: (S) => {
+    let dirty = false;
+    if (S.account.signIn.resendCooldown > 0) {
+      S.account.signIn.resendCooldown -= 1;
+      dirty = true;
+    }
+    return dirty;
+  },
+
+  reply: (S, text, ctx) => {
+    const cmd = text.trim().toLowerCase().replace(/[.!?]+$/, "");
+    const sec = /^go to my (account|billing|ai|google) settings$/.exec(cmd)?.[1];
+    if (sec) {
+      const tab = sec === "account" ? "overview" : sec;
+      S.account.tab = tab;
+      S.assistantDetent = "Bar";
+      ctx.navTo("Settings", { settingsPage: "Account", accountTab: tab });
+      return `Opened ${sec === "ai" ? "AI" : sec[0].toUpperCase() + sec.slice(1)} settings.`;
+    }
+    if (cmd === "what account am i signed in with to alpha") {
+      return S.account.signedIn && S.scenario !== "signed-out"
+        ? `You're signed in to Alpha as ${S.account.email}.`
+        : "You're signed out of Alpha.";
+    }
+    if (cmd === "how much battery do i have left") {
+      return `Battery is at ${S.sys.battery.pct}%.`;
+    }
+    const voice = /^change the ai voice to use (local|cloud) voice$/.exec(cmd)?.[1];
+    if (voice) {
+      S.account.ai.voiceMode = voice;
+      return voice === "cloud" && !S.account.signedIn
+        ? "Cloud voice is selected. Sign in to Alpha to use it."
+        : `${voice === "local" ? "On-Device (Paradee)" : "Alpha Cloud"} voice is selected.`;
+    }
+    const mode = /^change the display to (light|dark|system) mode$/.exec(cmd)?.[1];
+    if (mode) {
+      S.sys.display.appearance = mode;
+      S.themePack = mode === "dark" ? "ink-dark" : "crisp-light";
+      return `Alpha is set to ${mode} mode.`;
+    }
+    const sz = /^make the text size (bigger|smaller)$/.exec(cmd)?.[1];
+    if (sz) {
+      const labels = P.TEXT_SIZES.map((x) => x.label);
+      const cur = labels.indexOf(S.textSize);
+      const next = Math.min(labels.length - 1, Math.max(0, cur + (sz === "bigger" ? 1 : -1)));
+      if (next === cur) return `Text is already at the ${sz === "bigger" ? "largest" : "smallest"} size.`;
+      S.textSize = labels[next];
+      return `Alpha text size is now ${S.textSize}.`;
+    }
+    const vol = /^(lower|raise|mute|unmute) the (sound|ring|alarm) volume$/.exec(cmd);
+    if (vol) {
+      const stream = vol[2] === "sound" ? "media" : vol[2];
+      const v = S.sys.sound[stream];
+      if (vol[1] === "mute") { v.restore = v.level || 1; v.level = 0; }
+      else if (vol[1] === "unmute") { v.level = v.level || v.restore || 1; }
+      else { v.level = Math.min(v.max, Math.max(0, v.level + (vol[1] === "raise" ? 1 : -1))); }
+      const pct = Math.round((v.level / v.max) * 100);
+      return v.level > 0 ? `${stream[0].toUpperCase() + stream.slice(1)} volume is ${pct}%.` : `${stream[0].toUpperCase() + stream.slice(1)} volume is muted.`;
+    }
+    return undefined;
+  },
+
+  inputs: {
+    "acct-signin-address": (S, el) => { S.account.signIn.address = el.value; return false; },
+    "acct-signin-code": (S, el) => { S.account.signIn.code = el.value; return false; },
+    "acct-signin-second": (S, el) => { S.account.signIn.secondCode = el.value; return false; },
+    "acct-stepup-code": (S, el) => { S.account.billing.stepUpCode = el.value; return false; },
+    "acct-add-amount": (S, el) => { S.account.billing.addAmount = el.value; return false; },
+    "acct-gift-code": (S, el) => { S.account.billing.giftCode = el.value; return false; },
+    "acct-friend-code": (S, el) => { S.account.billing.friendCode = el.value; return false; },
+    "acct-key-draft": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].draft = el.value; return false; },
+    "sys-wifi-pass": (S, el) => { S.sys.network.joinPass = el.value; return false; },
+    "sys-pw-query": (S, el) => { S.sys.passwords.query = el.value; },
+    "sys-pw-draft": (S, el) => { const f = el.dataset.field; if (f) S.sys.passwords.draft[f] = el.value; return false; },
+    "sys-lic-query": (S, el) => { S.sys.licenses.query = el.value; },
+  },
+
+  actions: {
+    "nav-account": (S, _el, ctx) => { ctx.navTo("Settings", { settingsPage: "Account" }); },
+    "acct-sheet-open": (S) => { S.account.sheetOpen = true; },
+    "acct-sheet-close": (S) => { S.account.sheetOpen = false; },
+
+    "sys-page": (S, el) => { S.sys.page = el.dataset.page || "Top"; },
+    "sys-back": (S) => { S.sys.page = PARENT_PAGE[S.sys.page] || "Top"; },
+    "sys-open-google": (S) => { S.sys.page = "Account"; S.account.tab = "google"; },
+
+    "sys-carrier-toggle-ids": (S) => { S.sys.carrier.showIds = !S.sys.carrier.showIds; },
+    "sys-display-appearance": (S, el) => {
+      const m = el.dataset.mode || "light";
+      S.sys.display.appearance = m;
+      S.themePack = m === "dark" ? "ink-dark" : "crisp-light";
+    },
+    "sys-brightness-step": (S) => { S.sys.display.brightness = S.sys.display.brightness >= 100 ? 30 : S.sys.display.brightness + 14; },
+    "sys-toggle-legible": (S) => { S.sys.display.legibleText = !S.sys.display.legibleText; },
+
+    "sys-notif-toggle": (S, el) => { const k = el.dataset.key; if (k) S.sys.notifications[k] = !S.sys.notifications[k]; },
+    "sys-notif-channel": (S, el) => {
+      const ch = S.sys.notifications.channels.find((c) => c.id === el.dataset.id);
+      if (ch) ch.on = !ch.on;
+    },
+    "sys-vol-step": (S, el) => {
+      const v = S.sys.sound[el.dataset.stream];
+      if (!v) return;
+      v.level = Math.min(v.max, Math.max(0, v.level + Number(el.dataset.dir || 0)));
+    },
+    "sys-battery-saver": (S) => { S.sys.battery.saver = !S.sys.battery.saver; },
+    "sys-net-toggle": (S, el) => { const k = el.dataset.key; if (k) S.sys.network[k] = !S.sys.network[k]; },
+    "sys-wifi-rescan": (S, _el, ctx) => {
+      S.sys.network.scanning = true;
+      ctx.render();
+      setTimeout(() => { S.sys.network.scanning = false; ctx.showToast("Found 3 Wi-Fi networks"); }, 450);
+      return false;
+    },
+    "sys-wifi-pick": (S, el, ctx) => {
+      const w = S.sys.network.networks.find((n) => n.id === el.dataset.id);
+      if (!w) return;
+      if (w.security === "Open") {
+        S.sys.network.networks.forEach((n) => { n.connected = n.id === w.id; });
+        S.sys.network.joinId = null;
+        ctx.showToast(`Connected to ${w.ssid}`);
+      } else {
+        S.sys.network.joinId = w.id;
+        S.sys.network.joinPass = "";
+      }
+    },
+    "sys-wifi-cancel": (S) => { S.sys.network.joinId = null; },
+    "sys-wifi-connect": (S, _el, ctx) => {
+      const w = S.sys.network.networks.find((n) => n.id === S.sys.network.joinId);
+      if (w) {
+        S.sys.network.networks.forEach((n) => { n.connected = n.id === w.id; });
+        ctx.showToast(`Connected to ${w.ssid}`);
+      }
+      S.sys.network.joinId = null;
+    },
+
+    /* UpdateRows actions */
+    "sys-update-toggle-auto": (S) => { S.sys.update.auto = !S.sys.update.auto; },
+    "sys-update-allow": (S, _el, ctx) => { S.sys.update.permissionGranted = true; ctx.showToast("Automatic updates allowed"); },
+    "sys-update-check": (S, _el, ctx) => {
+      S.sys.update.status = "checking";
+      ctx.render();
+      setTimeout(() => {
+        S.sys.update.status = S.scenario === "offline" ? "failed" : "available";
+        ctx.render();
+      }, 500);
+      return false;
+    },
+    "sys-update-install": (S, _el, ctx) => {
+      // Refuse if an unsaved draft exists (spec/app/update/page.md)
+      if (S.inbox && S.inbox.composeOpen) {
+        ctx.showToast("Finish your changes, then try updating again.");
+        return;
+      }
+      S.sys.update.status = "downloading";
+      S.updateHolding = true;
+      ctx.showToast("Updating Alpha…");
+    },
+    "sys-ask-erase": (_S, _el, ctx) => {
+      ctx.openConfirm({
+        id: "settings-erase-dialog",
+        title: "Erase all data?",
+        description: "Removes local Alpha data, saved chats, and preferences from this phone.",
+        confirmLabel: "Erase all data",
+        cancelLabel: "Cancel",
+        danger: true,
+        onConfirm: () => { ctx.showToast("Local Alpha data erased"); },
+      });
+    },
+
+    /* Privacy & Passwords actions */
+    "sys-priv-ask": (S, el) => { const k = el.dataset.key; if (k) S.sys.privacy.askBefore[k] = !S.sys.privacy.askBefore[k]; },
+    "sys-priv-toggle": (S, el) => { const k = el.dataset.key; if (k) S.sys.privacy[k] = !S.sys.privacy[k]; },
+    "sys-priv-share": (S, el) => { const k = el.dataset.key; if (k) S.sys.privacy.shares[k] = !S.sys.privacy.shares[k]; },
+    "sys-perm-cycle": (S, el) => {
+      const perm = S.sys.privacy.permissions.find((x) => x.id === el.dataset.id);
+      if (!perm) return;
+      const order = ["Allowed", "While using", "Denied"];
+      perm.status = order[(order.indexOf(perm.status) + 1) % order.length];
+    },
+    "sys-listener-toggle": (S) => { S.sys.privacy.listener.on = !S.sys.privacy.listener.on; S.sys.privacy.listener.paused = false; },
+    "sys-listener-pause": (S) => { S.sys.privacy.listener.paused = !S.sys.privacy.listener.paused; },
+    "sys-listener-off": (S) => { S.sys.privacy.listener.on = false; S.sys.privacy.listener.paused = false; },
+    "sys-listener-dismiss": (S) => { S.sys.privacy.listener.warning = false; },
+    "sys-ask-recover-prefs": (S, _el, ctx) => {
+      ctx.openConfirm({
+        id: "privacy-recover-dialog",
+        title: "Recover device settings?",
+        description: "Rebuilds unreadable local preference records using safe defaults.",
+        confirmLabel: "Recover",
+        cancelLabel: "Cancel",
+        onConfirm: () => { S.sys.privacy.devicePrefsFailed = false; ctx.showToast("Device settings recovered"); },
+      });
+    },
+
+    "sys-pw-autofill": (S) => { S.sys.passwords.autofill = !S.sys.passwords.autofill; },
+    "sys-pw-unlock": (S) => { S.sys.passwords.unlocked = true; },
+    "sys-pw-lock": (S) => { S.sys.passwords.unlocked = false; S.sys.passwords.revealedId = null; },
+    "sys-pw-open-add": (S) => { S.sys.passwords.adding = true; },
+    "sys-pw-cancel-add": (S) => { S.sys.passwords.adding = false; },
+    "sys-pw-save": (S, _el, ctx) => {
+      const d = S.sys.passwords.draft;
+      if (!d.site.trim() || !d.pass.trim()) { ctx.showToast("Enter website and password"); return; }
+      S.sys.passwords.entries.unshift({ id: `pw-${Date.now()}`, site: d.site.trim(), user: d.user.trim() || "user", pass: d.pass.trim() });
+      S.sys.passwords.draft = { site: "", user: "", pass: "" };
+      S.sys.passwords.adding = false;
+      ctx.showToast("Password saved");
+    },
+    "sys-pw-reveal": (S, el) => { S.sys.passwords.revealedId = S.sys.passwords.revealedId === el.dataset.id ? null : el.dataset.id; },
+    "sys-pw-ask-delete": (S, el, ctx) => {
+      const id = el.dataset.id;
+      ctx.openConfirm({
+        id: "pw-delete-dialog",
+        title: "Delete password?",
+        description: "Removes this entry from your vault.",
+        confirmLabel: "Delete",
+        cancelLabel: "Cancel",
+        danger: true,
+        onConfirm: () => { S.sys.passwords.entries = S.sys.passwords.entries.filter((e) => e.id !== id); ctx.showToast("Password deleted"); },
+      });
+    },
+
+    /* Activity, Licenses & Problem Log */
+    "sys-activity-new-chat": (S) => { S.assistantDetent = "Sheet"; },
+    "sys-activity-open-history": (S) => { S.assistantDetent = "Sheet"; },
+    "sys-act-decline": (S, el, ctx) => {
+      S.sys.activity.actions = S.sys.activity.actions.filter((a) => a.id !== el.dataset.id);
+      ctx.showToast("Action declined");
+    },
+    "sys-act-reconcile": (S, el) => {
+      const a = S.sys.activity.actions.find((x) => x.id === el.dataset.id);
+      if (a) a.reconciling = true;
+    },
+    "sys-act-reconcile-ans": (S, el, ctx) => {
+      const a = S.sys.activity.actions.find((x) => x.id === el.dataset.id);
+      if (a) {
+        a.reconciling = false;
+        a.status = "done";
+        a.detail = el.dataset.ans === "yes" ? "Reconciled · confirmed completed" : "Reconciled · did not happen";
+        ctx.showToast("Action reconciled");
+      }
+    },
+    "sys-lic-open": (S, el) => { S.sys.licenses.openId = el.dataset.id; S.sys.page = "LicenseDetail"; },
+    "sys-ask-clear-log": (S, _el, ctx) => {
+      ctx.openConfirm({
+        id: "problog-clear-dialog",
+        title: "Clear problem log?",
+        description: "Removes all diagnostic entries recorded on this device.",
+        confirmLabel: "Clear log",
+        cancelLabel: "Cancel",
+        danger: true,
+        onConfirm: () => { S.sys.problemLog.items = []; ctx.showToast("Problem log cleared"); },
+      });
+    },
+    "sys-recover-store": (S, el, ctx) => {
+      const item = S.sys.problemLog.items.find((i) => i.id === el.dataset.id);
+      if (item) { item.brokenStore = false; item.message = "Store recovered cleanly"; ctx.showToast("Store recovered"); }
+    },
+
+    /* Account Tabs, Overview, Records */
+    "acct-tab": (S, el) => { S.account.tab = el.dataset.tab || "overview"; },
+    "acct-dismiss-notice": (S) => { S.account.notice = null; },
+    "acct-retry-session": (S) => { S.account.trouble = null; },
+    "acct-ask-signout": (S, _el, ctx) => {
+      ctx.openConfirm({
+        id: "account-signout-dialog",
+        title: "Sign out of Alpha?",
+        description: "Removes saved Alpha Cloud sign-in on this device.",
+        confirmLabel: "Sign out",
+        cancelLabel: "Keep signed in",
+        danger: true,
+        onConfirm: () => {
+          S.account.signedIn = false;
+          S.account.notice = "Signed out";
+          ctx.showToast("Signed out");
+        },
+      });
+    },
+    "acct-agent-start": (S) => { S.account.records.agentState = "Ready"; },
+    "acct-agent-retry-stop": (S) => { S.account.records.agentState = "Stopped"; },
+    "acct-toggle-records": (S) => { S.account.records.reviewOpen = !S.account.records.reviewOpen; },
+    "acct-ask-archive-records": (S, _el, ctx) => {
+      ctx.openConfirm({
+        id: "account-archive-records-dialog",
+        title: "Archive kept records?",
+        description: "Archives saved local assistant conversations and memory entries.",
+        confirmLabel: "Archive",
+        cancelLabel: "Keep",
+        danger: true,
+        onConfirm: () => {
+          S.account.records.count = 0;
+          S.account.records.reviewOpen = false;
+          ctx.showToast("Kept records archived");
+        },
+      });
+    },
+
+    /* Account Billing */
+    "acct-billing-standing": (S, el) => {
+      S.account.billing.standing = el.dataset.standing || "Active";
+      if (S.scenario === "offline" || S.scenario === "loading") S.scenario = "happy";
+    },
+    "acct-ask-switch-plan": (S, _el, ctx) => {
+      const next = S.account.billing.plan === "Pro" ? "Plus" : "Pro";
+      const price = next === "Pro" ? "$20/mo" : "$10/mo";
+      ctx.openConfirm({
+        id: "billing-switch-dialog",
+        title: `Switch to ${next}?`,
+        description: `Prorated due now: $0.00. Recurring ${price} starting next cycle.`,
+        confirmLabel: `Switch to ${next}`,
+        cancelLabel: "Keep current",
+        onConfirm: () => { S.account.billing.plan = next; ctx.showToast(`Switched to Alpha ${next}`); },
+      });
+    },
+    "acct-ask-cancel-plan": (S, _el, ctx) => {
+      ctx.openConfirm({
+        id: "billing-cancel-dialog",
+        title: "Cancel plan?",
+        description: "Your plan stays active until the end of the current billing period.",
+        confirmLabel: "Cancel plan",
+        cancelLabel: "Keep plan",
+        danger: true,
+        onConfirm: () => { S.account.billing.standing = "NoPlan"; ctx.showToast("Plan cancelled"); },
+      });
+    },
+    "acct-purchase-review": (S, el) => { S.account.billing.purchasePlan = el.dataset.plan || "Pro"; },
+    "acct-purchase-cancel": (S) => { S.account.billing.purchasePlan = null; },
+    "acct-purchase-stripe": (S) => {
+      S.account.billing.purchasePlan = null;
+      S.account.billing.waitingStripe = true;
+    },
+    "acct-stripe-done": (S, _el, ctx) => {
+      S.account.billing.waitingStripe = false;
+      S.account.billing.standing = "Active";
+      S.account.billing.plan = "Pro";
+      ctx.showToast("Alpha Pro active");
+    },
+    "acct-stepup-open": (S) => { S.account.billing.stepUpOpen = true; },
+    "acct-stepup-cancel": (S) => { S.account.billing.stepUpOpen = false; },
+    "acct-stepup-confirm": (S, _el, ctx) => {
+      S.account.billing.stepUpOpen = false;
+      ctx.showToast("Opened billing portal");
+    },
+    "acct-add-funds": (S, _el, ctx) => {
+      const amt = Number.parseFloat(S.account.billing.addAmount);
+      if (!Number.isFinite(amt) || amt < 5 || amt > 1000) {
+        ctx.showToast("Enter an amount between $5 and $1000");
+        return;
+      }
+      const next = Number.parseFloat(S.account.billing.creditsUsd) + amt;
+      S.account.billing.creditsUsd = next.toFixed(2);
+      ctx.showToast(`Added $${amt.toFixed(2)} credits`);
+    },
+    "acct-redeem-gift": (S, _el, ctx) => {
+      if (!S.account.billing.giftCode.trim()) { ctx.showToast("Enter a gift code"); return; }
+      S.account.billing.giftCode = "";
+      ctx.showToast("Gift code redeemed");
+    },
+    "acct-apply-referral": (S, _el, ctx) => {
+      if (!S.account.billing.friendCode.trim()) { ctx.showToast("Enter a referral code"); return; }
+      S.account.billing.friendCode = "";
+      ctx.showToast("Referral code applied");
+    },
+
+    /* Account AI & Models & Keys */
+    "acct-ai-mode": (S, el) => { S.account.ai.modelMode = el.dataset.mode || "cloud"; },
+    "acct-voice-mode": (S, el) => { S.account.ai.voiceMode = el.dataset.mode || "cloud"; },
+    "acct-model-download": (S, el, ctx) => {
+      const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
+      if (!m) return;
+      m.status = "downloading";
+      m.progress = 45;
+      ctx.render();
+      setTimeout(() => {
+        if (m.status === "downloading") { m.status = "ready"; m.progress = 100; ctx.showToast(`${m.name} ready`); }
+      }, 650);
+      return false;
+    },
+    "acct-model-cancel": (S, el) => {
+      const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
+      if (m) { m.status = "available"; m.progress = 0; }
+    },
+    "acct-model-activate": (S, el, ctx) => {
+      S.account.ai.models.forEach((m) => {
+        if (m.status === "active") m.status = "ready";
+        if (m.id === el.dataset.id) m.status = "active";
+      });
+      S.account.ai.activeModelId = el.dataset.id;
+      ctx.showToast("Model activated");
+    },
+    "acct-model-unload": (S, el) => {
+      const m = S.account.ai.models.find((x) => x.id === el.dataset.id);
+      if (m) m.status = "ready";
+    },
+    "acct-model-ask-delete": (S, el, ctx) => {
+      const id = el.dataset.id;
+      const m = S.account.ai.models.find((x) => x.id === id);
+      ctx.openConfirm({
+        id: "ai-model-delete-dialog",
+        title: `Delete ${m ? m.name : "model"}?`,
+        description: "Frees local storage on this phone. You can download it again later.",
+        confirmLabel: "Delete",
+        cancelLabel: "Keep",
+        danger: true,
+        onConfirm: () => { if (m) { m.status = "available"; m.progress = 0; ctx.showToast("Model deleted"); } },
+      });
+    },
+    "acct-key-edit": (S, el) => { const k = el.dataset.key; if (S.account.ai.keys[k]) S.account.ai.keys[k].editing = !S.account.ai.keys[k].editing; },
+    "acct-key-remove": (S, el, ctx) => {
+      const k = el.dataset.key;
+      if (S.account.ai.keys[k]) { S.account.ai.keys[k].saved = false; S.account.ai.keys[k].draft = ""; ctx.showToast("Key removed"); }
+    },
+    "acct-key-save": (S, el, ctx) => {
+      const k = el.dataset.key;
+      const slot = S.account.ai.keys[k];
+      if (!slot || !slot.draft.trim()) { ctx.showToast("Enter an API key"); return; }
+      slot.saved = true;
+      slot.editing = false;
+      slot.draft = "";
+      if (k === "cerebras" && S.account.ai.modelMode === "cloud") {
+        ctx.openConfirm({
+          id: "ai-switch-key-dialog",
+          title: "Use your Cerebras key?",
+          description: "Key verified and saved. Switch language model from Alpha Cloud to your key?",
+          confirmLabel: "Use key",
+          cancelLabel: "Save without switching",
+          onConfirm: () => { S.account.ai.modelMode = "key"; ctx.showToast("Switched to Own API Key"); },
+        });
+      } else {
+        ctx.showToast("Key verified and saved");
+      }
+    },
+
+    /* Account Google */
+    "acct-google-connect": (S) => { S.account.google.waitingBrowser = true; },
+    "acct-google-check": (S, _el, ctx) => {
+      S.account.google.waitingBrowser = false;
+      if (!S.account.google.accounts.length) {
+        S.account.google.accounts.push({ id: "g1", email: "alex@alphacompute.ai", rights: "Read · Modify · Send" });
+      }
+      ctx.showToast("Google account connected");
+    },
+    "acct-google-ask-disconnect": (S, el, ctx) => {
+      const id = el.dataset.id;
+      ctx.openConfirm({
+        id: "google-disconnect-dialog",
+        title: "Disconnect Google account?",
+        description: "Pauses Calendar sync & clears cached mail.",
+        confirmLabel: "Disconnect",
+        cancelLabel: "Keep connected",
+        danger: true,
+        onConfirm: () => {
+          S.account.google.accounts = S.account.google.accounts.filter((a) => a.id !== id);
+          ctx.showToast("Google account disconnected");
+        },
+      });
+    },
+    "acct-google-toggle": (S, el) => { const k = el.dataset.key; if (k) S.account.google[k] = !S.account.google[k]; },
+
+    /* Sign-In Flow */
+    "acct-signin-begin": (S) => {
+      S.account.signIn = { step: "Choose", method: "Email", address: S.account.email, code: "", resendCooldown: 0, expired: false, secondKind: "Authenticator", secondCode: "", trouble: null };
+    },
+    "acct-signin-back": (S) => {
+      const st = S.account.signIn.step;
+      S.account.signIn.step = st === "Second" ? "Code" : st === "Code" || st === "Browser" ? "Choose" : "Closed";
+      S.account.signIn.trouble = null;
+    },
+    "acct-signin-method": (S, el) => { S.account.signIn.method = el.dataset.method || "Email"; },
+    "acct-signin-send": (S) => {
+      S.account.signIn.step = "Code";
+      S.account.signIn.resendCooldown = 30;
+      S.account.signIn.expired = false;
+      S.account.signIn.trouble = null;
+    },
+    "acct-signin-resend": (S, _el, ctx) => {
+      S.account.signIn.resendCooldown = 30;
+      S.account.signIn.expired = false;
+      ctx.showToast("Code resent");
+    },
+    "acct-signin-sim-expired": (S) => { S.account.signIn.expired = true; },
+    "acct-signin-google": (S) => { S.account.signIn.step = "Browser"; },
+    "acct-signin-verify": (S) => { S.account.signIn.step = "Second"; S.account.signIn.trouble = null; },
+    "acct-signin-second-kind": (S, el) => { S.account.signIn.secondKind = el.dataset.kind || "Authenticator"; },
+    "acct-signin-complete": (S, _el, ctx) => {
+      S.account.signIn.step = "Closed";
+      S.account.signedIn = true;
+      S.account.notice = null;
+      S.account.sheetOpen = false;
+      if (S.scenario === "signed-out") S.scenario = "happy";
+      ctx.showToast("Signed in to Alpha");
+    },
+  },
+});
+})();

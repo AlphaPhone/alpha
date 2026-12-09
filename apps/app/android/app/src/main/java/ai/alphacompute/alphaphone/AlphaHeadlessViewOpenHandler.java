@@ -19,7 +19,6 @@ import android.app.ActivityOptions;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -51,16 +50,14 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
 /**
- * Headless Core view, app, and system-navigation handler bridging Resident Agent {@code VIEWS}
- * completed-action handoffs and direct Android navigation to installed pure-native Alpha APKs
- * and third-party launcher apps without requiring a mounted WebView shell.
+ * Headless Core view and app-open handler bridging Resident Agent {@code VIEWS}, {@code BROWSER_OPEN},
+ * and Maps handoffs to installed pure-native Alpha APKs without requiring a mounted WebView shell.
  */
 public final class AlphaHeadlessViewOpenHandler {
     private static final String TAG = "AlphaHeadlessViewOpen";
@@ -82,6 +79,7 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final int MAX_SSE_LINE_BYTES = 256 * 1024;
     private static final long AGENT_RPC_TIMEOUT_MS = 10_000L;
     private static final long ACTION_CALLBACK_TIMEOUT_MS = 1_500L;
+    private static final long MAPS_ACTION_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long SAVED_NOTE_CALLBACK_TIMEOUT_MS = 3_000L;
     private static final long HANDOFF_DEDUP_WINDOW_MS = 3_000L;
 
@@ -92,26 +90,6 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final Pattern LOCAL_DAY_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
     private static final Pattern CONVERSATION_MESSAGES_PATH =
         Pattern.compile("^/api/conversations/[^/?#]+/messages(?:/stream)?$");
-    private static final Pattern DIRECT_BACK_PROMPT = Pattern.compile(
-        "^(?:(?:please|can you|could you)\\s+)?(?:go\\s+back|navigate\\s+back|press\\s+back|previous\\s+screen)[.!?]*$",
-        Pattern.CASE_INSENSITIVE
-    );
-    private static final Pattern DIRECT_CLOSE_APP_PROMPT = Pattern.compile(
-        "^(?:(?:please|can you|could you)\\s+)?(?:close|exit|leave|quit)\\s+(?:this\\s+|the\\s+|current\\s+)?app[.!?]*$",
-        Pattern.CASE_INSENSITIVE
-    );
-    private static final Pattern DIRECT_HOME_PROMPT = Pattern.compile(
-        "^(?:(?:please|can you|could you)\\s+)?(?:(?:go|return)(?:\\s+to)?(?:\\s+the)?\\s+home(?:\\s+screen)?|take\\s+me\\s+home|show\\s+(?:the\\s+)?home(?:\\s+screen)?)[.!?]*$",
-        Pattern.CASE_INSENSITIVE
-    );
-    private static final Pattern DIRECT_OPEN_APP_PROMPT = Pattern.compile(
-        "^(?:(?:please|can you|could you)\\s+)?(?:open|launch|start)\\s+(?:the\\s+)?(?:alpha\\s+)?(.+?)(?:\\s+app)?[.!?]*$",
-        Pattern.CASE_INSENSITIVE
-    );
-    private static final Pattern COMPOUND_CONNECTOR = Pattern.compile(
-        "\\b(?:and|then|to|for|with|in|on|about|from|where|what|how|why|check|send|show|read|write|create|add|set|find|search|call|text|message|email|reply|delete|remove|edit|my|me)\\b|[,;?\\n\\r#]",
-        Pattern.CASE_INSENSITIVE
-    );
 
     /** Canonical route mapping for an Alpha logical view or subview. */
     public record ViewTarget(
@@ -307,26 +285,52 @@ public final class AlphaHeadlessViewOpenHandler {
         void review(String title, String detail, String approveLabel, String cancelLabel, Consumer<Boolean> choose);
     }
 
-    /** Launcher app entry matched against user prompts for installed third-party apps. */
-    public record LauncherAppEntry(String packageName, String label) {}
-
     /** Enriched request body paired with the client ID bound to the turn (null if left untouched). */
     public record EnrichedTurnBody(byte[] body, String clientId) {}
+
+    /** Structured receipt delivered by {@link IAlphaActionCallback#onResult}. */
+    public record ActionOpenReceipt(boolean switched, String resultJson, String errorCode) {}
+
+    /** Structured native Maps control outcome mapped to {@code MapsDeviceNavigationStatus} or failure code. */
+    public record MapsNavigationOutcome(JSONObject status, String failureCode, String failureMessage) {
+        public static MapsNavigationOutcome ok(JSONObject status) {
+            return new MapsNavigationOutcome(status, null, null);
+        }
+
+        public static MapsNavigationOutcome fail(String code, String message) {
+            return new MapsNavigationOutcome(null, code, message);
+        }
+    }
 
     /** Side-effect abstraction enabling deterministic JVM tests for all launch and navigation paths. */
     public interface LaunchExecutor {
         boolean isSignedAlphaInstalled(String packageName);
         boolean launchAgentOpen(String packageName, String rawUri, String claimId, String payloadJson,
             Consumer<Boolean> onCallbackResult);
+        default boolean launchAgentOpenWithReceipt(
+            String packageName,
+            String rawUri,
+            String claimId,
+            String payloadJson,
+            Consumer<ActionOpenReceipt> onReceipt
+        ) {
+            return launchAgentOpen(
+                packageName,
+                rawUri,
+                claimId,
+                payloadJson,
+                onReceipt == null ? null : switched -> onReceipt.accept(
+                    new ActionOpenReceipt(Boolean.TRUE.equals(switched), null, null)
+                )
+            );
+        }
         boolean launchSettingsRoute(String packageName, String route);
         default boolean launchSystemSettings(String action) {
             return false;
         }
         boolean launchPackage(String packageName);
         boolean launchHome();
-        boolean performBack();
         void collapseOverlay();
-        List<LauncherAppEntry> queryLauncherApps();
     }
 
     /** Minimal agent RPC seam for claiming and settling view interactions. */
@@ -452,11 +456,6 @@ public final class AlphaHeadlessViewOpenHandler {
     );
 
     private static final Map<String, ViewTarget> VIEW_TARGETS = buildViewTargets();
-
-    private static final Set<String> EXCLUDED_DIRECT_THIRD_PARTY_PACKAGES = Set.of(
-        AlphaIpcContract.CORE_PACKAGE,
-        AlphaIpcContract.OS_OVERLAY_PACKAGE
-    );
 
     private static final ExecutorService VIEW_EXECUTOR = Executors.newSingleThreadExecutor(task -> {
         Thread thread = new Thread(task, "AlphaHeadlessViewOpen");
@@ -1295,6 +1294,200 @@ public final class AlphaHeadlessViewOpenHandler {
         return launchMapsHandoff(policy, executor, prepared, null);
     }
 
+    /** Executes one native Maps operation ({@code reroute}, {@code stop}, {@code start}, or {@code select}) with structured receipt parsing. */
+    public static MapsNavigationOutcome executeMapsNavigationOperation(
+        JSONObject operation,
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor
+    ) {
+        if (operation == null || policy == null || executor == null) {
+            return MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Invalid Maps navigation request.");
+        }
+        String kind = operation.optString("kind", "").trim();
+        try {
+            return switch (kind) {
+                case "reroute" -> executeMapsControlOperation(
+                    policy,
+                    executor,
+                    AlphaIpcContract.SCHEME_ALPHA + "://maps/reroute",
+                    new JSONObject().put("view", "Maps").put("action", "reroute").toString(),
+                    "navigating",
+                    "No guidance is running to reroute.",
+                    "Maps could not reroute right now."
+                );
+                case "stop" -> executeMapsControlOperation(
+                    policy,
+                    executor,
+                    AlphaIpcContract.SCHEME_ALPHA + "://maps/stop",
+                    new JSONObject().put("view", "Maps").put("action", "stop").toString(),
+                    "stopped",
+                    "No guidance is running to stop.",
+                    "Maps could not stop navigation right now."
+                );
+                case "start" -> {
+                    JSONObject req = operation.optJSONObject("request");
+                    JSONObject dest = req == null ? null : req.optJSONObject("destination");
+                    if (req == null || dest == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Missing destination for Maps navigation.");
+                    }
+                    String travelMode = normalizeTravelMode(req.optString("travelMode", "drive"));
+                    PreparedMapsHandoff handoff = buildMapsHandoffFromPlace("MAPS_NAVIGATION_START", true, dest, travelMode);
+                    if (handoff == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Invalid destination for Maps navigation.");
+                    }
+                    ActionOpenReceipt receipt = launchMapsWithReceipt(policy, executor, handoff.buildAlphaUri(), handoff.toPayloadJson());
+                    if (receipt == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", "Maps could not be shown on the phone right now.");
+                    }
+                    if (!receipt.switched()) {
+                        yield MapsNavigationOutcome.fail(
+                            "NotFound".equals(receipt.errorCode()) ? "MAPS_NOT_FOUND" : "MAPS_DEVICE_UNAVAILABLE",
+                            "Maps could not start navigation right now."
+                        );
+                    }
+                    String navState = parseAllowedNavState(
+                        receipt.resultJson(),
+                        Set.of("navigating", "awaiting-location", "awaiting-confirmation"),
+                        "navigating"
+                    );
+                    JSONObject status = new JSONObject().put("state", navState).put("travelMode", travelMode);
+                    String boundedName = boundReceiptText(handoff.name(), 300);
+                    if (boundedName != null) status.put("placeName", boundedName);
+                    yield MapsNavigationOutcome.ok(status);
+                }
+                case "select" -> {
+                    JSONObject place = operation.optJSONObject("place");
+                    if (place == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Missing place for Maps selection.");
+                    }
+                    PreparedMapsHandoff handoff = buildMapsHandoffFromPlace("MAPS_SELECT", false, place, null);
+                    if (handoff == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Invalid place for Maps selection.");
+                    }
+                    ActionOpenReceipt receipt = launchMapsWithReceipt(policy, executor, handoff.buildAlphaUri(), handoff.toPayloadJson());
+                    if (receipt == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", "Maps could not be shown on the phone right now.");
+                    }
+                    if (!receipt.switched()) {
+                        yield MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", "Maps could not show that place right now.");
+                    }
+                    JSONObject status = new JSONObject().put("state", "selected");
+                    String boundedName = boundReceiptText(handoff.name(), 300);
+                    if (boundedName != null) status.put("placeName", boundedName);
+                    yield MapsNavigationOutcome.ok(status);
+                }
+                default -> MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Unsupported Maps navigation operation.");
+            };
+        } catch (JSONException invalid) {
+            return MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Invalid Maps navigation response.");
+        }
+    }
+
+    private static MapsNavigationOutcome executeMapsControlOperation(
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        String deepUri,
+        String payloadJson,
+        String successState,
+        String notNavigatingMessage,
+        String unavailableMessage
+    ) throws JSONException {
+        ActionOpenReceipt receipt = launchMapsWithReceipt(policy, executor, deepUri, payloadJson);
+        if (receipt == null) {
+            return MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", "Maps could not be shown on the phone right now.");
+        }
+        if (receipt.switched()) {
+            return MapsNavigationOutcome.ok(new JSONObject().put("state", successState));
+        }
+        String err = receipt.errorCode() == null ? "" : receipt.errorCode().trim();
+        if ("LocationUnavailable".equals(err) && "navigating".equals(successState)) {
+            return MapsNavigationOutcome.ok(new JSONObject().put("state", "awaiting-location"));
+        }
+        if ("NotNavigating".equals(err)) {
+            return MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", notNavigatingMessage);
+        }
+        if ("NotFound".equals(err)) {
+            return MapsNavigationOutcome.fail("MAPS_NOT_FOUND", "No alternate route could be found.");
+        }
+        return MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", unavailableMessage);
+    }
+
+    private static PreparedMapsHandoff buildMapsHandoffFromPlace(
+        String action,
+        boolean startNavigation,
+        JSONObject placeObj,
+        String travelMode
+    ) {
+        if (placeObj == null) return null;
+        String name = blankToNull(placeObj.optString("name", ""));
+        String address = blankToNull(placeObj.optString("formattedAddress", placeObj.optString("address", "")));
+        String providerPlaceId = blankToNull(placeObj.optString("providerPlaceId", placeObj.optString("placeId", "")));
+        Double lat = extractCoordinate(placeObj, true);
+        Double lng = extractCoordinate(placeObj, false);
+        if (lat == null || lng == null || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
+            lat = null;
+            lng = null;
+        }
+        if (lat == null && name == null && address == null) return null;
+        PreparedMapsHandoff handoff = new PreparedMapsHandoff(
+            action,
+            startNavigation,
+            name,
+            address,
+            providerPlaceId,
+            lat,
+            lng,
+            travelMode,
+            ""
+        );
+        return handoff.buildAlphaUri().isEmpty() ? null : handoff;
+    }
+
+    private static ActionOpenReceipt launchMapsWithReceipt(
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        String deepUri,
+        String payloadJson
+    ) {
+        if (policy == null || executor == null || deepUri == null || deepUri.isBlank()) return null;
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "maps");
+        if (candidates.isEmpty()) return null;
+        String claimId = "maps-op-" + UUID.randomUUID();
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!executor.isSignedAlphaInstalled(pkg)) continue;
+            CompletableFuture<ActionOpenReceipt> receiptFuture = new CompletableFuture<>();
+            if (executor.launchAgentOpenWithReceipt(pkg, deepUri, claimId, payloadJson, receiptFuture::complete)) {
+                executor.collapseOverlay();
+                try {
+                    ActionOpenReceipt receipt = receiptFuture.get(MAPS_ACTION_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    return receipt == null ? new ActionOpenReceipt(false, null, "Timeout") : receipt;
+                } catch (Exception timedOut) {
+                    return new ActionOpenReceipt(false, null, "Timeout");
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String parseAllowedNavState(String resultJson, Set<String> allowed, String fallback) {
+        if (resultJson != null && !resultJson.isBlank()) {
+            try {
+                String state = new JSONObject(resultJson).optString("state", "").trim();
+                if (allowed.contains(state)) return state;
+            } catch (JSONException ignored) {
+            }
+        }
+        return fallback;
+    }
+
+    private static String boundReceiptText(String raw, int maxChars) {
+        if (raw == null) return null;
+        String cleaned = raw.replaceAll("[\\u0000-\\u001f\\u007f]", " ").trim();
+        if (cleaned.isEmpty()) return null;
+        return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars).trim();
+    }
+
     /** Opens a validated {@code alpha://maps/navigate} or {@code alpha://maps/place} handoff inside native Maps. */
     public static boolean launchMapsHandoff(
         AlphaSuitePolicy policy,
@@ -2059,176 +2252,6 @@ public final class AlphaHeadlessViewOpenHandler {
         return false;
     }
 
-    /**
-     * Handles standalone direct Android navigation requests ({@code "go back"}, {@code "close app"},
-     * {@code "go home"}, standalone {@code "open <Alpha app/subview>"}, and
-     * {@code "open <installed 3rd-party app>"}) locally without waiting on an LLM round-trip.
-     * Compound prompts always return null so they route to the Resident Agent.
-     */
-    public static String tryHandleDirectDeviceNavigation(Context context, String rawPrompt) {
-        if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS || rawPrompt == null || rawPrompt.isBlank()) {
-            return null;
-        }
-        Context appContext = context.getApplicationContext();
-        AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-        return tryHandleDirectDeviceNavigation(rawPrompt, policy, createAndroidExecutor(appContext));
-    }
-
-    /** Pure overload handling standalone direct navigation and app opens using default suite policy. */
-    public static String tryHandleDirectDeviceNavigation(String rawPrompt, LaunchExecutor executor) {
-        return tryHandleDirectDeviceNavigation(rawPrompt, AlphaSuitePolicy.defaults(), executor);
-    }
-
-    /** Pure overload handling standalone {@code "go back"}, {@code "close app"}, {@code "go home"}, and app opens. */
-    public static String tryHandleDirectDeviceNavigation(
-        String rawPrompt,
-        AlphaSuitePolicy policy,
-        LaunchExecutor executor
-    ) {
-        if (rawPrompt == null || executor == null) return null;
-        String prompt = rawPrompt.trim();
-        if (prompt.isEmpty() || prompt.length() > 120) return null;
-        if (DIRECT_BACK_PROMPT.matcher(prompt).matches()) {
-            executor.collapseOverlay();
-            if (executor.performBack()) {
-                return "Went back.";
-            }
-            return "I couldn't go back because Alpha Accessibility isn't active. Enable it in Alpha Settings > Phone Use.";
-        }
-        if (DIRECT_CLOSE_APP_PROMPT.matcher(prompt).matches()) {
-            executor.collapseOverlay();
-            if (executor.launchHome()) {
-                return "Closed the app and returned Home.";
-            }
-            return "I couldn't return to the Home screen right now.";
-        }
-        if (DIRECT_HOME_PROMPT.matcher(prompt).matches()) {
-            executor.collapseOverlay();
-            if (executor.launchHome()) {
-                return "Returning Home.";
-            }
-            return "I couldn't return to the Home screen right now.";
-        }
-        Matcher openMatcher = DIRECT_OPEN_APP_PROMPT.matcher(prompt);
-        if (!openMatcher.matches()) return null;
-        String rawTarget = openMatcher.group(1);
-        if (rawTarget == null) return null;
-        String target = rawTarget.trim();
-        if (target.isEmpty() || target.length() > 80) {
-            return null;
-        }
-        ViewTarget alphaRoute = resolveViewRoute(target);
-        if (alphaRoute != null) {
-            if (alphaRoute.home()) {
-                executor.collapseOverlay();
-                return executor.launchHome()
-                    ? "Returning Home."
-                    : "I couldn't return to the Home screen right now.";
-            }
-            AlphaSuitePolicy effectivePolicy = policy != null ? policy : AlphaSuitePolicy.defaults();
-            if (launchView(effectivePolicy, executor, alphaRoute.canonicalViewId(), null, false, null)) {
-                return "Opening " + displayLabelFor(alphaRoute) + ".";
-            }
-            return null;
-        }
-        if (COMPOUND_CONNECTOR.matcher(target).find()) {
-            return null;
-        }
-        LauncherAppEntry match = matchThirdPartyLauncherApp(target, executor.queryLauncherApps());
-        if (match == null) {
-            return null;
-        }
-        if (executor.launchPackage(match.packageName())) {
-            executor.collapseOverlay();
-            return "Opening " + match.label() + ".";
-        }
-        return "I couldn't open " + match.label() + " right now.";
-    }
-
-    private static String displayLabelFor(ViewTarget route) {
-        if (route == null) return "App";
-        return switch (route.canonicalViewId()) {
-            case "home" -> "Home";
-            case "world" -> "World Clock";
-            case "alarms" -> "Alarms";
-            case "timers" -> "Timers";
-            case "stopwatch" -> "Stopwatch";
-            case "new-reminder" -> "New Reminder";
-            case "bookmarks" -> "Bookmarks";
-            case "browser-history" -> "Browsing History";
-            case "photo-library" -> "Photo Library";
-            case "albums" -> "Albums";
-            case "downloads" -> "Downloads";
-            case "all-files" -> "All Files";
-            case "documents" -> "Documents";
-            case "files-trash" -> "Files Trash";
-            case "settings" -> "Alpha Settings";
-            case "account" -> "Account Settings";
-            case "billing" -> "Billing Settings";
-            case "google" -> "Google Settings";
-            case "ai" -> "AI Settings";
-            case "updates" -> "Alpha Updates";
-            case "passwords" -> "Password Vault";
-            case "provider-keys" -> "Provider Keys";
-            case "sandboxed-play" -> "Sandboxed Google Play";
-            case "linux-terminal" -> "Linux Terminal";
-            case "notifications" -> "Notification Settings";
-            case "display" -> "Display Settings";
-            case "privacy" -> "Privacy Settings";
-            case "permissions" -> "App Permissions";
-            case "general" -> "General Settings";
-            case "sound" -> "Sound Settings";
-            case "battery" -> "Battery Settings";
-            case "chats" -> "Ask Alpha Chats";
-            default -> capitalize(route.appKey());
-        };
-    }
-
-    /** Matches a user-spoken app name against installed non-core launcher apps with fail-closed disambiguation. */
-    public static LauncherAppEntry matchThirdPartyLauncherApp(String rawQuery, List<LauncherAppEntry> installed) {
-        if (rawQuery == null || rawQuery.isBlank() || installed == null || installed.isEmpty()) return null;
-        String queryFold = normalizeAppLabel(rawQuery);
-        if (queryFold.isEmpty()) return null;
-        List<LauncherAppEntry> exactMatches = new ArrayList<>();
-        List<LauncherAppEntry> wordMatches = new ArrayList<>();
-        for (LauncherAppEntry entry : installed) {
-            if (entry == null || entry.packageName() == null || entry.packageName().isBlank()
-                || entry.label() == null || entry.label().isBlank()) {
-                continue;
-            }
-            if (EXCLUDED_DIRECT_THIRD_PARTY_PACKAGES.contains(entry.packageName().trim())) continue;
-            if (entry.packageName().startsWith("ai.alphacompute.native.")
-                || entry.packageName().equals(OS_SETTINGS_PACKAGE)) {
-                continue;
-            }
-            String labelFold = normalizeAppLabel(entry.label());
-            if (labelFold.isEmpty()) continue;
-            if (labelFold.equals(queryFold)) {
-                exactMatches.add(entry);
-            } else if (matchesLabelWord(labelFold, queryFold)) {
-                wordMatches.add(entry);
-            }
-        }
-        if (exactMatches.size() == 1) return exactMatches.get(0);
-        if (exactMatches.isEmpty() && wordMatches.size() == 1) return wordMatches.get(0);
-        return null;
-    }
-
-    private static boolean matchesLabelWord(String labelFold, String queryFold) {
-        if (queryFold.length() < 3) return false;
-        String[] tokens = labelFold.split(" ");
-        for (String token : tokens) {
-            if (token.equals(queryFold)) return true;
-        }
-        return false;
-    }
-
-    private static String normalizeAppLabel(String raw) {
-        String lower = raw.trim().toLowerCase(Locale.ROOT);
-        String cleaned = lower.replaceAll("[^a-z0-9]+", " ").trim();
-        return cleaned.replaceAll("\\s+", " ");
-    }
-
     static String buildLaunchUri(ViewTarget route, String noteId) {
         if (noteId != null && !noteId.isEmpty() && "notes".equals(route.appKey())) {
             String encoded = URLEncoder.encode(noteId, StandardCharsets.UTF_8).replace("+", "%20");
@@ -2411,6 +2434,22 @@ public final class AlphaHeadlessViewOpenHandler {
                 String payloadJson,
                 Consumer<Boolean> onCallbackResult
             ) {
+                return launchAgentOpenWithReceipt(
+                    packageName,
+                    rawUri,
+                    claimId,
+                    payloadJson,
+                    onCallbackResult == null ? null : receipt -> onCallbackResult.accept(receipt != null && receipt.switched())
+                );
+            }
+
+            @Override public boolean launchAgentOpenWithReceipt(
+                String packageName,
+                String rawUri,
+                String claimId,
+                String payloadJson,
+                Consumer<ActionOpenReceipt> onReceipt
+            ) {
                 PackageManager pm = appContext.getPackageManager();
                 if (pm == null || rawUri == null || rawUri.isBlank()) return false;
                 Uri uri = Uri.parse(rawUri);
@@ -2421,10 +2460,10 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (claimId != null && !claimId.isEmpty()) {
                     intent.putExtra(AlphaIpcContract.EXTRA_CLAIM_ID, claimId);
                 }
-                if (onCallbackResult != null) {
+                if (onReceipt != null) {
                     IAlphaActionCallback.Stub callback = new IAlphaActionCallback.Stub() {
                         @Override public void onResult(String id, boolean switched, String resultJson, String errorCode) {
-                            onCallbackResult.accept(switched);
+                            onReceipt.accept(new ActionOpenReceipt(switched, resultJson, errorCode));
                         }
                     };
                     Bundle extras = new Bundle();
@@ -2510,41 +2549,12 @@ public final class AlphaHeadlessViewOpenHandler {
                 }
             }
 
-            @Override public boolean performBack() {
-                AlphaAccessibilityService a11y = AlphaAccessibilityService.live();
-                return a11y != null && a11y.runGlobalAction("back");
-            }
-
             @Override public void collapseOverlay() {
                 if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
                 try {
                     AlphaFloatingOverlayController.shared(appContext).collapseToPill();
                 } catch (RuntimeException ignored) {
                 }
-            }
-
-            @Override public List<LauncherAppEntry> queryLauncherApps() {
-                PackageManager pm = appContext.getPackageManager();
-                if (pm == null) return List.of();
-                Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
-                List<ResolveInfo> resolved;
-                try {
-                    resolved = pm.queryIntentActivities(main, 0);
-                } catch (RuntimeException unavailable) {
-                    return List.of();
-                }
-                if (resolved == null || resolved.isEmpty()) return List.of();
-                List<LauncherAppEntry> entries = new ArrayList<>(resolved.size());
-                Set<String> seenPackages = new LinkedHashSet<>();
-                for (ResolveInfo info : resolved) {
-                    if (info == null || info.activityInfo == null || info.activityInfo.packageName == null) continue;
-                    String pkg = info.activityInfo.packageName.trim();
-                    if (pkg.isEmpty() || !seenPackages.add(pkg)) continue;
-                    CharSequence label = info.loadLabel(pm);
-                    if (label == null || label.length() == 0) continue;
-                    entries.add(new LauncherAppEntry(pkg, label.toString().trim()));
-                }
-                return entries;
             }
         };
     }

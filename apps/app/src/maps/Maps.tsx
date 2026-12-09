@@ -655,8 +655,9 @@ function MapCreditsBar({ runtime, state, credits, info, style, coverage, floatBo
   );
 }
 
-function ordinaryMaps(state: State): boolean {
-  return state.link.known && (state.link.locator === "Nobody" || (state.link.locator === "Finder" && state.quiet)) && !holding(state.link)
+function ordinaryMaps(state: State, location: "idle" | "idle-or-quiet" = "idle"): boolean {
+  const quietFix = location === "idle-or-quiet" && state.link.locator === "Finder" && state.quiet;
+  return state.link.known && (state.link.locator === "Nobody" || quietFix) && !holding(state.link)
     && !canContinueDisclosure(state) && !state.explaining && !state.handedOver && state.fromEvent === 0 && state.question === "NoQuestion";
 }
 
@@ -666,6 +667,10 @@ function ordinarySearch(state: State): boolean {
 
 function ordinaryBrowse(state: State): boolean {
   return ordinaryMaps(state) && mode(state) === "Browse" && state.link.coverage.status !== "Loading";
+}
+
+function ordinaryPlaceResize(state: State): boolean {
+  return ordinaryMaps(state, "idle-or-quiet") && mode(state) === "Place" && !state.renaming && !state.waitingProvider;
 }
 
 const mapSurfaceVisit = ({ link }: State) => JSON.stringify([link.account, link.basemap, link.coverage.ticket, link.coverage.status, link.plane]);
@@ -841,12 +846,13 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
   const placeLayer = returnLayer === undefined || sharingPlace || (state.renaming && !editingName) ? undefined
     : editingName ? "maps-place-name" : "maps-place";
   const directionsVisit = placeLayer === "maps-place" ? visit : undefined;
-  const placeReady = thinRuntime !== undefined && ordinaryMaps(state) ? state.sheet : "";
-  const resizeFrame: SheetResizeFrame | undefined = thinRuntime !== undefined && placeLayer === "maps-place" && ordinaryMaps(state)
+  const resizeReady = (place: State) => thinRuntime !== undefined && ordinaryPlaceResize(place) ? place.sheet : "";
+  const placeReady = placeLayer === "maps-place" ? resizeReady(state) : "";
+  const resizeFrame: SheetResizeFrame | undefined = thinRuntime !== undefined && placeReady !== ""
     ? { layer: "maps-place", runtime: thinRuntime, state } : undefined;
   return (
     <MapsSheet aria-label="Place details" height={height} grows className="z-sheet"
-      data-alpha-thin-layer={placeLayer} data-alpha-thin-ready={placeLayer === undefined ? undefined : placeLayer === "maps-place" ? placeReady : ""}
+      data-alpha-thin-layer={placeLayer} data-alpha-thin-ready={placeLayer === undefined ? undefined : placeReady}
       data-alpha-draft-revision={placeLayer === "maps-place-name" ? draft.revision : undefined} data-alpha-maps-place-visit={directionsVisit}>
       <SheetGrabber screen={screen} sheet={state.sheet} label="Resize place sheet" resizeFrame={resizeFrame} />
       <div className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-5", dockClearance)}>
@@ -887,7 +893,7 @@ function PlaceSheet({ screen, state, spot, kept, height, back, outside, returnLa
             <MapsPillButton tone="fill" size="md" type="submit" aria-label="Apply place name">Done</MapsPillButton>
             {can({ type: "goBack" }) && <MapsPillButton tone="fill" size="md" type="button"
               data-alpha-thin-control={placeLayer === "maps-place-name" ? "maps-place" : undefined}
-              data-alpha-thin-ready={placeLayer === "maps-place-name" ? placeReady : undefined}
+              data-alpha-thin-ready={placeLayer === "maps-place-name" ? resizeReady(backState(state).state) : undefined}
               onClick={() => { setName(""); void send({ type: "goBack" }); }}>Cancel</MapsPillButton>}
           </form>
         )}
@@ -1017,7 +1023,7 @@ function bindRouteChoice(button: HTMLButtonElement | null, mount: DirectionsMoun
 
 function currentPlaceResize(runtime: MapsRuntime): State | undefined {
   const [state, credits] = readMapScreen(runtime);
-  return ordinaryMaps(state) && mode(state) === "Place" && !state.renaming && !state.waitingProvider && !credits.infoOpen ? state : undefined;
+  return ordinaryPlaceResize(state) && !credits.infoOpen ? state : undefined;
 }
 
 const placeResizeVisit = (state: State) => JSON.stringify([

@@ -13,7 +13,11 @@ import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,6 +28,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -36,11 +41,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AttachFile
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
@@ -59,15 +70,20 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -88,6 +104,11 @@ internal fun SignalScreen(
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
+    onPickPhoto: () -> Unit = {},
+    onPickFile: () -> Unit = {},
+    onRemovePendingAttachment: (String) -> Unit = {},
+    onLoadAttachment: (String) -> Unit = {},
+    onSaveAttachment: (SignalAttachment, ByteArray) -> Unit = { _, _ -> },
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
     onRunInChatSearch: () -> Unit,
@@ -137,6 +158,11 @@ internal fun SignalScreen(
                 onComposerChange = onComposerChange,
                 onSendMessage = onSendMessage,
                 onRequestAiDraft = onRequestAiDraft,
+                onPickPhoto = onPickPhoto,
+                onPickFile = onPickFile,
+                onRemovePendingAttachment = onRemovePendingAttachment,
+                onLoadAttachment = onLoadAttachment,
+                onSaveAttachment = onSaveAttachment,
                 onInChatSearchToggle = onInChatSearchToggle,
                 onInChatSearchQueryChange = onInChatSearchQueryChange,
                 onRunInChatSearch = onRunInChatSearch,
@@ -556,6 +582,11 @@ private fun SignalConversationScreen(
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onPickFile: () -> Unit,
+    onRemovePendingAttachment: (String) -> Unit,
+    onLoadAttachment: (String) -> Unit,
+    onSaveAttachment: (SignalAttachment, ByteArray) -> Unit,
     onInChatSearchToggle: (Boolean) -> Unit,
     onInChatSearchQueryChange: (String) -> Unit,
     onRunInChatSearch: () -> Unit,
@@ -644,16 +675,99 @@ private fun SignalConversationScreen(
             }
         },
         bottomBar = {
-            ChatComposerBar(
-                value = uiState.composerText,
-                placeholder = SIGNAL_MESSAGE_FIELD_LABEL,
-                onValueChange = onComposerChange,
-                onSend = onSendMessage,
-                onRequestAiDraft = onRequestAiDraft,
-                isDraftLoading = uiState.draftingReply,
-                isSending = uiState.sendingMessage,
-                aiDraftLabel = SIGNAL_AI_DRAFT_LABEL,
-            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.surface),
+            ) {
+                if (uiState.pendingAttachments.isNotEmpty()) {
+                    SignalPendingAttachmentsRow(
+                        attachments = uiState.pendingAttachments,
+                        onRemove = onRemovePendingAttachment,
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = !uiState.sendingMessage, onClick = onPickPhoto),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Image,
+                                contentDescription = "Attach photo",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "Photo",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = !uiState.sendingMessage, onClick = onPickFile),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AttachFile,
+                                contentDescription = "Attach file",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(16.dp),
+                            )
+                            Text(
+                                text = "File",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (uiState.pendingAttachments.isEmpty()) {
+                            "E2EE media"
+                        } else {
+                            "${uiState.pendingAttachments.size}/${SignalStore.MAX_PENDING_ATTACHMENTS} attached"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                ChatComposerBar(
+                    value = uiState.composerText,
+                    placeholder = if (uiState.pendingAttachments.isEmpty()) SIGNAL_MESSAGE_FIELD_LABEL else "Add a caption (optional)",
+                    onValueChange = onComposerChange,
+                    onSend = onSendMessage,
+                    onRequestAiDraft = onRequestAiDraft,
+                    isDraftLoading = uiState.draftingReply,
+                    isSending = uiState.sendingMessage,
+                    sendEnabled = uiState.canSendMessage,
+                    aiDraftLabel = SIGNAL_AI_DRAFT_LABEL,
+                )
+            }
         },
     ) { innerPadding ->
         val showSearch = uiState.inChatSearchOpen && uiState.inChatSearchQuery.isNotBlank()
@@ -745,7 +859,7 @@ private fun SignalConversationScreen(
                     }
 
                     ChatMessageBubble(
-                        body = msg.text,
+                        body = msg.text.ifBlank { msg.previewLabel },
                         fromMe = msg.isOutbound,
                         senderName = if (!msg.isOutbound && chat.isGroup) msg.senderName else null,
                         timeLabel = ChatTimeFormatter.formatBubbleTime(msg.timestamp),
@@ -753,9 +867,275 @@ private fun SignalConversationScreen(
                         groupedWithPrev = groupedPrev,
                         groupedWithNext = groupedNext,
                         showMeta = !groupedNext,
+                        footerContent = if (msg.attachments.isEmpty()) {
+                            null
+                        } else {
+                            {
+                                SignalMessageAttachmentsFooter(
+                                    attachments = msg.attachments,
+                                    fromMe = msg.isOutbound,
+                                    payloads = uiState.attachmentPayloads,
+                                    loadingIds = uiState.loadingAttachmentIds,
+                                    errors = uiState.attachmentErrors,
+                                    onLoadAttachment = onLoadAttachment,
+                                    onSaveAttachment = onSaveAttachment,
+                                )
+                            }
+                        },
                     )
                 }
             }
         }
     }
 }
+
+@Composable
+private fun SignalPendingAttachmentsRow(
+    attachments: List<PendingSignalAttachment>,
+    onRemove: (String) -> Unit,
+) {
+    LazyRow(
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(attachments, key = { it.localId }) { item ->
+            val preview = remember(item.localId, item.bytes.size) {
+                if (item.isImage) decodeScaledPreviewBitmap(item.bytes, maxDim = 256) else null
+            }
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (preview != null) {
+                        Image(
+                            bitmap = preview,
+                            contentDescription = item.fileName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(8.dp)),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Outlined.Description,
+                            contentDescription = item.fileName,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    Column(modifier = Modifier.width(116.dp)) {
+                        Text(
+                            text = item.fileName,
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = formatSignalAttachmentSize(item.sizeBytes),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                    }
+                    IconButton(
+                        onClick = { onRemove(item.localId) },
+                        modifier = Modifier.size(26.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Close,
+                            contentDescription = "Remove ${item.fileName}",
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignalMessageAttachmentsFooter(
+    attachments: List<SignalAttachment>,
+    fromMe: Boolean,
+    payloads: Map<String, SignalAttachmentPayload>,
+    loadingIds: Set<String>,
+    errors: Map<String, String>,
+    onLoadAttachment: (String) -> Unit,
+    onSaveAttachment: (SignalAttachment, ByteArray) -> Unit,
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        for (att in attachments) {
+            val payload = payloads[att.id]
+            val loading = loadingIds.contains(att.id)
+            val error = errors[att.id]
+
+            if (att.isImage) {
+                LaunchedEffect(att.id) {
+                    if (payload == null && !loading && error == null && att.sizeBytes in 1..SignalStore.AUTO_LOAD_IMAGE_MAX_BYTES) {
+                        onLoadAttachment(att.id)
+                    }
+                }
+                val bitmap = remember(att.id, payload?.bytes?.size) {
+                    payload?.bytes?.let { decodeScaledPreviewBitmap(it, maxDim = 960) }
+                }
+                if (bitmap != null && payload != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Image(
+                            bitmap = bitmap,
+                            contentDescription = att.displayName,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp, max = 240.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { onSaveAttachment(att, payload.bytes) },
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = listOfNotNull(
+                                    att.displayName,
+                                    formatSignalAttachmentSize(att.sizeBytes).takeIf { it.isNotBlank() },
+                                ).joinToString(" | "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (fromMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            Text(
+                                text = "Save",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (fromMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                modifier = Modifier
+                                    .clickable { onSaveAttachment(att, payload.bytes) }
+                                    .padding(start = 8.dp),
+                            )
+                        }
+                    }
+                } else {
+                    SignalAttachmentActionCard(
+                        att = att,
+                        fromMe = fromMe,
+                        loading = loading,
+                        downloaded = payload != null,
+                        error = error,
+                        onClick = {
+                            if (payload != null) onSaveAttachment(att, payload.bytes) else onLoadAttachment(att.id)
+                        },
+                    )
+                }
+            } else {
+                SignalAttachmentActionCard(
+                    att = att,
+                    fromMe = fromMe,
+                    loading = loading,
+                    downloaded = payload != null,
+                    error = error,
+                    onClick = {
+                        if (payload != null) onSaveAttachment(att, payload.bytes) else onLoadAttachment(att.id)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SignalAttachmentActionCard(
+    att: SignalAttachment,
+    fromMe: Boolean,
+    loading: Boolean,
+    downloaded: Boolean,
+    error: String?,
+    onClick: () -> Unit,
+) {
+    val cardBg = if (fromMe) {
+        MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val fg = if (fromMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val subFg = if (fromMe) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.8f) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = cardBg,
+        border = BorderStroke(1.dp, fg.copy(alpha = 0.2f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(enabled = !loading, onClick = onClick),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(
+                imageVector = if (att.isImage) Icons.Outlined.Image else Icons.Outlined.Description,
+                contentDescription = null,
+                tint = fg,
+                modifier = Modifier.size(22.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = att.displayName,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val detail = error ?: listOfNotNull(
+                    formatSignalAttachmentSize(att.sizeBytes).takeIf { it.isNotBlank() },
+                    if (downloaded) "Tap to save" else "Encrypted on Signal CDN",
+                ).joinToString(" | ")
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = subFg,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (loading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = fg,
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Download,
+                    contentDescription = if (downloaded) "Save attachment" else "Download attachment",
+                    tint = fg,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun decodeScaledPreviewBitmap(bytes: ByteArray, maxDim: Int): ImageBitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > maxDim || bounds.outHeight / sample > maxDim) {
+        sample *= 2
+    }
+    val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sample }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)?.asImageBitmap()
+}.getOrNull()

@@ -55,7 +55,12 @@ public final class AlphaTelephonyRolesTest {
         InstalledImage.provisioningFeature = true;
         InstalledImage.overlayApplied = false;
         overlayChanged(app);
-        assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_ENABLED), states(app));
+        assertEquals(
+            states(BuildConfig.ALPHA_CORE_HEADLESS
+                ? PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+                : PackageManager.COMPONENT_ENABLED_STATE_ENABLED),
+            states(app)
+        );
 
         app.getApplicationInfo().flags &= ~ApplicationInfo.FLAG_SYSTEM;
         overlayChanged(app);
