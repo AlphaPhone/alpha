@@ -96,6 +96,8 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
+    private record OwnerObservation(AcknowledgedObservation observation, long expiresAt, BooleanSupplier current) {}
+
     interface OperationDispatcher {
         StepOutcome dispatch(JSONObject op, int boundSnapId, String expectedPackage);
     }
@@ -109,6 +111,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private static final String ROUTE_RECEIPT = "/api/alpha-control/receipt";
     private static final String ROUTE_INTERRUPT = "/api/alpha-control/interrupt";
     private static final int MAX_TRACKED_OPS = 64;
+    private static final long OWNER_OBSERVATION_LIMIT_MS = 5_000;
     private static final long DEFAULT_POST_ACTUATION_SETTLE_MS = 180L;
     private static volatile OverlayBridge overlayBridge;
 
@@ -142,6 +145,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private final AtomicBoolean reportingTakeover = new AtomicBoolean(false);
     private final AtomicInteger interruptionVersion = new AtomicInteger(0);
     private volatile AcknowledgedObservation acknowledgedObservation;
+    private volatile OwnerObservation ownerObservation;
     private final AtomicInteger highestSeenOpId = new AtomicInteger(0);
     private boolean takeoverAcknowledgedByCoordinator;
     private int takeoverPausedOpId;
@@ -248,6 +252,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         AlphaAccessibilityService.setControlListener(null);
         interruptionVersion.incrementAndGet();
         acknowledgedObservation = null;
+        ownerObservation = null;
         clearTakeoverSyncState();
         sessionManager.stopSession("executor_stop");
         if (bridgeClient != null) {
@@ -321,6 +326,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         if (!connected) {
             interruptionVersion.incrementAndGet();
             acknowledgedObservation = null;
+            ownerObservation = null;
             clearTakeoverSyncState();
             sessionManager.stopSession("service_disabled");
             synchronized (workerLock) {
@@ -340,11 +346,19 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
 
     @Override
     public void onForegroundChanged(String packageName, String activityName) {
-        lastObservedPackage = packageName == null ? "" : packageName;
-        if (AlphaControlPolicy.isBlockedTarget(packageName, activityName)) {
-            submitInterrupt(() -> postInterrupt("blocked_package", packageName));
-        }
-        submitWorker(() -> observationPusher.push(false, 80, null));
+        boolean blocked = AlphaControlPolicy.isBlockedTarget(packageName, activityName);
+        if (blocked) submitInterrupt(() -> postInterrupt("blocked_package", packageName));
+        submitWorker(() -> {
+            if (!blocked && keepsOwnerObservation()) return;
+            ownerObservation = null;
+            observationPusher.push(false, 80, null);
+        });
+    }
+
+    private boolean keepsOwnerObservation() {
+        OwnerObservation owner = ownerObservation;
+        return owner != null && owner.observation() == acknowledgedObservation
+            && SystemClock.elapsedRealtime() < owner.expiresAt() && owner.current().getAsBoolean();
     }
 
     @Override
@@ -374,8 +388,9 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
             preparedPublications.add(publication);
         }
         int interruption = interruptionVersion.get();
-        BooleanSupplier eligible = () -> !publication.isDone() && running.get() && interruptionVersion.get() == interruption
-            && current.getAsBoolean();
+        BooleanSupplier active = () -> running.get() && interruptionVersion.get() == interruption
+            && current.getAsBoolean() && prepared.isFocusedCurrent();
+        BooleanSupplier eligible = () -> !publication.isDone() && active.getAsBoolean();
         publication.whenComplete((ignored, failed) -> {
             synchronized (workerLock) { preparedPublications.remove(publication); }
         });
@@ -386,6 +401,10 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     AlphaAccessibilityService service = AlphaAccessibilityService.live();
                     if (service != null && eligible.getAsBoolean() && service.preparedOwnerCurrent(prepared)) {
                         acknowledged = postObservation(service, prepared.observation(), null, true, prepared, eligible);
+                        AcknowledgedObservation accepted = acknowledgedObservation;
+                        if (acknowledged > 0 && accepted != null && accepted.snapshotId() == acknowledged) {
+                            ownerObservation = new OwnerObservation(accepted, SystemClock.elapsedRealtime() + OWNER_OBSERVATION_LIMIT_MS, active);
+                        }
                     }
                 } catch (RuntimeException unavailable) {
                     acknowledged = 0;
