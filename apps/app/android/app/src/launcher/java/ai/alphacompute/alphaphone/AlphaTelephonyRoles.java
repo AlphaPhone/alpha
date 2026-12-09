@@ -19,7 +19,15 @@ final class AlphaTelephonyRoles {
 
  /** Follows changes to the image's package overlays for the lifetime of the launcher process. */
  static void follow(Context context, AlphaImageCapabilities image) {
+  follow(context, image, BuildConfig.ALPHA_CORE_HEADLESS);
+ }
+
+ static void follow(Context context, AlphaImageCapabilities image, boolean headless) {
   Context app = context.getApplicationContext();
+  if (headless) {
+   syncComponents(app, PackageManager.COMPONENT_ENABLED_STATE_DISABLED);
+   return;
+  }
   IntentFilter overlays = new IntentFilter(OVERLAY_CHANGED);
   overlays.addDataScheme("package");
   overlays.addDataSchemeSpecificPart(app.getPackageName(), PatternMatcher.PATTERN_LITERAL);
@@ -37,6 +45,14 @@ final class AlphaTelephonyRoles {
  }
 
  static boolean prepare(Context context) {
+  return prepare(context, BuildConfig.ALPHA_CORE_HEADLESS);
+ }
+
+ static boolean prepare(Context context, boolean headless) {
+  if (headless) {
+   syncComponents(context, PackageManager.COMPONENT_ENABLED_STATE_DISABLED);
+   return false;
+  }
   return AlphaImageCapability.verified(context) && syncComponents(context, PackageManager.COMPONENT_ENABLED_STATE_ENABLED);
  }
 

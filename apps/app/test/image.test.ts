@@ -561,6 +561,31 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     core("");
     stock("");
     await refused("after setup the built product's Home would not fall to StockLauncher3 alone", tools.aapt);
+    stock(home(-1));
+    const nativeMarker = join(held.root, "alpha-next-suite/native-suite/native-suite.mk");
+    const nativeRolesXml = join(held.root, "alpha-next-suite/roles/res/values/config.xml");
+    const legacyTelephonyConfig = join(held.root, "features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    const legacyTelephonyBackup = readFileSync(legacyTelephonyConfig, "utf8");
+    rmSync(legacyTelephonyConfig);
+    mkdirSync(dirname(nativeMarker), { recursive: true });
+    writeFileSync(nativeMarker, "# native suite\n");
+    mkdirSync(dirname(nativeRolesXml), { recursive: true });
+    writeFileSync(nativeRolesXml, [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      "<resources>",
+      '    <string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>',
+      '    <string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>',
+      "</resources>",
+      "",
+    ].join("\n"));
+    const nativeRolesApk = "product/overlay/AlphaNextRolesOverlay.apk";
+    resourceApk(nativeRolesApk, overlay("roles", "android", 1000), { config_defaultDialer: "ai.alphacompute.native.phone", config_defaultSms: "ai.alphacompute.native.messages" });
+    expect(await built(tools.aapt)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    resourceApk(nativeRolesApk, overlay("roles", "android", 1000), { config_defaultDialer: ALPHA, config_defaultSms: "ai.alphacompute.native.messages" });
+    await refused(`the built product's string/config_defaultDialer is "${ALPHA}" from /product/overlay/AlphaNextRolesOverlay.apk, not ai.alphacompute.native.phone`, tools.aapt);
+    rmSync(join(out, nativeRolesApk));
+    rmSync(join(held.root, "alpha-next-suite"), { recursive: true });
+    writeFileSync(legacyTelephonyConfig, legacyTelephonyBackup);
     rmSync(headlessConfig);
     core(activity(".Home", home()));
     stock(home(-1));
@@ -2938,7 +2963,12 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       ok: true,
       value: {
         skippedThinAppIds: allThinIds,
-        roleOverrides: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes" },
+        roleOverrides: {
+          BROWSER: "ai.alphacompute.native.browser",
+          NOTES: "ai.alphacompute.native.notes",
+          DIALER: "ai.alphacompute.native.phone",
+          SMS: "ai.alphacompute.native.messages",
+        },
       },
     });
 
@@ -2949,7 +2979,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const partnerLayout = readFileSync(join(output, "launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     const manifestJson = JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as {
       nativeApps: { moduleName: string; matchesCoreSigner: boolean; matchesReleaseSigner: boolean; certificateSha256: string }[];
-      apps: { id: string }[];
+      apps: { id: string; defaultRoles: string[] }[];
     };
 
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
@@ -2968,8 +2998,11 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       expect(existsSync(join(output, "native-suite/apks", apkName))).toBe(true);
     }
     expect(existsSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"))).toBe(false);
+    expect(existsSync(join(output, "launcher-features/telephony-defaults"))).toBe(false);
     expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
     expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
+    expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
     const stagedSecureCamera = readFileSync(
       join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"),
       "utf8",
@@ -2979,6 +3012,16 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(manifestJson.nativeApps).toHaveLength(21);
     expect(manifestJson.nativeApps.every((row) => row.matchesCoreSigner && !row.matchesReleaseSigner && row.certificateSha256 === sharedSigner)).toBe(true);
     expect(manifestJson.apps).toHaveLength(1);
+    expect(manifestJson.apps[0]?.defaultRoles).toEqual(["ROLE_ASSISTANT", "ROLE_CREDENTIAL_MANAGER"]);
+    const nativeChecked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
+    expect(nativeChecked).toMatchObject({ ok: true, value: { problems: [] } });
+    const staleTelephony = join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    mkdirSync(dirname(staleTelephony), { recursive: true });
+    writeFileSync(staleTelephony, `<resources><string name="config_defaultDialer" translatable="false">${ALPHA}</string></resources>\n`);
+    const staleChecked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
+    expect(staleChecked).toMatchObject({ ok: false });
+    expect(staleChecked.ok ? [] : staleChecked.problems).toContainEqual(expect.stringContaining("config_defaultDialer"));
+    rmSync(join(output, "launcher-features/telephony-defaults"), { recursive: true });
 
     expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
     expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(4);

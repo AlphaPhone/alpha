@@ -2,6 +2,7 @@
 package ai.alphacompute.alphaphone;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.robolectric.Shadows.shadowOf;
 
 import android.app.Application;
@@ -45,6 +46,18 @@ public final class AlphaTelephonyRolesTest {
         Application app = RuntimeEnvironment.getApplication();
         app.getApplicationInfo().flags |= ApplicationInfo.FLAG_SYSTEM;
 
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            enableAll(app);
+            InstalledImage.overlayApplied = true;
+            AlphaTelephonyRoles.follow(app, release);
+            assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
+            overlayChanged(app);
+            assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
+            assertFalse(AlphaTelephonyRoles.prepare(app));
+            assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
+            return;
+        }
+
         AlphaTelephonyRoles.follow(app, release);
         assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
 
@@ -65,6 +78,37 @@ public final class AlphaTelephonyRolesTest {
         app.getApplicationInfo().flags &= ~ApplicationInfo.FLAG_SYSTEM;
         overlayChanged(app);
         assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
+    }
+
+    @Test
+    public void headlessModeDisablesPreEnabledTelephonyComponentsAndRefusesPrepare() {
+        Application app = RuntimeEnvironment.getApplication();
+        app.getApplicationInfo().flags |= ApplicationInfo.FLAG_SYSTEM;
+        InstalledImage.overlayApplied = true;
+        InstalledImage.provisioningFeature = true;
+        enableAll(app);
+        assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_ENABLED), states(app));
+
+        AlphaTelephonyRoles.follow(app, release, true);
+        assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
+
+        overlayChanged(app);
+        assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
+
+        enableAll(app);
+        assertFalse(AlphaTelephonyRoles.prepare(app, true));
+        assertEquals(states(PackageManager.COMPONENT_ENABLED_STATE_DISABLED), states(app));
+    }
+
+    private static void enableAll(Application app) {
+        PackageManager packages = app.getPackageManager();
+        for (Class<?> component : COMPONENTS) {
+            packages.setComponentEnabledSetting(
+                new ComponentName(app, component),
+                PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                PackageManager.DONT_KILL_APP
+            );
+        }
     }
 
     private static void overlayChanged(Application app) {
