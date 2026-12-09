@@ -174,6 +174,7 @@ private fun AlphaSettingsNavApp(
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
+    val askBeforeActingEnabled by viewModel.askBeforeActingEnabled.collectAsStateWithLifecycle()
     val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
 
     DisposableEffect(navController) {
@@ -423,8 +424,10 @@ private fun AlphaSettingsNavApp(
                 PhoneUseScreen(
                     state = state.phoneUse,
                     seeScreenEnabled = seeScreenEnabled,
+                    askBeforeActingEnabled = askBeforeActingEnabled,
                     onBack = back,
                     onSeeScreenToggle = viewModel::setSeeScreenEnabled,
+                    onAskBeforeActingToggle = viewModel::setAskBeforeActingEnabled,
                     onExecutionModeChange = viewModel::setExecutionMode,
                     onAccessibilityToggle = viewModel::setAccessibilityEnabled,
                     onPreviewProfile = viewModel::previewProfile,
