@@ -609,8 +609,11 @@ describe("qa CLI commands", () => {
 
     // Second run --changed --json skips Vitest completely because all stories are cached!
     const indexFile = path.join(root, QA_INDEX_FILE);
-    const beforeIndex = fs.readFileSync(indexFile);
-    const beforeInode = fs.statSync(indexFile, { bigint: true }).ino;
+    const readIndex = () => ({
+      text: fs.readFileSync(indexFile, "utf8"),
+      inode: fs.statSync(indexFile, { bigint: true }).ino,
+    });
+    let previousIndex = readIndex();
     const started = performance.now();
     const cachedRun = await invoke(["run", "--changed", "--json"], root);
     const elapsedMs = performance.now() - started;
@@ -620,9 +623,13 @@ describe("qa CLI commands", () => {
     expect(cachedJson.skipped).toBe(true);
     expect(cachedJson.ranTestFiles).toEqual([]);
     expect(elapsedMs).toBeLessThan(100);
-    if (fs.readFileSync(indexFile).equals(beforeIndex)) {
-      expect(fs.statSync(indexFile, { bigint: true }).ino).toBe(beforeInode);
+    let currentIndex = readIndex();
+    for (let i = 0; currentIndex.text !== previousIndex.text && i < 3; i++) {
+      previousIndex = currentIndex;
+      expect((await invoke(["run", "--changed", "--json"], root)).code).toBe(0);
+      currentIndex = readIndex();
     }
+    expect(currentIndex).toEqual(previousIndex);
 
     // --no-cache forces re-running even when cached
     const forcedRun = await invoke(["run", "--story", "Delete item", "--no-cache", "--json"], root);
