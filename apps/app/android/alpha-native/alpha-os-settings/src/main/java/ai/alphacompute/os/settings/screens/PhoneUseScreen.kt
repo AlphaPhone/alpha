@@ -75,7 +75,7 @@ private enum class ProfilePreview(val id: String, val title: String, val label: 
 internal fun PhoneUseScreen(
     state: PhoneUseState,
     seeScreenEnabled: Boolean = AlphaThemeProvider.DEFAULT_SEE_SCREEN_ENABLED,
-    askBeforeActingEnabled: Boolean = AlphaThemeProvider.DEFAULT_ASK_BEFORE_ACTING_ENABLED,
+    askBeforeActingEnabled: Boolean = true,
     onBack: () -> Unit,
     onSeeScreenToggle: (Boolean) -> Unit = {},
     onAskBeforeActingToggle: (Boolean) -> Unit = {},

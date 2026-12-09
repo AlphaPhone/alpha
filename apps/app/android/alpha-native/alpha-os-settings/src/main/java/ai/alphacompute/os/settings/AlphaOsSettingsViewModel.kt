@@ -40,6 +40,7 @@ import android.os.Build
 import android.os.PersistableBundle
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -140,9 +141,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     private val _seeScreenEnabled = MutableStateFlow(
         AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs),
     )
-    private val _askBeforeActingEnabled = MutableStateFlow(
-        AlphaThemeProvider.resolvePersistedAskBeforeActingEnabled(settingsPrefs),
-    )
+    private val choicesStore = ProviderChoicesDocumentStore(appContext)
+    private val _askBeforeActingEnabled = MutableStateFlow(true)
     private val _linuxClipboardFeedback = MutableStateFlow<String?>(null)
     private var copySetupJob: Job? = null
 
@@ -205,11 +205,10 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     }
 
     fun setAskBeforeActingEnabled(enabled: Boolean) {
-        _askBeforeActingEnabled.value = AlphaThemeProvider.persistAskBeforeActingEnabled(
-            prefs = settingsPrefs,
-            enabled = enabled,
-            onChanged = { AlphaThemeProvider.notifySettingsChanged(appContext) },
-        )
+        _askBeforeActingEnabled.value = enabled
+        viewModelScope.launch(Dispatchers.IO) {
+            _askBeforeActingEnabled.value = AlphaAskFirstChoice.persist(choicesStore, enabled)
+        }
     }
 
     fun previewProfile(profileId: String, onlyWhenClosed: Boolean) = client.previewProfile(profileId, onlyWhenClosed)
@@ -302,7 +301,9 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun onSettingsResumed() {
         _seeScreenEnabled.value = AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs)
-        _askBeforeActingEnabled.value = AlphaThemeProvider.resolvePersistedAskBeforeActingEnabled(settingsPrefs)
+        viewModelScope.launch(Dispatchers.IO) {
+            _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
+        }
         accountController.onActivityResumed()
     }
 
