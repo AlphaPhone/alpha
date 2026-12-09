@@ -260,8 +260,11 @@ coordinates is a separate gesture and uses its own approved display.
 
 For an exact **Press** or **Fill** command typed in Ask Alpha with **See
 screen** on, Core publishes the visible primary app window it held just
-before the sheet opened. That capture stays on the phone until the owner
-submits the command. The resident probes that exact acknowledged snapshot
+before the sheet opened while See screen was on. Turning it off or
+closing the sheet drops the held capture. If the sheet opened with sharing
+off, the owner can turn it on and reopen Ask Alpha to get a new capture.
+That capture stays local until the owner submits the command. The
+resident probes that exact acknowledged snapshot
 for the uniquely labeled control. A missing lease produces an approval
 request with no operation queued. After allowing Phone Use, the owner issues
 a fresh command with a fresh observation. Core sends the value for a fill

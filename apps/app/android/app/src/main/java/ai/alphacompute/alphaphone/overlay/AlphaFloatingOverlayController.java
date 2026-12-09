@@ -1398,6 +1398,7 @@ public final class AlphaFloatingOverlayController implements
             if (coreAssistVisit == null && capturedScreen != null && !capturedScreen.canShare()) return;
             seeScreenEnabled = !seeScreenEnabled;
             if (!seeScreenEnabled) {
+                if (capturedScreen != null) capturedScreen = capturedScreen.withoutContent();
                 if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
                 finishScreenReview(false);
                 clearLeasePrompt();
@@ -1589,7 +1590,7 @@ public final class AlphaFloatingOverlayController implements
     private void expandSheet(String initialQuery, PillAction action) {
         if (rootView == null) return;
         refreshThemePalette();
-        capturedScreen = chatClient.captureUnderlyingScreen();
+        capturedScreen = chatClient.captureUnderlyingScreen(seeScreenEnabled);
         setMode(Mode.SHEET, action == PillAction.TYPE);
         updateSeeScreenChip();
         chatClient.onSheetVisible();
@@ -1839,7 +1840,10 @@ public final class AlphaFloatingOverlayController implements
     private void setMode(Mode next, boolean showKeyboard) {
         clearLeasePrompt();
         pendingTransientSurface = false;
-        if (mode == Mode.SHEET && next != Mode.SHEET) endAssist();
+        if (mode == Mode.SHEET && next != Mode.SHEET) {
+            capturedScreen = null;
+            endAssist();
+        }
         mode = next;
         sheetPresentation = next == Mode.SHEET ? new Object() : null;
         if (pillContainer != null) {

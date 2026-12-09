@@ -191,6 +191,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         public boolean canShare() {
             return !protectedScreen && !blockedTarget && !packageName.isEmpty();
         }
+
+        ScreenSnapshot withoutContent() {
+            return new ScreenSnapshot(packageName, appLabel, null, protectedScreen, blockedTarget, "", 0);
+        }
     }
 
     private final Context appContext;
@@ -231,7 +235,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     /** Captures a policy-gated snapshot of the underlying application before sheet expansion. */
-    public ScreenSnapshot captureUnderlyingScreen() {
+    public ScreenSnapshot captureUnderlyingScreen(boolean seeScreen) {
         AlphaAccessibilityService service = AlphaAccessibilityService.live();
         if (service == null) {
             return new ScreenSnapshot("", "", null, false, false, "", 0);
@@ -240,7 +244,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (AlphaNativeScreen.isOwnedScreenPackage(previousPackage)) {
             return new ScreenSnapshot(previousPackage, resolveAppLabel(previousPackage), null, false, true, "", 0);
         }
-        var prepared = service.prepareOwnerObservation(120);
+        var prepared = seeScreen ? service.prepareOwnerObservation(120) : null;
         var obs = prepared == null ? service.peekObservation(false, 1) : prepared.observation();
         if (obs == null) {
             return new ScreenSnapshot("", "", null, false, false, "", 0);
@@ -655,7 +659,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             }
             if (readingScreen && screen != null && screen.canShare()
                 && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())) {
-                String observed = leaseSourceCurrent.getAsBoolean() ? observedScreenReply(screen, peekNamedWindow()) : SCREEN_UNAVAILABLE;
+                String observed = leaseSourceCurrent.getAsBoolean() && screen.prepared != null && screen.prepared.isCurrent()
+                    ? observedScreenReply(screen, peekNamedWindow()) : SCREEN_UNAVAILABLE;
                 if (turnCurrent.getAsBoolean()) finishLocal(observed, speakReply);
                 return;
             }

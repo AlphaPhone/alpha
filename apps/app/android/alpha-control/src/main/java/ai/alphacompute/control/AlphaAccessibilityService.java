@@ -143,6 +143,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
 
         public CapturedObservation observation() { return observation; }
+
+        public boolean isCurrent() { return service.preparedOwnerCurrent(this); }
     }
 
     /** Result of a Tier-1 AccessibilityService screenshot capture. */
