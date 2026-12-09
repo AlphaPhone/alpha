@@ -1585,9 +1585,10 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
     const namedScreen = await observe(firefoxScreen);
     const beforeApprovalAct = { ...fillProbe, phase: "act", nodeId: "n_field", snapshotId: namedScreen.body.snapshotId, leaseId: 1, text: exactText };
-    expect(await named({ ...fillProbe, text: exactText })).toEqual({ status: 400, body: { status: "refused", code: "INVALID_OPERATION" } });
+    expect(await named(fillProbe)).toEqual({ status: 400, body: { status: "refused", code: "INVALID_OPERATION" } });
+    expect(await named({ ...fillProbe, snapshotId: namedScreen.body.snapshotId, text: exactText })).toEqual({ status: 400, body: { status: "refused", code: "INVALID_OPERATION" } });
     expect(await named(beforeApprovalAct)).toEqual({ status: 409, body: { status: "refused", code: "KILL_SWITCH_ACTIVE" } });
-    const ask = await named(fillProbe);
+    const ask = await named({ ...fillProbe, snapshotId: namedScreen.body.snapshotId });
     expect(ask).toEqual({ status: 200, body: { status: "approval-required", request: {
       packageName: firefox, requestedOp: "ui_set_text", requestedAt: expect.any(Number),
     } } });
@@ -1602,20 +1603,21 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     });
     expect((await pending()).body.op).toBeNull();
 
-    await observe({ ...firefoxScreen, nodes: [...firefoxScreen.nodes, {
+    const ambiguousScreen = await observe({ ...firefoxScreen, nodes: [...firefoxScreen.nodes, {
       nodeId: "n_other_link", role: "Button", contentDescription: "More information", clickable: true,
       bounds: { left: 40, top: 510, right: 300, bottom: 570 },
     }] });
-    expect(await named(pressProbe)).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
-    await observe({ ...firefoxScreen, protection: "PrivateTab" });
-    expect(await named(fillProbe)).toEqual({ status: 409, body: { status: "refused", code: "PROTECTED_SCREEN" } });
-    await observe(firefoxScreen);
-    const previous = await named(fillProbe);
+    expect(await named({ ...pressProbe, snapshotId: ambiguousScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    const protectedScreen = await observe({ ...firefoxScreen, protection: "PrivateTab" });
+    expect(await named({ ...fillProbe, snapshotId: protectedScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "PROTECTED_SCREEN" } });
+    const previousScreen = await observe(firefoxScreen);
+    const previous = await named({ ...fillProbe, snapshotId: previousScreen.body.snapshotId });
     expect(previous.body).toEqual({ status: "ready", snapshotId: expect.any(Number), leaseId: namedLease.leaseId, nodeId: "n_field" });
     const currentScreen = await observe(firefoxScreen);
     const fillAct = { ...fillProbe, phase: "act", nodeId: "n_field", snapshotId: currentScreen.body.snapshotId, leaseId: namedLease.leaseId, text: exactText };
     expect(await named({ ...fillAct, snapshotId: previous.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "STALE_SNAPSHOT" } });
-    expect(await named(fillProbe)).toEqual({ status: 200, body: { status: "ready", snapshotId: fillAct.snapshotId, leaseId: fillAct.leaseId, nodeId: "n_field" } });
+    expect(await named({ ...fillProbe, snapshotId: previousScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "STALE_SNAPSHOT" } });
+    expect(await named({ ...fillProbe, snapshotId: fillAct.snapshotId })).toEqual({ status: 200, body: { status: "ready", snapshotId: fillAct.snapshotId, leaseId: fillAct.leaseId, nodeId: "n_field" } });
     expect(await named({ ...fillAct, leaseId: fillAct.leaseId + 1 })).toEqual({ status: 409, body: { status: "refused", code: "STALE_LEASE" } });
     expect(await named({ ...fillAct, nodeId: "n_link" })).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
     expect((await pending()).body.op).toBeNull();
@@ -1636,7 +1638,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
 
     const pressScreen = await observe(firefoxScreen);
     const pressAct = { ...pressProbe, phase: "act", nodeId: "n_link", snapshotId: pressScreen.body.snapshotId, leaseId: namedLease.leaseId };
-    expect(await named(pressProbe)).toEqual({ status: 200, body: { status: "ready", snapshotId: pressAct.snapshotId, leaseId: pressAct.leaseId, nodeId: "n_link" } });
+    expect(await named({ ...pressProbe, snapshotId: pressAct.snapshotId })).toEqual({ status: 200, body: { status: "ready", snapshotId: pressAct.snapshotId, leaseId: pressAct.leaseId, nodeId: "n_link" } });
     const refusedPressResult = named(pressAct);
     const refusedNativePress = (await pending()).body.op as { opId: number };
     expect(await settle({ opId: refusedNativePress.opId, outcome: "refused", refusalCode: "NODE_CLICK_FAILED" })).toMatchObject({ status: 200 });
@@ -1644,7 +1646,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(await named(pressAct)).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
     expect((await pending()).body.op).toBeNull();
 
-    await named(pressProbe);
+    await named({ ...pressProbe, snapshotId: pressAct.snapshotId });
     const pressResult = named(pressAct);
     const nativePress = (await pending()).body.op as { opId: number };
     expect(nativePress).toMatchObject({ opId: expect.any(Number), leaseId: pressAct.leaseId, boundSnapId: pressAct.snapshotId, op: {

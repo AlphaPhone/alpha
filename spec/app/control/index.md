@@ -259,12 +259,16 @@ visible foreground lease on the phone's default display. A tap at explicit
 coordinates is a separate gesture and uses its own approved display.
 
 For an exact **Press** or **Fill** command typed in Ask Alpha with **See
-screen** on, Core asks the resident for the uniquely labeled control in
-the observed app. A missing lease produces an approval request with no
-operation queued. After allowing Phone Use, the owner issues a fresh
-command. Core sends the value for a fill with that fresh request, bound
-to the same approved lease and observed control. The native executor
-handles both operations through the ordinary queue and receipt.
+screen** on, Core publishes the visible primary app window it held just
+before the sheet opened. That capture stays on the phone until the owner
+submits the command. The resident probes that exact acknowledged snapshot
+for the uniquely labeled control. A missing lease produces an approval
+request with no operation queued. After allowing Phone Use, the owner issues
+a fresh command with a fresh observation. Core sends the value for a fill
+with that request, bound to the approved lease and observed control. The
+native executor handles both operations through the ordinary queue and
+receipt. A metadata-only fill receipt leaves the next command free to start
+with a new capture without sharing the filled value.
 
 ```quint
 pure def canDispatch(c: ControlState, opId: int, op: ControlOp, snapId: int, appId: int, now: int, by: Actor): bool =

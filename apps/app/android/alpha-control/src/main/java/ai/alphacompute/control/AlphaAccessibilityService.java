@@ -127,6 +127,24 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
     }
 
+    /** Holds a visible primary-window capture privately until an explicit owner command publishes it. */
+    public static final class PreparedObservation {
+        private final AlphaAccessibilityService service;
+        private final CapturedObservation observation;
+        private final AccessibilityNodeInfo primaryRoot;
+        private final Map<String, CachedNode> nodes;
+
+        private PreparedObservation(AlphaAccessibilityService service, CapturedObservation observation,
+            AccessibilityNodeInfo primaryRoot, Map<String, CachedNode> nodes) {
+            this.service = service;
+            this.observation = observation;
+            this.primaryRoot = primaryRoot;
+            this.nodes = Map.copyOf(nodes);
+        }
+
+        public CapturedObservation observation() { return observation; }
+    }
+
     /** Result of a Tier-1 AccessibilityService screenshot capture. */
     public static final class ScreenshotCapture {
         public final String base64Jpeg;
@@ -380,6 +398,50 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return captureObservation(includeNonInteractive, maxNodes, null, false);
     }
 
+    /** Capture only the current visible external application without replacing any native observation. */
+    public PreparedObservation prepareOwnerObservation(int maxNodes) {
+        if (maxNodes <= 0 || LIVE.get() != this) return null;
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+        if (primary == null || primary.getId() <= 0 || (!primary.isActive() && !primary.isFocused())
+            || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY) return null;
+        AccessibilityNodeInfo root = primary.getRoot();
+        String pkg = root == null ? null : nodeText(root.getPackageName());
+        if (pkg == null || !AlphaControlPolicy.isValidPackageName(pkg) || pkg.startsWith("ai.alphacompute.") || !root.isVisibleToUser()
+            || root.getWindowId() != primary.getId() || isProtectedOrBlocked(windows, primary, root)) return null;
+        List<SerializedNode> visible = new ArrayList<>();
+        Map<String, CachedNode> nodes = new HashMap<>();
+        Rect bounds = new Rect();
+        primary.getBoundsInScreen(bounds);
+        if (bounds.isEmpty()) return null;
+        collectNodes(root, primary.getId(), false, Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES),
+            visible, nodes, pkg, bounds);
+        if (visible.isEmpty() || LIVE.get() != this) return null;
+        String activity = pkg.equals(activePackage) ? activeActivity : "";
+        var observation = new CapturedObservation(0, pkg, activity, null, AlphaControlPolicy.ScreenProtection.ScreenClear,
+            windows.size(), primary.getId(), List.copyOf(visible));
+        return new PreparedObservation(this, observation, root, nodes);
+    }
+
+    boolean preparedOwnerCurrent(PreparedObservation prepared) {
+        if (prepared.service != this || LIVE.get() != this) return false;
+        var captured = prepared.observation;
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+        if (primary == null) return captured.packageName.equals(activePackage) && !isProtectedOrBlocked(windows, null, null);
+        ActionWindow observed = currentActionWindow(captured.packageName, captured.primaryWindowId, windows, primary);
+        return observed != null && prepared.primaryRoot.equals(observed.root());
+    }
+
+    CapturedObservation adoptPreparedObservation(PreparedObservation prepared) {
+        if (!preparedOwnerCurrent(prepared)) return null;
+        var captured = prepared.observation;
+        int revision = localRevision.incrementAndGet();
+        recordCapture(revision, prepared.primaryRoot, prepared.nodes, captured.packageName, captured.nodes.size());
+        return new CapturedObservation(revision, captured.packageName, captured.activityName, null, captured.protection,
+            captured.windowCount, captured.primaryWindowId, captured.nodes);
+    }
+
     private CapturedObservation captureObservation(
         boolean includeNonInteractive,
         int maxNodes,
@@ -548,7 +610,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     enum TextFillOutcome { VERIFIED, REFUSED, UNCONFIRMED }
 
-    private record CachedNode(AccessibilityNodeInfo node, NamedControlIdentity namedControl) {}
+    private record CachedNode(AccessibilityNodeInfo node, NamedControlIdentity namedControl, boolean ownerPrepared) {}
     private record ActionTarget(CachedNode cached, AccessibilityNodeInfo root) {}
 
     TextFillOutcome setNodeText(
@@ -567,6 +629,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
         if (!refreshTextField(node, root, expectedPackage)
             || !node.getActionList().contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT)
+            || !samePreparedField(target.cached(), node)
             || !sameFocusedActionRoot(root, expectedPackage) || stale.getAsBoolean()) {
             return TextFillOutcome.REFUSED;
         }
@@ -584,6 +647,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         } catch (RuntimeException unavailable) {
             return TextFillOutcome.UNCONFIRMED;
         }
+    }
+
+    private static boolean samePreparedField(CachedNode captured, AccessibilityNodeInfo node) {
+        if (!captured.ownerPrepared()) return true;
+        NamedControlIdentity observed = captured.namedControl();
+        return observed != null && observed.setText()
+            && observed.equals(namedControlIdentity(node, screenNodeWords(node, true), true));
     }
 
     private boolean awaitEditedText(
@@ -1024,12 +1094,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         boolean visible,
         boolean includeNonInteractive,
         boolean interactive,
-        boolean hasContent
+        boolean hasContent,
+        boolean ownerPrepared
     ) {
         if (visible) {
             return includeNonInteractive || interactive || hasContent;
         }
-        return interactive || hasContent;
+        return !ownerPrepared && (interactive || hasContent);
     }
 
     private static AccessibilityNodeInfo rootOf(AccessibilityNodeInfo node) {
@@ -1127,16 +1198,31 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         Map<String, CachedNode> cache,
         String packageName
     ) {
+        return collectNodes(root, windowId, includeNonInteractive, limit, out, cache, packageName, null);
+    }
+
+    private static String collectNodes(
+        AccessibilityNodeInfo root,
+        int windowId,
+        boolean includeNonInteractive,
+        int limit,
+        List<SerializedNode> out,
+        Map<String, CachedNode> cache,
+        String packageName,
+        Rect ownerBounds
+    ) {
         String detectedUrl = null;
         List<AccessibilityNodeInfo> stack = new ArrayList<>();
         stack.add(root);
         int index = 0;
         int visited = 0;
         int maxVisited = Math.max(limit * 16, 1024);
+        boolean owner = ownerBounds != null;
         while (!stack.isEmpty() && out.size() < limit && visited < maxVisited) {
             AccessibilityNodeInfo current = stack.remove(stack.size() - 1);
             if (current == null) continue;
             visited++;
+            if (owner && (current.getWindowId() != windowId || !nodeBelongsTo(current, packageName) || isNodeSensitive(current))) continue;
             boolean editable = isEditableNode(current);
             boolean visible = current.isVisibleToUser();
             String resId = current.getViewIdResourceName();
@@ -1148,31 +1234,34 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             boolean scrollable = current.isScrollable();
             boolean interactive = clickable || editable || scrollable;
             boolean hasContent = (rawText != null && !rawText.isBlank()) || (rawDesc != null && !rawDesc.isBlank());
-            if (shouldEmitNode(visible, includeNonInteractive, interactive, hasContent)) {
+            if (shouldEmitNode(visible, includeNonInteractive, interactive, hasContent, owner)) {
                 boolean sensitive = isNodeSensitive(current);
-                if (detectedUrl == null && !editable && !sensitive && nodeBelongsTo(current, packageName)
+                if (!owner && detectedUrl == null && !editable && !sensitive && nodeBelongsTo(current, packageName)
                     && AlphaControlPolicy.isFirefoxPackage(packageName)) {
                     detectedUrl = extractFirefoxUrl(resId, rawText, rawDesc);
                 }
                 Rect bounds = new Rect();
                 current.getBoundsInScreen(bounds);
-                String nodeId = "w" + windowId + "_n" + (index++);
-                String role = simplifyClassName(current.getClassName());
-                out.add(new SerializedNode(
-                    nodeId,
-                    role,
-                    resId,
-                    sensitive && rawText != null ? "[REDACTED]" : trimBounded(rawText, 256),
-                    sensitive && rawDesc != null ? "[REDACTED]" : trimBounded(rawDesc, 256),
-                    sensitive && rawHint != null ? "[REDACTED]" : trimBounded(rawHint, 128),
-                    bounds,
-                    clickable,
-                    editable,
-                    scrollable,
-                    sensitive
-                ));
-                if (!sensitive && cache != null) {
-                    cache.put(nodeId, new CachedNode(current, namedControlIdentity(current, words, editable)));
+                if (!owner || !bounds.isEmpty() && Rect.intersects(bounds, ownerBounds)) {
+                    String nodeId = "w" + windowId + "_n" + (index++);
+                    boolean cacheable = !sensitive && cache != null;
+                    NamedControlIdentity named = cacheable ? namedControlIdentity(current, words, editable) : null;
+                    out.add(new SerializedNode(
+                        nodeId,
+                        simplifyClassName(current.getClassName()),
+                        owner ? null : resId,
+                        sensitive && rawText != null ? "[REDACTED]" : trimBounded(rawText, 256),
+                        sensitive && rawDesc != null ? "[REDACTED]" : trimBounded(rawDesc, 256),
+                        sensitive && rawHint != null ? "[REDACTED]" : trimBounded(rawHint, 128),
+                        bounds,
+                        owner ? named != null && named.click() : clickable,
+                        owner ? named != null && named.setText() : editable,
+                        scrollable,
+                        sensitive
+                    ));
+                    if (cacheable && (!owner || named != null && (named.click() || named.setText()))) {
+                        cache.put(nodeId, new CachedNode(current, named, owner));
+                    }
                 }
             }
             if (editable) continue;
@@ -1195,7 +1284,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     private record NamedControlIdentity(
         String packageName, String className, String resourceId, String uniqueId, String label, Rect bounds,
-        boolean editable, boolean click, boolean longClick
+        boolean editable, boolean click, boolean longClick, boolean setText
     ) {}
 
     private static NamedControlIdentity namedControlIdentity(
@@ -1205,7 +1294,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         List<AccessibilityNodeInfo.AccessibilityAction> actions = node.getActionList();
         boolean click = actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
         boolean longClick = actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_LONG_CLICK);
-        if (!click && !longClick) return null;
+        boolean setText = editable && node.isEditable() && actions.contains(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
+        if (!click && !longClick && !setText) return null;
         String label = words.label();
         if (label.isEmpty()) return null;
         Rect bounds = new Rect();
@@ -1213,7 +1303,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (bounds.isEmpty()) return null;
         String uniqueId = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ? node.getUniqueId() : null;
         return new NamedControlIdentity(nodeText(node.getPackageName()), nodeText(node.getClassName()),
-            node.getViewIdResourceName(), uniqueId, label, bounds, editable, click, longClick);
+            node.getViewIdResourceName(), uniqueId, label, bounds, editable, click, longClick, setText);
     }
 
     private static boolean isEditableNode(AccessibilityNodeInfo node) {

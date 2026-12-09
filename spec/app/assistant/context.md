@@ -1008,9 +1008,13 @@ current visit, or a permitted visual description of that screen. An app name
 alone is insufficient. When a signed app has a current offer, Core answers
 an explicit screen read on the phone using the offer's visible text,
 labels and public control states. It keeps the values attached to field
-controls, Android action handles and the prompt out of the answer. With no
-current evidence, Core answers locally that the screen is unavailable or
-asks the owner to turn on See screen. It does
+controls, Android action handles and the prompt out of the answer. In a
+supported external Android app, an explicit read uses the visible text and
+labeled controls of the primary app window captured just before the sheet
+opened. Core checks the same still-allowed app and sheet visit before
+answering locally. The answer keeps editable values, cached page addresses,
+and accessibility handles out. With no current evidence, Core answers locally
+that the screen is unavailable or asks the owner to turn on See screen. It does
 not use a previous screen from the conversation to answer the request.
 The launcher handles the same explicit request in its composer and in Talk,
 including “What do you see on screen?” and “What controls are visible?”

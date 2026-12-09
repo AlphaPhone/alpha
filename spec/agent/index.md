@@ -1167,10 +1167,11 @@ channel so no untrusted WebView page can inject forged UI trees or spoof
 receipts.
 
 The native Ask Alpha overlay also sends exact named Phone Use requests on
-`POST /api/alpha-control/named`, with bodies limited to 32 KiB. Its probe names
-the current app, action and label. With one matching safe observed control,
-the resident either requests owner approval or binds the control to its
-current foreground lease and snapshot. Only a new owner request after
+`POST /api/alpha-control/named`, with bodies limited to 32 KiB. Its probe
+names the current app, action, label and exact acknowledged observation.
+With one matching safe control from that observation, the resident either
+requests owner approval or binds the control to that observation and its
+current foreground lease. A newer observation invalidates the probe or act. Only a new owner request after
 approval can acquire a ready binding. The overlay's act request consumes
 that binding through the existing queue and returns only a fixed proof or
 refusal. Only an admitted fill act and its native queued operation carry

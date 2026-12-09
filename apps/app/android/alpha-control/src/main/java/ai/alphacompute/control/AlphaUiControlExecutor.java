@@ -130,6 +130,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
     private final Object workerLock = new Object();
     private final Object opStateLock = new Object();
     private final Object takeoverSyncLock = new Object();
+    private final Set<CompletableFuture<Integer>> preparedPublications = new HashSet<>();
     private final Set<Integer> inFlightOpIds = new HashSet<>();
     private final Map<Integer, StepOutcome> completedOutcomes = new LinkedHashMap<Integer, StepOutcome>(32, 0.75f, false) {
         @Override
@@ -254,13 +255,17 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
         ScheduledExecutorService toShutdown;
         ExecutorService interruptToShutdown;
+        List<CompletableFuture<Integer>> refusedPublications;
         synchronized (workerLock) {
             stopPollingLocked(true);
             toShutdown = worker;
             worker = null;
             interruptToShutdown = interruptWorker;
             interruptWorker = null;
+            refusedPublications = List.copyOf(preparedPublications);
+            preparedPublications.clear();
         }
+        refusedPublications.forEach(publication -> publication.complete(0));
         if (toShutdown != null) {
             toShutdown.shutdownNow();
         }
@@ -358,13 +363,54 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         return postObservation(service, obs, shot, true);
     }
 
+    /** Publishes the captured owner window and adopts its actual native handles only after the resident acknowledges it. */
+    public CompletableFuture<Integer> pushPreparedObservation(AlphaAccessibilityService.PreparedObservation prepared, BooleanSupplier current) {
+        if (prepared == null || current == null) return CompletableFuture.completedFuture(0);
+        CompletableFuture<Integer> publication = new CompletableFuture<>();
+        ScheduledExecutorService target;
+        synchronized (workerLock) {
+            if (!running.get()) return CompletableFuture.completedFuture(0);
+            target = ensureWorkerLocked();
+            preparedPublications.add(publication);
+        }
+        int interruption = interruptionVersion.get();
+        BooleanSupplier eligible = () -> !publication.isDone() && running.get() && interruptionVersion.get() == interruption
+            && current.getAsBoolean();
+        publication.whenComplete((ignored, failed) -> {
+            synchronized (workerLock) { preparedPublications.remove(publication); }
+        });
+        try {
+            target.execute(() -> {
+                int acknowledged = 0;
+                try {
+                    AlphaAccessibilityService service = AlphaAccessibilityService.live();
+                    if (service != null && eligible.getAsBoolean() && service.preparedOwnerCurrent(prepared)) {
+                        acknowledged = postObservation(service, prepared.observation(), null, true, prepared, eligible);
+                    }
+                } catch (RuntimeException unavailable) {
+                    acknowledged = 0;
+                }
+                publication.complete(Math.max(0, acknowledged));
+            });
+        } catch (RejectedExecutionException unavailable) {
+            publication.complete(0);
+        }
+        return publication;
+    }
+
     private int postObservation(
         AlphaAccessibilityService service,
         AlphaAccessibilityService.CapturedObservation obs,
         AlphaAccessibilityService.ScreenshotCapture shot,
         boolean discloseContent
     ) {
-        lastObservedPackage = obs.packageName;
+        return postObservation(service, obs, shot, discloseContent, null, () -> true);
+    }
+
+    private int postObservation(AlphaAccessibilityService service, AlphaAccessibilityService.CapturedObservation obs,
+        AlphaAccessibilityService.ScreenshotCapture shot, boolean discloseContent,
+        AlphaAccessibilityService.PreparedObservation prepared, BooleanSupplier current) {
+        if (prepared == null) lastObservedPackage = obs.packageName;
         try {
             JSONObject payload = new JSONObject();
             payload.put("tier", currentTier().name());
@@ -402,13 +448,21 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                 payload.put("screenshotWidth", shot.width);
                 payload.put("screenshotHeight", shot.height);
             }
+            if (prepared != null && (!current.getAsBoolean() || !service.preparedOwnerCurrent(prepared))) return 0;
             TransportResponse response = sendJson("POST", ROUTE_OBSERVE, payload);
             if (response != null && response.status == 200) {
                 JSONObject reply = new JSONObject(new String(response.body, StandardCharsets.UTF_8));
                 int assigned = reply.optInt("snapshotId", 0);
                 if (assigned > 0) {
+                    var published = obs;
+                    if (prepared != null) {
+                        if (!current.getAsBoolean()) return 0;
+                        published = service.adoptPreparedObservation(prepared);
+                        if (published == null || !current.getAsBoolean()) return 0;
+                        lastObservedPackage = published.packageName;
+                    }
                     acknowledgedObservation = new AcknowledgedObservation(
-                        service, assigned, discloseContent ? obs.localRevision : 0, obs.packageName, obs.primaryWindowId
+                        service, assigned, discloseContent ? published.localRevision : 0, published.packageName, published.primaryWindowId
                     );
                 }
                 return assigned;

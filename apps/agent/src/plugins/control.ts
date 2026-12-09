@@ -307,9 +307,9 @@ export interface ControlLeaseRequest {
   readonly requestedAt: number;
 }
 
-type NamedControlTarget = { readonly packageName: string; readonly label: string; readonly kind: "press" | "fill" };
+type NamedControlTarget = { readonly packageName: string; readonly label: string; readonly kind: "press" | "fill"; readonly snapshotId: number };
 type NamedControlProbe = NamedControlTarget & { readonly phase: "probe" };
-type NamedControlBinding = NamedControlTarget & { readonly snapshotId: number; readonly leaseId: number; readonly nodeId: string };
+type NamedControlBinding = NamedControlTarget & { readonly leaseId: number; readonly nodeId: string };
 type NamedControlAct = NamedControlBinding & { readonly phase: "act" } & (
   { readonly kind: "press" } | { readonly kind: "fill"; readonly text: string }
 );
@@ -418,15 +418,16 @@ function parseNamedControlRequest(input: unknown): NamedControlProbe | NamedCont
   if (typeof packageName !== "string" || !isValidPackageName(packageName) || (kind !== "press" && kind !== "fill")
     || typeof label !== "string" || label.length > MAX_NAMED_CONTROL_LABEL_LENGTH || label.trim() === ""
     || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(label)) return undefined;
-  const target = { packageName, label: label.trim() };
-  const fieldCount = Object.keys(record).length;
-  if (phase === "probe") return fieldCount === 4 ? { phase, ...target, kind } : undefined;
-  if (phase !== "act" || fieldCount !== (kind === "fill" ? 8 : 7)) return undefined;
   const snapshotId = parsePositiveInt(record.snapshotId);
+  if (snapshotId === undefined) return undefined;
+  const target = { packageName, label: label.trim(), snapshotId };
+  const fieldCount = Object.keys(record).length;
+  if (phase === "probe") return fieldCount === 5 ? { phase, ...target, kind } : undefined;
+  if (phase !== "act" || fieldCount !== (kind === "fill" ? 8 : 7)) return undefined;
   const leaseId = parsePositiveInt(record.leaseId);
   const nodeId = record.nodeId;
-  if (snapshotId === undefined || leaseId === undefined || typeof nodeId !== "string" || !NODE_ID_PATTERN.test(nodeId)) return undefined;
-  const binding = { ...target, snapshotId, leaseId, nodeId };
+  if (leaseId === undefined || typeof nodeId !== "string" || !NODE_ID_PATTERN.test(nodeId)) return undefined;
+  const binding = { ...target, leaseId, nodeId };
   if (kind === "press") return { phase, ...binding, kind };
   const text = record.text;
   return typeof text === "string" && text.length <= MAX_SET_TEXT_LENGTH && text.trim() !== ""
@@ -1279,7 +1280,7 @@ export class AlphaControlCoordinator {
       return { ok: false, code: "BLOCKED_PACKAGE", status: 403 };
     }
     const { nodes, packageName, snapId, targetKind } = this.foreground;
-    if (snapId <= 0 || targetKind !== "AllowedApp" || packageName !== target.packageName) {
+    if (snapId !== target.snapshotId || targetKind !== "AllowedApp" || packageName !== target.packageName) {
       return { ok: false, code: "STALE_SNAPSHOT", status: 409 };
     }
     const candidates = nodes.filter((node) => !node.sensitive && (target.kind === "fill" ? node.editable : node.clickable)
@@ -1307,9 +1308,8 @@ export class AlphaControlCoordinator {
       return { ok: false, code: "NAMED_CONTROL_REQUIRES_FOREGROUND", status: 409 };
     }
     if (this.lease.usedOps >= this.lease.maxOps) return { ok: false, code: "LEASE_EXHAUSTED", status: 403 };
-    const { kind, label, packageName } = target;
+    const { kind, label, packageName, snapshotId } = target;
     const { nodeId } = selected;
-    const snapshotId = this.foreground.snapId;
     const leaseId = this.lease.leaseId;
     this.namedControlBinding = { kind, label, packageName, snapshotId, leaseId, nodeId };
     return { status: "ready", snapshotId, leaseId, nodeId };
@@ -1324,7 +1324,6 @@ export class AlphaControlCoordinator {
     if (this.lease.status !== "LeaseActive" || this.lease.leaseId !== act.leaseId || this.lease.packageName !== act.packageName) {
       return { ok: false, code: "STALE_LEASE", status: 409 };
     }
-    if (this.foreground.snapId !== act.snapshotId) return { ok: false, code: "STALE_SNAPSHOT", status: 409 };
     const binding = this.namedControlBinding;
     if (binding === undefined || binding.leaseId !== act.leaseId || binding.snapshotId !== act.snapshotId
       || binding.packageName !== act.packageName || binding.label !== act.label || binding.kind !== act.kind

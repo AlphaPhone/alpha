@@ -86,16 +86,21 @@ public final class AlphaControlPolicyTest {
             "explicit class name updates activeActivity"
         );
         check(
-            AlphaAccessibilityService.shouldEmitNode(false, false, true, false),
+            AlphaAccessibilityService.shouldEmitNode(false, false, true, false, false),
             "interactive descendants must emit even if visibility lags during window transition"
         );
         check(
-            AlphaAccessibilityService.shouldEmitNode(false, false, false, true),
+            AlphaAccessibilityService.shouldEmitNode(false, false, false, true, false),
             "text descendants must emit even if visibility lags during window transition"
         );
         check(
-            !AlphaAccessibilityService.shouldEmitNode(false, true, false, false),
+            !AlphaAccessibilityService.shouldEmitNode(false, true, false, false, false),
             "invisible empty containers must not emit noise while remaining traversable"
+        );
+        check(
+            !AlphaAccessibilityService.shouldEmitNode(false, false, true, true, true)
+                && AlphaAccessibilityService.shouldEmitNode(true, false, true, true, true),
+            "a prepared owner screen publishes its visible labeled controls only"
         );
         check(
             AlphaAccessibilityService.shouldRetryEmptyObservation("com.android.chrome", "FirstRunActivity", "com.android.chrome", 0, 1_000L, 1_450L),

@@ -38,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -155,6 +156,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         public final String summary;
         public final int readableNodes;
         final int primaryWindowId;
+        final AlphaAccessibilityService.PreparedObservation prepared;
 
         ScreenSnapshot(
             String packageName,
@@ -170,6 +172,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
         ScreenSnapshot(String packageName, String appLabel, String webUri, boolean protectedScreen, boolean blockedTarget,
             String summary, int readableNodes, int primaryWindowId) {
+            this(packageName, appLabel, webUri, protectedScreen, blockedTarget, summary, readableNodes, primaryWindowId, null);
+        }
+
+        private ScreenSnapshot(String packageName, String appLabel, String webUri, boolean protectedScreen, boolean blockedTarget,
+            String summary, int readableNodes, int primaryWindowId, AlphaAccessibilityService.PreparedObservation prepared) {
             this.packageName = packageName;
             this.appLabel = appLabel;
             this.webUri = webUri;
@@ -178,6 +185,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             this.summary = summary;
             this.readableNodes = readableNodes;
             this.primaryWindowId = primaryWindowId;
+            this.prepared = prepared;
         }
 
         public boolean canShare() {
@@ -232,7 +240,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (AlphaNativeScreen.isOwnedScreenPackage(previousPackage)) {
             return new ScreenSnapshot(previousPackage, resolveAppLabel(previousPackage), null, false, true, "", 0);
         }
-        AlphaAccessibilityService.CapturedObservation obs = service.peekObservation(false, 40);
+        var prepared = service.prepareOwnerObservation(120);
+        var obs = prepared == null ? service.peekObservation(false, 1) : prepared.observation();
         if (obs == null) {
             return new ScreenSnapshot("", "", null, false, false, "", 0);
         }
@@ -244,11 +253,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (protectedScreen || blocked) {
             return new ScreenSnapshot(pkg, label, null, protectedScreen, blocked, "", 0);
         }
-        StringBuilder summary = new StringBuilder();
-        summary.append("App: ").append(label).append(" (").append(pkg).append(")");
-        if (obs.webUri != null && !obs.webUri.isBlank()) {
-            summary.append("\nURL: ").append(obs.webUri.trim());
+        if (prepared == null) {
+            return new ScreenSnapshot(pkg, label, null, false, false, "", 0);
         }
+        StringBuilder summary = new StringBuilder("App: ").append(label);
         int readable = 0;
         List<AlphaAccessibilityService.SerializedNode> nodes = obs.nodes;
         if (nodes != null && !nodes.isEmpty()) {
@@ -258,7 +266,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 String text = firstNonBlank(node.text, node.contentDescription, node.hintText);
                 if (text.isEmpty()) continue;
                 if (readable > 0) items.append(" | ");
-                items.append(truncate(text, 64));
+                items.append(truncate(text, 120));
                 readable++;
                 if (readable >= MAX_CONTEXT_NODES) break;
             }
@@ -266,7 +274,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 summary.append("\nVisible on screen: ").append(items);
             }
         }
-        return new ScreenSnapshot(pkg, label, obs.webUri, false, false, summary.toString(), readable, obs.primaryWindowId);
+        return new ScreenSnapshot(pkg, label, obs.webUri, false, false, summary.toString(), readable, obs.primaryWindowId, prepared);
     }
 
     /** Sends a prompt over the resident agent UDS stream, optionally enriching with screen context and vision. */
@@ -645,6 +653,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 finishLocal(unsupported, speakReply);
                 return;
             }
+            if (readingScreen && screen != null && screen.canShare()
+                && (coreScreen == null || !coreScreen.admittedOwnedApp().getAsBoolean())) {
+                String observed = leaseSourceCurrent.getAsBoolean() ? observedScreenReply(screen, peekNamedWindow()) : SCREEN_UNAVAILABLE;
+                if (turnCurrent.getAsBoolean()) finishLocal(observed, speakReply);
+                return;
+            }
             AlphaVoiceInteractionService.ensureResidentAgentStarted(appContext);
             AgentChannel channel = AgentService.channel();
             long epoch = channel.policy().servingEpoch();
@@ -674,7 +688,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             NamedPhoneUse named = namedPhoneUse(prompt);
             if (named != null && !ownedScreen && description == null) {
                 runNamedPhoneUse(channel, named, screen, seeScreen, speakReply, turnCurrent, leaseSourceCurrent,
-                    AlphaOverlayChatClient::peekNamedWindow);
+                    AlphaOverlayChatClient::peekNamedWindow,
+                    current -> AlphaControlRuntimeBridge.publishNamedObservation(screen == null ? null : screen.prepared, current));
                 return;
             }
             JSONObject payload = null;
@@ -742,8 +757,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             && (current.primaryWindowId == source.primaryWindowId || (currentSheetCanOcclude && current.primaryWindowId < 0));
     }
 
+    static String observedScreenReply(ScreenSnapshot source, AlphaAccessibilityService.CapturedObservation current) {
+        return currentNamedWindow(source, current, true) && source.readableNodes > 0 ? source.summary : SCREEN_UNAVAILABLE;
+    }
+
     void runNamedPhoneUse(AgentChannel channel, NamedPhoneUse named, ScreenSnapshot source, boolean seeScreen, boolean speakReply,
-        BooleanSupplier turnCurrent, BooleanSupplier sheetCurrent, Supplier<AlphaAccessibilityService.CapturedObservation> observation) {
+        BooleanSupplier turnCurrent, BooleanSupplier sheetCurrent, Supplier<AlphaAccessibilityService.CapturedObservation> observation,
+        Function<BooleanSupplier, CompletableFuture<Integer>> publish) {
         long epoch = channel.policy().servingEpoch();
         BooleanSupplier turn = () -> !closed.get() && !controlStopping.get() && epoch == channel.policy().servingEpoch()
             && turnCurrent.getAsBoolean();
@@ -763,7 +783,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         BooleanSupplier current = () -> turn.getAsBoolean() && sheetCurrent.getAsBoolean()
             && currentNamedWindow(source, observation.get(), true);
-        String reply = epoch > 0 ? namedPhoneUseReply(channel, named, source, epoch, turn, current, observation)
+        String reply = epoch > 0 ? namedPhoneUseReply(channel, named, source, epoch, turn, current, observation, publish)
             : "Phone Use is unavailable right now.";
         if (turn.getAsBoolean()) {
             finishLocal(reply, speakReply);
@@ -772,11 +792,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private String namedPhoneUseReply(AgentChannel channel, NamedPhoneUse named, ScreenSnapshot source, long epoch,
-        BooleanSupplier turn, BooleanSupplier current, Supplier<AlphaAccessibilityService.CapturedObservation> observation) {
+        BooleanSupplier turn, BooleanSupplier current, Supplier<AlphaAccessibilityService.CapturedObservation> observation,
+        Function<BooleanSupplier, CompletableFuture<Integer>> publish) {
         boolean dispatched = false;
         try {
             if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
-            JSONObject offer = postNamedControl(channel, named.request("probe", source.packageName), CONTROL_TIMEOUT_MS);
+            var publication = publish.apply(current);
+            int published;
+            try {
+                published = publication.get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            } finally {
+                publication.cancel(false);
+            }
+            if (published <= 0 || !current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            JSONObject probe = named.request("probe", source.packageName).put("snapshotId", published);
+            JSONObject offer = postNamedControl(channel, probe, CONTROL_TIMEOUT_MS);
             if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
             if (offer == null) return "Phone Use is unavailable right now.";
             if ("approval-required".equals(offer.opt("status"))) {
@@ -788,7 +818,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (!"ready".equals(offer.opt("status"))) return namedRefusal(offer);
             long snapshot = exactInteger(offer, "snapshotId");
             long lease = exactInteger(offer, "leaseId");
-            if (snapshot <= 0 || lease <= 0 || !(offer.opt("nodeId") instanceof String nodeId)
+            if (snapshot != published || lease <= 0 || !(offer.opt("nodeId") instanceof String nodeId)
                 || !CONTROL_NODE_ID.matcher(nodeId).matches()) return NAMED_TARGET_UNAVAILABLE;
             JSONObject operation = named.request("act", source.packageName).put("snapshotId", snapshot).put("leaseId", lease).put("nodeId", nodeId);
             if (named.text() != null) operation.put("text", named.text());
@@ -822,7 +852,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private static String namedRefusal(JSONObject refusal) {
         return switch (refusal.optString("code")) {
-            case "NAMED_PRESS_UNCONFIRMED", "TEXT_FILL_UNCONFIRMED" -> NAMED_ACTION_UNCONFIRMED;
+            case "NAMED_PRESS_UNCONFIRMED", "TEXT_FILL_UNCONFIRMED", "NAMED_CONTROL_INTERRUPTED",
+                "NAMED_PRESS_INTERRUPTED", "TEXT_FILL_INTERRUPTED" -> NAMED_ACTION_UNCONFIRMED;
             case "STALE_SNAPSHOT", "STALE_LEASE", "PROTECTED_SCREEN" -> SCREEN_UNAVAILABLE;
             case "CONTROL_TIER_UNAVAILABLE" -> "Phone Use requires Alpha’s Android accessibility service.";
             default -> NAMED_TARGET_UNAVAILABLE;
