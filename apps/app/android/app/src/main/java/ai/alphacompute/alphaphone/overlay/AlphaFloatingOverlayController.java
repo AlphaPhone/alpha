@@ -71,6 +71,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -651,6 +652,7 @@ public final class AlphaFloatingOverlayController implements
     private LinearLayout screenReviewRow;
     private Consumer<Boolean> pendingScreenReview;
     private boolean pendingScreenReviewRequiresCoreVisit;
+    private final ArrayDeque<ReviewRequest> queuedReviews = new ArrayDeque<>();
     private Object screenFocusYield;
     private Mode mode = Mode.HIDDEN;
     private Object sheetPresentation;
@@ -983,7 +985,7 @@ public final class AlphaFloatingOverlayController implements
         seeScreenEnabled = enabled;
         if (!enabled) {
             if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
-            finishScreenReview(false);
+            finishCoreScreenReview();
         }
         updatePrivacyBadge();
     }
@@ -1256,7 +1258,7 @@ public final class AlphaFloatingOverlayController implements
         closeSheetSearchBar(false);
         closeAttachMediaSheet();
         closeExpandedMessageActions();
-        finishScreenReview(false);
+        dismissReviewCards();
         hideSoftKeyboard();
         if (coreAssistVisit != null && coreAssistVisit.localAssistant()) sensitiveHidden = true;
         if (sensitiveHidden || keyguardHidden) stopVoiceForProtectedOrLockedState();
@@ -1674,7 +1676,7 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
             uiTurnEpoch.incrementAndGet();
-            finishCoreScreenReview(false);
+            finishCoreScreenReview();
             turnInFlight = false;
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
@@ -1712,7 +1714,7 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
             uiTurnEpoch.incrementAndGet();
-            finishScreenReview(false);
+            finishCoreScreenReview();
             turnInFlight = false;
             String safeMessage = message == null ? "" : message;
             if (activeAssistantBubble == null) {
@@ -1763,116 +1765,167 @@ public final class AlphaFloatingOverlayController implements
         boolean requireCoreVisit,
         Consumer<Boolean> choose
     ) {
+        ReviewRequest request = new ReviewRequest(title, detail, approveLabel, cancelLabel, requireCoreVisit, choose);
         mainHandler.post(() -> {
-            if (mode != Mode.SHEET || messagesList == null
-                || (requireCoreVisit && (coreAssistVisit == null || !seeScreenEnabled))) {
-                choose.accept(false);
+            if (pendingScreenReview != null) {
+                queuedReviews.add(request);
                 return;
             }
-            finishScreenReview(false);
-            pendingScreenReview = choose;
-            pendingScreenReviewRequiresCoreVisit = requireCoreVisit;
-            Context ctx = messagesList.getContext();
-            LinearLayout card = new LinearLayout(ctx);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(14), dp(12), dp(14), dp(12));
-            card.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(20)));
-            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            cardLp.bottomMargin = dp(10);
-
-            LinearLayout headerRow = new LinearLayout(ctx);
-            headerRow.setOrientation(LinearLayout.HORIZONTAL);
-            headerRow.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView shield = new ImageView(ctx);
-            shield.setImageResource(R.drawable.ic_alpha_lucide_shield_alert);
-            shield.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
-            LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(18), dp(18));
-            shieldLp.setMarginEnd(dp(8));
-            headerRow.addView(shield, shieldLp);
-
-            TextView titleView = new TextView(ctx);
-            titleView.setText(title);
-            titleView.setTextColor(activePalette.ink());
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            titleView.setTypeface(Typeface.DEFAULT_BOLD);
-            headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            card.addView(headerRow);
-
-            if (detail != null && !detail.isBlank()) {
-                TextView detailView = new TextView(ctx);
-                detailView.setText(detail);
-                detailView.setTextColor(activePalette.secondary());
-                detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-                LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                );
-                detailLp.topMargin = dp(6);
-                card.addView(detailView, detailLp);
-            }
-
-            LinearLayout choices = new LinearLayout(ctx);
-            choices.setOrientation(LinearLayout.HORIZONTAL);
-            choices.setGravity(Gravity.END);
-            LinearLayout.LayoutParams choicesLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            choicesLp.topMargin = dp(10);
-
-            TextView decline = new TextView(ctx);
-            decline.setText(cancelLabel);
-            decline.setTextColor(activePalette.secondary());
-            decline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-            decline.setTypeface(Typeface.DEFAULT_BOLD);
-            decline.setGravity(Gravity.CENTER);
-            decline.setPadding(dp(14), dp(8), dp(14), dp(8));
-            decline.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(18)));
-            decline.setOnClickListener(view -> finishScreenReview(false));
-            LinearLayout.LayoutParams declineLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            declineLp.setMarginEnd(dp(8));
-            choices.addView(decline, declineLp);
-
-            TextView approve = new TextView(ctx);
-            approve.setText(approveLabel);
-            approve.setTextColor(activePalette.onAlphaBlue());
-            approve.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-            approve.setTypeface(Typeface.DEFAULT_BOLD);
-            approve.setGravity(Gravity.CENTER);
-            approve.setPadding(dp(16), dp(8), dp(16), dp(8));
-            approve.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(18)));
-            approve.setOnClickListener(view -> finishScreenReview(true));
-            choices.addView(approve);
-
-            card.addView(choices, choicesLp);
-            screenReviewRow = card;
-            messagesList.addView(card, cardLp);
-            scrollToLatestMessage();
+            presentReviewCard(request);
         });
     }
 
-    private void finishCoreScreenReview(boolean approved) {
-        if (pendingScreenReviewRequiresCoreVisit) {
-            finishScreenReview(approved);
+    /** A review awaiting the owner; a proposal ({@code requireCoreVisit == false}) resolves {@code null} unless the owner chooses. */
+    private record ReviewRequest(
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        boolean requireCoreVisit,
+        Consumer<Boolean> choose
+    ) {
+        Boolean undecided() {
+            return requireCoreVisit ? Boolean.FALSE : null;
         }
     }
 
-    private void finishScreenReview(boolean approved) {
-        Consumer<Boolean> choose = pendingScreenReview;
+    private void presentReviewCard(ReviewRequest request) {
+        String title = request.title();
+        String detail = request.detail();
+        String approveLabel = request.approveLabel();
+        String cancelLabel = request.cancelLabel();
+        if (mode != Mode.SHEET || messagesList == null
+            || (request.requireCoreVisit() && (coreAssistVisit == null || !seeScreenEnabled))) {
+            request.choose().accept(request.undecided());
+            return;
+        }
+        pendingScreenReview = request.choose();
+        pendingScreenReviewRequiresCoreVisit = request.requireCoreVisit();
+        Context ctx = messagesList.getContext();
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(20)));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        cardLp.bottomMargin = dp(10);
+
+        LinearLayout headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView shield = new ImageView(ctx);
+        shield.setImageResource(R.drawable.ic_alpha_lucide_shield_alert);
+        shield.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
+        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        shieldLp.setMarginEnd(dp(8));
+        headerRow.addView(shield, shieldLp);
+
+        TextView titleView = new TextView(ctx);
+        titleView.setText(title);
+        titleView.setTextColor(activePalette.ink());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        card.addView(headerRow);
+
+        if (detail != null && !detail.isBlank()) {
+            TextView detailView = new TextView(ctx);
+            detailView.setText(detail);
+            detailView.setTextColor(activePalette.secondary());
+            detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            detailLp.topMargin = dp(6);
+            card.addView(detailView, detailLp);
+        }
+
+        LinearLayout choices = new LinearLayout(ctx);
+        choices.setOrientation(LinearLayout.HORIZONTAL);
+        choices.setGravity(Gravity.END);
+        LinearLayout.LayoutParams choicesLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        choicesLp.topMargin = dp(10);
+
+        TextView decline = new TextView(ctx);
+        decline.setText(cancelLabel);
+        decline.setTextColor(activePalette.secondary());
+        decline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        decline.setTypeface(Typeface.DEFAULT_BOLD);
+        decline.setGravity(Gravity.CENTER);
+        decline.setPadding(dp(14), dp(8), dp(14), dp(8));
+        decline.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(18)));
+        decline.setOnClickListener(view -> finishScreenReview(false));
+        LinearLayout.LayoutParams declineLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        declineLp.setMarginEnd(dp(8));
+        choices.addView(decline, declineLp);
+
+        TextView approve = new TextView(ctx);
+        approve.setText(approveLabel);
+        approve.setTextColor(activePalette.onAlphaBlue());
+        approve.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        approve.setTypeface(Typeface.DEFAULT_BOLD);
+        approve.setGravity(Gravity.CENTER);
+        approve.setPadding(dp(16), dp(8), dp(16), dp(8));
+        approve.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(18)));
+        approve.setOnClickListener(view -> finishScreenReview(true));
+        choices.addView(approve);
+
+        card.addView(choices, choicesLp);
+        screenReviewRow = card;
+        messagesList.addView(card, cardLp);
+        scrollToLatestMessage();
+    }
+
+    private void presentNextQueuedReview() {
+        while (pendingScreenReview == null && !queuedReviews.isEmpty()) {
+            presentReviewCard(queuedReviews.poll());
+        }
+    }
+
+    private void finishCoreScreenReview() {
+        List<ReviewRequest> declined = new ArrayList<>();
+        queuedReviews.removeIf(request -> request.requireCoreVisit() && declined.add(request));
+        for (ReviewRequest request : declined) request.choose().accept(false);
+        if (pendingScreenReviewRequiresCoreVisit) {
+            finishScreenReview(false);
+        }
+    }
+
+    private void dismissReviewCards() {
+        List<ReviewRequest> dropped = new ArrayList<>(queuedReviews);
+        queuedReviews.clear();
+        Consumer<Boolean> choose = clearReviewCard();
         boolean requireCore = pendingScreenReviewRequiresCoreVisit;
-        pendingScreenReview = null;
         pendingScreenReviewRequiresCoreVisit = false;
+        if (choose != null) choose.accept(requireCore ? Boolean.FALSE : null);
+        for (ReviewRequest request : dropped) request.choose().accept(request.undecided());
+    }
+
+    private Consumer<Boolean> clearReviewCard() {
+        Consumer<Boolean> choose = pendingScreenReview;
+        pendingScreenReview = null;
         if (screenReviewRow != null && messagesList != null) messagesList.removeView(screenReviewRow);
         screenReviewRow = null;
+        return choose;
+    }
+
+    private void finishScreenReview(boolean approved) {
+        boolean requireCore = pendingScreenReviewRequiresCoreVisit;
+        Consumer<Boolean> choose = clearReviewCard();
+        pendingScreenReviewRequiresCoreVisit = false;
         if (choose != null) {
             choose.accept(approved && (!requireCore || (seeScreenEnabled && coreAssistVisit != null)));
         }
+        presentNextQueuedReview();
     }
 
     private void runOnMain(Runnable task) {
@@ -5086,7 +5139,7 @@ public final class AlphaFloatingOverlayController implements
         uiTurnEpoch.incrementAndGet();
         chatClient.cancelActiveTurn();
         turnInFlight = false;
-        finishScreenReview(false);
+        finishCoreScreenReview();
         if (activeAssistantBubble != null) {
             activeAssistantBubble.setShimmerActive(false, false);
             activeAssistantBubble.setText("Stopped.");
@@ -6650,7 +6703,7 @@ public final class AlphaFloatingOverlayController implements
         if (next == seeScreenEnabled) return;
         seeScreenEnabled = next;
         if (!seeScreenEnabled) {
-            finishScreenReview(false);
+            finishCoreScreenReview();
         }
         updatePrivacyBadge();
     }

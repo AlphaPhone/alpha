@@ -364,6 +364,62 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertEquals("reject", new JSONObject(decisionCall.body()).getString("decision"));
     }
 
+    @Test public void closedSheetLeavesTwoPendingSmsProposalsUndecidedAndRetriesThemOnNextPoll() throws Exception {
+        RecordingLauncher launcher = new RecordingLauncher();
+        List<RecordedRpc> calls = new ArrayList<>();
+        JSONArray proposals = new JSONArray();
+        for (String id : List.of("prop-closed-1", "prop-closed-2")) {
+            proposals.put(smsProposalJson(
+                id,
+                TEST_DIGEST,
+                TEST_ENROLLMENT_ID,
+                "pending",
+                Instant.now().plusSeconds(300).toString(),
+                new JSONObject().put("type", "sms_compose").put("query", "Alex").put("body", "Bring salsa")
+            ));
+        }
+        AlphaHeadlessDeviceActionClient.Rpc rpc = (method, path, body, headers) -> {
+            calls.add(new RecordedRpc(method, path, body == null ? "" : new String(body, StandardCharsets.UTF_8), headers));
+            try {
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                    return okJson(capabilitiesJson("sms.compose.v1", "sms.compose.v2"));
+                }
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    return okJson(contextJson());
+                }
+                if (AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                    return okJson(new JSONObject().put("proposals", proposals));
+                }
+                return okJson(new JSONObject().put("digest", TEST_DIGEST));
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        };
+        AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> new AlphaHeadlessDeviceActionClient.ResolvedContact("Alex", "+15550101234", false),
+            launcher,
+            testExecutor
+        );
+        List<String> presented = new ArrayList<>();
+        AlphaHeadlessDeviceActionClient.ProposalReviewer closedSheet = (title, detail, approveLabel, cancelLabel, choose) -> {
+            presented.add(detail);
+            choose.accept(null);
+        };
+
+        for (int poll = 0; poll < 2; poll++) {
+            List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> pending =
+                client.pollAndReviewPendingProposals(rpc, 1L, closedSheet);
+            assertEquals(2, pending.size());
+            for (CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome> outcome : pending) {
+                assertEquals(AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED, outcome.get(5, TimeUnit.SECONDS));
+            }
+        }
+        assertEquals(4, presented.size());
+        assertTrue(launcher.opened.isEmpty());
+        assertTrue(calls.stream().noneMatch(call -> call.path().endsWith("/decision") || call.path().endsWith("/claim")));
+    }
+
     @Test public void smsComposeOpenOnlyConversationUsesOpenedReceiptStatus() throws Exception {
         RecordingLauncher launcher = new RecordingLauncher();
         List<RecordedRpc> calls = new ArrayList<>();

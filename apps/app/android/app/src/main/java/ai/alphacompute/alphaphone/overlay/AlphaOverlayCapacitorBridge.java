@@ -731,7 +731,6 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         String id = options.optString("id", "");
         String resolvedId = id.isEmpty() ? UUID.randomUUID().toString() : id;
         PreparedAgentAsk prepared = prepareAgentAsk(options);
-        AlphaCoreScreenTurn boundTurn = coreScreenTurn;
         FailCode refused = dispatchPreparedAsk(prepared, resolvedId, false, new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
@@ -745,7 +744,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                             AgentService.channel(),
                             body,
                             prepared.viewClientId(),
-                            browserReviewerFor(boundTurn)
+                            browserReviewer()
                         );
                     }
                     resolveCall(callId, agentResponseJson(outcome.status(), body));
@@ -764,7 +763,6 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void handleAgentStream(String callId, JSONObject options) {
         String id = options.optString("id", "");
         PreparedAgentAsk prepared = prepareAgentAsk(options);
-        AlphaCoreScreenTurn boundTurn = coreScreenTurn;
         AlphaHeadlessViewOpenHandler.SseViewScanner scanner = prepared.viewClientId() == null
             ? null
             : new AlphaHeadlessViewOpenHandler.SseViewScanner(prepared.viewClientId());
@@ -818,7 +816,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                         AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
                             appContext,
                             browserOpen,
-                            browserReviewerFor(boundTurn)
+                            browserReviewer()
                         );
                     }
                 }
@@ -894,53 +892,29 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             }
         }
         return prepareCoreScreenAgentAsk(
-            appContext,
-            suitePolicy,
             BuildConfig.ALPHA_CORE_HEADLESS && coreScreenTurn != null,
             method,
             path,
             bytes,
-            headers
+            headers,
+            (turnMethod, turnPath, turnBody) ->
+                AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(appContext, suitePolicy, turnMethod, turnPath, turnBody)
         );
     }
 
-    static PreparedAgentAsk prepareCoreScreenAgentAsk(
-        Context context,
-        AlphaSuitePolicy policy,
-        boolean headlessCoreScreenTurn,
-        String method,
-        String path,
-        byte[] rawBody,
-        Map<String, Object> headers
-    ) {
-        byte[] outgoingBody = rawBody;
-        String viewClientId = null;
-        if (headlessCoreScreenTurn
-            && rawBody != null
-            && rawBody.length > 0
-            && AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) {
-            AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched = context != null
-                ? AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(context, policy, method, path, rawBody)
-                : new AlphaHeadlessViewOpenHandler.EnrichedTurnBody(rawBody, null);
-            outgoingBody = enriched.body();
-            viewClientId = enriched.clientId();
-            if (viewClientId == null) {
-                viewClientId = AlphaHeadlessViewOpenHandler.extractBoundClientId(outgoingBody);
-            }
-        }
-        return new PreparedAgentAsk(method, path, outgoingBody, headers, viewClientId);
+    /** Enriches a conversation turn body with the Core screen's view context. */
+    @FunctionalInterface
+    interface TurnEnrichment {
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody enrich(String method, String path, byte[] body);
     }
 
-    static PreparedAgentAsk prepareCoreScreenAgentAskForTest(
+    static PreparedAgentAsk prepareCoreScreenAgentAsk(
         boolean headlessCoreScreenTurn,
         String method,
         String path,
         byte[] rawBody,
         Map<String, Object> headers,
-        String clientId,
-        List<String> uiViews,
-        String timeZoneId,
-        String localDay
+        TurnEnrichment enrichment
     ) {
         byte[] outgoingBody = rawBody;
         String viewClientId = null;
@@ -948,18 +922,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             && rawBody != null
             && rawBody.length > 0
             && AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) {
-            AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched =
-                AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
-                    method,
-                    path,
-                    rawBody,
-                    clientId,
-                    uiViews,
-                    timeZoneId,
-                    localDay,
-                    null,
-                    false
-                );
+            AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched = enrichment.enrich(method, path, rawBody);
             outgoingBody = enriched.body();
             viewClientId = enriched.clientId();
             if (viewClientId == null) {
@@ -969,12 +932,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         return new PreparedAgentAsk(method, path, outgoingBody, headers, viewClientId);
     }
 
-    private AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewerFor(AlphaCoreScreenTurn turn) {
+    private AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer() {
         return (title, detail, approveLabel, cancelLabel, choose) -> {
-            if (turn != null && turn.current()) {
-                turn.review(title, detail, null, choose);
-                return;
-            }
             if (BuildConfig.ALPHA_CORE_HEADLESS) {
                 try {
                     AlphaFloatingOverlayController.shared(appContext)

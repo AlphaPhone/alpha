@@ -204,16 +204,15 @@ public final class AlphaOverlayBrowserAndBridgeTest {
                     .put("sensitive", false)));
         String clientId = AlphaHeadlessViewOpenHandler.newClientId();
         AlphaOverlayCapacitorBridge.PreparedAgentAsk prepared =
-            AlphaOverlayCapacitorBridge.prepareCoreScreenAgentAskForTest(
+            AlphaOverlayCapacitorBridge.prepareCoreScreenAgentAsk(
                 true,
                 "POST",
                 "/api/conversations/conv-42/messages/stream",
                 incoming.toString().getBytes(StandardCharsets.UTF_8),
                 Map.of("x-eliza-device-id", "agent-1"),
-                clientId,
-                List.of("home", "notes", "browser"),
-                "America/Los_Angeles",
-                "2026-12-09"
+                (method, path, body) -> AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+                    method, path, body, clientId, List.of("home", "notes", "browser"),
+                    "America/Los_Angeles", "2026-12-09", null, false)
             );
 
         assertEquals(clientId, prepared.viewClientId());
@@ -230,16 +229,14 @@ public final class AlphaOverlayBrowserAndBridgeTest {
         assertEquals("America/Los_Angeles", obs.getString("timeZone"));
 
         AlphaOverlayCapacitorBridge.PreparedAgentAsk nonChat =
-            AlphaOverlayCapacitorBridge.prepareCoreScreenAgentAskForTest(
+            AlphaOverlayCapacitorBridge.prepareCoreScreenAgentAsk(
                 true,
                 "GET",
                 "/api/status",
                 "{}".getBytes(StandardCharsets.UTF_8),
                 Map.of(),
-                clientId,
-                List.of("home"),
-                "UTC",
-                "2026-12-09"
+                (method, path, body) -> AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+                    method, path, body, clientId, List.of("home"), "UTC", "2026-12-09", null, false)
             );
         assertNull(nonChat.viewClientId());
         assertEquals("{}", new String(nonChat.body(), StandardCharsets.UTF_8));
@@ -283,21 +280,29 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             assertEquals(Boolean.TRUE, approvedDecision.get());
             assertNull(getField(overlay, "screenReviewRow"));
 
-            AtomicReference<Boolean> cancelledDecision = new AtomicReference<>();
-            overlay.onProposalReview(
-                "Open this page?",
-                "https://example.com/menu",
-                "Open",
-                "Cancel",
-                cancelledDecision::set
-            );
+            List<Boolean> pageDecisions = new ArrayList<>();
+            List<Boolean> queuedDecisions = new ArrayList<>();
+            overlay.onProposalReview("Open this page?", "https://example.com/menu", "Open", "Cancel", pageDecisions::add);
+            overlay.onProposalReview("Open text message draft?", "To: Sam", "Open draft", "Cancel", queuedDecisions::add);
             shadowOf(Looper.getMainLooper()).idle();
             LinearLayout secondCard = getField(overlay, "screenReviewRow");
-            assertNotNull(secondCard);
-            TextView cancelBtn = findTextView(secondCard, "Cancel");
-            assertNotNull(cancelBtn);
-            assertTrue(cancelBtn.performClick());
-            assertEquals(Boolean.FALSE, cancelledDecision.get());
+            assertNotNull(findTextView(secondCard, "Open"));
+            assertTrue(queuedDecisions.isEmpty());
+            assertTrue(findTextView(secondCard, "Cancel").performClick());
+            assertEquals(List.of(false), pageDecisions);
+            assertTrue(queuedDecisions.isEmpty());
+            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open draft"));
+
+            callInstanceMethod(overlay, "collapseSheet");
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, queuedDecisions.size());
+            assertNull(queuedDecisions.get(0));
+
+            List<Boolean> closedDecisions = new ArrayList<>();
+            overlay.onProposalReview("Open text message draft?", "To: Lee", "Open draft", "Cancel", closedDecisions::add);
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(1, closedDecisions.size());
+            assertNull(closedDecisions.get(0));
         }
     }
 

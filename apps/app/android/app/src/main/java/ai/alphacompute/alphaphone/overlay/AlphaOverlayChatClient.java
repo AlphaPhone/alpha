@@ -140,7 +140,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String cancelLabel,
             Consumer<Boolean> choose
         ) {
-            choose.accept(false);
+            choose.accept(null);
         }
     }
 

@@ -104,7 +104,7 @@ public final class AlphaHeadlessDeviceActionClient {
         boolean openComposeDraft(String phoneNumber, String recipientName, String body);
     }
 
-    /** Visible owner-review UI callback surfacing recipient + message body before approval. */
+    /** Visible owner-review UI callback surfacing recipient + message body; {@code choose} takes {@code null} when the owner made no choice. */
     @FunctionalInterface
     public interface ProposalReviewer {
         void review(String title, String detail, String approveLabel, String cancelLabel, Consumer<Boolean> choose);
@@ -153,7 +153,8 @@ public final class AlphaHeadlessDeviceActionClient {
         NOT_FOUND,
         AMBIGUOUS,
         UNAVAILABLE,
-        ABORTED
+        ABORTED,
+        UNREVIEWED
     }
 
     private final KeyProvider keyProvider;
@@ -541,6 +542,11 @@ public final class AlphaHeadlessDeviceActionClient {
         String approveLabel = op.opensConversation() ? "Open Messages" : "Open draft";
         String cancelLabel = "Cancel";
         reviewer.review(title, detail, approveLabel, cancelLabel, approved -> {
+            if (approved == null) {
+                handledProposalIds.remove(proposal.id());
+                settled.complete(ExecutionOutcome.UNREVIEWED);
+                return;
+            }
             try {
                 executor.execute(() -> {
                     ExecutionOutcome outcome = settleOwnerDecision(
@@ -548,7 +554,7 @@ public final class AlphaHeadlessDeviceActionClient {
                         state,
                         proposal,
                         resolved,
-                        Boolean.TRUE.equals(approved)
+                        approved
                     );
                     settled.complete(outcome);
                 });
