@@ -82,6 +82,7 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final int MAX_SSE_LINE_BYTES = 256 * 1024;
     private static final long AGENT_RPC_TIMEOUT_MS = 10_000L;
     private static final long ACTION_CALLBACK_TIMEOUT_MS = 1_500L;
+    private static final long MAPS_ACTION_CALLBACK_TIMEOUT_MS = 8_000L;
     private static final long SAVED_NOTE_CALLBACK_TIMEOUT_MS = 3_000L;
     private static final long HANDOFF_DEDUP_WINDOW_MS = 3_000L;
 
@@ -313,11 +314,42 @@ public final class AlphaHeadlessViewOpenHandler {
     /** Enriched request body paired with the client ID bound to the turn (null if left untouched). */
     public record EnrichedTurnBody(byte[] body, String clientId) {}
 
+    /** Structured receipt delivered by {@link IAlphaActionCallback#onResult}. */
+    public record ActionOpenReceipt(boolean switched, String resultJson, String errorCode) {}
+
+    /** Structured native Maps control outcome mapped to {@code MapsDeviceNavigationStatus} or failure code. */
+    public record MapsNavigationOutcome(JSONObject status, String failureCode, String failureMessage) {
+        public static MapsNavigationOutcome ok(JSONObject status) {
+            return new MapsNavigationOutcome(status, null, null);
+        }
+
+        public static MapsNavigationOutcome fail(String code, String message) {
+            return new MapsNavigationOutcome(null, code, message);
+        }
+    }
+
     /** Side-effect abstraction enabling deterministic JVM tests for all launch and navigation paths. */
     public interface LaunchExecutor {
         boolean isSignedAlphaInstalled(String packageName);
         boolean launchAgentOpen(String packageName, String rawUri, String claimId, String payloadJson,
             Consumer<Boolean> onCallbackResult);
+        default boolean launchAgentOpenWithReceipt(
+            String packageName,
+            String rawUri,
+            String claimId,
+            String payloadJson,
+            Consumer<ActionOpenReceipt> onReceipt
+        ) {
+            return launchAgentOpen(
+                packageName,
+                rawUri,
+                claimId,
+                payloadJson,
+                onReceipt == null ? null : switched -> onReceipt.accept(
+                    new ActionOpenReceipt(Boolean.TRUE.equals(switched), null, null)
+                )
+            );
+        }
         boolean launchSettingsRoute(String packageName, String route);
         default boolean launchSystemSettings(String action) {
             return false;
@@ -1293,6 +1325,200 @@ public final class AlphaHeadlessViewOpenHandler {
         LaunchExecutor executor
     ) {
         return launchMapsHandoff(policy, executor, prepared, null);
+    }
+
+    /** Executes one native Maps operation ({@code reroute}, {@code stop}, {@code start}, or {@code select}) with structured receipt parsing. */
+    public static MapsNavigationOutcome executeMapsNavigationOperation(
+        JSONObject operation,
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor
+    ) {
+        if (operation == null || policy == null || executor == null) {
+            return MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Invalid Maps navigation request.");
+        }
+        String kind = operation.optString("kind", "").trim();
+        try {
+            return switch (kind) {
+                case "reroute" -> executeMapsControlOperation(
+                    policy,
+                    executor,
+                    AlphaIpcContract.SCHEME_ALPHA + "://maps/reroute",
+                    new JSONObject().put("view", "Maps").put("action", "reroute").toString(),
+                    "navigating",
+                    "No guidance is running to reroute.",
+                    "Maps could not reroute right now."
+                );
+                case "stop" -> executeMapsControlOperation(
+                    policy,
+                    executor,
+                    AlphaIpcContract.SCHEME_ALPHA + "://maps/stop",
+                    new JSONObject().put("view", "Maps").put("action", "stop").toString(),
+                    "stopped",
+                    "No guidance is running to stop.",
+                    "Maps could not stop navigation right now."
+                );
+                case "start" -> {
+                    JSONObject req = operation.optJSONObject("request");
+                    JSONObject dest = req == null ? null : req.optJSONObject("destination");
+                    if (req == null || dest == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Missing destination for Maps navigation.");
+                    }
+                    String travelMode = normalizeTravelMode(req.optString("travelMode", "drive"));
+                    PreparedMapsHandoff handoff = buildMapsHandoffFromPlace("MAPS_NAVIGATION_START", true, dest, travelMode);
+                    if (handoff == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Invalid destination for Maps navigation.");
+                    }
+                    ActionOpenReceipt receipt = launchMapsWithReceipt(policy, executor, handoff.buildAlphaUri(), handoff.toPayloadJson());
+                    if (receipt == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", "Maps could not be shown on the phone right now.");
+                    }
+                    if (!receipt.switched()) {
+                        yield MapsNavigationOutcome.fail(
+                            "NotFound".equals(receipt.errorCode()) ? "MAPS_NOT_FOUND" : "MAPS_DEVICE_UNAVAILABLE",
+                            "Maps could not start navigation right now."
+                        );
+                    }
+                    String navState = parseAllowedNavState(
+                        receipt.resultJson(),
+                        Set.of("navigating", "awaiting-location", "awaiting-confirmation"),
+                        "navigating"
+                    );
+                    JSONObject status = new JSONObject().put("state", navState).put("travelMode", travelMode);
+                    String boundedName = boundReceiptText(handoff.name(), 300);
+                    if (boundedName != null) status.put("placeName", boundedName);
+                    yield MapsNavigationOutcome.ok(status);
+                }
+                case "select" -> {
+                    JSONObject place = operation.optJSONObject("place");
+                    if (place == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Missing place for Maps selection.");
+                    }
+                    PreparedMapsHandoff handoff = buildMapsHandoffFromPlace("MAPS_SELECT", false, place, null);
+                    if (handoff == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Invalid place for Maps selection.");
+                    }
+                    ActionOpenReceipt receipt = launchMapsWithReceipt(policy, executor, handoff.buildAlphaUri(), handoff.toPayloadJson());
+                    if (receipt == null) {
+                        yield MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", "Maps could not be shown on the phone right now.");
+                    }
+                    if (!receipt.switched()) {
+                        yield MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", "Maps could not show that place right now.");
+                    }
+                    JSONObject status = new JSONObject().put("state", "selected");
+                    String boundedName = boundReceiptText(handoff.name(), 300);
+                    if (boundedName != null) status.put("placeName", boundedName);
+                    yield MapsNavigationOutcome.ok(status);
+                }
+                default -> MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Unsupported Maps navigation operation.");
+            };
+        } catch (JSONException invalid) {
+            return MapsNavigationOutcome.fail("MAPS_INVALID_INPUT", "Invalid Maps navigation response.");
+        }
+    }
+
+    private static MapsNavigationOutcome executeMapsControlOperation(
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        String deepUri,
+        String payloadJson,
+        String successState,
+        String notNavigatingMessage,
+        String unavailableMessage
+    ) throws JSONException {
+        ActionOpenReceipt receipt = launchMapsWithReceipt(policy, executor, deepUri, payloadJson);
+        if (receipt == null) {
+            return MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", "Maps could not be shown on the phone right now.");
+        }
+        if (receipt.switched()) {
+            return MapsNavigationOutcome.ok(new JSONObject().put("state", successState));
+        }
+        String err = receipt.errorCode() == null ? "" : receipt.errorCode().trim();
+        if ("LocationUnavailable".equals(err) && "navigating".equals(successState)) {
+            return MapsNavigationOutcome.ok(new JSONObject().put("state", "awaiting-location"));
+        }
+        if ("NotNavigating".equals(err)) {
+            return MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", notNavigatingMessage);
+        }
+        if ("NotFound".equals(err)) {
+            return MapsNavigationOutcome.fail("MAPS_NOT_FOUND", "No alternate route could be found.");
+        }
+        return MapsNavigationOutcome.fail("MAPS_DEVICE_UNAVAILABLE", unavailableMessage);
+    }
+
+    private static PreparedMapsHandoff buildMapsHandoffFromPlace(
+        String action,
+        boolean startNavigation,
+        JSONObject placeObj,
+        String travelMode
+    ) {
+        if (placeObj == null) return null;
+        String name = blankToNull(placeObj.optString("name", ""));
+        String address = blankToNull(placeObj.optString("formattedAddress", placeObj.optString("address", "")));
+        String providerPlaceId = blankToNull(placeObj.optString("providerPlaceId", placeObj.optString("placeId", "")));
+        Double lat = extractCoordinate(placeObj, true);
+        Double lng = extractCoordinate(placeObj, false);
+        if (lat == null || lng == null || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
+            lat = null;
+            lng = null;
+        }
+        if (lat == null && name == null && address == null) return null;
+        PreparedMapsHandoff handoff = new PreparedMapsHandoff(
+            action,
+            startNavigation,
+            name,
+            address,
+            providerPlaceId,
+            lat,
+            lng,
+            travelMode,
+            ""
+        );
+        return handoff.buildAlphaUri().isEmpty() ? null : handoff;
+    }
+
+    private static ActionOpenReceipt launchMapsWithReceipt(
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        String deepUri,
+        String payloadJson
+    ) {
+        if (policy == null || executor == null || deepUri == null || deepUri.isBlank()) return null;
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "maps");
+        if (candidates.isEmpty()) return null;
+        String claimId = "maps-op-" + UUID.randomUUID();
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!executor.isSignedAlphaInstalled(pkg)) continue;
+            CompletableFuture<ActionOpenReceipt> receiptFuture = new CompletableFuture<>();
+            if (executor.launchAgentOpenWithReceipt(pkg, deepUri, claimId, payloadJson, receiptFuture::complete)) {
+                executor.collapseOverlay();
+                try {
+                    ActionOpenReceipt receipt = receiptFuture.get(MAPS_ACTION_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    return receipt == null ? new ActionOpenReceipt(false, null, "Timeout") : receipt;
+                } catch (Exception timedOut) {
+                    return new ActionOpenReceipt(false, null, "Timeout");
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String parseAllowedNavState(String resultJson, Set<String> allowed, String fallback) {
+        if (resultJson != null && !resultJson.isBlank()) {
+            try {
+                String state = new JSONObject(resultJson).optString("state", "").trim();
+                if (allowed.contains(state)) return state;
+            } catch (JSONException ignored) {
+            }
+        }
+        return fallback;
+    }
+
+    private static String boundReceiptText(String raw, int maxChars) {
+        if (raw == null) return null;
+        String cleaned = raw.replaceAll("[\\u0000-\\u001f\\u007f]", " ").trim();
+        if (cleaned.isEmpty()) return null;
+        return cleaned.length() <= maxChars ? cleaned : cleaned.substring(0, maxChars).trim();
     }
 
     /** Opens a validated {@code alpha://maps/navigate} or {@code alpha://maps/place} handoff inside native Maps. */
@@ -2411,6 +2637,22 @@ public final class AlphaHeadlessViewOpenHandler {
                 String payloadJson,
                 Consumer<Boolean> onCallbackResult
             ) {
+                return launchAgentOpenWithReceipt(
+                    packageName,
+                    rawUri,
+                    claimId,
+                    payloadJson,
+                    onCallbackResult == null ? null : receipt -> onCallbackResult.accept(receipt != null && receipt.switched())
+                );
+            }
+
+            @Override public boolean launchAgentOpenWithReceipt(
+                String packageName,
+                String rawUri,
+                String claimId,
+                String payloadJson,
+                Consumer<ActionOpenReceipt> onReceipt
+            ) {
                 PackageManager pm = appContext.getPackageManager();
                 if (pm == null || rawUri == null || rawUri.isBlank()) return false;
                 Uri uri = Uri.parse(rawUri);
@@ -2421,10 +2663,10 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (claimId != null && !claimId.isEmpty()) {
                     intent.putExtra(AlphaIpcContract.EXTRA_CLAIM_ID, claimId);
                 }
-                if (onCallbackResult != null) {
+                if (onReceipt != null) {
                     IAlphaActionCallback.Stub callback = new IAlphaActionCallback.Stub() {
                         @Override public void onResult(String id, boolean switched, String resultJson, String errorCode) {
-                            onCallbackResult.accept(switched);
+                            onReceipt.accept(new ActionOpenReceipt(switched, resultJson, errorCode));
                         }
                     };
                     Bundle extras = new Bundle();
