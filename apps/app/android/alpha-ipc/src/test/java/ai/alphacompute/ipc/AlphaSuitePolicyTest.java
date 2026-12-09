@@ -4086,6 +4086,9 @@ public final class AlphaSuitePolicyTest {
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.phone", "/api/views/notes"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.messages", "/api/messages/reply-draft"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.messages", "/api/notes/ask"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/state"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/interact"));
+        assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/trash/erase"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/ask"));
         assertTrue(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/alpha/notes/transcription?format=wav"));
         assertFalse(policy.isAgentRouteAllowed("ai.alphacompute.native.notes", "/api/notes/delete"));

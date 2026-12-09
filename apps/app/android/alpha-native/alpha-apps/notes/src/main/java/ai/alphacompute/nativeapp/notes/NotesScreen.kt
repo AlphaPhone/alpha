@@ -84,8 +84,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -145,6 +148,9 @@ internal fun NotesScreen(
     onDeleteNote: (String) -> Unit,
     onUndoDelete: () -> Unit = {},
     onDismissUndoDelete: () -> Unit = {},
+    onRestoreTrashedNote: (String, String) -> Unit = { _, _ -> },
+    onEraseTrashedNote: (String, String) -> Unit = { _, _ -> },
+    onEmptyTrash: () -> Unit = {},
     onAskAlpha: (NotesEditorVisit) -> Unit,
     onDismissAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
     onAppendAlphaAnalysis: (NotesAnalysis.Ready) -> Unit,
@@ -169,6 +175,9 @@ internal fun NotesScreen(
             onCreateNote = onCreateNote,
             onUndoDelete = onUndoDelete,
             onDismissUndoDelete = onDismissUndoDelete,
+            onRestoreTrashedNote = onRestoreTrashedNote,
+            onEraseTrashedNote = onEraseTrashedNote,
+            onEmptyTrash = onEmptyTrash,
             onNewNotePlaced = { onControlPlaced(NotesScreenControl.NEW_NOTE, null, it) },
             onListPlaced = onListPlaced,
             onSnackbarPlaced = onSnackbarPlaced,
@@ -228,6 +237,7 @@ private fun shareNoteText(context: Context, note: NoteEntry) {
     runCatching { context.startActivity(Intent.createChooser(intent, "Share note")) }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun NotesHomeScreen(
     uiState: NotesUiState,
@@ -239,12 +249,16 @@ private fun NotesHomeScreen(
     onCreateNote: () -> Unit,
     onUndoDelete: () -> Unit,
     onDismissUndoDelete: () -> Unit,
+    onRestoreTrashedNote: (String, String) -> Unit,
+    onEraseTrashedNote: (String, String) -> Unit,
+    onEmptyTrash: () -> Unit,
     onNewNotePlaced: (LayoutCoordinates) -> Unit,
     onListPlaced: (LayoutCoordinates) -> Unit,
     onSnackbarPlaced: (LayoutCoordinates) -> Unit,
     onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    var showTrashSheet by remember { mutableStateOf(false) }
     val recentlyDeleted = uiState.recentlyDeletedNote
     LaunchedEffect(recentlyDeleted?.id) {
         if (recentlyDeleted != null) {
@@ -285,12 +299,23 @@ private fun NotesHomeScreen(
                     placeholder = NOTES_SEARCH_LABEL,
                     onPlaced = onSearchPillPlaced,
                     trailingContent = {
-                        IconButton(onClick = onToggleLayoutMode) {
-                            Icon(
-                                imageVector = if (uiState.isGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
-                                contentDescription = notesLayoutLabel(uiState.isGridMode),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (uiState.trashedNotes.isNotEmpty()) {
+                                IconButton(onClick = { showTrashSheet = true }) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteSweep,
+                                        contentDescription = "Recently deleted",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                            }
+                            IconButton(onClick = onToggleLayoutMode) {
+                                Icon(
+                                    imageVector = if (uiState.isGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                                    contentDescription = notesLayoutLabel(uiState.isGridMode),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     },
                 )
@@ -376,6 +401,104 @@ private fun NotesHomeScreen(
                         )
                     }
                 }
+            }
+        }
+    }
+
+    if (showTrashSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTrashSheet = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Recently deleted",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    if (uiState.trashedNotes.isNotEmpty()) {
+                        TextButton(
+                            onClick = {
+                                onEmptyTrash()
+                                showTrashSheet = false
+                            },
+                        ) {
+                            Text("Empty trash")
+                        }
+                    }
+                }
+                if (uiState.trashedNotes.isEmpty()) {
+                    Text(
+                        text = "No recently deleted notes.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        items(uiState.trashedNotes, key = { "${it.note.id}:${it.deletedAtIso}" }) { entry ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = entry.note.title.ifBlank { "Untitled note" },
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            fontWeight = FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        if (entry.note.body.isNotBlank()) {
+                                            Text(
+                                                text = entry.note.body,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                        }
+                                    }
+                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        TextButton(
+                                            onClick = { onRestoreTrashedNote(entry.note.id, entry.deletedAtIso) },
+                                        ) {
+                                            Text("Restore")
+                                        }
+                                        TextButton(
+                                            onClick = { onEraseTrashedNote(entry.note.id, entry.deletedAtIso) },
+                                        ) {
+                                            Text("Erase", color = MaterialTheme.colorScheme.error)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(8.dp))
             }
         }
     }
