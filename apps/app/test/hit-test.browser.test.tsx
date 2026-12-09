@@ -217,11 +217,11 @@ async function openCameraReady(world: ReturnType<typeof scene>, extraView?: "vie
   return { alpha, cameraRuntime, asking };
 }
 
-async function reopenAddCityAfterSheet(alpha: Awaited<ReturnType<typeof open>>["alpha"]) {
+async function openAfterAskSheet(alpha: Awaited<ReturnType<typeof open>>["alpha"], control: ReturnType<typeof page.getByRole>) {
   await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Sheet");
   await userEvent.keyboard("{Escape}");
   await until(alpha, alpha.runtime, Shell, (state) => state.assistant === "Bar");
-  await page.getByRole("button", { name: "Add city", exact: true }).click();
+  await control.click();
 }
 
 async function openStandaloneClockWatchingWrites(world: ReturnType<typeof scene>, withPath: boolean) {
@@ -486,7 +486,7 @@ describe("Browser hit-test", () => {
     await expect.element(alarm).not.toBeInTheDocument();
     expect(countClockSheets({ document })).toBe(0);
     const row = page.getByRole("button", { name: /^Edit alarm .*Saved walk$/u });
-    await row.click();
+    await openAfterAskSheet(alpha, row);
     const savedDraft = page.getByRole("dialog", { name: "Edit alarm", exact: true });
     const savedLabel = savedDraft.getByRole("textbox", { name: "Alarm label", exact: true });
     const savedDock = savedDraft.getByRole("region", { name: "Ask Alpha", exact: true });
@@ -518,7 +518,7 @@ describe("Browser hit-test", () => {
     await approveDiscard.click();
     await deviceReceipts(alpha, approved).toEqual([expect.objectContaining({ outcome: "applied", operationId: "approve-alarm-discard" }) as unknown]);
     await expect.element(savedDraft).not.toBeInTheDocument();
-    await row.click();
+    await openAfterAskSheet(alpha, row);
     await expect.element(savedLabel).toHaveValue(saved.label);
     await savedDraft.getByRole("button", { name: "Cancel", exact: true }).click();
     expect(world.clock.alarms).toEqual([saved]);
@@ -603,7 +603,7 @@ describe("Browser hit-test", () => {
     expect(picker.isConnected).toBe(false);
     await expect.element(worldTab).toHaveAttribute("aria-selected", "true");
     expect(world.clock.world).toEqual([]);
-    await reopenAddCityAfterSheet(alpha);
+    await openAfterAskSheet(alpha, page.getByRole("button", { name: "Add city", exact: true }));
     await expect.element(search).toHaveValue("");
     await dock.getByRole("button", { name: "Open conversation" }).click();
     await dismissAskAndSheet(alpha, sheet);
@@ -628,7 +628,7 @@ describe("Browser hit-test", () => {
     await expect.element(worldClock.getByRole("button", { name: "Osaka options", exact: true })).toBeVisible();
     await expect.element(worldClock.getByRole("button", { name: "Tokyo options", exact: true })).not.toBeInTheDocument();
     expect(worldClock.element()).toBe(pinnedPane);
-    await reopenAddCityAfterSheet(alpha);
+    await openAfterAskSheet(alpha, page.getByRole("button", { name: "Add city", exact: true }));
     await search.fill("Tokyo");
     await sheet.getByRole("button", { name: /^Tokyo\b/ }).click();
     await expect.element(sheet).not.toBeInTheDocument();

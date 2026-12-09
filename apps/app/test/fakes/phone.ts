@@ -366,10 +366,32 @@ function legacySmsDrafts(earlier: NativeMethods | undefined) {
 export interface UnavailableListener { readonly plugin: string; readonly event: string; readonly reason: "not-dispatched" | "rejected" }
 
 type Hear = (data: unknown, error?: { message: string }) => void;
+interface PluginHeader { readonly name: string; methods: { name: string; rtype?: string }[] }
 interface Capacitor {
-  PluginHeaders?: { name: string; methods: { name: string; rtype?: string }[] }[];
+  PluginHeaders?: PluginHeader[];
   nativePromise?: (plugin: string, method: string, options: unknown) => Promise<unknown>;
   nativeCallback?: (plugin: string, method: string, options: { eventName?: string; callbackId?: string }, heard?: Hear) => string | null;
+}
+
+const registeredHeaders = new WeakMap<Capacitor, Map<string, PluginHeader>>();
+
+function holdHeaders(capacitor: Capacitor, plugins: Readonly<Record<string, NativeMethods>>): () => void {
+  const previous = capacitor.PluginHeaders;
+  const previousMethods = new Map(previous?.map((header) => [header.name, header.methods]));
+  const known = registeredHeaders.get(capacitor) ?? new Map(previous?.map((header) => [header.name, header]));
+  registeredHeaders.set(capacitor, known);
+  for (const header of known.values()) header.methods = [];
+  capacitor.PluginHeaders = Object.entries(plugins).map(([name, methods]) => {
+    const header = known.get(name) ?? { name, methods: [] };
+    header.methods = [...Object.keys(methods).map((method) => ({ name: method, rtype: "promise" })), { name: "addListener" }, { name: "removeListener" }];
+    known.set(name, header);
+    return header;
+  });
+  return () => {
+    for (const header of known.values()) header.methods = previousMethods.get(header.name) ?? [];
+    if (previous === undefined) delete capacitor.PluginHeaders;
+    else capacitor.PluginHeaders = previous;
+  };
 }
 
 let currentHearing = new Map<string, Map<string, Hear>>();
@@ -388,7 +410,7 @@ export function listenerCount(name: string, event: string): number {
 export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: UnavailableListener): () => void {
   const page = globalThis as { Capacitor?: Capacitor; androidBridge?: object };
   const capacitor = (page.Capacitor ??= {});
-  const previousHeaders = capacitor.PluginHeaders;
+  const previousBridge = page.androidBridge;
   const previousPromise = capacitor.nativePromise;
   const previousCallback = capacitor.nativeCallback;
   const hearing = new Map<string, Map<string, Hear>>();
@@ -408,7 +430,7 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
   if (web && legacy) web.alphaLegacySmsDrafts = legacy;
   let listeners = 0;
   page.androidBridge = {};
-  capacitor.PluginHeaders = Object.entries(made).map(([name, methods]) => ({ name, methods: [...Object.keys(methods).map((method) => ({ name: method, rtype: "promise" })), { name: "addListener" }, { name: "removeListener" }] }));
+  const releaseHeaders = holdHeaders(capacitor, made);
   capacitor.nativePromise = (name, method, options) => Promise.resolve().then(() => {
     const call = made[name]?.[method];
     if (call === undefined) throw rejection(`${name}.${method} is not implemented`, "UNIMPLEMENTED");
@@ -429,9 +451,9 @@ export function plugIn(plugins: Readonly<Record<string, Faked>>, unavailable?: U
     for (const cleanup of cleanups.splice(0)) cleanup();
     hearing.clear();
     if (web && web.alphaLegacySmsDrafts === legacy) delete web.alphaLegacySmsDrafts;
-    delete page.androidBridge;
-    if (previousHeaders === undefined) delete capacitor.PluginHeaders;
-    else capacitor.PluginHeaders = previousHeaders;
+    if (previousBridge === undefined) delete page.androidBridge;
+    else page.androidBridge = previousBridge;
+    releaseHeaders();
     if (previousPromise === undefined) delete capacitor.nativePromise;
     else capacitor.nativePromise = previousPromise;
     if (previousCallback === undefined) capacitor.nativeCallback = () => "";
