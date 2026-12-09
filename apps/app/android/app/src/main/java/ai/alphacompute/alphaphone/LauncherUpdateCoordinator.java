@@ -469,30 +469,25 @@ final class LauncherUpdateCoordinator {
   }
  }
 
- private byte[] checkUpdateManifest() throws Exception {
+ /** Headless verified HTTPS manifest check shared by Capacitor and brokered thin-app callers. */
+ JSObject checkForUpdateHeadless() throws Exception {
   reconcileUpdate();
   String url = LauncherUpdateEndpoint.manifestUrl(context);
   HttpsURLConnection connection = LauncherUpdatePolicy.openHttpsUpdateConnection(
    url, 20_000, 60_000, true, 0, 0, null, null);
-  return LauncherUpdatePolicy.readUpdateManifest(connection, 0);
- }
-
- JSObject checkForUpdateHeadless() throws Exception {
-  byte[] manifest = checkUpdateManifest();
+  byte[] manifest = LauncherUpdatePolicy.readUpdateManifest(connection, 0);
   if (manifest == null) return new JSObject();
-  if (installedVariant() != LauncherApkVariant.CORE) throw new IOException("Headless Core is unavailable");
-  ParsedOffer offer = parseOfferForPhone(manifest, LauncherApkVariant.CORE, appSigner(context));
-  if (offer == null) return new JSObject().put("status", "no-compatible-offer");
-  return new JSObject().put("selectedOffer", offer.release()).put("manifestSha256", AlphaUtil.sha256Hex(manifest));
+  JSObject response = new JSObject().put("manifestSha256", AlphaUtil.sha256Hex(manifest));
+  LauncherApkVariant variant = installedVariant();
+  if (variant == LauncherApkVariant.LAUNCHER) return response.put("manifest", new String(manifest, StandardCharsets.UTF_8));
+  ParsedOffer offer = parseOfferForPhone(manifest, variant, appSigner(context));
+  return offer == null ? response.put("status", "no-compatible-offer") : response.put("selectedOffer", offer.release());
  }
 
  void checkForUpdate(PluginCall call) {
   PluginWorkers.submit(checkWorker, () -> {
    try {
-    byte[] manifest = checkUpdateManifest();
-    call.resolve(manifest == null ? new JSObject() : new JSObject()
-     .put("manifest", new String(manifest, StandardCharsets.UTF_8))
-     .put("manifestSha256", AlphaUtil.sha256Hex(manifest)));
+    call.resolve(checkForUpdateHeadless());
    } catch (Exception unavailable) {
     call.reject("Update unavailable");
    }
