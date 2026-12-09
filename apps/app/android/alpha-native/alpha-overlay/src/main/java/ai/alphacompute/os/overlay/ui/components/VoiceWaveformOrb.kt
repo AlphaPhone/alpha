@@ -466,32 +466,25 @@ fun AlphaOgDockBar(
                                 }
                             }
                             OverlayVoiceUiPhase.PAUSED -> {
-                                Text(
-                                    text = "Paused",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = tokens.voicePaused,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                Spacer(modifier = Modifier.width(1.dp))
                             }
                             OverlayVoiceUiPhase.SPEAKING -> {
-                                Text(
-                                    text = "Tap to interrupt",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = tokens.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.clickable(onClick = onInterruptSpeaking),
+                                Spacer(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable(onClick = onInterruptSpeaking),
                                 )
                             }
                             else -> {
-                                Text(
-                                    text = partialTranscript.ifBlank { "Listening" },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = tokens.ink,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+                                if (partialTranscript.isNotBlank()) {
+                                    Text(
+                                        text = partialTranscript,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = tokens.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
                             }
                         }
                     }
@@ -500,8 +493,8 @@ fun AlphaOgDockBar(
                         OverlayVoiceUiPhase.LISTENING -> {
                             IconButton(onClick = onPauseVoice, modifier = Modifier.size(40.dp)) {
                                 Icon(
-                                    imageVector = AlphaLucideIcons.Pause,
-                                    contentDescription = "Pause listening",
+                                    imageVector = AlphaLucideIcons.Mic,
+                                    contentDescription = "Mute microphone",
                                     tint = tokens.ink,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -510,9 +503,9 @@ fun AlphaOgDockBar(
                         OverlayVoiceUiPhase.PAUSED -> {
                             IconButton(onClick = onResumeVoice, modifier = Modifier.size(40.dp)) {
                                 Icon(
-                                    imageVector = AlphaLucideIcons.Play,
-                                    contentDescription = "Resume listening",
-                                    tint = tokens.ink,
+                                    imageVector = AlphaLucideIcons.MicOff,
+                                    contentDescription = "Unmute microphone",
+                                    tint = tokens.voicePaused,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }

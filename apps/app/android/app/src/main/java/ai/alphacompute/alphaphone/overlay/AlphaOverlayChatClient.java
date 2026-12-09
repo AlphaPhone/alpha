@@ -211,7 +211,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
 
     private volatile SpeechDispatch speechDispatchOverride;
-    private final Supplier<byte[]> screenJpegOverride;
+    private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
+    private final Supplier<byte[]> screenJpeg;
     private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
     private volatile Runnable ensureAgentStarted;
     private volatile Function<Runnable, AutoCloseable> readySubscriber = AlphaAgentService::onReady;
@@ -229,24 +230,29 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final String headlessViewClientId = AlphaHeadlessViewOpenHandler.newClientId();
 
     public AlphaOverlayChatClient(Context context, Listener listener) {
-        this(context, listener, null, null);
+        this(context, listener, null, null, null);
     }
 
     AlphaOverlayChatClient(Context context, Listener listener, SpeechDispatch speechDispatchOverride) {
-        this(context, listener, speechDispatchOverride, null);
+        this(context, listener, speechDispatchOverride, null, null);
     }
 
     AlphaOverlayChatClient(
         Context context,
         Listener listener,
         SpeechDispatch speechDispatchOverride,
-        Supplier<byte[]> screenJpegOverride
+        Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation,
+        Supplier<byte[]> screenJpeg
     ) {
         this.appContext = context.getApplicationContext();
         this.listener = listener;
         this.bridgeClient = new AlphaControlBridgeClient(this.appContext);
         this.speechDispatchOverride = speechDispatchOverride;
-        this.screenJpegOverride = screenJpegOverride;
+        this.screenObservation = screenObservation != null ? screenObservation : () -> {
+            AlphaAccessibilityService active = AlphaAccessibilityService.live();
+            return active != null ? active.captureScreenTarget() : null;
+        };
+        this.screenJpeg = screenJpeg != null ? screenJpeg : this::captureScreenJpeg;
         this.ensureAgentStarted = () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
     }
 
@@ -581,7 +587,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         voiceCapture = null;
         voicePaused.set(true);
         listener.onVoicePausedChanged(true);
-        listener.onVoiceState(false, "Paused");
+        listener.onVoiceState(false, "");
         SpeechDispatch dispatcher = existingSpeechDispatch();
         if (dispatcher == null) return;
         dispatcher.dispatch(
@@ -1267,44 +1273,22 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     static boolean canCaptureForegroundScreen(ScreenSnapshot screen, String liveForegroundPackage) {
-        if (screen == null || !screen.canShare()) return false;
-        if (liveForegroundPackage != null && !liveForegroundPackage.isBlank()) {
-            String cleanLive = liveForegroundPackage.trim();
-            if (AlphaControlPolicy.isBlockedTarget(cleanLive, "")) {
-                return false;
-            }
-            if (screen.packageName != null
-                && !screen.packageName.isBlank()
-                && !cleanLive.equals(screen.packageName.trim())) {
-                return false;
-            }
-        }
-        return true;
+        return screen != null && screen.canShare() && liveForegroundPackage != null
+            && !liveForegroundPackage.isBlank() && screen.packageName.equals(liveForegroundPackage.trim())
+            && !AlphaControlPolicy.isBlockedTarget(liveForegroundPackage.trim(), "");
+    }
+
+    private boolean observesClearCaptureTarget(ScreenSnapshot screen) {
+        AlphaAccessibilityService.CapturedObservation live = screenObservation.get();
+        return live != null && live.protection == AlphaControlPolicy.ScreenProtection.ScreenClear
+            && canCaptureForegroundScreen(screen, live.packageName)
+            && !AlphaControlPolicy.isBlockedTarget(live.packageName, live.activityName);
     }
 
     private byte[] captureScreenJpegForPrompt(ScreenSnapshot screen) {
-        AlphaAccessibilityService active = AlphaAccessibilityService.live();
-        String livePkg = active == null ? null : active.currentForegroundPackage();
-        if (!canCaptureForegroundScreen(screen, livePkg)) return null;
-        if (screenJpegOverride != null) {
-            return screenJpegOverride.get();
-        }
-        if (active != null) {
-            AlphaAccessibilityService.CapturedObservation liveObs = active.captureObservation(false, 1);
-            if (liveObs != null) {
-                if (liveObs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear) {
-                    return null;
-                }
-                String observedPkg = liveObs.packageName == null ? "" : liveObs.packageName.trim();
-                if (!observedPkg.isEmpty() && !canCaptureForegroundScreen(screen, observedPkg)) {
-                    return null;
-                }
-                if (!observedPkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(observedPkg, liveObs.activityName)) {
-                    return null;
-                }
-            }
-        }
-        return captureScreenJpeg();
+        if (!observesClearCaptureTarget(screen)) return null;
+        byte[] jpeg = screenJpeg.get();
+        return jpeg != null && observesClearCaptureTarget(screen) ? jpeg : null;
     }
 
     private String describeScreenBytes(byte[] jpeg) {
@@ -1633,6 +1617,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private void startVoiceCapture(VoiceCapture capture) {
         SpeechDispatch dispatcher = speechDispatch();
+        onSheetVisible();
         if (voicePaused.getAndSet(false)) {
             listener.onVoicePausedChanged(false);
         }
@@ -1651,6 +1636,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
             }),
             (code, message) -> onVoiceThread(() -> {
+                Log.w(TAG, "Voice capture startRecording rejected (" + code + "): " + message);
                 if (capture.recording) finishVoiceCapture(capture, message == null ? "Voice unavailable" : message, null);
             })
         );

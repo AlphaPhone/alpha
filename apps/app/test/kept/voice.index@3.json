@@ -1,10 +1,10 @@
 {
   "key": "alpha/app/voice/index@3",
   "spec": "spec/app/voice/index.md",
-  "shape": "69d92bfac1421c30",
+  "shape": "4d2d590e32f3a1f8",
   "sealed": {
-    "shape": "69d92bfac1421c30",
-    "state": "5d5f34468cac8c2f"
+    "shape": "4d2d590e32f3a1f8",
+    "state": "9d1d3e08950e01bd"
   },
   "state": {
     "phase": "Idle",
@@ -14,7 +14,6 @@
     "mic": "Off",
     "muted": false,
     "heard": false,
-    "ending": false,
     "duplex": false,
     "speaker": "SpeakerUnknown",
     "speakerTicket": 0,

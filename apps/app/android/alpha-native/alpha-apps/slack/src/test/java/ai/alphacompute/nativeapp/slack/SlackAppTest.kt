@@ -399,4 +399,50 @@ class SlackAppTest {
         store.selectWorkspace("T1")
         assertFalse(store.uiState.value.workspaceSwitcherOpen)
     }
+
+    @Test
+    fun bareAgentOpenSucceedsWhenSignedOutWhileChannelAndSearchRequireAuth() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = false }
+        val client = BinderResidentAgentClient(probe, "slack-signed-out")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        store.refreshAll()
+        assertFalse(store.uiState.value.isConnected)
+
+        val bareReplies = mutableListOf<Pair<Boolean, String?>>()
+        val bareOpen = VerifiedAgentOpen(
+            uri = "alpha://slack/",
+            claimId = "slk-bare",
+            ticket = 1,
+            nonce = "n-bare",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> bareReplies.add(switched to err) },
+        )
+        assertTrue(SlackAgentOpenHandler.apply(store, bareOpen))
+        assertEquals(true to null, bareReplies.single())
+
+        val channelReplies = mutableListOf<Pair<Boolean, String?>>()
+        val channelOpen = VerifiedAgentOpen(
+            uri = "alpha://slack/channel/C1",
+            claimId = "slk-chan",
+            ticket = 2,
+            nonce = "n-chan",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> channelReplies.add(switched to err) },
+        )
+        assertFalse(SlackAgentOpenHandler.apply(store, channelOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, channelReplies.single())
+
+        val searchReplies = mutableListOf<Pair<Boolean, String?>>()
+        val searchOpen = VerifiedAgentOpen(
+            uri = "alpha://slack/?search=release",
+            claimId = "slk-search",
+            ticket = 3,
+            nonce = "n-search",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> searchReplies.add(switched to err) },
+        )
+        assertFalse(SlackAgentOpenHandler.apply(store, searchOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, searchReplies.single())
+    }
 }

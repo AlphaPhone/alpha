@@ -125,7 +125,7 @@ class WorkflowsAgentClient(
                 callId = nextId("wf-stop"),
                 method = "POST",
                 path = WorkflowsApiRoutes.executionCancel(runId),
-                bodyJson = """{"workflowId":"$workflowId"}""",
+                bodyJson = WorkflowsJsonCodec.encodeCancelBody(workflowId),
             ),
         )
         return resp?.isSuccess == true

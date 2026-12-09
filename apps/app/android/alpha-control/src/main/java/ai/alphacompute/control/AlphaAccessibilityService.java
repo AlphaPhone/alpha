@@ -402,10 +402,20 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return captureObservation(includeNonInteractive, maxNodes, null);
     }
 
+    /** Reads the target visible now without substituting the last known foreground package. */
+    public CapturedObservation captureScreenTarget() {
+        return captureObservation(false, 1, null, true);
+    }
+
+    private CapturedObservation captureObservation(boolean includeNonInteractive, int maxNodes, AccessibilityNodeInfo eventSource) {
+        return captureObservation(includeNonInteractive, maxNodes, eventSource, false);
+    }
+
     private CapturedObservation captureObservation(
         boolean includeNonInteractive,
         int maxNodes,
-        AccessibilityNodeInfo eventSource
+        AccessibilityNodeInfo eventSource,
+        boolean captureTargetOnly
     ) {
         int limit = Math.max(1, Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES));
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
@@ -419,7 +429,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityWindowInfo primaryAppWindow = findPrimaryAppWindow(windows);
         AccessibilityNodeInfo activeWindowRoot = getRootInActiveWindow();
         AccessibilityNodeInfo sourceRoot = rootOf(eventSource);
-        String pkg = activePackage;
+        String pkg = captureTargetOnly ? "" : activePackage;
         String windowTitle = "";
         boolean flagSecure = activeWindowFlagSecure;
 
@@ -447,9 +457,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             keyguardLocked, deviceLocked, userUnlocked, flagSecure, privateTab, sensitiveFocused
         );
 
-        int revision = localRevision.incrementAndGet();
         String activity = pkg.equals(activePackage) ? activeActivity : "";
         boolean blocked = !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, activity);
+        if (captureTargetOnly) {
+            if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear || blocked) clearNodeCache();
+            return new CapturedObservation(localRevision.get(), pkg, activity, null, protection, windowCount, Collections.emptyList());
+        }
+        int revision = localRevision.incrementAndGet();
         String targetKind = pkg.isEmpty() ? "NoTarget" : (blocked ? "BlockedApp" : "AllowedApp");
         if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear || blocked) {
             clearNodeCache();
@@ -929,6 +943,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             || clean.equals("com.android.launcher3")
             || clean.equals("com.android.launcher")
             || clean.equals("com.google.android.apps.nexuslauncher")
+            || clean.equals("com.google.android.googlequicksearchbox")
             || clean.endsWith(".launcher")
             || clean.contains("launcher3")
             || clean.contains("nexuslauncher");

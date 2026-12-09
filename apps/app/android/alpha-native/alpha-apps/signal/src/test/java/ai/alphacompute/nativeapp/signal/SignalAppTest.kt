@@ -387,4 +387,50 @@ class SignalAppTest {
         assertTrue(missingStore.uiState.value.notOffered)
         assertTrue(missingStore.uiState.value.chats.isEmpty())
     }
+
+    @Test
+    fun bareAgentOpenSucceedsWhenUnlinkedWhileChatAndSearchRequireLink() = runTest {
+        val probe = FakeSignalProbe().apply { state = "unlinked" }
+        val client = BinderResidentAgentClient(probe, "signal-unlinked")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isLinked)
+
+        val bareReplies = mutableListOf<Pair<Boolean, String?>>()
+        val bareOpen = VerifiedAgentOpen(
+            uri = "alpha://signal/",
+            claimId = "sig-bare",
+            ticket = 1,
+            nonce = "n-bare",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> bareReplies.add(switched to err) },
+        )
+        assertTrue(SignalAgentOpenHandler.apply(store, bareOpen))
+        assertEquals(true to null, bareReplies.single())
+
+        val chatReplies = mutableListOf<Pair<Boolean, String?>>()
+        val chatOpen = VerifiedAgentOpen(
+            uri = "alpha://signal/chat/grp:alpha",
+            claimId = "sig-chat",
+            ticket = 2,
+            nonce = "n-chat",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> chatReplies.add(switched to err) },
+        )
+        assertFalse(SignalAgentOpenHandler.apply(store, chatOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, chatReplies.single())
+
+        val searchReplies = mutableListOf<Pair<Boolean, String?>>()
+        val searchOpen = VerifiedAgentOpen(
+            uri = "alpha://signal/?search=studio",
+            claimId = "sig-search",
+            ticket = 3,
+            nonce = "n-search",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> searchReplies.add(switched to err) },
+        )
+        assertFalse(SignalAgentOpenHandler.apply(store, searchOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, searchReplies.single())
+    }
 }

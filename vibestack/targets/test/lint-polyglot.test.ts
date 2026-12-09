@@ -258,7 +258,7 @@ describe("lintPolyglotOwner (Python AST linter)", () => {
     const dir = makeProject("vs-lint-py-parity-", {
       "src/myapp/__init__.py": "",
       "src/myapp/svc.py": [
-        '# spec/app.md, "Story: Run"',
+        `# ${fixtureCitation("spec/app.md", "Story: Run")}`,
         "import asyncio as aio",
         "import logging as lg",
         "import os as _os",
@@ -457,7 +457,7 @@ describe("lintPolyglotOwner (Rust & Solana lexer linter)", () => {
         "pub mod lib;",
       ].join("\n"),
       "src/lib/helper.rs": [
-        '// spec/app.md, "Story: Help"',
+        `// ${fixtureCitation("spec/app.md", "Story: Help")}`,
         "/// Valid doc comment.",
         "use other_owner_gen::orders_machine::Machine;",
         "use demo_gen::counter_machine;",
@@ -608,7 +608,7 @@ describe("lintPolyglotOwner (Solidity linter)", () => {
       ].join("\n"),
       "test/Vault.t.sol": [
         "// SPDX-License-Identifier: MIT",
-        '// spec/vault.md, "Story: Deposit"',
+        `// ${fixtureCitation("spec/vault.md", "Story: Deposit")}`,
         "// DEPRECATED test helper",
         "contract VaultTest {}",
       ].join("\n"),
@@ -632,7 +632,7 @@ describe("lintPolyglotOwner (Swift & Kotlin policy linters)", () => {
     const longSwiftBody = Array.from({ length: 252 }, (_, idx) => `    let v${idx} = ${idx}`).join("\n");
     const badDir = makeProject("vs-lint-swift-bad-", {
       "Sources/App.swift": [
-        '// spec/app.md, "Story: Run"',
+        `// ${fixtureCitation("spec/app.md", "Story: Run")}`,
         "// stray comment",
         "// swiftlint:disable all -- forbidden",
         "// swiftlint:disable line_length",
@@ -679,7 +679,7 @@ describe("lintPolyglotOwner (Swift & Kotlin policy linters)", () => {
 
     const okDir = makeProject("vs-lint-swift-ok-", {
       "Sources/App.swift": [
-        '// spec/app.md, "Story: Run"',
+        `// ${fixtureCitation("spec/app.md", "Story: Run")}`,
         "/// Clean Swift helper.",
         "// swiftlint:disable line_length -- wire protocol constant",
         "func ok(a: Int, b: Int) -> Int {",
@@ -696,7 +696,7 @@ describe("lintPolyglotOwner (Swift & Kotlin policy linters)", () => {
     const longKtBody = Array.from({ length: 252 }, (_, idx) => `    val v${idx} = ${idx}`).join("\n");
     const badDir = makeProject("vs-lint-kt-bad-", {
       "src/main/kotlin/App.kt": [
-        '// spec/app.md, "Story: Run"',
+        `// ${fixtureCitation("spec/app.md", "Story: Run")}`,
         "// stray comment",
         "// detekt:disable",
         '@Suppress("UNCHECKED_CAST")',
@@ -744,7 +744,7 @@ describe("lintPolyglotOwner (Swift & Kotlin policy linters)", () => {
 
     const okDir = makeProject("vs-lint-kt-ok-", {
       "src/main/kotlin/App.kt": [
-        '// spec/app.md, "Story: Run"',
+        `// ${fixtureCitation("spec/app.md", "Story: Run")}`,
         "/** Clean Kotlin helper. */",
         '@Suppress("MagicNumber") // -- protocol header size',
         "suspend fun ok(a: Int, b: Int): Int {",

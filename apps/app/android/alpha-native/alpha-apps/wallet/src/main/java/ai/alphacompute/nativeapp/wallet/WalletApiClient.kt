@@ -258,7 +258,7 @@ class BinderWalletApiClient(
         approve: Boolean,
     ): WalletApiResult<String> {
         val decision = if (approve) "approve" else "reject"
-        val body = """{"decision":"$decision","revision":"${BinderJsonCodec.escape(revision)}"}"""
+        val body = WalletJsonCodec.buildAgentApprovalResolveBody(revision, approve)
         val resp = send("POST", WalletApiPaths.resolveApproval(approvalId), body) ?: return unlinked()
         return parseResult(resp) { json ->
             BinderJsonCodec.extractStringField(json, "kind", "decision") ?: decision
@@ -458,14 +458,23 @@ object WalletJsonCodec {
         }
     }
 
+    fun buildAgentApprovalResolveBody(revision: String, approve: Boolean): String {
+        val decision = if (approve) "approve" else "reject"
+        val safeRevision = revision.trim().ifEmpty { "1" }
+        return """{"decision":"$decision","revision":"${BinderJsonCodec.escape(safeRevision)}"}"""
+    }
+
     fun parseApprovals(json: String): List<AgentApprovalItem> {
-        val block = extractArrayBlock(json, "approvals") ?: return emptyList()
+        val block = extractArrayBlock(json, "approvals")
+            ?: extractArrayBlock(json, "proposals")
+            ?: return emptyList()
         return splitTopLevelObjects(block).mapNotNull { obj ->
-            val id = BinderJsonCodec.extractStringField(obj, "id") ?: return@mapNotNull null
+            val id = BinderJsonCodec.extractStringField(obj, "id", "proposalId") ?: return@mapNotNull null
             val state = BinderJsonCodec.extractStringField(obj, "state") ?: "pending"
             if (!state.equals("pending", ignoreCase = true)) return@mapNotNull null
-            val action = BinderJsonCodec.extractStringField(obj, "action").orEmpty()
-            val lower = action.lowercase(Locale.ROOT)
+            val action = BinderJsonCodec.extractStringField(obj, "action", "operation", "kind").orEmpty()
+            val target = BinderJsonCodec.extractStringField(obj, "target", "app").orEmpty()
+            val lower = "$action $target".lowercase(Locale.ROOT)
             val isWalletScoped = lower.contains("wallet") ||
                 lower.contains("transfer") ||
                 lower.contains("send") ||
@@ -475,7 +484,7 @@ object WalletJsonCodec {
             if (!isWalletScoped) return@mapNotNull null
             val revision = BinderJsonCodec.extractStringField(obj, "revision") ?: "1"
             val expiresAt = BinderJsonCodec.extractStringField(obj, "expiresAt").orEmpty()
-            val summary = BinderJsonCodec.extractStringField(obj, "summary", "title", "reason")
+            val summary = BinderJsonCodec.extractStringField(obj, "summary", "title", "description", "reason")
                 ?: action.replace('_', ' ').replaceFirstChar { it.uppercase() }
             AgentApprovalItem(
                 id = id,

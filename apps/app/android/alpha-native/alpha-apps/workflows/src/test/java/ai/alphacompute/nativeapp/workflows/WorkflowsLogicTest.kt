@@ -346,4 +346,20 @@ class WorkflowsLogicTest {
         assertEquals("monthly-statement", openedId)
         assertFalse(WorkflowsAgentOpenHandler.apply(store, VerifiedAgentOpen("alpha://other/x", null, 0, null, null)) {})
     }
+
+    @Test
+    fun cancelExecutionEscapesSpecialCharactersInWorkflowIdJson() = runTest {
+        val probe = FakeWorkflowsProbe(isConnected = true) { frame ->
+            BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+        }
+        val client = WorkflowsAgentClient(probe)
+        val trickyId = "wf\"evil\\id\nnext"
+        assertTrue(client.cancelExecution("run-9", trickyId))
+        val sent = probe.requests.single()
+        assertEquals("POST", sent.method)
+        assertEquals(WorkflowsApiRoutes.executionCancel("run-9"), sent.path)
+        val parsed = WJsonParser.parse(sent.bodyJson) as? WJson.Obj
+        assertNotNull(parsed)
+        assertEquals(trickyId, (parsed!!.entries["workflowId"] as? WJson.Str)?.value)
+    }
 }

@@ -580,8 +580,8 @@ export async function build(release: boolean, flavor?: string, mode: LauncherMod
 }
 
 const INFERENCE_ENTRY = /\.(gguf|onnx|ort|tflite|safetensors|pte|task)$|(^|\/)lib[^/]*(llama|ggml|mtmd|onnxruntime|sherpa|whisper|piper|executorch|elizainference|omnivoice)[^/]*\.so|(^|\/)llama(-omnivoice)?-server$|^assets\/([^/]+\/)*models?\//i;
-const REQUIRED_CLASSES = [
-  ...["AlphaDevicePlugin", "AlphaSlackReturnActivity", "AlphaCloudSpeechPlugin", "AlphaLocalSpeechPlugin", "AlphaBrowserPlugin", "AlphaCarrierSetupPlugin", "AlphaCallStatePlugin",
+const SHARED_REQUIRED_CLASSES = [
+  ...["AlphaDevicePlugin", "AlphaCloudSpeechPlugin", "AlphaLocalSpeechPlugin", "AlphaBrowserPlugin", "AlphaCarrierSetupPlugin", "AlphaCallStatePlugin",
     "AlphaOngoingCallPlugin", "AlphaAgentService", "AlphaCalendarPlugin", "AlphaTelephonyPlugin", "AlphaContactsPlugin", "AlphaResetPlugin", "AlphaActionJournalPlugin",
     "AlphaFilesPlugin", "AlphaSelectedDocumentsPlugin", "AlphaInboxAttachmentsPlugin", "AlphaPhotoLibraryPlugin", "AlphaPhotosPlugin", "AlphaPhotosPermissionsPlugin",
     "AlphaMediaEnrollmentPlugin", "AlphaScanPlugin"].map((name) => `Lai/alphacompute/alphaphone/${name};`),
@@ -591,7 +591,14 @@ const REQUIRED_CLASSES = [
   "Lai/eliza/plugins/signin/SignInCallbackActivity;",
   ...["PermittedPhotosPlugin", "PermittedMediaCatalog", "OwnedPhotoEdits", "OwnedVideoPlayback", "OwnedCaptures",
     "SelectedDocuments", "DocumentDestinations"].map((name) => `Lai/eliza/plugins/media/${name};`),
-];
+] as const;
+
+/** DEX class descriptors required in the built APK for the selected flavor. */
+export function requiredClasses(variant: string): readonly string[] {
+  return variant === "core"
+    ? [...SHARED_REQUIRED_CLASSES, "Lai/alphacompute/alphaphone/AlphaHeadlessNoticeActivity;"]
+    : [...SHARED_REQUIRED_CLASSES, "Lai/alphacompute/alphaphone/AlphaSlackReturnActivity;"];
+}
 /** The directories only the debug build's `AlphaDevBuild` reads a pushed page, development server and agent from; a release dex names none. */
 const DEV_ONLY_DIRECTORIES = ["alpha-dev-web", "alpha-dev-server", "alpha-dev-agent"];
 
@@ -792,7 +799,7 @@ export function checkApk(file: string, mode: "debug" | "release", env: NodeJS.Pr
     rmSync(page, { recursive: true, force: true });
   }
   const classes = execFileSync(buildTool("dexdump", env), [file], { encoding: "utf8", maxBuffer: 1024 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] });
-  const missing = REQUIRED_CLASSES.filter((descriptor) => !classes.includes(`Class descriptor  : '${descriptor}'`));
+  const missing = requiredClasses(variant).filter((descriptor) => !classes.includes(`Class descriptor  : '${descriptor}'`));
   if (missing.length > 0) throw new Error(`${name} lacks ${missing.join(", ")}`);
   const dex = entries.filter((entry) => /^classes\d*\.dex$/.test(entry)).map((entry) => read(entry));
   const devOnly = DEV_ONLY_DIRECTORIES.filter((directory) => dex.some((bytes) => bytes.includes(directory)));
