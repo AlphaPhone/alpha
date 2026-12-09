@@ -14,7 +14,7 @@ import {
 
 module node {
   import { Effect } from "effect"
-  import { existsSync, realpathSync } from "node:fs"
+  import { realpathSync } from "node:fs"
   import path from "node:path"
   import type { buildAgentBundle } from "@elizaos/agent-host"
   import type * as WorkerArtifact from "@elizaos/plugin-workflow-worker"
@@ -57,17 +57,6 @@ module node {
     return import(pathToFileURL(`${dir}/packages/agent-host/dist/src/bundle/build.js`).href) as Promise<{ buildAgentBundle: typeof buildAgentBundle }>
   }
 
-  /** Whether the eliza checkout at `dir` exports Path E `planner-profile` helpers. @throws {never} */
-  export function hasPlannerProfileModule(dir: string): boolean {
-    const packDir = process.env.ALPHA_ELIZA_PACK_DIR?.trim()
-    return existsSync(path.join(dir, "packages/agent-host/src/conversation/planner-profile.vibe"))
-      || existsSync(path.join(dir, "packages/agent-host/dist/src/conversation/planner-profile.js"))
-      || (packDir !== undefined && packDir !== "" && (
-        existsSync(path.join(packDir, "packages/agent-host/src/conversation/planner-profile.vibe"))
-        || existsSync(path.join(packDir, "packages/agent-host/dist/src/conversation/planner-profile.js"))
-      ))
-  }
-
   /** Build the runnable worker and verify its closure using the same pinned clone as the agent bundle. */
   export async function buildWorker({ dir, workflow, commit }: { dir: string; workflow: string; commit: string }): Promise<void> {
     const builder = await import(pathToFileURL(path.join(dir, workerBuilderEntry)).href) as typeof WorkerArtifact
@@ -83,7 +72,7 @@ module node {
     )
   }
 }
-import { builderOf, buildWorker, built, hasPlannerProfileModule, isCli, root, sameRules, words } from node
+import { builderOf, buildWorker, built, isCli, root, sameRules, words } from node
 
 /** What makes the pack unfit to ship, in words a maker can act on. */
 export error Refused { message: string }
@@ -264,7 +253,7 @@ const hostServices = [
  * builder, which would carry Vite into the bundle. Take the Android inference export from its owning module for the
  * same reason: the OS root includes build tooling. The entry sits at `.alpha/pack-entry-<worktree>/entry.js` inside the pack's clone.
  */
-export function entrySource(bundled: readonly string[], hosted: readonly { name: string; module: string }[], product: { name: string; module: string }, held: Readonly<Record<string, readonly HeldSetting[]>> = {}, withPlannerProfile = false): string {
+export function entrySource(bundled: readonly string[], hosted: readonly { name: string; module: string }[], product: { name: string; module: string }, held: Readonly<Record<string, readonly HeldSetting[]>> = {}): string {
   const allHosted = [...hosted, product]
   const includesSpeech = hosted.some(({ name }) => name === localSpeechModule)
   const localScope = nativeSpeechRoutes.find(({ method }) => method === "Get")?.path ?? ""
@@ -273,9 +262,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     'import { dirname, join } from "node:path"',
     'import { fileURLToPath, pathToFileURL } from "node:url"',
     `import { runAgentCli } from "../../packages/agent-host/dist/src/cli.js"`,
-    ...(withPlannerProfile ? [
-      'import { configurePlannerProfile } from "../../packages/agent-host/dist/src/conversation/planner-profile.js"',
-    ] : []),
+    'import { configurePlannerProfile } from "../../packages/agent-host/dist/src/conversation/planner-profile.js"',
     'import { startStore as openEarlierPGlite } from "../../packages/agent-host/dist/src/storage/migrate.js"',
     'import { Effect } from "effect"',
     ...(includesSpeech ? [
@@ -358,8 +345,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       }
       if (name === product.name) {
         const privateRoutes = includesSpeech ? "nativeSpeechScope(context), nativeRuntimeScope(context), ...browserNoteRoutes(context)" : "nativeRuntimeScope(context)"
-        const productOptions = withPlannerProfile ? "{ openLegacyStore: openEarlierStore, configurePlannerProfile }" : "{ openLegacyStore: openEarlierStore }"
-        factory = `(context) => Effect.map(host${index}(${productOptions})(context), (module) => ({
+        factory = `(context) => Effect.map(host${index}({ openLegacyStore: openEarlierStore, configurePlannerProfile })(context), (module) => ({
           ...module, plugin: { ...module.plugin, routes: [...(module.plugin.routes ?? []), ${privateRoutes}, notesCleanup.route(context), notesCleanup.browserRoute(context, ${JSON.stringify(browserNotesCleanup)}, ${nativeNotesCleanupLimit})] }
         }))`
       }
@@ -523,9 +509,8 @@ effect function build(name: string) {
   const hosted = hostedPlugins.map((name) => ({ name, module: hostedExports[name] ?? "" }))
   const unbuilt = hosted.filter(({ module }) => module === "")
   if (unbuilt.length > 0) throw new Refused({ message: `no module export is known for ${unbuilt.map(({ name }) => name).join(", ")}` })
-  const pin = try pinned()
   const product = { name: productPluginName, module: "alphaAppsModuleWith" }
-  const pack = pinnedPack(packedPlugins, entrySource(bundledPlugins, hosted, product, accountSettings(where.cloud), hasPlannerProfileModule(pin.dir)), { name: productPluginName, dir: `${at.app}/dist/src/plugins` }) catch effect (cause) => {
+  const pack = pinnedPack(packedPlugins, entrySource(bundledPlugins, hosted, product, accountSettings(where.cloud)), { name: productPluginName, dir: `${at.app}/dist/src/plugins` }) catch effect (cause) => {
     throw new Refused({ message: `the pack's clone of the pinned eliza could not be prepared: ${cause.reason}` })
   }
   const builder = try tryPromise({ try: () => builderOf(pack.dir), catch: () => new Refused({ message: `${pack.dir} holds no built bundle builder` }) })

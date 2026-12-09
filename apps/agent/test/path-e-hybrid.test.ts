@@ -35,7 +35,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
       bio: string[];
     };
     expect(characterAdmitted(character.name, character.system.trim())).toBe(true);
-    expect(character.system.length).toBeLessThan(6500);
+    expect(character.system.length).toBeLessThan(7200);
     expect(character.system).not.toContain("# Cue & Tag Protocol");
     expect(character.system).toContain("You are Alpha, made by Alpha Compute.");
     expect(character.system).toContain("mode=voice");

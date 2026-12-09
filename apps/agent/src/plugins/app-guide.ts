@@ -593,8 +593,6 @@ export interface AlphaPlannerProfile {
 
 interface AgentHostHybridApi {
   readonly configurePlannerProfile?: (runtime: AgentRuntimeLike, profile: AlphaPlannerProfile) => void;
-  readonly registerAppGuideSections?: (runtime: AgentRuntimeLike, sections: readonly AlphaAppGuideSection[]) => void;
-  readonly registerLiveContextScope?: (runtime: AgentRuntimeLike, scope: AlphaLiveContextScope) => void;
 }
 
 interface HybridRuntimeLike {
@@ -636,15 +634,5 @@ export function registerAlphaHybridConfig(
     liveContextScopes: options.liveContextScopes,
   };
 
-  const hostApi = options.hostApi;
-  if (typeof hostApi?.configurePlannerProfile === "function") {
-    hostApi.configurePlannerProfile(runtime, profile);
-    return;
-  }
-  hostApi?.registerAppGuideSections?.(runtime, ALPHA_APP_GUIDE_SECTIONS);
-  if (options.liveContextScopes !== undefined) {
-    for (const scope of options.liveContextScopes) {
-      hostApi?.registerLiveContextScope?.(runtime, scope);
-    }
-  }
+  options.hostApi?.configurePlannerProfile?.(runtime, profile);
 }
