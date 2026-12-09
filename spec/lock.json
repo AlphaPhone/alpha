@@ -271,8 +271,8 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "60d065ee0b4c",
-        "d6ce13ed0d88",
+        "89a9031108db",
+        "d8183bc3e375",
         "5c5599d3bc0d"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
@@ -403,12 +403,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "b91ec5324705"
+        "afbc32edff64"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "b91ec5324705"
+        "afbc32edff64"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",

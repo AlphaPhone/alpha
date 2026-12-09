@@ -125,6 +125,19 @@
       "notes": "Hugging Face Hub GGUF model artifact download URLs referenced by the local-llm plugin. Unverified live to avoid multi-GB model downloads during offline tests."
     },
     {
+      "service": "open-meteo",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ALPHA_WEATHER_BASE_URL",
+      "docsUrl": "https://open-meteo.com/en/docs",
+      "files": [
+        "apps/agent/test/fakes/open-meteo.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "7bd87dc3b5bdc05158017fb111837161e467ce8d2f194c9fd215d9871c0f41a4",
+      "notes": "Loopback Open-Meteo geocoding (/v1/search) and forecast (/v1/forecast) fake at one origin, as the key-holding weather service WEATHER_LOOKUP reads through ALPHA_WEATHER_BASE_URL; scripted 5xx, malformed-body and dropped-connection faults. Pending a live capture from that service."
+    },
+    {
       "service": "openai",
       "kind": "llm",
       "provider": "vibestack-custom",
