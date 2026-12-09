@@ -2150,21 +2150,7 @@ public final class AlphaFloatingOverlayController implements
             statusTopInsetPx = measuredStatus;
             imeBottomInsetPx = ime.bottom;
             if (sheetCard != null && !sheetDragging && !sheetDismissing) {
-                AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
-                syncSheetFullContainerLayout(bounds);
-                if (mode == Mode.SHEET && !sheetRising) {
-                    int desiredH = sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL
-                        ? bounds.fullPx()
-                        : Math.min(bounds.fullPx(), currentSheetHeightPx > 0 ? currentSheetHeightPx : bounds.halfPx());
-                    if (imeBottomInsetPx > 0) {
-                        desiredH = Math.min(bounds.fullPx(), Math.max(desiredH, imeBottomInsetPx + dp(260)));
-                    }
-                    DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
-                    float density = dm.density > 0f ? dm.density : 1f;
-                    float offsetY = Math.max(0f, (float) (bounds.fullPx() - desiredH));
-                    applySheetGpuOffset(offsetY, bounds, density, computeSheetFloorPx(), false);
-                    syncMessagesListFooterClearance(offsetY, bounds);
-                }
+                syncSettledSheetGeometry(computeSheetBounds());
             }
             if (insetsChanged && mode != Mode.SHEET) {
                 updateWindowParamsForCurrentMode();
@@ -2176,18 +2162,7 @@ public final class AlphaFloatingOverlayController implements
             int newH = bottom - top;
             int oldH = oldBottom - oldTop;
             if (newH > 0 && newH != oldH && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
-                AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
-                syncSheetFullContainerLayout(bounds);
-                if (!sheetRising) {
-                    int desiredH = sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL
-                        ? bounds.fullPx()
-                        : Math.min(bounds.fullPx(), currentSheetHeightPx > 0 ? currentSheetHeightPx : bounds.halfPx());
-                    DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
-                    float density = dm.density > 0f ? dm.density : 1f;
-                    float offsetY = Math.max(0f, (float) (bounds.fullPx() - desiredH));
-                    applySheetGpuOffset(offsetY, bounds, density, computeSheetFloorPx(), false);
-                    syncMessagesListFooterClearance(offsetY, bounds);
-                }
+                syncSettledSheetGeometry(computeSheetBounds());
             }
         });
         return host;
@@ -2363,27 +2338,21 @@ public final class AlphaFloatingOverlayController implements
             statusTopInsetPx = measuredStatus;
             imeBottomInsetPx = ime.bottom;
             if (sheetCard != null && !sheetDragging && !sheetDismissing) {
-                AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
-                syncSheetFullContainerLayout(bounds);
-                if (mode == Mode.SHEET && !sheetRising) {
-                    int desiredH = sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL
-                        ? bounds.fullPx()
-                        : Math.min(bounds.fullPx(), currentSheetHeightPx > 0 ? currentSheetHeightPx : bounds.halfPx());
-                    if (imeBottomInsetPx > 0) {
-                        desiredH = Math.min(bounds.fullPx(), Math.max(desiredH, imeBottomInsetPx + dp(260)));
-                    }
-                    DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
-                    float density = dm.density > 0f ? dm.density : 1f;
-                    float offsetY = Math.max(0f, (float) (bounds.fullPx() - desiredH));
-                    applySheetGpuOffset(offsetY, bounds, density, computeSheetFloorPx(), false);
-                    syncMessagesListFooterClearance(offsetY, bounds);
-                }
+                syncSettledSheetGeometry(computeSheetBounds());
             }
             if (insetsChanged && mode != Mode.SHEET) {
                 updateWindowParamsForCurrentMode();
             }
             applyVisibilityState();
             return insets;
+        });
+
+        root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newH = bottom - top;
+            int oldH = oldBottom - oldTop;
+            if (newH > 0 && newH != oldH && sheetWindowRoot == null && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
+                syncSettledSheetGeometry(computeSheetBounds());
+            }
         });
 
         pillRingFrame = buildDockView(hostContext);
@@ -2929,6 +2898,13 @@ public final class AlphaFloatingOverlayController implements
         card.setOnClickListener(view -> {
             closeExpandedMessageActions();
             closeAttachMediaSheet();
+        });
+        card.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newH = bottom - top;
+            int oldH = oldBottom - oldTop;
+            if (newH > 0 && newH != oldH && mode == Mode.SHEET && !sheetDragging && !sheetDismissing) {
+                syncSettledSheetGeometry(computeSheetBounds());
+            }
         });
         sheetCard = card;
         updateSheetCardBackground(activePalette.sheetSurface(), activePalette.border(), dp(1), dp(30));
@@ -3927,6 +3903,41 @@ public final class AlphaFloatingOverlayController implements
         sheetScrim.setBackgroundColor(Color.argb(scaledAlpha, Color.red(base), Color.green(base), Color.blue(base)));
     }
 
+    private boolean isSheetWindowFittedAboveIme() {
+        int displayH = appContext.getResources().getDisplayMetrics().heightPixels;
+        return sheetWindowRoot != null
+            && sheetWindowRoot.getHeight() > 0
+            && imeBottomInsetPx > 0
+            && sheetWindowRoot.getHeight() <= Math.max(0, displayH - imeBottomInsetPx + dp(24));
+    }
+
+    private int computeSettledSheetHeightPx(AlphaOverlaySheetPhysics.SheetBounds bounds) {
+        if (sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL) {
+            return bounds.fullPx();
+        }
+        int resting = AlphaOverlaySheetPhysics.restingHeightPx(rememberedSheetShare, bounds);
+        if (imeBottomInsetPx > 0) {
+            return Math.min(bounds.fullPx(), Math.max(resting, imeBottomInsetPx + dp(260)));
+        }
+        return resting;
+    }
+
+    private void syncSettledSheetGeometry(AlphaOverlaySheetPhysics.SheetBounds bounds) {
+        syncSheetFullContainerLayout(bounds);
+        if (mode != Mode.SHEET || sheetCard == null || sheetDragging || sheetDismissing || sheetRising) {
+            return;
+        }
+        if (sheetHeightAnimator != null && sheetHeightAnimator.isRunning()) {
+            return;
+        }
+        int desiredH = computeSettledSheetHeightPx(bounds);
+        DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+        float density = dm.density > 0f ? dm.density : 1f;
+        float offsetY = Math.max(0f, (float) (bounds.fullPx() - desiredH));
+        applySheetGpuOffset(offsetY, bounds, density, computeSheetFloorPx(), false);
+        syncMessagesListFooterClearance(offsetY, bounds);
+    }
+
     private void syncSheetFullContainerLayout(AlphaOverlaySheetPhysics.SheetBounds bounds) {
         if (sheetCard == null) return;
         ViewGroup.LayoutParams lp = sheetCard.getLayoutParams();
@@ -3935,11 +3946,7 @@ public final class AlphaFloatingOverlayController implements
             sheetCard.setLayoutParams(lp);
             sheetLayoutParamsUpdateCount++;
         }
-        int displayH = appContext.getResources().getDisplayMetrics().heightPixels;
-        boolean windowFittedAboveIme = sheetWindowRoot != null
-            && sheetWindowRoot.getHeight() > 0
-            && imeBottomInsetPx > 0
-            && sheetWindowRoot.getHeight() <= Math.max(0, displayH - imeBottomInsetPx + dp(24));
+        boolean windowFittedAboveIme = isSheetWindowFittedAboveIme();
         int effectiveBottomInset = windowFittedAboveIme ? 0 : Math.max(navBottomInsetPx, imeBottomInsetPx);
         int targetBottom = effectiveBottomInset + dp(12);
         if (sheetFooterContainer != null) {
@@ -4262,17 +4269,34 @@ public final class AlphaFloatingOverlayController implements
         animator.setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator());
         animator.addUpdateListener(anim -> {
             float f = (Float) anim.getAnimatedValue();
-            float nextOffset = startOffsetY + (targetOffsetY - startOffsetY) * f;
-            applySheetGpuOffset(nextOffset, bounds, density, floorPx, false);
+            AlphaOverlaySheetPhysics.SheetBounds liveBounds = computeSheetBounds();
+            int liveTargetH = computeSettledSheetHeightPx(liveBounds);
+            float liveTargetOffset = Math.max(0f, (float) (liveBounds.fullPx() - liveTargetH));
+            float nextOffset = startOffsetY + (liveTargetOffset - startOffsetY) * f;
+            applySheetGpuOffset(nextOffset, liveBounds, density, floorPx, false);
             applyScrimBackdropAlpha(startScrim + (1f - startScrim) * f);
         });
         animator.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+                if (sheetHeightAnimator == animator) {
+                    sheetHeightAnimator = null;
+                }
+            }
+
             @Override public void onAnimationEnd(Animator animation) {
                 if (sheetHeightAnimator == animator) {
                     sheetHeightAnimator = null;
                 }
-                syncMessagesListFooterClearance(targetOffsetY, bounds);
-                if (mode == Mode.SHEET && !sheetDismissing) {
+                if (!cancelled && mode == Mode.SHEET && !sheetDismissing) {
+                    AlphaOverlaySheetPhysics.SheetBounds liveBounds = computeSheetBounds();
+                    int liveTargetH = computeSettledSheetHeightPx(liveBounds);
+                    float liveTargetOffset = Math.max(0f, (float) (liveBounds.fullPx() - liveTargetH));
+                    applySheetGpuOffset(liveTargetOffset, liveBounds, density, floorPx, false);
+                    applyScrimBackdropAlpha(1f);
+                    syncMessagesListFooterClearance(liveTargetOffset, liveBounds);
                     hideDockWindowBehindSheet();
                 }
             }
@@ -4574,9 +4598,6 @@ public final class AlphaFloatingOverlayController implements
             return;
         }
         sheetRising = true;
-        final float targetShare = initialBounds.fullPx() > 0
-            ? clampedTargetH / (float) initialBounds.fullPx()
-            : AlphaOverlaySheetPhysics.DEFAULT_HALF_SHARE;
         final int coverThresholdPx = dp(76);
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(duration);
@@ -4584,7 +4605,7 @@ public final class AlphaFloatingOverlayController implements
         animator.addUpdateListener(anim -> {
             float f = (Float) anim.getAnimatedValue();
             AlphaOverlaySheetPhysics.SheetBounds liveBounds = computeSheetBounds();
-            int liveTargetH = Math.max(liveBounds.minPx(), Math.min(liveBounds.fullPx(), Math.round(liveBounds.fullPx() * targetShare)));
+            int liveTargetH = computeSettledSheetHeightPx(liveBounds);
             float liveTargetOffset = Math.max(0f, (float) (liveBounds.fullPx() - liveTargetH));
             float nextOffset = liveBounds.fullPx() + (liveTargetOffset - liveBounds.fullPx()) * f;
             applySheetGpuOffset(nextOffset, liveBounds, density, floorPx, false);
@@ -4611,7 +4632,7 @@ public final class AlphaFloatingOverlayController implements
                 }
                 if (!cancelled && mode == Mode.SHEET && sheetCard != null) {
                     AlphaOverlaySheetPhysics.SheetBounds liveBounds = computeSheetBounds();
-                    int liveTargetH = Math.max(liveBounds.minPx(), Math.min(liveBounds.fullPx(), Math.round(liveBounds.fullPx() * targetShare)));
+                    int liveTargetH = computeSettledSheetHeightPx(liveBounds);
                     float liveTargetOffset = Math.max(0f, (float) (liveBounds.fullPx() - liveTargetH));
                     applySheetGpuOffset(liveTargetOffset, liveBounds, density, floorPx, false);
                     applyScrimBackdropAlpha(1f);
