@@ -123,14 +123,12 @@ public final class AlphaOgOverlayDockTest {
             false,
             AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
         );
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.TOP_RIGHT_CAMERA_BUBBLE, cameraPlacement.placement());
-        assertEquals(Gravity.TOP | Gravity.END, cameraPlacement.gravity());
-        assertEquals(AlphaDockLayoutPolicy.CAMERA_TOP_MARGIN_DP, cameraPlacement.yMarginDp());
-        assertEquals(76, cameraPlacement.yMarginDp());
-        assertTrue(cameraPlacement.cameraBubble());
-        assertFalse(cameraPlacement.wideBar());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, cameraPlacement.placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, cameraPlacement.gravity());
+        assertTrue(cameraPlacement.wideBar());
+        assertFalse(cameraPlacement.cameraBubble());
 
-        for (String bottomNavPkg : List.of(
+        for (String appPkg : List.of(
             "ai.alphacompute.native.clock",
             "ai.alphacompute.native.photos",
             "ai.alphacompute.native.phone",
@@ -139,17 +137,17 @@ public final class AlphaOgOverlayDockTest {
             "ai.alphacompute.native.slack",
             "ai.alphacompute.native.signal"
         )) {
-            assertTrue(AlphaDockLayoutPolicy.hasBottomNavBar(bottomNavPkg));
-            AlphaDockLayoutPolicy.ResolvedPlacement tucked = AlphaDockLayoutPolicy.resolvePlacement(
+            AlphaDockLayoutPolicy.ResolvedPlacement centered = AlphaDockLayoutPolicy.resolvePlacement(
                 AlphaFloatingOverlayController.AppMode.NATIVE_APP,
-                bottomNavPkg,
+                appPkg,
                 false,
                 AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
             );
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, tucked.placement());
-            assertEquals(Gravity.BOTTOM | Gravity.END, tucked.gravity());
-            assertEquals(AlphaDockLayoutPolicy.BOTTOM_NAV_CLEARANCE_DP, tucked.yMarginDp());
-            assertTrue(tucked.compactPill());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, centered.placement());
+            assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, centered.gravity());
+            assertEquals(0, centered.xMarginDp());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, centered.yMarginDp());
+            assertTrue(centered.wideBar());
         }
 
         for (String widePkg : List.of(
@@ -171,14 +169,14 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(wide.wideBar());
         }
 
-        AlphaDockLayoutPolicy.ResolvedPlacement notesCompact = AlphaDockLayoutPolicy.resolvePlacement(
+        AlphaDockLayoutPolicy.ResolvedPlacement notesDefault = AlphaDockLayoutPolicy.resolvePlacement(
             AlphaFloatingOverlayController.AppMode.NATIVE_APP,
             "ai.alphacompute.native.notes",
             false,
             AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
         );
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, notesCompact.placement());
-        assertTrue(notesCompact.compactPill());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, notesDefault.placement());
+        assertTrue(notesDefault.wideBar());
 
         AlphaDockLayoutPolicy.ResolvedPlacement dynamicBottomControls = AlphaDockLayoutPolicy.resolvePlacement(
             AlphaFloatingOverlayController.AppMode.STANDARD,
@@ -188,8 +186,9 @@ public final class AlphaOgOverlayDockTest {
             false,
             true
         );
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, dynamicBottomControls.placement());
-        assertTrue(dynamicBottomControls.compactPill());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, dynamicBottomControls.placement());
+        assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, dynamicBottomControls.gravity());
+        assertTrue(dynamicBottomControls.wideBar());
 
         AlphaDockLayoutPolicy.ResolvedPlacement homeBar = AlphaDockLayoutPolicy.resolvePlacement(
             AlphaFloatingOverlayController.AppMode.STANDARD,
@@ -344,14 +343,15 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
 
             controller.onForegroundWindowChanged("ai.alphacompute.native.camera", "CameraActivity", false, false);
-            drainFrame();
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.TOP_RIGHT_CAMERA_BUBBLE, controller.currentPlacement().placement());
-            assertEquals(Gravity.TOP | Gravity.END, controller.currentWindowGravity());
+            drainPlacementSettle();
+            assertFalse(controller.isRootVisible());
 
             controller.onForegroundWindowChanged("ai.alphacompute.native.clock", "ClockActivity", false, false);
             drainPlacementSettle();
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL, controller.currentPlacement().placement());
-            assertEquals(Gravity.BOTTOM | Gravity.END, controller.currentWindowGravity());
+            assertTrue(controller.isRootVisible());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+            assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+            assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
 
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             drainPlacementSettle();
@@ -866,6 +866,8 @@ public final class AlphaOgOverlayDockTest {
             controller.onVoiceState(false, "");
             drainFrame();
             assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertTrue(controller.isPillTucked());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
 
             controller.onForegroundWindowChanged(
                 "com.google.android.googlequicksearchbox",
@@ -876,7 +878,8 @@ public final class AlphaOgOverlayDockTest {
             drainFrame();
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
             drainFrame();
-            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+            assertTrue(controller.isPillTucked());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
 
             controller.onForegroundWindowChanged(
                 "ai.alphacompute.native.notes",
@@ -899,6 +902,11 @@ public final class AlphaOgOverlayDockTest {
             );
             drainFrame();
             ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(220));
+            drainFrame();
+            assertTrue(controller.isPillTucked());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+
+            controller.untuckCompactPillToBarForTest();
             drainFrame();
             assertFalse(controller.isPillTucked());
             assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
@@ -1375,6 +1383,150 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(footer.getBottom() + sheetCard.getTranslationY() + footer.getTranslationY() <= fullViewportH + 0.5f);
             assertTrue(footer.getPaddingBottom() >= navInsetPx);
             assertEquals(layoutUpdatesBeforeImeClose, controller.debugSheetLayoutParamsUpdateCount());
+        } finally {
+            Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void compactPillSuppressesAccidentalClickOnAbortedSwipeAndOpensSheetOnAngledSwipeUp() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
+            drainPlacementSettle();
+
+            controller.tuckBarToCompactPillForTest();
+            drainFrame();
+            assertTrue(controller.isPillTucked());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+
+            View dock = controller.debugDockView();
+            View pill = dock.findViewById(R.id.alpha_floating_pill);
+            View micBtn = dock.findViewById(R.id.alpha_overlay_mic);
+            assertNotNull(pill);
+            assertNotNull(micBtn);
+            pill.measure(
+                View.MeasureSpec.makeMeasureSpec(1080, View.MeasureSpec.AT_MOST),
+                View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.AT_MOST)
+            );
+            pill.layout(0, 0, pill.getMeasuredWidth(), pill.getMeasuredHeight());
+
+            float micX = micBtn.getLeft() + micBtn.getWidth() * 0.5f;
+            float micY = micBtn.getTop() + micBtn.getHeight() * 0.5f;
+            long t1 = 7000L;
+            MotionEvent d1 = MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, micX, micY, 0);
+            MotionEvent m1 = MotionEvent.obtain(t1, t1 + 60L, MotionEvent.ACTION_MOVE, micX, micY - 22f, 0);
+            MotionEvent u1 = MotionEvent.obtain(t1, t1 + 120L, MotionEvent.ACTION_UP, micX, micY - 22f, 0);
+            pill.dispatchTouchEvent(d1);
+            pill.dispatchTouchEvent(m1);
+            pill.dispatchTouchEvent(u1);
+            d1.recycle();
+            m1.recycle();
+            u1.recycle();
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertTrue(controller.isPillTucked());
+
+            long t2 = 8000L;
+            MotionEvent d2 = MotionEvent.obtain(t2, t2, MotionEvent.ACTION_DOWN, micX, micY, 0);
+            MotionEvent m2 = MotionEvent.obtain(t2, t2 + 40L, MotionEvent.ACTION_MOVE, micX + 36f, micY - 52f, 0);
+            MotionEvent u2 = MotionEvent.obtain(t2, t2 + 80L, MotionEvent.ACTION_UP, micX + 42f, micY - 60f, 0);
+            pill.dispatchTouchEvent(d2);
+            pill.dispatchTouchEvent(m2);
+            pill.dispatchTouchEvent(u2);
+            d2.recycle();
+            m2.recycle();
+            u2.recycle();
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(controller.isPillTucked());
+            assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
+
+            long t3 = 9000L;
+            MotionEvent d3 = MotionEvent.obtain(t3, t3, MotionEvent.ACTION_DOWN, 180f, micY, 0);
+            MotionEvent m3 = MotionEvent.obtain(t3, t3 + 40L, MotionEvent.ACTION_MOVE, 210f, micY - 56f, 0);
+            MotionEvent u3 = MotionEvent.obtain(t3, t3 + 80L, MotionEvent.ACTION_UP, 216f, micY - 64f, 0);
+            pill.dispatchTouchEvent(d3);
+            pill.dispatchTouchEvent(m3);
+            pill.dispatchTouchEvent(u3);
+            d3.recycle();
+            m3.recycle();
+            u3.recycle();
+            drainFrame();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+        } finally {
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
+    public void midRiseHeaderTouchSettlesCleanlyAndNaturalFlickDownResetsHalfDetent() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 1f);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.google.android.apps.nexuslauncher", "NexusLauncherActivity", false, false);
+            drainPlacementSettle();
+
+            controller.expandFromAssist("launcher", "", false);
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(48));
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+
+            View sheetRoot = controller.debugSheetWindowRoot();
+            ViewGroup sheetCard = sheetRoot.findViewById(R.id.alpha_floating_sheet);
+            View headerRow = sheetCard.getChildAt(0);
+            long t1 = 9000L;
+            MotionEvent d1 = MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 200f, 200f, 0);
+            MotionEvent u1 = MotionEvent.obtain(t1, t1 + 16L, MotionEvent.ACTION_UP, 200f, 202f, 0);
+            headerRow.dispatchTouchEvent(d1);
+            headerRow.dispatchTouchEvent(u1);
+            d1.recycle();
+            u1.recycle();
+
+            for (int frame = 0; frame < 24; frame++) {
+                ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
+            }
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertEquals(AlphaOverlaySheetPhysics.SheetDetent.HALF, controller.currentSheetDetent());
+            assertEquals(View.INVISIBLE, controller.debugDockView().getVisibility());
+            assertTrue(controller.currentSheetHeightPx() >= controller.debugSheetFullHeightPx() / 2);
+
+            AlphaOverlaySheetPhysics.SheetBounds bounds = AlphaOverlaySheetPhysics.computeBounds(2400, 3f);
+            AlphaOverlaySheetPhysics.Landing naturalFlick = AlphaOverlaySheetPhysics.resolveLanding(
+                AlphaOverlaySheetPhysics.SheetDetent.FULL,
+                1900,
+                2100f,
+                270,
+                bounds,
+                3f
+            );
+            assertEquals(AlphaOverlaySheetPhysics.SheetDetent.HALF, naturalFlick.detent());
+            assertEquals(bounds.halfPx(), naturalFlick.targetHeightPx());
+            assertEquals(0f, naturalFlick.keptShare(), 0.001f);
         } finally {
             Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
             controller.collapseToPill();
