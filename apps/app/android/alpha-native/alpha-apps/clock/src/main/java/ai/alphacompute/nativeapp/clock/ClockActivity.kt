@@ -49,10 +49,15 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
     private lateinit var store: ClockStore
     private var isActivityResumed by mutableStateOf(false)
     private var pendingRingtoneDraftVisit: Long? = null
+    private var hasRequestedNotificationPermission = false
+    private var ownsNotificationPrompt = false
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) {}
+    ) {
+        ownsNotificationPrompt = false
+        notificationPromptInFlight = false
+    }
 
     private val ringtonePickerLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult(),
@@ -98,6 +103,16 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
             },
         )
 
+        if (savedInstanceState != null) {
+            hasRequestedNotificationPermission = savedInstanceState.getBoolean(STATE_PERMISSION_REQUESTED, false)
+            savedInstanceState.getString(STATE_SELECTED_TAB)?.let { savedTabName ->
+                ClockTab.entries.firstOrNull { it.name == savedTabName }?.let { store.selectTab(it) }
+            }
+        } else {
+            handleIntent(intent)
+        }
+        if (isFinishing) return
+
         lifecycleScope.launch {
             transport.connectionState.collect { conn ->
                 val isLive = conn.mode == TransportMode.BINDER_LIVE
@@ -107,9 +122,6 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                 }
             }
         }
-
-        requestNotificationPermissionIfNeeded()
-        handleIntent(intent)
 
         setContent {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
@@ -219,6 +231,16 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                 }
             }
         }
+
+        if (savedInstanceState == null && !isFinishing) {
+            requestNotificationPermissionIfNeeded()
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_SELECTED_TAB, store.uiState.value.selectedTab.name)
+        outState.putBoolean(STATE_PERMISSION_REQUESTED, hasRequestedNotificationPermission)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -238,6 +260,10 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        if (hasNotificationPermission()) {
+            ownsNotificationPrompt = false
+            notificationPromptInFlight = false
+        }
         store.reloadFromPersistence()
         store.tick()
         lifecycleScope.launch { store.syncWithAgent() }
@@ -256,6 +282,10 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
     }
 
     override fun onDestroy() {
+        if (ownsNotificationPrompt && isFinishing) {
+            ownsNotificationPrompt = false
+            notificationPromptInFlight = false
+        }
         ringer.stop()
         contextPublisher.close()
         database.close()
@@ -290,16 +320,39 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
         }
     }
 
+    private fun hasNotificationPermission(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.POST_NOTIFICATIONS,
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
     private fun requestNotificationPermissionIfNeeded() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val granted = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!granted) {
-                runCatching { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+            if (hasNotificationPermission() || hasRequestedNotificationPermission || notificationPromptInFlight) {
+                return
+            }
+            hasRequestedNotificationPermission = true
+            ownsNotificationPrompt = true
+            notificationPromptInFlight = true
+            val launched = runCatching {
+                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                true
+            }.getOrDefault(false)
+            if (!launched) {
+                ownsNotificationPrompt = false
+                notificationPromptInFlight = false
             }
         }
+    }
+
+    private fun extractPositiveIntExtra(intent: Intent, key: String): Int? {
+        if (!intent.hasExtra(key)) return null
+        val intValue = intent.getIntExtra(key, -1)
+        if (intValue > 0) return intValue
+        val longValue = intent.getLongExtra(key, -1L)
+        return if (longValue in 1L..Int.MAX_VALUE.toLong()) longValue.toInt() else null
     }
 
     private fun handleIntent(intent: Intent?) {
@@ -313,9 +366,7 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
         val alertKind = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_KIND)
         if (!alertId.isNullOrBlank()) {
             val state = store.uiState.value
-            if (alertKind == RingingAlert.Kind.TIMER.name &&
-                state.timers.any { it.id == alertId && it.status == TimerStatus.RINGING }
-            ) {
+            if (alertKind == RingingAlert.Kind.TIMER.name) {
                 store.selectTab(ClockTab.TIMER)
                 return
             }
@@ -336,16 +387,8 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
         } else {
             null
         }
-        val lengthExtra = if (intent.hasExtra(AlarmClock.EXTRA_LENGTH)) {
-            intent.getIntExtra(AlarmClock.EXTRA_LENGTH, -1).takeIf { it > 0 }
-        } else {
-            null
-        }
-        val snoozeExtra = if (intent.hasExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION)) {
-            intent.getIntExtra(AlarmClock.EXTRA_ALARM_SNOOZE_DURATION, -1).takeIf { it > 0 }
-        } else {
-            null
-        }
+        val lengthExtra = extractPositiveIntExtra(intent, AlarmClock.EXTRA_LENGTH)
+        val snoozeExtra = extractPositiveIntExtra(intent, AlarmClock.EXTRA_ALARM_SNOOZE_DURATION)
 
         val parsed = ClockIntentParser.parse(
             action = intent.action,
@@ -358,48 +401,19 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
             skipUi = intent.getBooleanExtra(AlarmClock.EXTRA_SKIP_UI, false),
             lengthSeconds = lengthExtra,
             snoozeMinutes = snoozeExtra,
+            dataUri = intent.dataString,
         ) ?: return
 
-        when (parsed) {
-            is ParsedClockIntent.SetAlarm -> {
-                if (parsed.hour != null) {
-                    store.createAlarmDirectly(
-                        hour = parsed.hour,
-                        minute = parsed.minute ?: 0,
-                        label = parsed.message,
-                        daysMask = parsed.daysMask,
-                        vibrate = parsed.vibrate,
-                        ringtoneUri = parsed.ringtoneUri,
-                    )
-                    if (parsed.skipUi) finish()
-                } else {
-                    store.selectTab(ClockTab.ALARMS)
-                    store.openNewAlarmDraft()
-                }
-            }
-            is ParsedClockIntent.SetTimer -> {
-                if (parsed.lengthSeconds != null) {
-                    store.createAndStartTimer(parsed.lengthSeconds * 1000L, parsed.message)
-                    if (parsed.skipUi) finish()
-                } else {
-                    store.selectTab(ClockTab.TIMER)
-                }
-            }
-            ParsedClockIntent.ShowAlarms -> {
-                store.selectTab(ClockTab.ALARMS)
-            }
-            is ParsedClockIntent.DismissAlarm -> {
-                store.selectTab(ClockTab.ALARMS)
-                store.dismissAlarm(
-                    matchHour = parsed.hour,
-                    matchMinute = parsed.minute,
-                    matchLabel = parsed.message,
-                )
-            }
-            is ParsedClockIntent.SnoozeAlarm -> {
-                store.selectTab(ClockTab.ALARMS)
-                store.snoozeAlarm(overrideMinutes = parsed.snoozeMinutes)
-            }
+        if (store.applyParsedIntent(parsed)) {
+            finish()
         }
+    }
+
+    companion object {
+        private const val STATE_SELECTED_TAB = "clock_selected_tab"
+        private const val STATE_PERMISSION_REQUESTED = "clock_notification_permission_requested"
+
+        @Volatile
+        private var notificationPromptInFlight = false
     }
 }

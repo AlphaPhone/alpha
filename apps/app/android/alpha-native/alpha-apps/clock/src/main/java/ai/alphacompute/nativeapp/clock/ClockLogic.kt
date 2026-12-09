@@ -453,6 +453,10 @@ sealed interface ParsedClockIntent {
 
     data object ShowAlarms : ParsedClockIntent
 
+    data object ShowTimers : ParsedClockIntent
+
+    data class ShowTab(val tab: ClockTab) : ParsedClockIntent
+
     data class DismissAlarm(
         val message: String?,
         val hour: Int?,
@@ -468,8 +472,36 @@ object ClockIntentParser {
     const val ACTION_SET_ALARM = "android.intent.action.SET_ALARM"
     const val ACTION_SET_TIMER = "android.intent.action.SET_TIMER"
     const val ACTION_SHOW_ALARMS = "android.intent.action.SHOW_ALARMS"
+    const val ACTION_SHOW_TIMERS = "android.intent.action.SHOW_TIMERS"
     const val ACTION_DISMISS_ALARM = "android.intent.action.DISMISS_ALARM"
     const val ACTION_SNOOZE_ALARM = "android.intent.action.SNOOZE_ALARM"
+    const val ACTION_VIEW = "android.intent.action.VIEW"
+
+    fun resolveTabFromUri(rawUri: String?, payloadJson: String? = null): ClockTab? {
+        val target = AlphaAgentOpenRouter.parse(rawUri, payloadJson) ?: return null
+        if (!AlphaAgentOpenRouter.hostMatchesView(target.host, "clock")) return null
+        val segment = target.firstSegment()?.lowercase(Locale.ROOT)
+        return when (segment) {
+            null, "" -> {
+                val hint = (
+                    target.query("tab", "clockTab", "section", "view")
+                        ?: target.payloadString("tab", "clockTab", "section")
+                    )?.lowercase(Locale.ROOT)
+                when (hint) {
+                    null, "", "clock", "alarms", "alarm" -> ClockTab.ALARMS
+                    "timer", "timers" -> ClockTab.TIMER
+                    "stopwatch" -> ClockTab.STOPWATCH
+                    "world", "world_clock" -> ClockTab.WORLD
+                    else -> null
+                }
+            }
+            "alarms", "alarm", "set_alarm", "new_alarm" -> ClockTab.ALARMS
+            "timer", "timers" -> ClockTab.TIMER
+            "stopwatch" -> ClockTab.STOPWATCH
+            "world", "world_clock" -> ClockTab.WORLD
+            else -> null
+        }
+    }
 
     fun parse(
         action: String?,
@@ -482,6 +514,7 @@ object ClockIntentParser {
         skipUi: Boolean = false,
         lengthSeconds: Int? = null,
         snoozeMinutes: Int? = null,
+        dataUri: String? = null,
     ): ParsedClockIntent? {
         return when (action) {
             ACTION_SET_ALARM -> ParsedClockIntent.SetAlarm(
@@ -499,6 +532,7 @@ object ClockIntentParser {
                 skipUi = skipUi,
             )
             ACTION_SHOW_ALARMS -> ParsedClockIntent.ShowAlarms
+            ACTION_SHOW_TIMERS -> ParsedClockIntent.ShowTimers
             ACTION_DISMISS_ALARM -> ParsedClockIntent.DismissAlarm(
                 message = message?.trim()?.takeIf { it.isNotEmpty() },
                 hour = hour?.takeIf { it in 0..23 },
@@ -507,6 +541,9 @@ object ClockIntentParser {
             ACTION_SNOOZE_ALARM -> ParsedClockIntent.SnoozeAlarm(
                 snoozeMinutes = snoozeMinutes?.takeIf { it in 1..60 },
             )
+            ACTION_VIEW -> {
+                resolveTabFromUri(dataUri)?.let { ParsedClockIntent.ShowTab(it) }
+            }
             else -> null
         }
     }
@@ -629,12 +666,25 @@ class ClockStore(
         }
         val loadedCities = persistence.loadWorldCities()
         return ClockUiState(
+            selectedTab = loadPersistedTab(),
             alarms = loadedAlarms,
             timers = loadedTimers,
             worldCities = loadedCities,
             canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
             nowEpochMs = now,
         )
+    }
+
+    private fun loadPersistedTab(): ClockTab {
+        val raw = persistence.loadMeta(META_SELECTED_TAB) ?: return ClockTab.ALARMS
+        return ClockTab.entries.firstOrNull { it.name.equals(raw.trim(), ignoreCase = true) }
+            ?: ClockTab.ALARMS
+    }
+
+    private fun persistSelectedTab(tab: ClockTab) {
+        synchronized(metaLock) {
+            persistence.putMeta(META_SELECTED_TAB, tab.name)
+        }
     }
 
     fun reloadFromPersistence() {
@@ -651,7 +701,81 @@ class ClockStore(
     }
 
     fun selectTab(tab: ClockTab) {
+        persistSelectedTab(tab)
         _uiState.update { it.copy(selectedTab = tab, statusBanner = null) }
+    }
+
+    fun applyParsedIntent(parsed: ParsedClockIntent): Boolean {
+        return when (parsed) {
+            is ParsedClockIntent.SetAlarm -> {
+                closeAddCitySheet()
+                if (parsed.hour != null) {
+                    createAlarmDirectly(
+                        hour = parsed.hour,
+                        minute = parsed.minute ?: 0,
+                        label = parsed.message,
+                        daysMask = parsed.daysMask,
+                        vibrate = parsed.vibrate,
+                        ringtoneUri = parsed.ringtoneUri,
+                    )
+                    parsed.skipUi
+                } else {
+                    selectTab(ClockTab.ALARMS)
+                    openNewAlarmDraft()
+                    false
+                }
+            }
+            is ParsedClockIntent.SetTimer -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.TIMER)
+                if (parsed.lengthSeconds != null) {
+                    createAndStartTimer(parsed.lengthSeconds.toLong() * 1000L, parsed.message)
+                    parsed.skipUi
+                } else {
+                    if (parsed.message.isNotBlank()) {
+                        updateTimerCreator(label = parsed.message)
+                    }
+                    false
+                }
+            }
+            ParsedClockIntent.ShowAlarms -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.ALARMS)
+                false
+            }
+            ParsedClockIntent.ShowTimers -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.TIMER)
+                false
+            }
+            is ParsedClockIntent.ShowTab -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(parsed.tab)
+                false
+            }
+            is ParsedClockIntent.DismissAlarm -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.ALARMS)
+                dismissAlarm(
+                    matchHour = parsed.hour,
+                    matchMinute = parsed.minute,
+                    matchLabel = parsed.message,
+                )
+                false
+            }
+            is ParsedClockIntent.SnoozeAlarm -> {
+                closeAlarmDraft()
+                closeAddCitySheet()
+                selectTab(ClockTab.ALARMS)
+                snoozeAlarm(overrideMinutes = parsed.snoozeMinutes)
+                false
+            }
+        }
     }
 
     fun openNewAlarmDraft(hour: Int = 7, minute: Int = 0): Long {
@@ -796,6 +920,7 @@ class ClockStore(
             enabled = true,
             snoozeMinutes = 10,
         )
+        persistSelectedTab(ClockTab.ALARMS)
         _uiState.update {
             it.copy(
                 selectedTab = ClockTab.ALARMS,
@@ -860,6 +985,7 @@ class ClockStore(
         val target = _uiState.value.alarms.firstOrNull { it.id == alarmId } ?: return false
         val ringing = target.copy(isRinging = true)
         persistence.upsertAlarm(ringing)
+        persistSelectedTab(ClockTab.ALARMS)
         _uiState.update { state ->
             state.copy(
                 selectedTab = ClockTab.ALARMS,
@@ -968,6 +1094,7 @@ class ClockStore(
         persistence.upsertTimer(record)
         scheduler.scheduleTimer(record)
         markTimerDirty(record.id)
+        persistSelectedTab(ClockTab.TIMER)
         _uiState.update { state ->
             state.copy(
                 selectedTab = ClockTab.TIMER,
@@ -1105,6 +1232,7 @@ class ClockStore(
         val current = _uiState.value.timers.firstOrNull { it.id == timerId } ?: return false
         val ringing = current.copy(remainingMs = 0L, endEpochMs = 0L, status = TimerStatus.RINGING)
         persistence.upsertTimer(ringing)
+        persistSelectedTab(ClockTab.TIMER)
         _uiState.update { state ->
             state.copy(
                 selectedTab = ClockTab.TIMER,
@@ -1883,6 +2011,7 @@ class ClockStore(
         private const val META_DEL_WORLD = "clock_del_world"
         private const val META_DIRTY_WORLD = "clock_dirty_world"
         private const val META_REMOTE_VERSION = "clock_remote_version"
+        private const val META_SELECTED_TAB = "clock_selected_tab"
     }
 }
 
@@ -1945,8 +2074,16 @@ object ClockAgentOpenHandler {
             return false
         }
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
-        val handled = when (segment) {
-            null, "", "alarms", "alarm" -> {
+        val effectiveRoute = if (segment.isNullOrEmpty()) {
+            (
+                target.query("tab", "clockTab", "section", "view")
+                    ?: target.payloadString("tab", "clockTab", "section")
+                )?.lowercase(Locale.ROOT)
+        } else {
+            segment
+        }
+        val handled = when (effectiveRoute) {
+            null, "", "clock", "alarms", "alarm" -> {
                 store.closeAlarmDraft()
                 store.closeAddCitySheet()
                 store.selectTab(ClockTab.ALARMS)
@@ -1971,7 +2108,7 @@ object ClockAgentOpenHandler {
                 val seconds = target.queryOrPayload("seconds", "length")?.toIntOrNull()
                 val label = target.queryOrPayload("label", "message").orEmpty()
                 if (seconds != null && seconds > 0) {
-                    store.createAndStartTimer(seconds * 1000L, label)
+                    store.createAndStartTimer(seconds.toLong() * 1000L, label)
                 }
                 true
             }
