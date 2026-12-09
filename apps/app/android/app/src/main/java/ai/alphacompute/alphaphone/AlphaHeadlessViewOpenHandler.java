@@ -10,7 +10,11 @@ import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.alphacompute.ipc.IAlphaActionCallback;
 import ai.eliza.os.agent.AgentChannel;
+import ai.eliza.os.agent.AgentService;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
+import ai.eliza.os.agent.ChannelPolicy.FailCode;
+import ai.eliza.os.agent.ChannelPolicy.Outcome;
+import ai.eliza.os.agent.ChannelPolicy.Topic;
 import android.app.ActivityOptions;
 import android.content.Context;
 import android.content.Intent;
@@ -20,6 +24,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.UserManager;
+import android.provider.Settings;
 import android.util.Log;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
@@ -30,6 +35,7 @@ import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -38,9 +44,11 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.regex.Matcher;
@@ -58,6 +66,11 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final String TAG = "AlphaHeadlessViewOpen";
     private static final String VIEW_DELIVERY_COMPLETED_ACTION = "completed-action";
     private static final String NOTES_EDITOR_PROTOCOL = "saved-note-v1";
+    private static final String VIEW_TYPE_MAPS_HANDOFF = "maps-handoff";
+    private static final String VIEW_TYPE_BROWSER_COMMAND = "browser-command";
+    private static final String MAPS_HANDOFF_SUBVIEW_PREFIX = "maps-handoff:";
+    private static final String VIEW_FEED_OWNER = "alpha-headless-view-feed";
+    private static final String CAPABILITY_BROWSER_COMMAND = "browser-command";
     public static final String OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     public static final String OS_SETTINGS_OPEN_ACTION = "ai.alphacompute.os.settings.OPEN";
     public static final String OS_SETTINGS_EXTRA_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE";
@@ -65,10 +78,12 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final String ROUTE_INTERACT_RESULT = "/api/views/interact-result";
     private static final int MAX_UI_VIEWS = 64;
     private static final int MAX_RECENT_REQUEST_IDS = 128;
+    private static final int MAX_VIEW_FEED_SUBSCRIPTIONS = 8;
     private static final int MAX_SSE_LINE_BYTES = 256 * 1024;
     private static final long AGENT_RPC_TIMEOUT_MS = 10_000L;
     private static final long ACTION_CALLBACK_TIMEOUT_MS = 1_500L;
     private static final long SAVED_NOTE_CALLBACK_TIMEOUT_MS = 3_000L;
+    private static final long HANDOFF_DEDUP_WINDOW_MS = 3_000L;
 
     private static final Pattern CLIENT_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
     private static final Pattern VIEW_ID_PATTERN = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
@@ -104,8 +119,20 @@ public final class AlphaHeadlessViewOpenHandler {
         String appKey,
         String agentOpenPath,
         String settingsRoute,
-        boolean home
+        boolean home,
+        String systemSettingsAction,
+        String fallbackSystemSettingsAction
     ) {
+        public ViewTarget(
+            String canonicalViewId,
+            String appKey,
+            String agentOpenPath,
+            String settingsRoute,
+            boolean home
+        ) {
+            this(canonicalViewId, appKey, agentOpenPath, settingsRoute, home, null, null);
+        }
+
         public String buildAlphaUri() {
             if (home || appKey == null || appKey.isEmpty()) return "";
             String path = agentOpenPath == null || agentOpenPath.isEmpty() ? "/" : agentOpenPath;
@@ -125,6 +152,14 @@ public final class AlphaHeadlessViewOpenHandler {
         public boolean isSavedNote() {
             return NOTES_EDITOR_PROTOCOL.equals(subview);
         }
+
+        public boolean isMapsHandoff() {
+            return VIEW_TYPE_MAPS_HANDOFF.equals(viewType);
+        }
+
+        public boolean isBrowserCommand() {
+            return VIEW_TYPE_BROWSER_COMMAND.equals(viewType);
+        }
     }
 
     /** Prepared Resident Agent {@code BROWSER_OPEN} navigation binding extracted from {@code actionResults}. */
@@ -132,6 +167,137 @@ public final class AlphaHeadlessViewOpenHandler {
         String url,
         boolean atOnce,
         String clientId,
+        String requestKey
+    ) {}
+
+    /** Prepared Resident Agent {@code MAPS_NAVIGATION_START} or {@code MAPS_SELECT} handoff. */
+    public record PreparedMapsHandoff(
+        String action,
+        boolean startNavigation,
+        String name,
+        String address,
+        String providerPlaceId,
+        Double latitude,
+        Double longitude,
+        String travelMode,
+        String requestKey
+    ) {
+        public String buildAlphaUri() {
+            String segment = startNavigation ? "navigate" : "place";
+            List<String> params = new ArrayList<>();
+            boolean hasCoords = latitude != null && longitude != null
+                && Double.isFinite(latitude) && Double.isFinite(longitude)
+                && latitude >= -90.0 && latitude <= 90.0
+                && longitude >= -180.0 && longitude <= 180.0;
+            if (hasCoords) {
+                params.add("lat=" + latitude);
+                params.add("lng=" + longitude);
+                if (name != null && !name.isBlank()) {
+                    params.add("name=" + encodeQueryValue(name));
+                }
+                if (address != null && !address.isBlank()) {
+                    params.add("address=" + encodeQueryValue(address));
+                }
+                if (providerPlaceId != null && !providerPlaceId.isBlank()) {
+                    params.add("providerPlaceId=" + encodeQueryValue(providerPlaceId));
+                }
+            } else {
+                String query = name != null && !name.isBlank()
+                    ? name.trim()
+                    : (address != null ? address.trim() : "");
+                if (query.isEmpty()) return "";
+                params.add("q=" + encodeQueryValue(query));
+            }
+            if (startNavigation && travelMode != null && !travelMode.isBlank()) {
+                params.add("mode=" + encodeQueryValue(travelMode.trim()));
+            }
+            if (params.isEmpty()) return "";
+            return AlphaIpcContract.SCHEME_ALPHA + "://maps/" + segment + "?" + String.join("&", params);
+        }
+
+        public String toPayloadJson() {
+            try {
+                JSONObject obj = new JSONObject()
+                    .put("view", "Maps")
+                    .put("action", startNavigation ? "navigate" : "place");
+                if (name != null && !name.isBlank()) obj.put("name", name.trim());
+                if (address != null && !address.isBlank()) obj.put("address", address.trim());
+                if (providerPlaceId != null && !providerPlaceId.isBlank()) {
+                    obj.put("providerPlaceId", providerPlaceId.trim());
+                }
+                if (latitude != null && longitude != null) {
+                    obj.put("lat", latitude);
+                    obj.put("lng", longitude);
+                }
+                if (startNavigation && travelMode != null && !travelMode.isBlank()) {
+                    obj.put("mode", travelMode.trim());
+                }
+                return obj.toString();
+            } catch (JSONException ignored) {
+                return "";
+            }
+        }
+
+        String serialize() {
+            try {
+                JSONObject obj = new JSONObject()
+                    .put("action", action == null ? "" : action)
+                    .put("startNavigation", startNavigation)
+                    .put("requestKey", requestKey == null ? "" : requestKey);
+                if (name != null && !name.isBlank()) obj.put("name", name);
+                if (address != null && !address.isBlank()) obj.put("address", address);
+                if (providerPlaceId != null && !providerPlaceId.isBlank()) obj.put("providerPlaceId", providerPlaceId);
+                if (latitude != null && longitude != null) {
+                    obj.put("latitude", latitude);
+                    obj.put("longitude", longitude);
+                }
+                if (travelMode != null && !travelMode.isBlank()) obj.put("travelMode", travelMode);
+                return obj.toString();
+            } catch (JSONException ignored) {
+                return "";
+            }
+        }
+
+        static PreparedMapsHandoff deserialize(String raw) {
+            if (raw == null || raw.isBlank()) return null;
+            try {
+                JSONObject obj = new JSONObject(raw);
+                String action = obj.optString("action", "").trim();
+                boolean startNav = obj.optBoolean("startNavigation", false);
+                String name = blankToNull(obj.optString("name", ""));
+                String address = blankToNull(obj.optString("address", ""));
+                String providerPlaceId = blankToNull(obj.optString("providerPlaceId", ""));
+                Double lat = obj.has("latitude") ? obj.optDouble("latitude", Double.NaN) : null;
+                Double lng = obj.has("longitude") ? obj.optDouble("longitude", Double.NaN) : null;
+                if (lat != null && !Double.isFinite(lat)) lat = null;
+                if (lng != null && !Double.isFinite(lng)) lng = null;
+                String travelMode = blankToNull(obj.optString("travelMode", ""));
+                String requestKey = obj.optString("requestKey", "").trim();
+                PreparedMapsHandoff parsed = new PreparedMapsHandoff(
+                    action,
+                    startNav,
+                    name,
+                    address,
+                    providerPlaceId,
+                    lat,
+                    lng,
+                    travelMode,
+                    requestKey
+                );
+                return parsed.buildAlphaUri().isEmpty() ? null : parsed;
+            } catch (JSONException invalid) {
+                return null;
+            }
+        }
+    }
+
+    /** Prepared Resident Agent {@code BROWSER_BACK}, {@code BROWSER_FORWARD}, or {@code BROWSER_RELOAD} command. */
+    public record PreparedBrowserCommand(
+        String requestId,
+        String clientId,
+        String installationId,
+        String subaction,
+        boolean interactFrame,
         String requestKey
     ) {}
 
@@ -153,6 +319,9 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean launchAgentOpen(String packageName, String rawUri, String claimId, String payloadJson,
             Consumer<Boolean> onCallbackResult);
         boolean launchSettingsRoute(String packageName, String route);
+        default boolean launchSystemSettings(String action) {
+            return false;
+        }
         boolean launchPackage(String packageName);
         boolean launchHome();
         boolean performBack();
@@ -166,7 +335,7 @@ public final class AlphaHeadlessViewOpenHandler {
         CompletableFuture<AgentChannel.Response> request(String method, String path, byte[] body);
     }
 
-    /** Incremental line-buffered SSE scanner extracting {@code VIEWS} and {@code BROWSER_OPEN} handoffs. */
+    /** Incremental line-buffered SSE scanner extracting {@code VIEWS}, {@code BROWSER_OPEN}, and Maps handoffs. */
     public static final class SseViewScanner {
         private final String expectedClientId;
         private final String streamScope = UUID.randomUUID().toString();
@@ -174,6 +343,7 @@ public final class AlphaHeadlessViewOpenHandler {
         private boolean lineOverflow;
         private PreparedView latest;
         private PreparedBrowserOpen latestBrowserOpen;
+        private PreparedMapsHandoff latestMapsHandoff;
 
         public SseViewScanner(String expectedClientId) {
             this.expectedClientId = expectedClientId;
@@ -213,6 +383,10 @@ public final class AlphaHeadlessViewOpenHandler {
             return latestBrowserOpen;
         }
 
+        public PreparedMapsHandoff latestMapsHandoff() {
+            return latestMapsHandoff;
+        }
+
         private void appendBounded(byte[] data, int offset, int length) {
             if (length <= 0 || lineOverflow) return;
             if (lineBuffer.size() + length > MAX_SSE_LINE_BYTES) {
@@ -240,7 +414,11 @@ public final class AlphaHeadlessViewOpenHandler {
             if (browserOpen != null) {
                 latestBrowserOpen = browserOpen;
             }
-            return extractPreparedView(actionResults, expectedClientId);
+            PreparedMapsHandoff mapsHandoff = extractPreparedMapsHandoff(actionResults, expectedClientId, turnKey);
+            if (mapsHandoff != null) {
+                latestMapsHandoff = mapsHandoff;
+            }
+            return extractPreparedView(actionResults, expectedClientId, turnKey);
         }
     }
 
@@ -265,10 +443,11 @@ public final class AlphaHeadlessViewOpenHandler {
         new AppFamily("files", List.of("files", "downloads", "all-files", "documents", "files-trash")),
         new AppFamily("workflows", List.of("workflows")),
         new AppFamily("wallet", List.of("wallet")),
+        new AppFamily("assistant", List.of("assistant", "chats")),
         new AppFamily("settings", List.of(
             "settings", "account", "billing", "ai", "google", "updates",
             "passwords", "provider-keys", "sandboxed-play", "linux-terminal",
-            "general", "display", "sound", "notifications", "battery", "privacy", "permissions", "chats"
+            "general", "display", "sound", "notifications", "battery", "privacy", "permissions"
         ))
     );
 
@@ -300,6 +479,16 @@ public final class AlphaHeadlessViewOpenHandler {
             }
         })
     );
+
+    private static final Map<String, Long> RECENT_HANDOFF_MS = new LinkedHashMap<String, Long>(64, 0.75f, false) {
+        @Override protected boolean removeEldestEntry(Map.Entry<String, Long> eldest) {
+            return size() > MAX_RECENT_REQUEST_IDS;
+        }
+    };
+
+    private static final ConcurrentHashMap<String, AtomicLong> TURN_EPOCHS = new ConcurrentHashMap<>();
+
+    private static final Map<String, String> ACTIVE_VIEW_FEED_SUBSCRIPTIONS = new LinkedHashMap<>();
 
     private AlphaHeadlessViewOpenHandler() {}
 
@@ -338,7 +527,7 @@ public final class AlphaHeadlessViewOpenHandler {
         register(map, new ViewTarget("downloads", "files", "/downloads", null, false));
         register(map, new ViewTarget("all-files", "files", "/browse", null, false), "all files");
         register(map, new ViewTarget("documents", "files", "/documents", null, false));
-        register(map, new ViewTarget("files-trash", "files", "/browse", null, false), "files trash", "trash");
+        register(map, new ViewTarget("files-trash", "files", "/trash", null, false), "files trash", "trash");
         register(map, new ViewTarget("workflows", "workflows", "/", null, false), "automations");
         register(map, new ViewTarget("wallet", "wallet", "/", null, false));
         register(map, new ViewTarget("assistant", "assistant", "/", null, false), "ask alpha");
@@ -360,14 +549,21 @@ public final class AlphaHeadlessViewOpenHandler {
             "linux terminal", "linux", "terminal", "cli bridge");
         register(map, new ViewTarget("notifications", "settings", "/", "notifications", false),
             "notifications settings", "alerts");
-        register(map, new ViewTarget("display", "settings", "/", "themes", false), "display settings");
-        register(map, new ViewTarget("privacy", "settings", "/", "phone-use", false), "privacy settings");
-        register(map, new ViewTarget("permissions", "settings", "/", "phone-use", false),
+        register(map, new ViewTarget("display", "settings", "/", "themes", false,
+            Settings.ACTION_DISPLAY_SETTINGS, null), "display settings");
+        register(map, new ViewTarget("privacy", "settings", "/", "phone-use", false,
+            Settings.ACTION_PRIVACY_SETTINGS, null), "privacy settings");
+        register(map, new ViewTarget("permissions", "settings", "/", "phone-use", false,
+            Settings.ACTION_APPLICATION_SETTINGS, null),
             "app permissions", "permission settings", "access");
-        register(map, new ViewTarget("general", "settings", "/", "hub", false), "general settings");
-        register(map, new ViewTarget("sound", "settings", "/", "hub", false), "sound settings");
-        register(map, new ViewTarget("battery", "settings", "/", "hub", false), "battery settings", "battery saver");
-        register(map, new ViewTarget("chats", "settings", "/", "hub", false),
+        register(map, new ViewTarget("general", "settings", "/", "hub", false,
+            Settings.ACTION_SETTINGS, null), "general settings");
+        register(map, new ViewTarget("sound", "settings", "/", "hub", false,
+            Settings.ACTION_SOUND_SETTINGS, null), "sound settings");
+        register(map, new ViewTarget("battery", "settings", "/", "hub", false,
+            Intent.ACTION_POWER_USAGE_SUMMARY, Settings.ACTION_BATTERY_SAVER_SETTINGS),
+            "battery settings", "battery saver");
+        register(map, new ViewTarget("chats", "assistant", "/", null, false),
             "ask alpha chats", "previous chats", "chat history", "past chats");
         return Collections.unmodifiableMap(map);
     }
@@ -460,7 +656,12 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean sensitive = isTurnSensitive(appContext, payload.optJSONObject("metadata"));
         AlphaHeadlessLocationProvider.LocationFix locationFix =
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
-        return enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive);
+        boolean enriched = enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive);
+        if (clientId != null && CLIENT_ID_PATTERN.matcher(clientId).matches()) {
+            bumpTurnEpoch(clientId);
+            ensureViewInteractFeed(appContext, clientId);
+        }
+        return enriched;
     }
 
     /** Pure overload enriching {@code payload.metadata} without clobbering existing caller view delivery metadata. */
@@ -607,7 +808,29 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean sensitive = isTurnSensitive(appContext, null);
         AlphaHeadlessLocationProvider.LocationFix locationFix =
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
-        return enrichTurnBodyBytes(method, path, body, newClientId(), uiViews, timeZoneId, localDay, locationFix, sensitive);
+        EnrichedTurnBody enriched = enrichTurnBodyBytes(
+            method,
+            path,
+            body,
+            newClientId(),
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive
+        );
+        String boundClientId = enriched.clientId();
+        if (boundClientId != null && CLIENT_ID_PATTERN.matcher(boundClientId).matches()) {
+            bumpTurnEpoch(boundClientId);
+            ensureViewInteractFeed(appContext, boundClientId);
+        } else {
+            String existingClientId = extractBoundClientId(enriched.body());
+            if (existingClientId != null && existingClientId.startsWith("alpha-headless-")) {
+                bumpTurnEpoch(existingClientId);
+                ensureViewInteractFeed(appContext, existingClientId);
+            }
+        }
+        return enriched;
     }
 
     /** Pure overload enriching JSON turn bytes when the caller omitted view-delivery metadata. */
@@ -761,8 +984,201 @@ public final class AlphaHeadlessViewOpenHandler {
         return fallbackScope == null ? "" : fallbackScope.trim();
     }
 
-    /** Extracts the final prepared {@code VIEWS} handoff matching {@code expectedClientId}, if any. */
+    /** Extracts the final prepared {@code MAPS_NAVIGATION_START} or {@code MAPS_SELECT} handoff, if any. */
+    public static PreparedMapsHandoff extractPreparedMapsHandoff(
+        JSONArray actionResults,
+        String expectedClientId
+    ) {
+        return extractPreparedMapsHandoff(actionResults, expectedClientId, "");
+    }
+
+    /** Extracts the final prepared {@code MAPS_NAVIGATION_START} or {@code MAPS_SELECT} handoff scoped to {@code turnKey}. */
+    public static PreparedMapsHandoff extractPreparedMapsHandoff(
+        JSONArray actionResults,
+        String expectedClientId,
+        String turnKey
+    ) {
+        if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
+        String safeTurnKey = turnKey == null ? "" : turnKey.trim();
+        PreparedMapsHandoff matched = null;
+        for (int index = 0; index < actionResults.length(); index++) {
+            JSONObject entry = actionResults.optJSONObject(index);
+            if (entry == null) continue;
+            String action = entry.optString("action", "").trim();
+            boolean isNavigate = "MAPS_NAVIGATION_START".equals(action);
+            boolean isSelect = "MAPS_SELECT".equals(action);
+            if (!isNavigate && !isSelect) continue;
+            JSONObject data = entry.optJSONObject("data");
+            if (data == null) continue;
+            JSONObject scope = data;
+            if (!scope.has("destination") && !scope.has("place") && !scope.has("state") && !scope.has("status")) {
+                JSONObject values = data.optJSONObject("values");
+                if (values != null) {
+                    scope = values;
+                }
+            }
+            if (!scope.optString("status", "").trim().isEmpty()) {
+                continue;
+            }
+            if (isNavigate && scope.has("state") && !"handoff".equalsIgnoreCase(scope.optString("state", "").trim())) {
+                continue;
+            }
+            JSONObject placeObj = isNavigate ? scope.optJSONObject("destination") : scope.optJSONObject("place");
+            if (placeObj == null) {
+                placeObj = isNavigate ? scope.optJSONObject("place") : scope.optJSONObject("destination");
+            }
+            if (placeObj == null) continue;
+            String name = blankToNull(placeObj.optString("name", ""));
+            String address = blankToNull(placeObj.optString("formattedAddress", placeObj.optString("address", "")));
+            String providerPlaceId = blankToNull(placeObj.optString("providerPlaceId", placeObj.optString("placeId", "")));
+            Double lat = extractCoordinate(placeObj, true);
+            Double lng = extractCoordinate(placeObj, false);
+            if (lat == null || lng == null || lat < -90.0 || lat > 90.0 || lng < -180.0 || lng > 180.0) {
+                lat = null;
+                lng = null;
+            }
+            if (lat == null && name == null && address == null) continue;
+            String travelMode = isNavigate
+                ? normalizeTravelMode(scope.optString("travelMode", scope.optString("mode", "drive")))
+                : null;
+            PreparedMapsHandoff provisional = new PreparedMapsHandoff(
+                action,
+                isNavigate,
+                name,
+                address,
+                providerPlaceId,
+                lat,
+                lng,
+                travelMode,
+                ""
+            );
+            String deepUri = provisional.buildAlphaUri();
+            if (deepUri.isEmpty()) continue;
+            String entryId = scope.optString("requestId", entry.optString("id", "")).trim();
+            String scopeToken = !entryId.isEmpty()
+                ? entryId
+                : (!safeTurnKey.isEmpty() ? safeTurnKey : "epoch-" + currentTurnEpoch(expectedClientId));
+            String requestKey = VIEW_TYPE_MAPS_HANDOFF + "|" + expectedClientId + "|" + scopeToken + "|" + deepUri;
+            matched = new PreparedMapsHandoff(
+                action,
+                isNavigate,
+                name,
+                address,
+                providerPlaceId,
+                lat,
+                lng,
+                travelMode,
+                requestKey
+            );
+        }
+        return matched;
+    }
+
+    /** Extracts an unexecuted {@code BROWSER_BACK}, {@code BROWSER_FORWARD}, or {@code BROWSER_RELOAD} action handoff. */
+    public static PreparedBrowserCommand extractPreparedBrowserCommand(
+        JSONArray actionResults,
+        String expectedClientId,
+        String turnKey
+    ) {
+        if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
+        String safeTurnKey = turnKey == null ? "" : turnKey.trim();
+        PreparedBrowserCommand matched = null;
+        for (int index = 0; index < actionResults.length(); index++) {
+            JSONObject entry = actionResults.optJSONObject(index);
+            if (entry == null) continue;
+            String subaction = switch (entry.optString("action", "").trim()) {
+                case "BROWSER_BACK" -> "back";
+                case "BROWSER_FORWARD" -> "forward";
+                case "BROWSER_RELOAD" -> "reload";
+                default -> null;
+            };
+            if (subaction == null) continue;
+            JSONObject data = entry.optJSONObject("data");
+            if (data == null) continue;
+            JSONObject scope = data;
+            if (!scope.has("state") && !scope.has("mode") && !scope.has("dispatched") && !scope.has("ok")) {
+                JSONObject values = data.optJSONObject("values");
+                if (values != null) {
+                    scope = values;
+                }
+            }
+            JSONObject nestedData = scope.optJSONObject("data");
+            if (scope.optBoolean("dispatched", false)
+                || scope.optBoolean("completed", false)
+                || scope.optBoolean("ok", false)
+                || (nestedData != null && nestedData.optBoolean("dispatched", false))) {
+                continue;
+            }
+            boolean isExplicitHandoff = "handoff".equalsIgnoreCase(scope.optString("state", "").trim())
+                || subaction.equalsIgnoreCase(scope.optString("mode", "").trim());
+            if (!isExplicitHandoff) continue;
+            String clientId = scope.optString("clientId", "").trim();
+            if (!clientId.isEmpty() && !expectedClientId.equals(clientId)) continue;
+            String requestId = scope.optString("requestId", entry.optString("id", "")).trim();
+            String scopeToken = !requestId.isEmpty()
+                ? requestId
+                : (!safeTurnKey.isEmpty() ? safeTurnKey : "epoch-" + currentTurnEpoch(expectedClientId));
+            String requestKey = VIEW_TYPE_BROWSER_COMMAND + "|" + expectedClientId + "|" + scopeToken + "|" + subaction;
+            matched = new PreparedBrowserCommand(
+                requestKey,
+                expectedClientId,
+                "alpha",
+                subaction,
+                false,
+                requestKey
+            );
+        }
+        return matched;
+    }
+
+    /** Extracts a {@code view:interact} {@code browser-command} frame for {@code back}, {@code forward}, or {@code reload}. */
+    public static PreparedBrowserCommand extractBrowserCommandInteract(
+        JSONObject event,
+        String expectedClientId
+    ) {
+        if (event == null || !"view:interact".equals(event.optString("type", "").trim())) return null;
+        if (!"browser".equals(event.optString("viewId", "").trim())) return null;
+        if (!"gui".equals(event.optString("viewType", "").trim())) return null;
+        if (!CAPABILITY_BROWSER_COMMAND.equals(event.optString("capability", "").trim())) return null;
+        String requestId = event.optString("requestId", "").trim();
+        String installationId = event.optString("installationId", "").trim();
+        String frameClientId = event.optString("clientId", "").trim();
+        String resolvedClientId = !frameClientId.isEmpty()
+            ? frameClientId
+            : (expectedClientId == null ? "" : expectedClientId.trim());
+        if (requestId.isEmpty() || installationId.isEmpty() || resolvedClientId.isEmpty()) return null;
+        if (expectedClientId != null && !expectedClientId.isBlank() && !expectedClientId.equals(resolvedClientId)) {
+            return null;
+        }
+        JSONObject params = event.optJSONObject("params");
+        if (params == null) return null;
+        JSONObject command = params.optJSONObject("command");
+        String rawSubaction = command != null
+            ? command.optString("subaction", "")
+            : params.optString("subaction", params.optString("action", ""));
+        String subaction = normalizeBrowserSubaction(rawSubaction);
+        if (subaction == null) return null;
+        return new PreparedBrowserCommand(
+            requestId,
+            resolvedClientId,
+            installationId,
+            subaction,
+            true,
+            requestId
+        );
+    }
+
+    /** Extracts the final prepared {@code VIEWS} (or Maps / Browser command) handoff matching {@code expectedClientId}. */
     public static PreparedView extractPreparedView(JSONArray actionResults, String expectedClientId) {
+        return extractPreparedView(actionResults, expectedClientId, "");
+    }
+
+    /** Extracts the final prepared {@code VIEWS} (or Maps / Browser command) handoff scoped to {@code turnKey}. */
+    public static PreparedView extractPreparedView(
+        JSONArray actionResults,
+        String expectedClientId,
+        String turnKey
+    ) {
         if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
         PreparedView matched = null;
         for (int index = 0; index < actionResults.length(); index++) {
@@ -793,19 +1209,395 @@ public final class AlphaHeadlessViewOpenHandler {
                 subview.isEmpty() ? null : subview
             );
         }
-        return matched;
+        PreparedMapsHandoff mapsHandoff = extractPreparedMapsHandoff(actionResults, expectedClientId, turnKey);
+        if (matched != null) {
+            if ("maps".equals(matched.viewId()) && mapsHandoff != null) {
+                String serialized = mapsHandoff.serialize();
+                if (!serialized.isEmpty()) {
+                    return new PreparedView(
+                        matched.requestId(),
+                        matched.clientId(),
+                        matched.viewId(),
+                        matched.viewType(),
+                        matched.installationId(),
+                        MAPS_HANDOFF_SUBVIEW_PREFIX + serialized
+                    );
+                }
+            }
+            return matched;
+        }
+        if (mapsHandoff != null) {
+            String serialized = mapsHandoff.serialize();
+            if (!serialized.isEmpty()) {
+                return new PreparedView(
+                    mapsHandoff.requestKey(),
+                    expectedClientId,
+                    "maps",
+                    VIEW_TYPE_MAPS_HANDOFF,
+                    "alpha",
+                    serialized
+                );
+            }
+        }
+        PreparedBrowserCommand browserCommand = extractPreparedBrowserCommand(actionResults, expectedClientId, turnKey);
+        if (browserCommand != null) {
+            return new PreparedView(
+                browserCommand.requestKey(),
+                expectedClientId,
+                "browser",
+                VIEW_TYPE_BROWSER_COMMAND,
+                "alpha",
+                browserCommand.subaction()
+            );
+        }
+        return null;
     }
 
-    /** Dispatches a prepared {@code VIEWS} handoff asynchronously on the Headless Core worker. */
+    /** Dispatches a prepared {@code VIEWS}, Maps, or Browser command handoff asynchronously on the Headless Core worker. */
     public static void dispatchPreparedAsync(Context context, AgentChannel channel, PreparedView prepared) {
-        if (context == null || channel == null || prepared == null) return;
-        if (!claimDedupAllow(prepared.requestId())) return;
+        if (context == null || prepared == null) return;
+        boolean directHandoff = prepared.isMapsHandoff() || prepared.isBrowserCommand();
+        if (!directHandoff && channel == null) return;
+        if (directHandoff) {
+            if (!handoffDedupAllow(prepared.requestId())) return;
+        } else {
+            if (!claimDedupAllow(prepared.requestId())) return;
+        }
         Context appContext = context.getApplicationContext();
         VIEW_EXECUTOR.execute(() -> {
             AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
-            executePreparedView(prepared, policy, createAndroidExecutor(appContext), (method, path, body) ->
-                channel.request(CallerKind.RENDERER, method, path, body));
+            LaunchExecutor executor = createAndroidExecutor(appContext);
+            AgentRpc rpc = channel == null
+                ? null
+                : (method, path, body) -> channel.request(CallerKind.RENDERER, method, path, body);
+            executePreparedView(prepared, policy, executor, rpc);
         });
+    }
+
+    /** Dispatches a prepared {@code MAPS_NAVIGATION_START} or {@code MAPS_SELECT} handoff asynchronously. */
+    public static void dispatchMapsHandoffAsync(Context context, PreparedMapsHandoff prepared) {
+        if (context == null || prepared == null) return;
+        if (prepared.buildAlphaUri().isEmpty()) return;
+        if (!handoffDedupAllow(prepared.requestKey())) return;
+        Context appContext = context.getApplicationContext();
+        VIEW_EXECUTOR.execute(() -> {
+            AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+            executeMapsHandoff(prepared, policy, createAndroidExecutor(appContext));
+        });
+    }
+
+    /** Executes a prepared {@code MAPS_NAVIGATION_START} or {@code MAPS_SELECT} handoff synchronously. */
+    public static boolean executeMapsHandoff(
+        PreparedMapsHandoff prepared,
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor
+    ) {
+        return launchMapsHandoff(policy, executor, prepared, null);
+    }
+
+    /** Opens a validated {@code alpha://maps/navigate} or {@code alpha://maps/place} handoff inside native Maps. */
+    public static boolean launchMapsHandoff(
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        PreparedMapsHandoff prepared,
+        String claimId
+    ) {
+        if (policy == null || executor == null || prepared == null) return false;
+        String deepUri = prepared.buildAlphaUri();
+        if (deepUri.isEmpty()) return false;
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "maps");
+        if (candidates.isEmpty()) return false;
+        String payloadJson = prepared.toPayloadJson();
+        boolean awaitCallback = claimId != null && !claimId.isEmpty();
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!executor.isSignedAlphaInstalled(pkg)) continue;
+            CompletableFuture<Boolean> callbackResult = awaitCallback ? new CompletableFuture<>() : null;
+            if (executor.launchAgentOpen(
+                pkg,
+                deepUri,
+                claimId,
+                payloadJson,
+                callbackResult == null ? null : callbackResult::complete
+            )) {
+                executor.collapseOverlay();
+                if (!awaitCallback) return true;
+                try {
+                    Boolean confirmed = callbackResult.get(ACTION_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    return !Boolean.FALSE.equals(confirmed);
+                } catch (Exception timedOut) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Dispatches {@code alpha://browser/back}, {@code /forward}, or {@code /reload} to signed native Alpha Browser. */
+    public static boolean launchBrowserCommand(
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        String rawSubaction,
+        String claimId
+    ) {
+        if (policy == null || executor == null) return false;
+        String subaction = normalizeBrowserSubaction(rawSubaction);
+        if (subaction == null) return false;
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, "browser");
+        if (candidates.isEmpty()) return false;
+        String deepUri = AlphaIpcContract.SCHEME_ALPHA + "://browser/" + subaction;
+        String payloadJson;
+        try {
+            payloadJson = new JSONObject().put("view", "Browser").put("action", subaction).toString();
+        } catch (JSONException ignored) {
+            payloadJson = "";
+        }
+        boolean awaitCallback = claimId != null && !claimId.isEmpty();
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!executor.isSignedAlphaInstalled(pkg)) continue;
+            CompletableFuture<Boolean> callbackResult = awaitCallback ? new CompletableFuture<>() : null;
+            if (executor.launchAgentOpen(
+                pkg,
+                deepUri,
+                claimId,
+                payloadJson,
+                callbackResult == null ? null : callbackResult::complete
+            )) {
+                executor.collapseOverlay();
+                if (!awaitCallback) return true;
+                try {
+                    Boolean confirmed = callbackResult.get(ACTION_CALLBACK_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    return !Boolean.FALSE.equals(confirmed);
+                } catch (Exception timedOut) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Executes a {@code view:interact} {@code browser-command} frame (claim -> native Browser -> interact-result). */
+    public static boolean executeBrowserInteractFrame(
+        PreparedBrowserCommand command,
+        AlphaSuitePolicy policy,
+        LaunchExecutor executor,
+        AgentRpc rpc
+    ) {
+        if (command == null || !command.interactFrame() || policy == null || executor == null || rpc == null) {
+            return false;
+        }
+        String subaction = normalizeBrowserSubaction(command.subaction());
+        if (subaction == null) return false;
+        try {
+            JSONObject claimReq = new JSONObject()
+                .put("requestId", command.requestId())
+                .put("clientId", command.clientId())
+                .put("viewId", "browser")
+                .put("viewType", "gui")
+                .put("installationId", command.installationId());
+            AgentChannel.Response claimResp = rpc.request(
+                "POST",
+                ROUTE_INTERACT_CLAIM,
+                claimReq.toString().getBytes(StandardCharsets.UTF_8)
+            ).get(AGENT_RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (claimResp == null || claimResp.status() != 200 || claimResp.body() == null) {
+                return false;
+            }
+            JSONObject claimJson = new JSONObject(new String(claimResp.body(), StandardCharsets.UTF_8));
+            String claimId = claimJson.optString("claimId", "").trim();
+            if (claimId.isEmpty()) return false;
+
+            boolean dispatched = launchBrowserCommand(policy, executor, subaction, claimId);
+            JSONObject resultReq = new JSONObject()
+                .put("requestId", command.requestId())
+                .put("clientId", command.clientId())
+                .put("viewId", "browser")
+                .put("viewType", "gui")
+                .put("installationId", command.installationId())
+                .put("claimId", claimId)
+                .put("success", dispatched);
+            if (dispatched) {
+                resultReq.put("result", new JSONObject()
+                    .put("ok", true)
+                    .put("data", new JSONObject()
+                        .put("dispatched", true)
+                        .put("completed", false)
+                        .put("requiresReadback", false)));
+            } else {
+                resultReq.put("error", "Browser could not run " + subaction + " right now.");
+            }
+            rpc.request(
+                "POST",
+                ROUTE_INTERACT_RESULT,
+                resultReq.toString().getBytes(StandardCharsets.UTF_8)
+            ).get(AGENT_RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            return dispatched;
+        } catch (Exception failed) {
+            warnQuietly("Browser interact failed for " + subaction + ": " + failed.getMessage());
+            return false;
+        }
+    }
+
+    /** Handles an incoming {@code Topic.VIEW} {@code view:interact} frame asynchronously on the Headless Core worker. */
+    public static boolean handleViewInteractEventAsync(
+        Context context,
+        AgentChannel channel,
+        String expectedClientId,
+        JSONObject event
+    ) {
+        if (context == null || channel == null || event == null) return false;
+        PreparedBrowserCommand command = extractBrowserCommandInteract(event, expectedClientId);
+        if (command != null) {
+            if (!claimDedupAllow(command.requestId())) return false;
+            Context appContext = context.getApplicationContext();
+            VIEW_EXECUTOR.execute(() -> {
+                AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+                executeBrowserInteractFrame(
+                    command,
+                    policy,
+                    createAndroidExecutor(appContext),
+                    (method, path, body) -> channel.request(CallerKind.RENDERER, method, path, body)
+                );
+            });
+            return true;
+        }
+        PreparedBrowserCommand unsupported = extractUnsupportedBrowserCommandInteract(event, expectedClientId);
+        if (unsupported != null && claimDedupAllow(unsupported.requestId())) {
+            VIEW_EXECUTOR.execute(() -> failUnsupportedBrowserInteractFrame(
+                unsupported,
+                (method, path, body) -> channel.request(CallerKind.RENDERER, method, path, body)
+            ));
+            return true;
+        }
+        return false;
+    }
+
+    private static PreparedBrowserCommand extractUnsupportedBrowserCommandInteract(
+        JSONObject event,
+        String expectedClientId
+    ) {
+        if (event == null || !"view:interact".equals(event.optString("type", "").trim())) return null;
+        if (!"browser".equals(event.optString("viewId", "").trim())) return null;
+        if (!"gui".equals(event.optString("viewType", "").trim())) return null;
+        if (!CAPABILITY_BROWSER_COMMAND.equals(event.optString("capability", "").trim())) return null;
+        String requestId = event.optString("requestId", "").trim();
+        String installationId = event.optString("installationId", "").trim();
+        String frameClientId = event.optString("clientId", "").trim();
+        String resolvedClientId = !frameClientId.isEmpty()
+            ? frameClientId
+            : (expectedClientId == null ? "" : expectedClientId.trim());
+        if (requestId.isEmpty() || installationId.isEmpty() || resolvedClientId.isEmpty()) return null;
+        if (expectedClientId != null && !expectedClientId.isBlank() && !expectedClientId.equals(resolvedClientId)) {
+            return null;
+        }
+        JSONObject params = event.optJSONObject("params");
+        JSONObject command = params == null ? null : params.optJSONObject("command");
+        String rawSubaction = command != null
+            ? command.optString("subaction", "")
+            : (params == null ? "" : params.optString("subaction", params.optString("action", "")));
+        if (normalizeBrowserSubaction(rawSubaction) != null) return null;
+        String safeLabel = rawSubaction == null ? "" : rawSubaction.trim();
+        return new PreparedBrowserCommand(requestId, resolvedClientId, installationId, safeLabel, true, requestId);
+    }
+
+    private static void failUnsupportedBrowserInteractFrame(PreparedBrowserCommand command, AgentRpc rpc) {
+        try {
+            JSONObject claimReq = new JSONObject()
+                .put("requestId", command.requestId())
+                .put("clientId", command.clientId())
+                .put("viewId", "browser")
+                .put("viewType", "gui")
+                .put("installationId", command.installationId());
+            AgentChannel.Response claimResp = rpc.request(
+                "POST",
+                ROUTE_INTERACT_CLAIM,
+                claimReq.toString().getBytes(StandardCharsets.UTF_8)
+            ).get(AGENT_RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+            if (claimResp == null || claimResp.status() != 200 || claimResp.body() == null) return;
+            JSONObject claimJson = new JSONObject(new String(claimResp.body(), StandardCharsets.UTF_8));
+            String claimId = claimJson.optString("claimId", "").trim();
+            if (claimId.isEmpty()) return;
+            JSONObject resultReq = new JSONObject()
+                .put("requestId", command.requestId())
+                .put("clientId", command.clientId())
+                .put("viewId", "browser")
+                .put("viewType", "gui")
+                .put("installationId", command.installationId())
+                .put("claimId", claimId)
+                .put("success", false)
+                .put("error", "Unsupported browser command");
+            rpc.request(
+                "POST",
+                ROUTE_INTERACT_RESULT,
+                resultReq.toString().getBytes(StandardCharsets.UTF_8)
+            ).get(AGENT_RPC_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Subscribes Headless Core to {@code Topic.VIEW} for {@code clientId} so live {@code view:interact} browser commands succeed. */
+    public static void ensureViewInteractFeed(Context context, String clientId) {
+        if (context == null || !BuildConfig.ALPHA_CORE_HEADLESS
+            || clientId == null || !CLIENT_ID_PATTERN.matcher(clientId).matches()) {
+            return;
+        }
+        AgentChannel channel;
+        try {
+            channel = AgentService.channel();
+        } catch (Throwable unavailable) {
+            return;
+        }
+        ensureViewInteractFeed(context, channel, clientId);
+    }
+
+    /** Subscribes {@code channel} to {@code Topic.VIEW} for {@code clientId} with bounded active subscription retention. */
+    public static void ensureViewInteractFeed(Context context, AgentChannel channel, String clientId) {
+        if (context == null || channel == null
+            || clientId == null || !CLIENT_ID_PATTERN.matcher(clientId).matches()) {
+            return;
+        }
+        Context appContext = context.getApplicationContext();
+        synchronized (ACTIVE_VIEW_FEED_SUBSCRIPTIONS) {
+            if (ACTIVE_VIEW_FEED_SUBSCRIPTIONS.containsKey(clientId)) {
+                return;
+            }
+            while (ACTIVE_VIEW_FEED_SUBSCRIPTIONS.size() >= MAX_VIEW_FEED_SUBSCRIPTIONS) {
+                Iterator<Map.Entry<String, String>> it = ACTIVE_VIEW_FEED_SUBSCRIPTIONS.entrySet().iterator();
+                if (!it.hasNext()) break;
+                Map.Entry<String, String> eldest = it.next();
+                it.remove();
+                try {
+                    channel.abort(VIEW_FEED_OWNER, eldest.getValue());
+                } catch (Throwable ignored) {
+                }
+            }
+            String subId = "hv-" + UUID.randomUUID();
+            FailCode refused;
+            try {
+                refused = channel.subscribe(VIEW_FEED_OWNER, subId, Topic.VIEW, clientId, new AgentChannel.Listener() {
+                    @Override public void head(String id, long index, int status, Map<String, String> headers) {}
+                    @Override public void chunk(String id, long index, byte[] data) {}
+
+                    @Override public void event(String id, long index, JSONObject event) {
+                        handleViewInteractEventAsync(appContext, channel, clientId, event);
+                    }
+
+                    @Override public void settled(String id, Outcome outcome, byte[] body) {
+                        synchronized (ACTIVE_VIEW_FEED_SUBSCRIPTIONS) {
+                            if (subId.equals(ACTIVE_VIEW_FEED_SUBSCRIPTIONS.get(clientId))) {
+                                ACTIVE_VIEW_FEED_SUBSCRIPTIONS.remove(clientId);
+                            }
+                        }
+                    }
+                });
+            } catch (Throwable unavailable) {
+                return;
+            }
+            if (refused == null) {
+                ACTIVE_VIEW_FEED_SUBSCRIPTIONS.put(clientId, subId);
+            }
+        }
     }
 
     /** Dispatches a prepared {@code BROWSER_OPEN} handoff asynchronously, gating non-{@code atOnce} opens behind owner review. */
@@ -901,7 +1693,7 @@ public final class AlphaHeadlessViewOpenHandler {
         handleSseEventAsync(context, channel, event, expectedClientId, null);
     }
 
-    /** Dispatches any prepared {@code VIEWS} or {@code BROWSER_OPEN} handoff found inside an SSE event on a background thread. */
+    /** Dispatches any prepared {@code VIEWS}, Maps, or {@code BROWSER_OPEN} handoff found inside an SSE event on a background thread. */
     public static void handleSseEventAsync(
         Context context,
         AgentChannel channel,
@@ -913,21 +1705,28 @@ public final class AlphaHeadlessViewOpenHandler {
             return;
         }
         JSONArray actionResults = event.optJSONArray("actionResults");
-        PreparedView prepared = extractPreparedView(actionResults, expectedClientId);
+        String turnKey = extractTurnKey(event, UUID.randomUUID().toString());
+        PreparedView prepared = extractPreparedView(actionResults, expectedClientId, turnKey);
         if (prepared != null) {
             dispatchPreparedAsync(context, channel, prepared);
+        }
+        if (prepared == null || !"maps".equals(prepared.viewId())) {
+            PreparedMapsHandoff mapsHandoff = extractPreparedMapsHandoff(actionResults, expectedClientId, turnKey);
+            if (mapsHandoff != null) {
+                dispatchMapsHandoffAsync(context, mapsHandoff);
+            }
         }
         PreparedBrowserOpen browserOpen = extractPreparedBrowserOpen(
             actionResults,
             expectedClientId,
-            extractTurnKey(event, UUID.randomUUID().toString())
+            turnKey
         );
         if (browserOpen != null) {
             dispatchBrowserOpenAsync(context, browserOpen, reviewer);
         }
     }
 
-    /** Dispatches any prepared {@code VIEWS} or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
+    /** Dispatches any prepared {@code VIEWS}, Maps, or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
     public static void handleUnaryReplyBytesAsync(
         Context context,
         AgentChannel channel,
@@ -937,7 +1736,7 @@ public final class AlphaHeadlessViewOpenHandler {
         handleUnaryReplyBytesAsync(context, channel, replyBody, expectedClientId, null);
     }
 
-    /** Dispatches any prepared {@code VIEWS} or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
+    /** Dispatches any prepared {@code VIEWS}, Maps, or {@code BROWSER_OPEN} handoff found inside a unary JSON reply body. */
     public static void handleUnaryReplyBytesAsync(
         Context context,
         AgentChannel channel,
@@ -952,14 +1751,21 @@ public final class AlphaHeadlessViewOpenHandler {
         try {
             JSONObject root = new JSONObject(new String(replyBody, StandardCharsets.UTF_8));
             JSONArray actionResults = root.optJSONArray("actionResults");
-            PreparedView prepared = extractPreparedView(actionResults, expectedClientId);
+            String turnKey = extractTurnKey(root, UUID.randomUUID().toString());
+            PreparedView prepared = extractPreparedView(actionResults, expectedClientId, turnKey);
             if (prepared != null) {
                 dispatchPreparedAsync(context, channel, prepared);
+            }
+            if (prepared == null || !"maps".equals(prepared.viewId())) {
+                PreparedMapsHandoff mapsHandoff = extractPreparedMapsHandoff(actionResults, expectedClientId, turnKey);
+                if (mapsHandoff != null) {
+                    dispatchMapsHandoffAsync(context, mapsHandoff);
+                }
             }
             PreparedBrowserOpen browserOpen = extractPreparedBrowserOpen(
                 actionResults,
                 expectedClientId,
-                extractTurnKey(root, UUID.randomUUID().toString())
+                turnKey
             );
             if (browserOpen != null) {
                 dispatchBrowserOpenAsync(context, browserOpen, reviewer);
@@ -1011,6 +1817,82 @@ public final class AlphaHeadlessViewOpenHandler {
         return CLAIMED_BROWSER_OPEN_KEYS.add(requestKey);
     }
 
+    private static boolean handoffDedupAllow(String requestKey) {
+        if (requestKey == null || requestKey.isBlank()) return false;
+        long now = System.currentTimeMillis();
+        synchronized (RECENT_HANDOFF_MS) {
+            Long previous = RECENT_HANDOFF_MS.get(requestKey);
+            if (previous != null && (now - previous) < HANDOFF_DEDUP_WINDOW_MS) {
+                return false;
+            }
+            RECENT_HANDOFF_MS.put(requestKey, now);
+            return true;
+        }
+    }
+
+    private static void bumpTurnEpoch(String clientId) {
+        if (clientId == null || clientId.isBlank()) return;
+        TURN_EPOCHS.computeIfAbsent(clientId, ignored -> new AtomicLong(0L)).incrementAndGet();
+        if (TURN_EPOCHS.size() > MAX_RECENT_REQUEST_IDS) {
+            TURN_EPOCHS.clear();
+        }
+    }
+
+    private static long currentTurnEpoch(String clientId) {
+        if (clientId == null || clientId.isBlank()) return 0L;
+        AtomicLong counter = TURN_EPOCHS.get(clientId);
+        return counter == null ? 0L : counter.get();
+    }
+
+    private static String encodeQueryValue(String value) {
+        return URLEncoder.encode(value.trim(), StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    private static String blankToNull(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private static Double extractCoordinate(JSONObject placeObj, boolean latitude) {
+        if (placeObj == null) return null;
+        JSONObject coords = placeObj.optJSONObject("coordinates");
+        if (coords != null) {
+            Double nested = readFiniteNumber(coords, latitude ? new String[] { "latitude", "lat" } : new String[] { "longitude", "lng", "lon" });
+            if (nested != null) return nested;
+        }
+        return readFiniteNumber(placeObj, latitude ? new String[] { "latitude", "lat" } : new String[] { "longitude", "lng", "lon" });
+    }
+
+    private static Double readFiniteNumber(JSONObject obj, String[] keys) {
+        for (String key : keys) {
+            if (!obj.has(key) || obj.isNull(key)) continue;
+            double value = obj.optDouble(key, Double.NaN);
+            if (Double.isFinite(value)) return value;
+        }
+        return null;
+    }
+
+    private static String normalizeTravelMode(String raw) {
+        if (raw == null || raw.isBlank()) return "drive";
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "w", "walk", "walking", "foot" -> "walk";
+            case "b", "bike", "bicycle", "cycling" -> "bicycle";
+            case "r", "transit" -> "transit";
+            default -> "drive";
+        };
+    }
+
+    private static String normalizeBrowserSubaction(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        return switch (raw.trim().toLowerCase(Locale.ROOT)) {
+            case "back" -> "back";
+            case "forward" -> "forward";
+            case "reload", "refresh" -> "reload";
+            default -> null;
+        };
+    }
+
     /** Executes the full claim -> native launch + overlay collapse -> interact-result handoff synchronously. */
     public static boolean executePreparedView(
         PreparedView prepared,
@@ -1018,7 +1900,15 @@ public final class AlphaHeadlessViewOpenHandler {
         LaunchExecutor executor,
         AgentRpc rpc
     ) {
-        if (prepared == null || policy == null || executor == null || rpc == null) return false;
+        if (prepared == null || policy == null || executor == null) return false;
+        if (prepared.isMapsHandoff()) {
+            PreparedMapsHandoff handoff = PreparedMapsHandoff.deserialize(prepared.subview());
+            return executeMapsHandoff(handoff, policy, executor);
+        }
+        if (prepared.isBrowserCommand()) {
+            return launchBrowserCommand(policy, executor, prepared.subview(), null);
+        }
+        if (rpc == null) return false;
         try {
             JSONObject claimReq = new JSONObject()
                 .put("requestId", prepared.requestId())
@@ -1042,7 +1932,19 @@ public final class AlphaHeadlessViewOpenHandler {
             if (claimId.isEmpty()) return false;
             JSONObject savedTarget = claimJson.optJSONObject("target");
 
-            boolean switched = launchView(policy, executor, prepared.viewId(), claimId, prepared.isSavedNote(), savedTarget);
+            boolean switched;
+            if ("maps".equals(prepared.viewId())
+                && prepared.subview() != null
+                && prepared.subview().startsWith(MAPS_HANDOFF_SUBVIEW_PREFIX)) {
+                PreparedMapsHandoff handoff = PreparedMapsHandoff.deserialize(
+                    prepared.subview().substring(MAPS_HANDOFF_SUBVIEW_PREFIX.length())
+                );
+                switched = handoff != null
+                    ? launchMapsHandoff(policy, executor, handoff, claimId)
+                    : launchView(policy, executor, prepared.viewId(), claimId, false, savedTarget);
+            } else {
+                switched = launchView(policy, executor, prepared.viewId(), claimId, prepared.isSavedNote(), savedTarget);
+            }
             JSONObject resultObj = new JSONObject().put("switched", switched);
             if (prepared.isSavedNote() && switched && savedTarget != null) {
                 resultObj.put("shown", savedTarget);
@@ -1083,6 +1985,18 @@ public final class AlphaHeadlessViewOpenHandler {
         if (route.home()) {
             executor.collapseOverlay();
             return executor.launchHome();
+        }
+        if (route.systemSettingsAction() != null && !route.systemSettingsAction().isBlank()) {
+            if (executor.launchSystemSettings(route.systemSettingsAction())) {
+                executor.collapseOverlay();
+                return true;
+            }
+            if (route.fallbackSystemSettingsAction() != null
+                && !route.fallbackSystemSettingsAction().isBlank()
+                && executor.launchSystemSettings(route.fallbackSystemSettingsAction())) {
+                executor.collapseOverlay();
+                return true;
+            }
         }
         String noteId = null;
         if (savedNote) {
@@ -1543,6 +2457,21 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (route != null && !route.isBlank()) {
                     intent.putExtra(OS_SETTINGS_EXTRA_ROUTE, route.trim());
                 }
+                if (pm.resolveActivity(intent, 0) == null) {
+                    return false;
+                }
+                try {
+                    appContext.startActivity(intent);
+                    return true;
+                } catch (RuntimeException unavailable) {
+                    return false;
+                }
+            }
+
+            @Override public boolean launchSystemSettings(String action) {
+                PackageManager pm = appContext.getPackageManager();
+                if (pm == null || action == null || action.isBlank()) return false;
+                Intent intent = new Intent(action.trim()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                 if (pm.resolveActivity(intent, 0) == null) {
                     return false;
                 }

@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.browser
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
@@ -464,6 +465,85 @@ class BrowserLogicTest {
 
         assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult("null"))
         assertNull(BrowserPageExtractionCodec.parseEvaluateJavascriptResult(""))
+    }
+
+    @Test
+    fun agentOpenBackForwardAndReloadDispatchCommandsAndRefusePrivateOrBlankTabs() {
+        val store = createStore()
+        var blankErr: String? = null
+        val blankReload = VerifiedAgentOpen(
+            uri = "alpha://browser/reload",
+            claimId = "br-blank",
+            ticket = 1,
+            nonce = "n-blank",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> blankErr = err },
+        )
+        assertFalse(BrowserAgentOpenHandler.apply(store, blankReload))
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, blankErr)
+
+        assertTrue(store.navigateActiveTab("https://example.org/docs"))
+        store.setActiveSheet(BrowserSheet.HISTORY)
+
+        var backReply: String? = null
+        val backOpen = VerifiedAgentOpen(
+            uri = "alpha://browser/back",
+            claimId = "br-back",
+            ticket = 2,
+            nonce = "n-back",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, res, _ -> backReply = res },
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, backOpen))
+        assertEquals(BrowserNavAction.GoBack, store.uiState.value.activeTab?.lastCommand?.action)
+        assertEquals(BrowserSheet.NONE, store.uiState.value.activeSheet)
+        assertTrue(backReply.orEmpty().contains(""""action":"back""""))
+
+        val forwardOpen = VerifiedAgentOpen(
+            uri = "alpha://browser/forward",
+            claimId = "br-fwd",
+            ticket = 3,
+            nonce = "n-fwd",
+            payload = null,
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, forwardOpen))
+        assertEquals(BrowserNavAction.GoForward, store.uiState.value.activeTab?.lastCommand?.action)
+
+        val reloadOpen = VerifiedAgentOpen(
+            uri = "alpha://browser/reload",
+            claimId = "br-reload",
+            ticket = 4,
+            nonce = "n-reload",
+            payload = null,
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, reloadOpen))
+        assertEquals(BrowserNavAction.Reload, store.uiState.value.activeTab?.lastCommand?.action)
+
+        val refreshOpen = VerifiedAgentOpen(
+            uri = "alpha://browser/refresh",
+            claimId = "br-refresh",
+            ticket = 5,
+            nonce = "n-refresh",
+            payload = null,
+        )
+        assertTrue(BrowserAgentOpenHandler.apply(store, refreshOpen))
+        assertEquals(BrowserNavAction.Reload, store.uiState.value.activeTab?.lastCommand?.action)
+
+        store.openNewTab(isPrivate = true)
+        assertTrue(store.navigateActiveTab("https://private.example.org"))
+        val commandBeforeRefusal = store.uiState.value.activeTab?.lastCommand
+        var refusedErr: String? = null
+        val privateBack = VerifiedAgentOpen(
+            uri = "alpha://browser/back",
+            claimId = "br-priv",
+            ticket = 6,
+            nonce = "n-priv",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, err -> refusedErr = err },
+        )
+        assertFalse(BrowserAgentOpenHandler.apply(store, privateBack))
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
+        assertEquals(commandBeforeRefusal, store.uiState.value.activeTab?.lastCommand)
     }
 
     private fun BrowserStore.bookmarksIsEmpty(state: BrowserUiState): Boolean = state.bookmarks.isEmpty()
