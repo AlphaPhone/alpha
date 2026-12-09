@@ -2,7 +2,10 @@ package ai.alphacompute.playinstaller;
 
 import android.app.PendingIntent;
 import android.app.Service;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
@@ -29,6 +32,9 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Privileged installer service that stages user-requested Sandboxed Google Play
@@ -72,8 +78,12 @@ public final class AlphaPlayInstallerService extends Service {
     /** Binder transaction code for single-package verified APK installation via ParcelFileDescriptor. */
     public static final int TRANSACTION_INSTALL_PACKAGE = IBinder.FIRST_CALL_TRANSACTION;
 
+    /** Binder transaction code for multi-split verified APK installation via ParcelFileDescriptors. */
+    public static final int TRANSACTION_INSTALL_PACKAGE_SPLITS = IBinder.FIRST_CALL_TRANSACTION + 1;
+
     private static final int COPY_BUFFER_BYTES = 64 * 1024;
     private static final long MAX_IPC_APK_BYTES = 512L * 1024L * 1024L;
+    private static final long COMMIT_TIMEOUT_MS = 120_000L;
 
     private final LocalBinder localBinder = new LocalBinder();
 
@@ -111,23 +121,79 @@ public final class AlphaPlayInstallerService extends Service {
                 try (ParcelFileDescriptor ownedFd = apkFd) {
                     result = installVerifiedStagedApk(entry, ownedFd);
                 } catch (IOException closeError) {
-                    if (reply != null) {
-                        reply.writeNoException();
-                        reply.writeInt(0);
-                        reply.writeString("APK_FD_CLOSE_ERROR");
-                        reply.writeString(closeError.getMessage());
-                    }
+                    writeVerificationReply(
+                            reply,
+                            PlayPackageVerifier.VerificationResult.fail(
+                                    "APK_FD_CLOSE_ERROR", closeError.getMessage()));
                     return true;
                 }
-                if (reply != null) {
-                    reply.writeNoException();
-                    reply.writeInt(result.ok() ? 1 : 0);
-                    reply.writeString(result.failureCode());
-                    reply.writeString(result.message());
+                writeVerificationReply(reply, result);
+                return true;
+            }
+            if (code == TRANSACTION_INSTALL_PACKAGE_SPLITS) {
+                data.enforceInterface(BINDER_DESCRIPTOR);
+                enforceAlphaCaller();
+                final String packageName = data.readString();
+                final long versionCode = data.readLong();
+                final String signerSha256 = data.readString();
+                final int splitCount = data.readInt();
+                if (splitCount <= 0 || splitCount > PlayPackageVerifier.MAX_SPLITS_PER_PACKAGE) {
+                    writeVerificationReply(
+                            reply,
+                            PlayPackageVerifier.VerificationResult.fail(
+                                    "INVALID_SPLIT_COUNT",
+                                    "Split count outside bounds: " + splitCount));
+                    return true;
                 }
+                final List<PlayPackageVerifier.SplitApkEntry> splits = new ArrayList<>(splitCount);
+                final List<ParcelFileDescriptor> splitFds = new ArrayList<>(splitCount);
+                PlayPackageVerifier.VerificationResult result;
+                try {
+                    for (int index = 0; index < splitCount; index++) {
+                        final String apkFileName = data.readString();
+                        final String apkSha256 = data.readString();
+                        final long sizeBytes = data.readLong();
+                        final ParcelFileDescriptor fd = data.readInt() != 0
+                                ? ParcelFileDescriptor.CREATOR.createFromParcel(data)
+                                : null;
+                        splits.add(new PlayPackageVerifier.SplitApkEntry(apkFileName, apkSha256, sizeBytes));
+                        splitFds.add(fd);
+                    }
+                    final PlayPackageVerifier.MultiSplitPackageEntry entry =
+                            new PlayPackageVerifier.MultiSplitPackageEntry(
+                                    packageName,
+                                    versionCode,
+                                    signerSha256,
+                                    splits);
+                    result = installVerifiedStagedSplits(entry, splitFds);
+                } finally {
+                    closeAllDescriptors(splitFds);
+                }
+                writeVerificationReply(reply, result);
                 return true;
             }
             return super.onTransact(code, data, reply, flags);
+        }
+    }
+
+    private static void writeVerificationReply(
+            Parcel reply, PlayPackageVerifier.VerificationResult result) {
+        if (reply != null) {
+            reply.writeNoException();
+            reply.writeInt(result.ok() ? 1 : 0);
+            reply.writeString(result.failureCode());
+            reply.writeString(result.message());
+        }
+    }
+
+    private static void closeAllDescriptors(List<ParcelFileDescriptor> descriptors) {
+        for (ParcelFileDescriptor fd : descriptors) {
+            if (fd != null) {
+                try {
+                    fd.close();
+                } catch (IOException ignored) {
+                }
+            }
         }
     }
 
@@ -154,15 +220,49 @@ public final class AlphaPlayInstallerService extends Service {
         if (entry.sizeBytes() <= 0L || entry.sizeBytes() > MAX_IPC_APK_BYTES) {
             return PlayPackageVerifier.VerificationResult.fail("INVALID_SIZE", "APK size outside permitted bounds");
         }
+        final PlayPackageVerifier.MultiSplitPackageEntry wrapped =
+                new PlayPackageVerifier.MultiSplitPackageEntry(
+                        entry.packageName(),
+                        entry.versionCode(),
+                        entry.signerSha256(),
+                        List.of(new PlayPackageVerifier.SplitApkEntry(
+                                entry.apkFileName(),
+                                entry.apkSha256(),
+                                entry.sizeBytes())));
+        return installVerifiedStagedSplits(wrapped, List.of(apkFd));
+    }
+
+    /**
+     * Verifies a multi-split staged APK set delivered via read-only {@link ParcelFileDescriptor}s,
+     * enforces strict GSF -> GMS -> Play Store ordering against installed packages, verifies every
+     * split's SHA-256 digest and pinned official Google signing certificate, and commits all splits
+     * atomically into {@code /data/app} via a single {@link PackageInstaller.Session}.
+     */
+    public PlayPackageVerifier.VerificationResult installVerifiedStagedSplits(
+            PlayPackageVerifier.MultiSplitPackageEntry entry,
+            List<ParcelFileDescriptor> apkFds) {
+        enforceAlphaCaller();
+        final PlayPackageVerifier.VerificationResult metadataCheck =
+                PlayPackageVerifier.validateMultiSplitEntry(entry);
+        if (!metadataCheck.ok()) {
+            return metadataCheck;
+        }
+        final List<PlayPackageVerifier.SplitApkEntry> splits = entry.splits();
+        if (apkFds == null || apkFds.size() != splits.size()) {
+            return PlayPackageVerifier.VerificationResult.fail(
+                    "MISSING_APK_FD", "Staged APK descriptor count mismatch");
+        }
+        for (ParcelFileDescriptor fd : apkFds) {
+            if (fd == null) {
+                return PlayPackageVerifier.VerificationResult.fail(
+                        "MISSING_APK_FD", "Staged APK descriptor is missing");
+            }
+        }
         final String expectedNext = PlayPackageVerifier.nextRequiredPackage(installedPlayPackages());
         if (expectedNext == null || !expectedNext.equals(entry.packageName())) {
             return PlayPackageVerifier.VerificationResult.fail(
                     "ORDER_INVARIANT_BROKEN",
                     "Expected next install " + expectedNext + ", got " + entry.packageName());
-        }
-        final String safeName = entry.apkFileName();
-        if (safeName == null || safeName.contains("/") || safeName.contains("\\") || safeName.contains("..")) {
-            return PlayPackageVerifier.VerificationResult.fail("UNSAFE_FILENAME", "Unsafe APK filename: " + safeName);
         }
         final File cacheRoot = getCacheDir();
         if (cacheRoot == null) {
@@ -176,15 +276,21 @@ public final class AlphaPlayInstallerService extends Service {
                     "IPC_STAGE_FAILED",
                     "Failed creating IPC staging dir: " + ioError.getMessage());
         }
-        final Path stagedFile = tempDir.resolve(safeName).normalize();
-        final PlayPackageVerifier.VerificationResult result = stageVerifyAndCommit(entry, apkFd, tempDir, stagedFile);
+        final List<Path> stagedFiles = new ArrayList<>(splits.size());
+        final PlayPackageVerifier.VerificationResult result =
+                stageVerifyAndCommitSplits(entry, apkFds, tempDir, stagedFiles);
         final List<String> cleanupFailures = new ArrayList<>();
-        for (Path staged : List.of(stagedFile, tempDir)) {
+        for (Path staged : stagedFiles) {
             try {
                 Files.deleteIfExists(staged);
             } catch (IOException cleanupError) {
                 cleanupFailures.add(staged.getFileName() + ": " + cleanupError.getMessage());
             }
+        }
+        try {
+            Files.deleteIfExists(tempDir);
+        } catch (IOException cleanupError) {
+            cleanupFailures.add(tempDir.getFileName() + ": " + cleanupError.getMessage());
         }
         if (cleanupFailures.isEmpty()) {
             return result;
@@ -195,25 +301,37 @@ public final class AlphaPlayInstallerService extends Service {
                 result.message() + "; staging cleanup failed: " + String.join(", ", cleanupFailures));
     }
 
-    private PlayPackageVerifier.VerificationResult stageVerifyAndCommit(
-            PlayPackageVerifier.PlayPackageEntry entry, ParcelFileDescriptor apkFd, Path tempDir, Path stagedFile) {
-        if (!stagedFile.startsWith(tempDir.normalize())) {
-            return PlayPackageVerifier.VerificationResult.fail("PATH_ESCAPE", "APK escapes staging dir");
-        }
+    private PlayPackageVerifier.VerificationResult stageVerifyAndCommitSplits(
+            PlayPackageVerifier.MultiSplitPackageEntry entry,
+            List<ParcelFileDescriptor> apkFds,
+            Path tempDir,
+            List<Path> stagedFiles) {
+        final Path normalizedTemp = tempDir.normalize();
+        final List<PlayPackageVerifier.SplitApkEntry> splits = entry.splits();
+        final List<PlayPackageVerifier.ApkArchiveFacts> factsList = new ArrayList<>(splits.size());
         try {
-            final long copied = copyBounded(apkFd, stagedFile, entry.sizeBytes());
-            if (copied != entry.sizeBytes()) {
-                return PlayPackageVerifier.VerificationResult.fail(
-                        "APK_SIZE_MISMATCH",
-                        "Expected " + entry.sizeBytes() + " bytes, received " + copied);
+            for (int index = 0; index < splits.size(); index++) {
+                final PlayPackageVerifier.SplitApkEntry split = splits.get(index);
+                final Path stagedFile = normalizedTemp.resolve(split.apkFileName()).normalize();
+                if (!stagedFile.startsWith(normalizedTemp) || stagedFile.equals(normalizedTemp)) {
+                    return PlayPackageVerifier.VerificationResult.fail(
+                            "PATH_ESCAPE", "APK escapes staging dir: " + split.apkFileName());
+                }
+                stagedFiles.add(stagedFile);
+                final long copied = copyBounded(apkFds.get(index), stagedFile, split.sizeBytes());
+                if (copied != split.sizeBytes()) {
+                    return PlayPackageVerifier.VerificationResult.fail(
+                            "APK_SIZE_MISMATCH",
+                            "Expected " + split.sizeBytes() + " bytes, received " + copied);
+                }
+                factsList.add(readArchiveFacts(stagedFile));
             }
-            final PlayPackageVerifier.ApkArchiveFacts facts = readArchiveFacts(stagedFile);
             final PlayPackageVerifier.VerificationResult verified =
-                    PlayPackageVerifier.verifyApk(entry, stagedFile, facts);
+                    PlayPackageVerifier.verifySplitPackage(entry, stagedFiles, factsList);
             if (!verified.ok()) {
                 return verified;
             }
-            return commitUnprivilegedSession(entry, stagedFile);
+            return commitUnprivilegedMultiSplitSession(entry.packageName(), splits, stagedFiles);
         } catch (IOException ioError) {
             return PlayPackageVerifier.VerificationResult.fail(
                     "IPC_STAGE_FAILED",
@@ -302,8 +420,14 @@ public final class AlphaPlayInstallerService extends Service {
                         "ORDER_INVARIANT_BROKEN",
                         "Expected next install " + expectedNext + ", got " + entry.packageName());
             }
+            final PlayPackageVerifier.SplitApkEntry singleSplit =
+                    new PlayPackageVerifier.SplitApkEntry(
+                            entry.apkFileName(), entry.apkSha256(), entry.sizeBytes());
             final PlayPackageVerifier.VerificationResult commitResult =
-                    commitUnprivilegedSession(entry, verifiedPaths.get(entry.packageName()));
+                    commitUnprivilegedMultiSplitSession(
+                            entry.packageName(),
+                            List.of(singleSplit),
+                            List.of(verifiedPaths.get(entry.packageName())));
             if (!commitResult.ok()) {
                 return commitResult;
             }
@@ -343,33 +467,86 @@ public final class AlphaPlayInstallerService extends Service {
                 digests);
     }
 
-    /** Commits a single verified APK via PackageInstaller.Session into /data/app. */
-    private PlayPackageVerifier.VerificationResult commitUnprivilegedSession(
-            PlayPackageVerifier.PlayPackageEntry entry, Path apkPath) {
+    /** Commits one or more verified split APKs atomically via PackageInstaller.Session into /data/app. */
+    private PlayPackageVerifier.VerificationResult commitUnprivilegedMultiSplitSession(
+            String packageName,
+            List<PlayPackageVerifier.SplitApkEntry> splits,
+            List<Path> apkPaths) {
+        long totalBytes = 0L;
+        for (PlayPackageVerifier.SplitApkEntry split : splits) {
+            totalBytes += split.sizeBytes();
+        }
         final PackageInstaller installer = getPackageManager().getPackageInstaller();
         final PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-        params.setAppPackageName(entry.packageName());
+        params.setAppPackageName(packageName);
         params.setInstallLocation(PackageInfo.INSTALL_LOCATION_INTERNAL_ONLY);
-        params.setSize(entry.sizeBytes());
+        params.setSize(totalBytes);
         params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
 
         int sessionId = -1;
         PackageInstaller.Session session = null;
+        BroadcastReceiver commitReceiver = null;
         try {
             sessionId = installer.createSession(params);
             session = installer.openSession(sessionId);
-            try (InputStream input = Files.newInputStream(apkPath);
-                    OutputStream output = session.openWrite(
-                            entry.packageName() + ".apk", 0L, entry.sizeBytes())) {
-                final byte[] buffer = new byte[COPY_BUFFER_BYTES];
-                int read;
-                while ((read = input.read(buffer)) != -1) {
-                    output.write(buffer, 0, read);
+            final byte[] buffer = new byte[COPY_BUFFER_BYTES];
+            for (int index = 0; index < splits.size(); index++) {
+                final PlayPackageVerifier.SplitApkEntry split = splits.get(index);
+                final Path apkPath = apkPaths.get(index);
+                final String entryName = splits.size() == 1
+                        ? packageName + ".apk"
+                        : split.apkFileName();
+                try (InputStream input = Files.newInputStream(apkPath);
+                        OutputStream output = session.openWrite(entryName, 0L, split.sizeBytes())) {
+                    int read;
+                    while ((read = input.read(buffer)) != -1) {
+                        output.write(buffer, 0, read);
+                    }
+                    session.fsync(output);
                 }
-                session.fsync(output);
             }
-            final Intent callbackIntent = new Intent(ACTION_INSTALL_COMMIT_RESULT)
+            final String sessionAction = ACTION_INSTALL_COMMIT_RESULT + "." + sessionId;
+            final CountDownLatch commitLatch = new CountDownLatch(1);
+            final AtomicReference<PlayPackageVerifier.VerificationResult> commitOutcome =
+                    new AtomicReference<>();
+            final int expectedSessionId = sessionId;
+            commitReceiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent) {
+                    if (intent == null) {
+                        return;
+                    }
+                    final int receivedSession =
+                            intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, expectedSessionId);
+                    if (receivedSession != expectedSessionId) {
+                        return;
+                    }
+                    final int status = intent.getIntExtra(
+                            PackageInstaller.EXTRA_STATUS,
+                            PackageInstaller.STATUS_FAILURE);
+                    final String statusMessage =
+                            intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+                    if (status == PackageInstaller.STATUS_SUCCESS) {
+                        commitOutcome.compareAndSet(null, PlayPackageVerifier.VerificationResult.pass());
+                    } else {
+                        final String detail = statusMessage == null || statusMessage.isBlank()
+                                ? "PackageInstaller rejected " + packageName + " with status " + status
+                                : statusMessage;
+                        commitOutcome.compareAndSet(
+                                null,
+                                PlayPackageVerifier.VerificationResult.fail(
+                                        "INSTALL_COMMIT_STATUS_" + status,
+                                        detail));
+                    }
+                    commitLatch.countDown();
+                }
+            };
+            registerReceiver(
+                    commitReceiver,
+                    new IntentFilter(sessionAction),
+                    Context.RECEIVER_NOT_EXPORTED);
+            final Intent callbackIntent = new Intent(sessionAction)
                     .setPackage(getPackageName());
             final PendingIntent statusReceiver = PendingIntent.getBroadcast(
                     this,
@@ -377,7 +554,24 @@ public final class AlphaPlayInstallerService extends Service {
                     callbackIntent,
                     PendingIntent.FLAG_MUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             session.commit(statusReceiver.getIntentSender());
-            return PlayPackageVerifier.VerificationResult.pass();
+            session.close();
+            session = null;
+            if (!commitLatch.await(COMMIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)) {
+                return PlayPackageVerifier.VerificationResult.fail(
+                        "INSTALL_COMMIT_TIMEOUT",
+                        "Timed out waiting for PackageInstaller commit for " + packageName);
+            }
+            final PlayPackageVerifier.VerificationResult outcome = commitOutcome.get();
+            return outcome != null
+                    ? outcome
+                    : PlayPackageVerifier.VerificationResult.fail(
+                            "INSTALL_COMMIT_UNKNOWN",
+                            "PackageInstaller returned no commit status for " + packageName);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return PlayPackageVerifier.VerificationResult.fail(
+                    "INSTALL_COMMIT_INTERRUPTED",
+                    "Interrupted waiting for PackageInstaller commit for " + packageName);
         } catch (IOException | RuntimeException error) {
             if (session != null) {
                 session.abandon();
@@ -386,8 +580,14 @@ public final class AlphaPlayInstallerService extends Service {
             }
             return PlayPackageVerifier.VerificationResult.fail(
                     "INSTALL_SESSION_FAILED",
-                    "Failed staging " + entry.packageName() + ": " + error.getMessage());
+                    "Failed staging " + packageName + ": " + error.getMessage());
         } finally {
+            if (commitReceiver != null) {
+                try {
+                    unregisterReceiver(commitReceiver);
+                } catch (RuntimeException ignored) {
+                }
+            }
             if (session != null) {
                 session.close();
             }
