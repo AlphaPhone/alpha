@@ -7,11 +7,15 @@ import android.database.sqlite.SQLiteOpenHelper
 
 object ClockDbSchema {
     const val DB_NAME = "alpha_clock.db"
-    const val DB_VERSION = 1
+    const val DB_VERSION = 2
 
     const val TABLE_ALARMS = "alarms"
     const val TABLE_TIMERS = "timers"
     const val TABLE_WORLD_CITIES = "world_cities"
+    const val TABLE_SYNC_META = "clock_sync_meta"
+
+    const val COL_META_KEY = "key"
+    const val COL_META_VALUE = "value"
 
     const val COL_ID = "id"
     const val COL_HOUR = "hour"
@@ -77,6 +81,13 @@ object ClockDbSchema {
         )
     """.trimIndent()
 
+    val CREATE_SYNC_META_TABLE_SQL = """
+        CREATE TABLE IF NOT EXISTS $TABLE_SYNC_META (
+            $COL_META_KEY TEXT PRIMARY KEY NOT NULL,
+            $COL_META_VALUE TEXT NOT NULL
+        )
+    """.trimIndent()
+
     fun parseTimerStatus(raw: String?): TimerStatus {
         return TimerStatus.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
             ?: TimerStatus.IDLE
@@ -93,6 +104,7 @@ class AlphaClockDatabase(context: Context) : SQLiteOpenHelper(
         db.execSQL(ClockDbSchema.CREATE_ALARMS_TABLE_SQL)
         db.execSQL(ClockDbSchema.CREATE_TIMERS_TABLE_SQL)
         db.execSQL(ClockDbSchema.CREATE_WORLD_CITIES_TABLE_SQL)
+        db.execSQL(ClockDbSchema.CREATE_SYNC_META_TABLE_SQL)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -304,6 +316,37 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
                 ClockDbSchema.TABLE_WORLD_CITIES,
                 "${ClockDbSchema.COL_ID} = ?",
                 arrayOf(cityId),
+            )
+        }
+    }
+
+    override fun loadMeta(key: String): String? {
+        return runCatching {
+            dbHelper.readableDatabase.query(
+                ClockDbSchema.TABLE_SYNC_META,
+                arrayOf(ClockDbSchema.COL_META_VALUE),
+                "${ClockDbSchema.COL_META_KEY} = ?",
+                arrayOf(key),
+                null,
+                null,
+                null,
+            ).use { cursor ->
+                if (cursor.moveToFirst()) cursor.getString(0) else null
+            }
+        }.getOrNull()
+    }
+
+    override fun putMeta(key: String, value: String) {
+        runCatching {
+            val values = ContentValues().apply {
+                put(ClockDbSchema.COL_META_KEY, key)
+                put(ClockDbSchema.COL_META_VALUE, value)
+            }
+            dbHelper.writableDatabase.insertWithOnConflict(
+                ClockDbSchema.TABLE_SYNC_META,
+                null,
+                values,
+                SQLiteDatabase.CONFLICT_REPLACE,
             )
         }
     }

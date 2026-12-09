@@ -420,7 +420,7 @@ public final class AlphaSuitePolicy {
         put(rules, "native_messages", null, "native", "ai.alphacompute.native.messages",
             Set.of("/api/health", "/api/status", "/api/messages/reply-draft"), Set.of(), Set.of(), false);
         put(rules, "native_notes", null, "native", "ai.alphacompute.native.notes",
-            Set.of("/api/health", "/api/status", "/api/notes/ask", "/api/alpha/notes/transcription"), Set.of(), Set.of(), false);
+            Set.of("/api/health", "/api/status", "/api/notes/state", "/api/notes/interact", "/api/notes/trash", "/api/notes/ask", "/api/alpha/notes/transcription"), Set.of(), Set.of(), false);
         put(rules, "os_overlay", null, "native", OVERLAY_PACKAGE,
             Set.of("/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"), Set.of(), Set.of(), false);
         put(rules, "os_settings", null, "native", "ai.alphacompute.os.settings",

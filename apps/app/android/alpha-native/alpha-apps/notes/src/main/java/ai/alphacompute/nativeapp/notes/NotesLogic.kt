@@ -15,6 +15,14 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.flow.updateAndGet
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+sealed interface NotesSyncEvent {
+    data class Upsert(val noteId: String, val immediate: Boolean = false) : NotesSyncEvent
+    data class Delete(val noteId: String) : NotesSyncEvent
+    data class Restore(val noteId: String, val deletedAtIso: String? = null) : NotesSyncEvent
+}
 
 enum class NoteTint(val label: String) {
     DEFAULT("Default"),
@@ -103,6 +111,7 @@ data class NotesEditor internal constructor(
 
 data class NotesUiState(
     val notes: List<NoteEntry> = emptyList(),
+    val trashedNotes: List<TrashedNoteEntry> = emptyList(),
     val searchQuery: String = "",
     val isGridMode: Boolean = true,
     val editor: NotesEditor? = null,
@@ -112,6 +121,8 @@ data class NotesUiState(
     val transcribingClipId: String? = null,
     val voiceStatusMessage: String? = null,
     val hasRecordAudioPermission: Boolean = false,
+    val isSyncing: Boolean = false,
+    val agentLive: Boolean = false,
 ) {
     val editingNoteId: String?
         get() = editor?.noteId
@@ -259,9 +270,18 @@ class NotesStore(
     private val persistence: NotesPersistence = InMemoryNotesPersistence(),
     initialSeedNotes: List<NoteEntry> = emptyList(),
     private val voiceTranscriber: NotesVoiceTranscriber = NoOpNotesVoiceTranscriber,
+    private val agentClient: NotesAgentClient? = null,
+    private val onSyncEvent: ((NotesSyncEvent) -> Unit)? = null,
 ) {
     private val _uiState: MutableStateFlow<NotesUiState>
     val uiState: StateFlow<NotesUiState>
+
+    private val syncMutex = Mutex()
+    private val metaLock = Any()
+    private val syncedRemoteIds = LinkedHashSet<String>()
+    private val dirtyNoteIds = LinkedHashSet<String>()
+    private val pendingDeleteIds = LinkedHashSet<String>()
+    private var remoteRevision: Int? = null
 
     private var idCounter = 200
     private var epochClock = System.currentTimeMillis() / 1_000L
@@ -275,12 +295,27 @@ class NotesStore(
                 emptyList()
             }
         }
+        synchronized(metaLock) {
+            syncedRemoteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_REMOTE_IDS))
+            dirtyNoteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_DIRTY_IDS))
+            pendingDeleteIds += NotesJsonCodec.decodeStringSet(persistence.loadMeta(META_SYNC_PENDING_DELETES))
+            remoteRevision = persistence.loadMeta(META_SYNC_REVISION)?.toIntOrNull()
+        }
         val maxExistingEpoch = loaded.maxOfOrNull { it.updatedEpochSec } ?: 0L
         if (epochClock <= maxExistingEpoch) {
             epochClock = maxExistingEpoch + 1L
         }
-        _uiState = MutableStateFlow(NotesUiState(notes = loaded))
+        _uiState = MutableStateFlow(
+            NotesUiState(
+                notes = loaded,
+                agentLive = agentClient?.isLive == true,
+            ),
+        )
         uiState = _uiState.asStateFlow()
+    }
+
+    fun setAgentLive(live: Boolean) {
+        _uiState.update { it.copy(agentLive = live) }
     }
 
     fun updateSearch(query: String) {
@@ -319,14 +354,32 @@ class NotesStore(
             val target = _uiState.value.notes.firstOrNull { it.id == currentId }
             if (target?.hasContent == false) {
                 persistence.delete(currentId)
+                val shouldSyncDelete = synchronized(metaLock) {
+                    dirtyNoteIds.remove(currentId)
+                    val isRemote = currentId in syncedRemoteIds
+                    if (isRemote) {
+                        pendingDeleteIds.add(currentId)
+                    }
+                    persistSyncMetaLocked()
+                    isRemote
+                }
                 _uiState.update { state ->
                     state.copy(
                         notes = state.notes.filterNot { it.id == currentId },
                         editor = null,
                     )
                 }
+                if (shouldSyncDelete) {
+                    onSyncEvent?.invoke(NotesSyncEvent.Delete(currentId))
+                }
                 return
             }
+            val shouldFlush = target?.hasContent == true && synchronized(metaLock) { currentId in dirtyNoteIds }
+            _uiState.update { it.copy(editor = null) }
+            if (shouldFlush) {
+                onSyncEvent?.invoke(NotesSyncEvent.Upsert(currentId, immediate = true))
+            }
+            return
         }
         _uiState.update { it.copy(editor = null) }
     }
@@ -352,6 +405,9 @@ class NotesStore(
                 editor = if (openInEditor) NotesEditor(id) else state.editor?.clearReadyAnalysis(),
                 recentlyDeletedNote = null,
             )
+        }
+        if (fresh.hasContent) {
+            markDirty(id, immediate = !openInEditor)
         }
         return id
     }
@@ -382,7 +438,10 @@ class NotesStore(
                 },
             )
         }
-        updatedNote?.let(persistence::upsert)
+        updatedNote?.let { note ->
+            persistence.upsert(note)
+            if (note.hasContent) markDirty(note.id, immediate = true)
+        }
     }
 
     fun toggleChecklistItem(noteId: String, itemId: String) {
@@ -399,7 +458,10 @@ class NotesStore(
                 },
             )
         }
-        updatedNote?.let(persistence::upsert)
+        updatedNote?.let { note ->
+            persistence.upsert(note)
+            if (note.hasContent) markDirty(note.id, immediate = true)
+        }
     }
 
     fun addChecklistItem(noteId: String, text: String = "") {
@@ -465,6 +527,15 @@ class NotesStore(
     fun deleteNote(noteId: String) {
         val deleted = _uiState.value.notes.firstOrNull { it.id == noteId }
         persistence.delete(noteId)
+        val shouldSyncDelete = synchronized(metaLock) {
+            dirtyNoteIds.remove(noteId)
+            val isRemote = noteId in syncedRemoteIds
+            if (isRemote) {
+                pendingDeleteIds.add(noteId)
+            }
+            persistSyncMetaLocked()
+            isRemote
+        }
         _uiState.update { state ->
             state.copy(
                 notes = state.notes.filterNot { it.id == noteId },
@@ -472,11 +543,24 @@ class NotesStore(
                 recentlyDeletedNote = deleted ?: state.recentlyDeletedNote,
             )
         }
+        if (shouldSyncDelete) {
+            onSyncEvent?.invoke(NotesSyncEvent.Delete(noteId))
+        }
     }
 
     fun undoDelete() {
         val deleted = _uiState.value.recentlyDeletedNote ?: return
+        val trashedEntry = _uiState.value.trashedNotes.firstOrNull { it.note.id == deleted.id }
         persistence.upsert(deleted)
+        val isRemoteOrTrashed = synchronized(metaLock) {
+            val wasPendingDelete = pendingDeleteIds.remove(deleted.id)
+            val knownRemote = deleted.id in syncedRemoteIds || wasPendingDelete || trashedEntry != null
+            if (!knownRemote && deleted.hasContent) {
+                dirtyNoteIds.add(deleted.id)
+            }
+            persistSyncMetaLocked()
+            knownRemote
+        }
         _uiState.update { state ->
             val restoredList = if (state.notes.any { it.id == deleted.id }) {
                 state.notes
@@ -487,6 +571,11 @@ class NotesStore(
                 notes = restoredList,
                 recentlyDeletedNote = null,
             )
+        }
+        if (isRemoteOrTrashed) {
+            onSyncEvent?.invoke(NotesSyncEvent.Restore(deleted.id, trashedEntry?.deletedAtIso))
+        } else if (deleted.hasContent) {
+            onSyncEvent?.invoke(NotesSyncEvent.Upsert(deleted.id, immediate = true))
         }
     }
 
@@ -739,7 +828,441 @@ class NotesStore(
                 },
             )
         }
-        updatedNote?.let(persistence::upsert)
+        updatedNote?.let { note ->
+            persistence.upsert(note)
+            if (note.hasContent) {
+                markDirty(note.id, immediate = false)
+            }
+        }
+    }
+
+    fun pendingDirtyNoteIds(): List<String> = synchronized(metaLock) { dirtyNoteIds.toList() }
+
+    suspend fun syncWithAgent(): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) {
+            _uiState.update { it.copy(agentLive = false, isSyncing = false) }
+            return false
+        }
+        return syncMutex.withLock {
+            _uiState.update { it.copy(isSyncing = true, agentLive = true) }
+            val initialSnapshot = client.fetchState()
+            if (initialSnapshot == null) {
+                _uiState.update { it.copy(isSyncing = false, agentLive = client.isLive) }
+                return@withLock false
+            }
+            var snapshot: NotesRemoteSnapshot = initialSnapshot
+            synchronized(metaLock) {
+                remoteRevision = snapshot.revision
+                persistSyncMetaLocked()
+            }
+
+            val deletesToFlush = synchronized(metaLock) { pendingDeleteIds.toList() }
+            for (delId in deletesToFlush) {
+                val presentRemotely = snapshot.notes.any { it.id == delId }
+                if (!presentRemotely) {
+                    synchronized(metaLock) {
+                        pendingDeleteIds.remove(delId)
+                        syncedRemoteIds.remove(delId)
+                        persistSyncMetaLocked()
+                    }
+                    continue
+                }
+                val outcome = deleteWithConflictRetryLocked(client, delId)
+                if (outcome.ok || outcome.notFound) {
+                    synchronized(metaLock) {
+                        pendingDeleteIds.remove(delId)
+                        syncedRemoteIds.remove(delId)
+                        outcome.snapshot?.let { remoteRevision = it.revision }
+                        persistSyncMetaLocked()
+                    }
+                    outcome.snapshot?.let { snapshot = it }
+                }
+            }
+
+            val localNotes = _uiState.value.notes
+            val toPush = synchronized(metaLock) {
+                localNotes.filter { note ->
+                    note.hasContent && (note.id in dirtyNoteIds || note.id !in syncedRemoteIds)
+                }
+            }
+            for (local in toPush) {
+                val pushed = pushUpsertInternalLocked(client, local.id)
+                if (pushed != null) {
+                    snapshot = pushed
+                }
+            }
+
+            applyRemoteSnapshotLocked(snapshot)
+            _uiState.update { it.copy(isSyncing = false, agentLive = true) }
+            true
+        }
+    }
+
+    suspend fun pushUpsert(noteId: String): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) return false
+        return syncMutex.withLock {
+            if (synchronized(metaLock) { remoteRevision } == null) {
+                client.fetchState()?.let { initial ->
+                    synchronized(metaLock) {
+                        remoteRevision = initial.revision
+                        persistSyncMetaLocked()
+                    }
+                }
+            }
+            val updated = pushUpsertInternalLocked(client, noteId)
+            if (updated != null) {
+                applyRemoteSnapshotLocked(updated)
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    suspend fun pushDelete(noteId: String): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) return false
+        return syncMutex.withLock {
+            val stillPendingDelete = synchronized(metaLock) { noteId in pendingDeleteIds }
+            if (!stillPendingDelete) return@withLock true
+            if (synchronized(metaLock) { remoteRevision } == null) {
+                client.fetchState()?.let { initial ->
+                    synchronized(metaLock) {
+                        remoteRevision = initial.revision
+                        persistSyncMetaLocked()
+                    }
+                }
+            }
+            val outcome = deleteWithConflictRetryLocked(client, noteId)
+            if (outcome.ok || outcome.notFound) {
+                synchronized(metaLock) {
+                    pendingDeleteIds.remove(noteId)
+                    syncedRemoteIds.remove(noteId)
+                    outcome.snapshot?.let { remoteRevision = it.revision }
+                    persistSyncMetaLocked()
+                }
+                outcome.snapshot?.let { applyRemoteSnapshotLocked(it) }
+                true
+            } else {
+                false
+            }
+        }
+    }
+
+    suspend fun pushRestore(noteId: String, deletedAtIso: String? = null): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) return false
+        return syncMutex.withLock {
+            val outcome = restoreWithConflictRetryLocked(client, noteId, deletedAtIso)
+            if (outcome.ok) {
+                synchronized(metaLock) {
+                    pendingDeleteIds.remove(noteId)
+                    syncedRemoteIds.add(noteId)
+                    outcome.snapshot?.let { remoteRevision = it.revision }
+                    persistSyncMetaLocked()
+                }
+                outcome.snapshot?.let { applyRemoteSnapshotLocked(it) }
+                return@withLock true
+            }
+            if (outcome.notFound) {
+                val createdSnapshot = pushUpsertInternalLocked(client, noteId)
+                if (createdSnapshot != null) {
+                    applyRemoteSnapshotLocked(createdSnapshot)
+                    return@withLock true
+                }
+            }
+            false
+        }
+    }
+
+    suspend fun restoreTrashedNote(noteId: String, deletedAtIso: String? = null): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) return false
+        return syncMutex.withLock {
+            val fresh = client.fetchState() ?: return@withLock false
+            synchronized(metaLock) {
+                remoteRevision = fresh.revision
+                persistSyncMetaLocked()
+            }
+            val resolvedDeletedAt = deletedAtIso?.takeIf { it.isNotBlank() }
+                ?: fresh.trash.firstOrNull { it.note.id == noteId }?.deletedAtIso
+            val outcome = restoreWithConflictRetryLocked(client, noteId, resolvedDeletedAt)
+            if (!outcome.ok) return@withLock false
+            synchronized(metaLock) {
+                pendingDeleteIds.remove(noteId)
+                syncedRemoteIds.add(noteId)
+                outcome.snapshot?.let { remoteRevision = it.revision }
+                persistSyncMetaLocked()
+            }
+            val nextSnapshot = outcome.snapshot ?: client.fetchState() ?: return@withLock true
+            applyRemoteSnapshotLocked(nextSnapshot)
+            true
+        }
+    }
+
+    suspend fun eraseTrashedNote(noteId: String, deletedAtIso: String): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) return false
+        return syncMutex.withLock {
+            val fresh = client.fetchState() ?: return@withLock false
+            val erased = client.eraseTrashEntry(noteId, deletedAtIso, fresh.revision) ?: return@withLock false
+            applyRemoteSnapshotLocked(erased)
+            true
+        }
+    }
+
+    suspend fun emptyTrash(): Boolean {
+        val client = agentClient ?: return false
+        if (!client.isLive) return false
+        return syncMutex.withLock {
+            val fresh = client.fetchState() ?: return@withLock false
+            val erased = client.emptyTrash(fresh.revision) ?: return@withLock false
+            applyRemoteSnapshotLocked(erased)
+            true
+        }
+    }
+
+    private suspend fun pushUpsertInternalLocked(
+        client: NotesAgentClient,
+        noteId: String,
+    ): NotesRemoteSnapshot? {
+        val local = _uiState.value.notes.firstOrNull { it.id == noteId } ?: return null
+        if (!local.hasContent) return null
+        val sentEpoch = local.updatedEpochSec
+        val isKnownRemote = synchronized(metaLock) { noteId in syncedRemoteIds }
+        if (isKnownRemote) {
+            val rev = synchronized(metaLock) { remoteRevision }
+            var outcome = client.updateNote(local, expectedRevision = rev)
+            if (outcome.conflict) {
+                val fresh = client.fetchState()
+                if (fresh != null) {
+                    synchronized(metaLock) {
+                        remoteRevision = fresh.revision
+                        persistSyncMetaLocked()
+                    }
+                    if (fresh.notes.any { it.id == noteId }) {
+                        outcome = client.updateNote(local, expectedRevision = fresh.revision)
+                    } else {
+                        return createAndRemapLocked(client, local, sentEpoch)
+                    }
+                }
+            }
+            if (outcome.notFound) {
+                return createAndRemapLocked(client, local, sentEpoch)
+            }
+            if (!outcome.ok) return null
+            val currentAfter = _uiState.value.notes.firstOrNull { it.id == noteId }
+            val stillDirty = currentAfter != null && currentAfter.updatedEpochSec > sentEpoch
+            synchronized(metaLock) {
+                if (!stillDirty) {
+                    dirtyNoteIds.remove(noteId)
+                }
+                syncedRemoteIds.add(noteId)
+                outcome.snapshot?.let { remoteRevision = it.revision }
+                persistSyncMetaLocked()
+            }
+            if (stillDirty) {
+                onSyncEvent?.invoke(NotesSyncEvent.Upsert(noteId, immediate = false))
+            }
+            return outcome.snapshot
+        }
+        return createAndRemapLocked(client, local, sentEpoch)
+    }
+
+    private suspend fun createAndRemapLocked(
+        client: NotesAgentClient,
+        local: NoteEntry,
+        sentEpoch: Long,
+    ): NotesRemoteSnapshot? {
+        val outcome = client.createNote(local, creationId = local.id)
+        if (!outcome.ok) return null
+        val remoteId = outcome.note?.id?.takeIf { it.isNotBlank() } ?: local.id
+        val currentAfter = _uiState.value.notes.firstOrNull { it.id == local.id }
+        val editedInFlight = currentAfter != null && currentAfter.updatedEpochSec > sentEpoch
+        if (remoteId != local.id) {
+            val remappedNote = (currentAfter ?: local).copy(id = remoteId)
+            persistence.delete(local.id)
+            persistence.upsert(remappedNote)
+            _uiState.update { state ->
+                val updatedNotes = state.notes.map { entry ->
+                    if (entry.id == local.id) remappedNote else entry
+                }.distinctBy { it.id }
+                val updatedEditor = state.editor?.let { editor ->
+                    if (editor.noteId == local.id) editor.copy(noteId = remoteId) else editor
+                }
+                val updatedRecording = state.voiceRecording?.let { rec ->
+                    if (rec.noteId == local.id) rec.copy(noteId = remoteId) else rec
+                }
+                val updatedDeleted = state.recentlyDeletedNote?.let { del ->
+                    if (del.id == local.id) del.copy(id = remoteId) else del
+                }
+                state.copy(
+                    notes = updatedNotes,
+                    editor = updatedEditor,
+                    voiceRecording = updatedRecording,
+                    recentlyDeletedNote = updatedDeleted,
+                )
+            }
+        }
+        synchronized(metaLock) {
+            dirtyNoteIds.remove(local.id)
+            syncedRemoteIds.remove(local.id)
+            syncedRemoteIds.add(remoteId)
+            if (editedInFlight) {
+                dirtyNoteIds.add(remoteId)
+            }
+            outcome.snapshot?.let { remoteRevision = it.revision }
+            persistSyncMetaLocked()
+        }
+        if (editedInFlight) {
+            onSyncEvent?.invoke(NotesSyncEvent.Upsert(remoteId, immediate = false))
+        }
+        return outcome.snapshot
+    }
+
+    private suspend fun deleteWithConflictRetryLocked(
+        client: NotesAgentClient,
+        noteId: String,
+    ): NotesInteractOutcome {
+        val rev = synchronized(metaLock) { remoteRevision }
+        val first = client.deleteNote(noteId, expectedRevision = rev)
+        if (!first.conflict) return first
+        val fresh = client.fetchState() ?: return first
+        synchronized(metaLock) {
+            remoteRevision = fresh.revision
+            persistSyncMetaLocked()
+        }
+        if (fresh.notes.none { it.id == noteId }) {
+            return NotesInteractOutcome(ok = true, notFound = true, snapshot = fresh)
+        }
+        return client.deleteNote(noteId, expectedRevision = fresh.revision)
+    }
+
+    private suspend fun restoreWithConflictRetryLocked(
+        client: NotesAgentClient,
+        noteId: String,
+        initialDeletedAtIso: String? = null,
+    ): NotesInteractOutcome {
+        var resolvedDeletedAt = initialDeletedAtIso?.takeIf { it.isNotBlank() }
+            ?: _uiState.value.trashedNotes.firstOrNull { it.note.id == noteId }?.deletedAtIso?.takeIf { it.isNotBlank() }
+        var rev = synchronized(metaLock) { remoteRevision }
+        if (rev == null || resolvedDeletedAt == null) {
+            val fresh = client.fetchState()
+            if (fresh != null) {
+                synchronized(metaLock) {
+                    remoteRevision = fresh.revision
+                    persistSyncMetaLocked()
+                }
+                rev = fresh.revision
+                val fromTrash = fresh.trash.firstOrNull { it.note.id == noteId }?.deletedAtIso?.takeIf { it.isNotBlank() }
+                if (fromTrash != null) {
+                    resolvedDeletedAt = fromTrash
+                } else if (fresh.notes.any { it.id == noteId }) {
+                    return NotesInteractOutcome(ok = true, snapshot = fresh)
+                } else {
+                    return NotesInteractOutcome(ok = false, notFound = true, snapshot = fresh)
+                }
+            }
+        }
+        val first = client.restoreNote(noteId, expectedRevision = rev, deletedAtIso = resolvedDeletedAt)
+        if (!first.conflict) return first
+        val fresh = client.fetchState() ?: return first
+        synchronized(metaLock) {
+            remoteRevision = fresh.revision
+            persistSyncMetaLocked()
+        }
+        if (fresh.notes.any { it.id == noteId }) {
+            return NotesInteractOutcome(ok = true, snapshot = fresh)
+        }
+        val retryDeletedAt = fresh.trash.firstOrNull { it.note.id == noteId }?.deletedAtIso?.takeIf { it.isNotBlank() }
+            ?: return NotesInteractOutcome(ok = false, notFound = true, snapshot = fresh)
+        return client.restoreNote(noteId, expectedRevision = fresh.revision, deletedAtIso = retryDeletedAt)
+    }
+
+    private fun applyRemoteSnapshotLocked(snapshot: NotesRemoteSnapshot) {
+        val currentState = _uiState.value
+        val existingById = currentState.notes.associateBy { it.id }
+        val editingId = currentState.editingNoteId
+        val remoteIds = LinkedHashSet<String>()
+        val merged = LinkedHashMap<String, NoteEntry>()
+
+        val (knownSynced, dirtySnapshot, pendingDelSnapshot) = synchronized(metaLock) {
+            Triple(syncedRemoteIds.toSet(), dirtyNoteIds.toSet(), pendingDeleteIds.toSet())
+        }
+
+        for (remote in snapshot.notes) {
+            remoteIds.add(remote.id)
+            if (remote.id in pendingDelSnapshot) continue
+            val local = existingById[remote.id]
+            val resolved = if (local != null && remote.id in dirtySnapshot) {
+                local
+            } else {
+                remote.copy(voiceClips = local?.voiceClips.orEmpty())
+            }
+            merged[resolved.id] = resolved
+            persistence.upsert(resolved)
+        }
+
+        val removedIds = mutableSetOf<String>()
+        for (local in currentState.notes) {
+            if (local.id in merged) continue
+            val keepLocalOnly = local.id !in knownSynced || (local.id == editingId && local.id in dirtySnapshot)
+            if (keepLocalOnly) {
+                merged[local.id] = local
+            } else {
+                persistence.delete(local.id)
+                removedIds.add(local.id)
+            }
+        }
+
+        val sortedNotes = merged.values.sortedByDescending { it.updatedEpochSec }
+        val maxEpoch = sortedNotes.maxOfOrNull { it.updatedEpochSec } ?: 0L
+        if (epochClock <= maxEpoch) {
+            epochClock = maxEpoch + 1L
+        }
+
+        synchronized(metaLock) {
+            syncedRemoteIds.clear()
+            syncedRemoteIds.addAll(remoteIds)
+            remoteRevision = snapshot.revision
+            persistSyncMetaLocked()
+        }
+
+        _uiState.update { state ->
+            val nextEditor = state.editor?.takeUnless { it.noteId in removedIds }
+            state.copy(
+                notes = sortedNotes,
+                trashedNotes = snapshot.trash,
+                editor = nextEditor,
+            )
+        }
+    }
+
+    private fun markDirty(noteId: String, immediate: Boolean) {
+        synchronized(metaLock) {
+            dirtyNoteIds.add(noteId)
+            pendingDeleteIds.remove(noteId)
+            persistSyncMetaLocked()
+        }
+        onSyncEvent?.invoke(NotesSyncEvent.Upsert(noteId, immediate = immediate))
+    }
+
+    private fun persistSyncMetaLocked() {
+        persistence.putMeta(META_SYNC_REMOTE_IDS, NotesJsonCodec.encodeStringSet(syncedRemoteIds))
+        persistence.putMeta(META_SYNC_DIRTY_IDS, NotesJsonCodec.encodeStringSet(dirtyNoteIds))
+        persistence.putMeta(META_SYNC_PENDING_DELETES, NotesJsonCodec.encodeStringSet(pendingDeleteIds))
+        remoteRevision?.let { rev ->
+            persistence.putMeta(META_SYNC_REVISION, rev.toString())
+        }
+    }
+
+    companion object {
+        private const val META_SYNC_REMOTE_IDS = "sync_remote_ids"
+        private const val META_SYNC_DIRTY_IDS = "sync_dirty_ids"
+        private const val META_SYNC_PENDING_DELETES = "sync_pending_deletes"
+        private const val META_SYNC_REVISION = "sync_remote_revision"
     }
 }
 

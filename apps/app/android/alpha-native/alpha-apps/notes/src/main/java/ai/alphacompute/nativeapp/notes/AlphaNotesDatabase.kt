@@ -209,6 +209,8 @@ interface NotesPersistence {
     fun upsert(note: NoteEntry)
     fun upsertAll(notes: List<NoteEntry>)
     fun delete(noteId: String)
+    fun loadMeta(key: String): String? = null
+    fun putMeta(key: String, value: String) = Unit
 }
 
 /**
@@ -216,11 +218,14 @@ interface NotesPersistence {
  */
 class InMemoryNotesPersistence : NotesPersistence {
     private val map = LinkedHashMap<String, NoteEntry>()
+    private val meta = LinkedHashMap<String, String>()
 
     override fun loadAll(): List<NoteEntry> = map.values.sortedByDescending { it.updatedEpochSec }
     override fun upsert(note: NoteEntry) { map[note.id] = note }
     override fun upsertAll(notes: List<NoteEntry>) { notes.forEach { map[it.id] = it } }
     override fun delete(noteId: String) { map.remove(noteId) }
+    override fun loadMeta(key: String): String? = meta[key]
+    override fun putMeta(key: String, value: String) { meta[key] = value }
 }
 
 /**
@@ -323,6 +328,35 @@ class SqliteNotesPersistence(
             NotesDbSchema.TABLE_NOTES,
             "${NotesDbSchema.COL_ID} = ?",
             arrayOf(noteId),
+        )
+    }
+
+    override fun loadMeta(key: String): String? {
+        val db = dbHelper.readableDatabase
+        db.query(
+            NotesDbSchema.TABLE_META,
+            arrayOf(NotesDbSchema.COL_META_VALUE),
+            "${NotesDbSchema.COL_META_KEY} = ?",
+            arrayOf(key),
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }
+
+    override fun putMeta(key: String, value: String) {
+        val db = dbHelper.writableDatabase
+        val values = ContentValues().apply {
+            put(NotesDbSchema.COL_META_KEY, key)
+            put(NotesDbSchema.COL_META_VALUE, value)
+        }
+        db.insertWithOnConflict(
+            NotesDbSchema.TABLE_META,
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
         )
     }
 
