@@ -17,6 +17,20 @@ Development images and devices without
 telephony require Home only. Completed, managed, profile and secondary-user setups are
 ineligible for the first-run assignments.
 
+A newly built production image declares `ai.alphacompute.alphaphone.image_provisioning`
+version 1 when it stages the integrated launcher's provisioning overlay. Android reads this
+declaration from the product partition at boot. It keeps Phone and Messages eligible while
+Android rebuilds the updated launcher's overlay. Older images continue to rely on their
+installed overlay. If Home opened while that overlay was unavailable, it refreshes its
+phone and message integrations when Android reapplies it.
+
+On an image-preinstalled Pixel, capture `pm has-feature ai.alphacompute.alphaphone.image_provisioning 1`
+and `cmd role get-role-holders --user 0` for both `android.app.role.DIALER` and
+`android.app.role.SMS` from an Android shell before and after a normal unattended launcher
+update. Preserve Android's role-change log across the update to detect a temporary loss.
+Open Phone and Messages on the existing Home after the update and check the same holders
+again after an ordinary reboot. The owner can keep a different app in either role.
+
 An existing primary-user setup uses the Permission Controller's serialized default-role
 pass in the Android system process for the package identity transition. Its pending and
 completion markers use Permission's device-protected APEX data directory. The image must

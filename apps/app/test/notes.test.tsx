@@ -344,8 +344,8 @@ describe("Notes", () => {
       .toEqual([{ t: "Oat milk", done: false }, { t: "Lemons", done: false }]));
   });
 
-  it(`A new note's editor stays as it is typed and saved, and the list under it is not drawn again (spec/app/notes/editor.md, "Story: Write a note")`, async () => {
-    const world = scene();
+  it(`A new note's editor stays as it is typed and saved, and the list under it is not drawn again (spec/app/notes/editor.md, "Story: Write a note"; spec/app/shell/index.md, "The phone says what it admits, and an app it no longer admits leaves the trail")`, async () => {
+    const world = { ...scene(), phone: true, image: true };
     const { alpha, runtime } = await openNotesFromHome(world);
     await until(alpha, runtime, List, (state) => state.read.status === "Loaded");
     await control("New note");
@@ -357,6 +357,15 @@ describe("Notes", () => {
     const rowsBefore = [...document.querySelectorAll("[data-alpha-notes-row]")].map((element) => ({ element, props: reactPropsOf(element) }));
     await fill("Note", "Send by Friday");
     await until(alpha, runtime, Editor, (state) => state.draft.edits > 1);
+    const draft = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Note']");
+    await until(alpha, alpha.runtime, Shell, (state) => state.image);
+    for (const admitted of [false, true]) {
+      world.image = admitted;
+      await drawn(() => window.dispatchEvent(new Event("alpha-image-provisioning")));
+      await until(alpha, alpha.runtime, Shell, (state) => state.image === admitted && state.contacts === admitted);
+      expect(document.querySelector("textarea[aria-label='Note']")).toBe(draft);
+      expect(draft?.value).toBe("Send by Friday");
+    }
     const rowsAfter = [...document.querySelectorAll("[data-alpha-notes-row]")];
     expect(rowsAfter).toHaveLength(rowsBefore.length);
     for (const [index, before] of rowsBefore.entries()) {

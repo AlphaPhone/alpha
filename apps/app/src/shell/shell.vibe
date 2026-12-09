@@ -145,8 +145,11 @@ const told = Layer.effectDiscard(effect {
   const pressed = try Backs
   const provided = <A>(work: A!!(Shell.Machine | Layers.Machine | Backs | Device)) =>
     Effect.provideService(Effect.provideService(Effect.provideService(Effect.provideService(work, Shell.Machine, shell), Layers.Machine, layers), Backs, pressed), Device, device)
-  try provided(admitted())
-  try fork.scoped Stream.runForEach(Stream.filter(device.visible, (shown) => shown), () => provided(admitted()))
+  const reads = try Semaphore.make(1)
+  const refresh = reads.withPermits(1)(provided(admitted()))
+  const changed = Stream.merge(Stream.filter(device.visible, (shown) => shown), device.imageChanges)
+  try fork.scoped Stream.runForEach(changed, () => refresh)
+  try refresh
   const uncovered = Stream.filter(Stream.changes(Stream.map(layers.changes, (state) => !Layers.assistantInert(state))), (open) => open)
   const ready = Stream.filter(Stream.changes(Stream.map(shell.changes, (state) => state.image && state.textAsk.tag === "NoTextAsk")), (ready) => ready)
   const fromAndroid = Stream.merge(device.textAskVisits, Stream.merge(uncovered, ready))

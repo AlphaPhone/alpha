@@ -12,7 +12,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageStallionVerifiedBoot, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -176,7 +176,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
       boardConfiguration: board, vendorManifest: vendor,
       patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
-        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }] } });
+        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -413,7 +413,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     expect(built.ok ? [] : built.problems).toContain("the built product has not the staged launcher at /product/priv-app/AlphaPhone");
   });
 
-  it.skipIf(sdkTools === undefined)('reads a built product\'s role and access defaults after every overlay, so a product that builds Alpha\'s overlays into its own runtime overlay passes and a device overlay that takes one back is refused (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption")', async () => {
+  it.skipIf(sdkTools === undefined)('reads a built product\'s role and access defaults after every overlay, so a product that builds Alpha\'s overlays into its own runtime overlay passes and a device overlay that takes one back is refused (spec/app/image/index.md, "Both staging commands stage the same launcher policy, and refuse a launcher that is not a product priv-app or misses a grant"; spec/app/image/index.md, "Every image gives the launcher Home, the assistant, dialer, SMS, Autofill, notification and Do Not Disturb access, and the power-save exemption"; spec/app/image/index.md, "Once setup is done, a built image\'s Home falls to its Home app alone: Alpha\'s core, or Launcher3 beside a headless core")', async () => {
     const tools = sdkTools;
     if (tools === undefined) return;
     const directory = scratch();
@@ -434,10 +434,89 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk("system/priv-app/SettingsProvider/SettingsProvider.apk", `<manifest package="example.settings" />\n`, { "integer/def_location_mode": "0" });
     resourceApk("product/overlay/framework-res__stallion__auto_generated_rro_product.apk", overlay("framework", "android", 1), alpha);
     resourceApk("product/overlay/SettingsProvider__stallion__auto_generated_rro_product.apk", overlay("settings", "com.android.providers.settings", 1), { "integer/def_location_mode": "3" });
-    mkdirSync(join(out, "product/priv-app/AlphaPhone"), { recursive: true });
-    copyFileSync(held.apk, join(out, "product/priv-app/AlphaPhone/AlphaPhone.apk"));
-    const built = () => check(held, "--out", out, "--aapt2", tools.aapt2);
+    const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
+      resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">${pkg === ALPHA ? launcherRequests.map((name) => `<uses-permission android:name="${name}" />`).join("") : ""}<application ${appAttributes}>${activities}</application></manifest>`, {});
+    const filter = (action: string, categories: string[], priority = 0, data = "") =>
+      `<intent-filter android:priority="${priority}"><action android:name="${action}" />${categories.map((name) => `<category android:name="android.intent.category.${name}" />`).join("")}${data}</intent-filter>`;
+    const activity = (name: string, filters: string, attributes = 'android:exported="true"') =>
+      `<activity android:name="${name}" ${attributes}>${filters}</activity>`;
+    const home = (priority = 0) => filter("android.intent.action.MAIN", ["HOME", "DEFAULT"], priority);
+    const quickstep = "system_ext/priv-app/Launcher3QuickStep/Launcher3QuickStep.apk";
+    const alphaApk = "product/priv-app/AlphaPhone/AlphaPhone.apk";
+    const provision = "system_ext/priv-app/Provision/Provision.apk";
+    const stock = (filters: string) => declares(quickstep, "com.android.launcher3", activity(".Home", filters));
+    const core = (activities: string, attributes = "") => {
+      declares(alphaApk, ALPHA, activities, attributes);
+      copyFileSync(join(out, alphaApk), held.apk);
+    };
+    const setup = (priority: number) => declares(provision, "com.android.provision",
+      activity("DefaultActivity", filter("android.intent.action.MAIN", ["HOME", "DEFAULT", "SETUP_WIZARD"], priority)));
+    core(activity(".Home", home() + home()));
+    setup(1);
+    declares("system_ext/priv-app/Settings/Settings.apk", "example.actualsettings",
+      activity(".Settings", filter("android.settings.SETTINGS", ["DEFAULT"])) + activity(".FallbackHome", home(5)));
+    const decoy = "system/apex/example.home.module/app/OtherHome/OtherHome.apk";
+    declares(decoy, "com.android.settings", activity(".Home", filter("android.intent.action.MAIN", ["HOME", "DEFAULT"], 10, '<data android:scheme="https" />')));
+    stock(home(-1));
+    const built = (aapt = held.aapt) => check({ ...held, aapt }, "--out", out, "--aapt2", tools.aapt2);
+    const refused = async (problem: string, aapt = held.aapt) => {
+      const result = await built(aapt);
+      expect(result.ok).toBe(false);
+      expect(result.ok ? [] : result.problems).toContainEqual(expect.stringContaining(problem));
+    };
+    const initial = await built();
+    expect(initial, initial.ok ? undefined : JSON.stringify(initial)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const features = join(held.root, "brand/image-features");
+    mkdirSync(features, { recursive: true });
+    writeFileSync(join(features, "product.mk"), "");
+    await Effect.runPromise(writeProductionImageProvisioning(features, ALPHA, readFileSync(place("android/app/src/main/res/values/aosp-capabilities.xml"), "utf8")).pipe(Effect.provide(NodeServices.layer)));
+    const marker = `${ALPHA}.image_provisioning.xml`;
+    const stagedMarker = join(features, "image-capabilities", marker);
+    const installedMarker = join(out, "product/etc/permissions", marker);
+    expect(readFileSync(join(features, "product.mk"), "utf8")).toContain(`$(TARGET_COPY_OUT_PRODUCT)/etc/permissions/${marker}`);
+    const policyMismatch = { ok: false, problems: ["the built product's image provisioning feature differs from the staged policy"] };
+    expect(await built()).toMatchObject(policyMismatch);
+    mkdirSync(dirname(installedMarker), { recursive: true });
+    copyFileSync(stagedMarker, installedMarker);
+    expect(await built()).toMatchObject(policyMismatch);
+    const provisionApk = "product/overlay/AlphaImageCapabilityOverlay.apk";
+    resourceApk(provisionApk, readFileSync(join(features, "image-capabilities/AndroidManifest.xml"), "utf8"), {});
     expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    rmSync(stagedMarker);
+    expect(await built()).toMatchObject(policyMismatch);
+    rmSync(installedMarker);
+    expect(await built()).toMatchObject(policyMismatch);
+    rmSync(join(out, provisionApk));
+    rmSync(features, { recursive: true });
+    stock(home());
+    await refused("after setup");
+    stock(home(-1));
+    setup(0);
+    await refused("before setup");
+    setup(1);
+    core(activity(".Home", home()) + activity(".Other", home()));
+    await refused("after setup");
+    core(activity(".Home", home()), 'android:enabled="false"');
+    await refused("after setup");
+    core(activity(".Home", home(), 'android:exported="false"'));
+    await refused("after setup");
+    core(activity(".Home", home()));
+    declares(decoy, "com.android.settings", activity(".Home", filter("android.intent.action.MAIN", ["HOME", "DEFAULT", "SETUP_WIZARD"], 5)));
+    await refused("after setup");
+    declares(decoy, "com.android.settings", activity(".Home", home(5), 'android:enabled="false" android:exported="true"'));
+    const headlessConfig = join(held.root, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml");
+    mkdirSync(dirname(headlessConfig), { recursive: true });
+    writeFileSync(headlessConfig, "<resources />");
+    core("");
+    expect(await built(tools.aapt)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    core(activity(".Home", filter("android.intent.action.MAIN", ["HOME"])));
+    await refused("after setup the built product's Home would not fall to CoreHome alone", tools.aapt);
+    core("");
+    stock("");
+    await refused("after setup the built product's Home would not fall to StockLauncher3 alone", tools.aapt);
+    rmSync(headlessConfig);
+    core(activity(".Home", home()));
+    stock(home(-1));
     resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
     expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });
@@ -2655,6 +2734,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       "  E: manifest (line=1)",
       `    A: package="${ALPHA}" (Raw: "${ALPHA}")`,
       ...launcherRequests.flatMap((name) => ["    E: uses-permission (line=2)", `      A: android:name(0x01010003)="${name}" (Raw: "${name}")`]),
+      "    E: queries (line=3)",
+      "      E: intent (line=3)",
+      "        E: category (line=3)",
+      '          A: android:name(0x01010003)="android.intent.category.HOME" (Raw: "android.intent.category.HOME")',
       "    E: application (line=3)",
       "      A: android:debuggable(0x0101000f)=(type 0x12)0xffffffff",
       "      E: activity (line=4)",

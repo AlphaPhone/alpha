@@ -9,15 +9,15 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { crc32 } from "node:zlib";
 import {
-  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseArgs,
+  aaptManifestTree, appliedResources, builtLauncher, composeProduct, createDevelopmentLauncherDescriptor, decrypt, enrollUpdater, generate, launcherHoldings, loadCandidate, loadUpdate, manifestFacts, otaMain, parseAaptAttributeValue, parseArgs, parseXmlTree,
   prepareProductContribution, readNativeLibraries, renderOverlay, requireClockProduct, signRelease, signReleaseRequest, stageLauncher, stageListener, validateDescriptor, verifyDeviceSource, verifyImage, verifySecureCameraSource,
   verifySource, writeImageCapability, writeImageProvisioningOverlay, writeLauncherAccess, writeReleaseRecord, writeSecureCameraOverlay,
 } from "@elizaos/os";
 import { Data, Effect, Schema } from "effect";
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import {
-  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, firstBootGrants, grantsAdmitted, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
-  readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type OtaCommand, type Patch, type Stage, type Target,
+  alphaChannel, alphaPrivileged, channelIsAlphas, coreAccess, coreAdmitted, expectedHome, firstBootGrants, grantsAdmitted, homeAfterSetup, homeFallsTo, launcherProblems, listenerImage, ownersChoices, privilegedAdmitted, readsChannel,
+  readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
 import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
@@ -606,7 +606,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
       yield* writeSecureCameraOverlay(features, camera.source);
       if (production) {
         const hostValues = yield* attempt(() => readFileSync(place(CAPABILITY_VALUES), "utf8"));
-        yield* writeImageProvisioningOverlay(features, launcher.packageName, { mode: "StageProduction", hostValues, ...IMAGE_PROVISIONING });
+        yield* writeProductionImageProvisioning(features, launcher.packageName, hostValues);
       }
       const listenerApk = found.values["listener-apk"];
       const listenerDescriptor = found.values["listener-descriptor"];
@@ -661,6 +661,20 @@ export function stageStallionVerifiedBoot(sourceRoot: string, features: string) 
   }
 }
 
+const productionImageFeature = (target: string) => `${target}.image_provisioning`;
+const productionImageFeatureXml = (target: string) => `<?xml version="1.0" encoding="utf-8"?>\n<permissions>\n    <feature name="${productionImageFeature(target)}" version="1" />\n</permissions>\n`;
+
+/** Installs the image provisioning feature beside the package overlay after the SDK admits the release host. */
+export const writeProductionImageProvisioning = (features: string, target: string, hostValues: string) => Effect.gen(function* () {
+  yield* writeImageProvisioningOverlay(features, target, { mode: "StageProduction", hostValues, ...IMAGE_PROVISIONING });
+  yield* attempt(() => {
+    const name = `${productionImageFeature(target)}.xml`;
+    writeFileSync(join(features, "image-capabilities", name), productionImageFeatureXml(target), { flag: "wx" });
+    appendFileSync(join(features, "product.mk"),
+      `\nalpha_image_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/image-capabilities\nPRODUCT_COPY_FILES += $(alpha_image_provisioning_dir)/${name}:$(TARGET_COPY_OUT_PRODUCT)/etc/permissions/${name}\n`);
+  });
+});
+
 /** Names the launcher Android's default dialer and SMS app, which Android gives a role only while no app holds it, as on a freshly flashed phone. */
 export function writeTelephonyDefaults(output: string, packageName: string): string {
   const config = "telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml";
@@ -695,7 +709,13 @@ function writeHeadlessCoreProvisioning(output: string, packageName: string, auto
     "\nalpha_core_provisioning_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/core-provisioning\nPRODUCT_PACKAGE_OVERLAYS += $(alpha_core_provisioning_dir)/overlay\n");
 }
 
-const coreShapeOf = (manifestTree: string): CoreShape => manifestTree.includes("android.intent.category.HOME") ? "HomeCore" : "HeadlessCore";
+const coreShapeOf = (manifestTree: string): CoreShape => {
+  const manifest = parseXmlTree(manifestTree, { decodeAttribute: parseAaptAttributeValue }).children.find((node) => node.name === "manifest");
+  const app = manifest?.children.find((node) => node.name === "application");
+  const declaresHome = app?.children.some((node) => (node.name === "activity" || node.name === "activity-alias")
+    && node.children.some((filter) => filter.name === "intent-filter" && named(filter, "category", HOME)));
+  return declaresHome ? "HomeCore" : "HeadlessCore";
+};
 
 /** What every stage provisions for Alpha's launcher: Home, the assistant (the Sense listener's entry on a listener image, Alpha's voice interaction otherwise), Autofill, all-files access, the phone and messages handlers, and a lock screen left to the system. */
 const launcherProvisioning = (listener: boolean) => ({
@@ -725,8 +745,8 @@ const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk:
 });
 
 /** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, and location on by default. */
-const builtLauncherProblems = (options: { readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
-  const { out, apk, aapt2, launcher, core } = options;
+const builtLauncherProblems = (options: { readonly staged: string; readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
+  const { staged, out, apk, aapt2, launcher, core } = options;
   const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...coreAccess(core)] });
   const settings = yield* appliedResources({ out, aapt2, target: "com.android.providers.settings", base: SETTINGS_PROVIDER, resources: [LOCATION_MODE] });
   const location = settings.applied[LOCATION_MODE];
@@ -741,7 +761,143 @@ const builtLauncherProblems = (options: { readonly out: string; readonly apk: st
       }
     }
   };
-  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`])];
+  const name = `${productionImageFeature(launcher.packageName)}.xml`;
+  const features = join(staged, "brand/image-features");
+  const makefile = join(features, "product.mk");
+  const provisioned = existsSync(makefile) && readFileSync(makefile, "utf8").split("\n").includes(`PRODUCT_PACKAGES += ${IMAGE_PROVISIONING.module}`);
+  const declaration = join(features, "image-capabilities/AndroidManifest.xml");
+  const overlay = join(out, "product/overlay", `${IMAGE_PROVISIONING.module}.apk`);
+  const markers = [join(features, "image-capabilities", name), join(out, "product/etc/permissions", name)];
+  const policyMatches = [declaration, overlay].every((file) => existsSync(file) === provisioned)
+    && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
+  const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
+  return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home];
+});
+
+const APP_PARTITIONS = ["system", "system_ext", "product", "vendor", "odm"];
+const STOCK_LAUNCHER3 = "com.android.launcher3";
+const PROVISION_HOME = "com.android.provision/com.android.provision.DefaultActivity";
+const MAIN = "android.intent.action.MAIN";
+const HOME = "android.intent.category.HOME";
+const DEFAULT = "android.intent.category.DEFAULT";
+const SETUP = "android.intent.category.SETUP_WIZARD";
+const SETTINGS = "android.settings.SETTINGS";
+type ManifestElement = ReturnType<typeof parseXmlTree>;
+
+const named = (filter: ManifestElement, tag: string, name: string) =>
+  filter.children.some((child) => child.name === tag && child.attrs.name === name);
+
+const homeFilter = (filter: ManifestElement) =>
+  filter.name === "intent-filter" && named(filter, "action", MAIN) && named(filter, "category", HOME) && named(filter, "category", DEFAULT);
+
+const componentName = (pkg: string, name: string) =>
+  `${pkg}/${name.startsWith(".") ? pkg + name : name.includes(".") ? name : `${pkg}.${name}`}`;
+
+function* partitionApps(root: string) {
+  for (const kind of ["app", "priv-app"]) {
+    const directory = join(root, kind);
+    if (!existsSync(directory)) continue;
+    for (const module of readdirSync(directory, { withFileTypes: true })) {
+      const location = join(directory, module.name);
+      const apks = module.isDirectory() ? readdirSync(location).filter((file) => file.endsWith(".apk")).map((file) => join(location, file))
+        : module.name.endsWith(".apk") ? [location] : [];
+      for (const apk of apks) yield { apk, privileged: kind === "priv-app" };
+    }
+  }
+}
+
+function* productApps(out: string, aapt2: string) {
+  const partitions = APP_PARTITIONS.filter((name) => existsSync(join(out, name)));
+  let packaged = false;
+  for (const partition of partitions) {
+    const root = join(out, partition);
+    yield* partitionApps(root);
+    const modules = join(root, "apex");
+    if (!existsSync(modules)) continue;
+    for (const entry of readdirSync(modules, { withFileTypes: true })) {
+      if (entry.isDirectory()) yield* partitionApps(join(modules, entry.name));
+      else if (/\.c?apex$/.test(entry.name)) packaged = true;
+    }
+  }
+  if (!packaged) return;
+  const activated = mkdtempSync(join(tmpdir(), "alpha-home-apex-"));
+  try {
+    const activator = aapt2.includes("/") ? join(dirname(aapt2), "apexd_host") : "apexd_host";
+    execFileSync(activator, ["--apex_path", activated, ...partitions.flatMap((name) => [`--${name}_path`, resolve(out, name)])]);
+    for (const module of readdirSync(activated, { withFileTypes: true })) {
+      if (module.isDirectory()) yield* partitionApps(join(activated, module.name));
+    }
+  } finally {
+    rmSync(activated, { recursive: true, force: true });
+  }
+}
+
+/** Reads the two empty-data intents used by Android's Home role from the installed manifests. */
+const builtHomeProblems = (out: string, aapt2: string, packageName: string, core: CoreShape) => attempt(() => {
+  const homes = new Map<string, { pkg: string; candidate: HomeCandidate }>();
+  const settings = new Map<string, { pkg: string; exported: boolean }>();
+  const problems: string[] = [];
+  for (const { apk, privileged } of productApps(out, aapt2)) {
+    const tree = parseXmlTree(execFileSync(aapt2, ["dump", "xmltree", "--file", "AndroidManifest.xml", apk], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 }), { decodeAttribute: parseAaptAttributeValue });
+    const manifest = tree.children.find((node) => node.name === "manifest");
+    const pkg = manifest?.attrs.package;
+    const app = manifest?.children.find((node) => node.name === "application");
+    if (!pkg) {
+      problems.push(`cannot read the installed package name in ${apk}`);
+      continue;
+    }
+    if (!app || app.attrs.enabled === "false") continue;
+    for (const activity of app.children.filter((node) => node.name === "activity" || node.name === "activity-alias")) {
+      if (activity.attrs.enabled === "false") continue;
+      const component = componentName(pkg, activity.attrs.name ?? "");
+      const unsupported = (field: string) => problems.push(`cannot resolve ${component} for Home: ${field}`);
+      for (const filter of activity.children.filter((node) => node.name === "intent-filter")) {
+        const isHome = homeFilter(filter);
+        const isSettings = named(filter, "action", SETTINGS) && named(filter, "category", DEFAULT);
+        if (!isHome && !isSettings) continue;
+        const data = filter.children.filter((child) => child.name === "data");
+        if (data.some((child) => child.attrs.scheme || child.attrs.mimeType)) continue;
+        if (data.some((child) => child.attrs.mimeGroup) || filter.children.some((child) => child.name === "uri-relative-filter-group")) {
+          unsupported("conditional intent data");
+          continue;
+        }
+        if (manifest?.attrs.split || !activity.attrs.name || [app, activity, filter].some((node) => node.attrs.featureFlag !== undefined)
+          || [app, activity].some((node) => node.attrs.enabled !== undefined && node.attrs.enabled !== "true")
+          || (activity.attrs.exported !== "true" && activity.attrs.exported !== "false")) {
+          unsupported("split component or unresolved activity name, enabled state, feature flag or exported state");
+          continue;
+        }
+        const exported = activity.attrs.exported === "true";
+        if (isSettings) settings.set(component, { pkg, exported });
+        if (!isHome) continue;
+        const raw = filter.attrs.priority ?? "0";
+        const priority = Number(raw);
+        if (!/^-?\d+$/.test(raw) || !Number.isInteger(priority) || priority <= -2147483648 || priority > 2147483647
+          || (priority > 0 && component !== PROVISION_HOME && filter.children.some((child) => child.name === "action" && ["android.intent.action.SEND", "android.intent.action.SENDTO", "android.intent.action.SEND_MULTIPLE", "android.intent.action.VIEW"].includes(child.attrs.name ?? "")))) {
+          unsupported(`unsupported Home filter priority ${raw}`);
+          continue;
+        }
+        const effective = privileged ? priority : Math.min(priority, 0);
+        if (component === PROVISION_HOME && (!named(filter, "category", SETUP) || activity.name !== "activity")) {
+          unsupported("Provision's Home is not its setup activity");
+          continue;
+        }
+        const owner = component === PROVISION_HOME ? "ProvisionHome" : pkg === packageName ? "CoreHome" : pkg === STOCK_LAUNCHER3 ? "StockLauncher3" : "OtherHome";
+        const prior = homes.get(component);
+        if (prior !== undefined && prior.candidate.priority !== effective) unsupported("matching filters have different effective priorities");
+        homes.set(component, { pkg, candidate: { owner, exported, priority: effective } });
+      }
+    }
+  }
+  const [handler] = settings.values();
+  if (settings.size !== 1 || !handler?.exported) problems.push(`cannot identify the unique exported Settings handler: ${[...settings.keys()].join(", ") || "none"}`);
+  if (problems.length) return problems;
+  const eligible = [...homes].filter(([, { pkg }]) => pkg !== handler?.pkg);
+  const candidates = eligible.map(([, { candidate }]) => candidate);
+  const observed = eligible.map(([component, { candidate }]) => `${component} priority ${candidate.priority}`).join(", ") || "no Home activity";
+  if (!homeFallsTo(candidates, "ProvisionHome")) problems.push(`before setup the built product's Home would not fall to Provision alone: ${observed}`);
+  if (!homeFallsTo(homeAfterSetup(candidates), expectedHome(core))) problems.push(`after setup the built product's Home would not fall to ${expectedHome(core)} alone: ${observed}`);
+  return problems;
 });
 
 /** Refuses a stage whose launcher would not be a privileged product app holding everything it asks for. */
@@ -759,7 +915,7 @@ const launcherCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const core = existsSync(join(staged, SUITE_LAUNCHER_POLICY_DIR, CORE_PROVISIONING_CONFIG)) ? coreShapeOf(yield* aaptManifestTree(apk, { aapt })) : "HomeCore";
   const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName: launcher.packageName, core });
   const out = found.values.out;
-  const built = out === undefined ? [] : yield* builtLauncherProblems({ out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
+  const built = out === undefined ? [] : yield* builtLauncherProblems({ staged, out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
   const problems = [...report.problems, ...built];
   if (problems.length) return yield* new StageRefused({ problems, message: `The launcher would not hold everything it asks for: ${problems.join("; ")}` });
   return { ...report, built: out !== undefined, claims: "staging and build-tree evidence only: not a boot, roles granted on a device or acceptance" };
