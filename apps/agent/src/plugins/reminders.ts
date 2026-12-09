@@ -708,7 +708,7 @@ export function remindersAction(
   const action: AgentAction = {
     name: "REMINDERS_MANAGE",
     similes: ["MANAGE_REMINDERS", "ALPHA_REMINDERS", "REMINDER_LISTS"],
-    description: "Primary tool for all reminders, to-dos, and task lists in the Alpha Reminders app (due reminders fire on time, custom lists, subtasks, flags, priorities, smart views). Prefer REMINDERS_MANAGE over TODO or OWNER_REMINDERS unless explicitly asked for follow-up escalation nudges or quiet hours. create saves the reminder at once from the title and time the owner gave, with no review, and answers with the day and time it is due: tell the owner those. When the owner asks for a new reminder and gives no title, show the New Reminder view with VIEWS instead of create. list with view=today answers what is due today.",
+    description: "Primary tool for all reminders, to-dos, and task lists in the Alpha Reminders app (due reminders fire on time, custom lists, subtasks, flags, priorities, smart views). Prefer REMINDERS_MANAGE over OWNER_TODOS or OWNER_REMINDERS unless explicitly asked for follow-up escalation nudges or quiet hours. create saves the reminder at once from the title and time the owner gave, with no review, and answers with the day and time it is due: tell the owner those. When the owner asks for a new reminder and gives no title, show the New Reminder view with VIEWS instead of create. list with view=today answers what is due today.",
     parameters: [
       {
         name: "op", description: "Op.", required: true,
