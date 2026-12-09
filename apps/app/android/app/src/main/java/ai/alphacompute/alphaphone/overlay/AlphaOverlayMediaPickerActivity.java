@@ -1,14 +1,17 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.MediaStore;
 import android.util.Log;
+import android.widget.Toast;
 import androidx.core.content.FileProvider;
 import java.io.File;
 import java.io.IOException;
@@ -36,10 +39,12 @@ public final class AlphaOverlayMediaPickerActivity extends Activity {
     private static final int REQ_PHOTOS = 4101;
     private static final int REQ_CAMERA = 4102;
     private static final int REQ_FILES = 4103;
+    static final int REQ_CAMERA_PERMISSION = 4104;
     private static final String STATE_TOKEN = "picker_token";
     private static final String STATE_MODE = "picker_mode";
     private static final String STATE_CAMERA_PATH = "picker_camera_path";
     private static final String STATE_LAUNCHED = "picker_launched";
+    private static final String STATE_AWAITING_CAMERA_PERM = "picker_awaiting_camera_perm";
     private static final String STATE_MAX_ITEMS = "picker_max_items";
 
     private static final ExecutorService IO_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -53,6 +58,7 @@ public final class AlphaOverlayMediaPickerActivity extends Activity {
     private int maxItems = AlphaOverlayAttachments.MAX_ATTACHMENTS;
     private File pendingCameraFile;
     private boolean launched;
+    private boolean awaitingCameraPermission;
     private boolean delivered;
 
     static Intent createIntent(Context context, String mode, String token, int maxItems) {
@@ -71,6 +77,7 @@ public final class AlphaOverlayMediaPickerActivity extends Activity {
             mode = savedInstanceState.getString(STATE_MODE, "");
             maxItems = savedInstanceState.getInt(STATE_MAX_ITEMS, AlphaOverlayAttachments.MAX_ATTACHMENTS);
             launched = savedInstanceState.getBoolean(STATE_LAUNCHED, false);
+            awaitingCameraPermission = savedInstanceState.getBoolean(STATE_AWAITING_CAMERA_PERM, false);
             String cameraPath = savedInstanceState.getString(STATE_CAMERA_PATH, "");
             if (!cameraPath.isEmpty()) pendingCameraFile = new File(cameraPath);
         } else {
@@ -100,6 +107,7 @@ public final class AlphaOverlayMediaPickerActivity extends Activity {
         outState.putString(STATE_MODE, mode);
         outState.putInt(STATE_MAX_ITEMS, maxItems);
         outState.putBoolean(STATE_LAUNCHED, launched);
+        outState.putBoolean(STATE_AWAITING_CAMERA_PERM, awaitingCameraPermission);
         if (pendingCameraFile != null) {
             outState.putString(STATE_CAMERA_PATH, pendingCameraFile.getAbsolutePath());
         }
@@ -141,6 +149,13 @@ public final class AlphaOverlayMediaPickerActivity extends Activity {
     }
 
     private void launchCameraCapture() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            if (!awaitingCameraPermission) {
+                awaitingCameraPermission = true;
+                requestPermissions(new String[] { Manifest.permission.CAMERA }, REQ_CAMERA_PERMISSION);
+            }
+            return;
+        }
         File dir = new File(getCacheDir(), "overlay-camera");
         if (!dir.exists() && !dir.mkdirs()) {
             deliverAndFinish(List.of());
@@ -155,6 +170,30 @@ public final class AlphaOverlayMediaPickerActivity extends Activity {
         intent.setClipData(ClipData.newRawUri("", outputUri));
         intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
         startActivityForResult(intent, REQ_CAMERA);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQ_CAMERA_PERMISSION) return;
+        awaitingCameraPermission = false;
+        boolean granted = grantResults != null
+            && grantResults.length > 0
+            && grantResults[0] == PackageManager.PERMISSION_GRANTED;
+        if (granted) {
+            try {
+                launchCameraCapture();
+            } catch (RuntimeException failed) {
+                Log.w(TAG, "Camera launch failed after grant: " + failed.getMessage());
+                deletePendingCameraFile();
+                deliverAndFinish(List.of());
+            }
+        } else {
+            try {
+                Toast.makeText(getApplicationContext(), "Camera permission is required to take a photo.", Toast.LENGTH_SHORT).show();
+            } catch (RuntimeException ignored) {
+            }
+            deliverAndFinish(List.of());
+        }
     }
 
     private void launchDocumentPicker() {

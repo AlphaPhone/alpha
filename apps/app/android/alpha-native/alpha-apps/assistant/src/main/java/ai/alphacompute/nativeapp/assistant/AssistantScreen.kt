@@ -71,16 +71,18 @@ import androidx.compose.material.icons.outlined.PhotoCamera
 import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Screenshot
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DrawerValue
@@ -246,6 +248,33 @@ internal fun AssistantScreen(
         uiState.isSending ||
         (uiState.lastError != null && !uiState.isSending)
 
+    var searchOpen by remember(uiState.activeThreadId) { mutableStateOf(false) }
+    var searchQuery by remember(uiState.activeThreadId) { mutableStateOf("") }
+    var searchMatchIndex by remember(uiState.activeThreadId) { mutableStateOf(0) }
+    val searchMatchTurnIndices = remember(activeTurns, searchQuery) {
+        val needle = searchQuery.trim()
+        if (needle.isEmpty()) {
+            emptyList()
+        } else {
+            activeTurns.mapIndexedNotNull { idx, turn ->
+                if (turn.text.contains(needle, ignoreCase = true)) idx else null
+            }
+        }
+    }
+    LaunchedEffect(searchMatchTurnIndices) {
+        if (searchMatchTurnIndices.isEmpty()) {
+            searchMatchIndex = 0
+        } else if (searchMatchIndex >= searchMatchTurnIndices.size) {
+            searchMatchIndex = 0
+        }
+    }
+    val activeSearchTurnIndex = searchMatchTurnIndices.getOrNull(searchMatchIndex)
+    LaunchedEffect(searchOpen, activeSearchTurnIndex) {
+        if (searchOpen && activeSearchTurnIndex != null) {
+            listState.animateScrollToItem(activeSearchTurnIndex)
+        }
+    }
+
     LaunchedEffect(
         activeTurns.size,
         uiState.isSending,
@@ -267,7 +296,13 @@ internal fun AssistantScreen(
         scope.launch { navigate(AssistantNavigationControl.CLOSE_THREADS) }
     }
 
-    BackHandler(enabled = !drawerState.isOpen && uiState.selectedTurnId != null) {
+    BackHandler(enabled = !drawerState.isOpen && searchOpen) {
+        searchOpen = false
+        searchQuery = ""
+        searchMatchIndex = 0
+    }
+
+    BackHandler(enabled = !drawerState.isOpen && !searchOpen && uiState.selectedTurnId != null) {
         onClearTurnSelection()
     }
 
@@ -455,11 +490,41 @@ internal fun AssistantScreen(
                 )
             },
         ) { innerPadding ->
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (searchOpen) {
+                    AssistantInlineSearchBar(
+                        query = searchQuery,
+                        matchCount = searchMatchTurnIndices.size,
+                        activeIndex = searchMatchIndex,
+                        onQueryChange = {
+                            searchQuery = it
+                            searchMatchIndex = 0
+                        },
+                        onPrevious = {
+                            if (searchMatchTurnIndices.isNotEmpty()) {
+                                searchMatchIndex = (searchMatchIndex - 1 + searchMatchTurnIndices.size) % searchMatchTurnIndices.size
+                            }
+                        },
+                        onNext = {
+                            if (searchMatchTurnIndices.isNotEmpty()) {
+                                searchMatchIndex = (searchMatchIndex + 1) % searchMatchTurnIndices.size
+                            }
+                        },
+                        onClose = {
+                            searchOpen = false
+                            searchQuery = ""
+                            searchMatchIndex = 0
+                        },
+                    )
+                }
             if (!hasTranscriptItems) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -475,7 +540,6 @@ internal fun AssistantScreen(
                     state = listState,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(innerPadding)
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
@@ -489,8 +553,25 @@ internal fun AssistantScreen(
                     ),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
-                    items(activeTurns, key = { it.id }) { turn ->
+                    items(activeTurns.indices.toList(), key = { idx -> activeTurns[idx].id }) { idx ->
+                        val turn = activeTurns[idx]
                         val isSelected = uiState.selectedTurnId == turn.id
+                        val isSearchMatch = searchOpen && searchMatchTurnIndices.contains(idx)
+                        val isActiveSearchMatch = searchOpen && activeSearchTurnIndex == idx
+                        val highlightModifier = when {
+                            isActiveSearchMatch -> Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(AlphaCobalt.copy(alpha = 0.14f))
+                                .padding(6.dp)
+                            isSearchMatch -> Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
+                                .padding(6.dp)
+                            else -> Modifier.fillMaxWidth()
+                        }
+                        Box(modifier = highlightModifier) {
                         when (turn.author) {
                             TurnAuthor.USER -> UserTurnBubble(
                                 turn = turn,
@@ -512,6 +593,7 @@ internal fun AssistantScreen(
                                 onSelectChoice = onSelectChoice,
                                 onActionComplete = onClearTurnSelection,
                             )
+                        }
                         }
                     }
 
@@ -582,6 +664,7 @@ internal fun AssistantScreen(
                     }
                 }
             }
+            }
         }
     }
 
@@ -605,11 +688,14 @@ internal fun AssistantScreen(
 
     if (uiState.isAttachSheetOpen) {
         AttachMediaBottomSheet(
-            remainingSlots = uiState.remainingAttachmentSlots,
             onPhotoLibrary = onPickPhotoLibrary,
             onTakePhoto = onTakePhoto,
             onFiles = onPickFiles,
             onCaptureScreenshot = onCaptureScreenshot,
+            onSearchChat = {
+                onAttachSheetOpenChange(false)
+                searchOpen = true
+            },
             onDismiss = { onAttachSheetOpenChange(false) },
         )
     }
@@ -947,8 +1033,6 @@ private fun MessageActionsPillRow(
     onToggleReadAloud: (() -> Unit)?,
     onFork: () -> Unit,
 ) {
-    var expandedMore by remember(turnId) { mutableStateOf(false) }
-
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -964,50 +1048,30 @@ private fun MessageActionsPillRow(
             horizontalArrangement = Arrangement.spacedBy(2.dp, if (isOwner) Alignment.End else Alignment.Start),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            if (expandedMore) {
+            ActionPillItem(
+                icon = Icons.AutoMirrored.Rounded.Reply,
+                label = "Reply",
+                onClick = onReply,
+            )
+            ActionPillItem(
+                icon = Icons.Outlined.ContentCopy,
+                label = "Copy",
+                onClick = onCopy,
+            )
+            if (onEdit != null) {
                 ActionPillItem(
-                    icon = Icons.AutoMirrored.Rounded.CallSplit,
-                    label = "New chat from here",
-                    onClick = onFork,
+                    icon = Icons.Outlined.Edit,
+                    label = "Edit",
+                    onClick = onEdit,
                 )
+            }
+            if (onToggleReadAloud != null) {
                 ActionPillItem(
-                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                    label = null,
-                    contentDescription = "Back to message actions",
-                    onClick = { expandedMore = false },
-                )
-            } else {
-                ActionPillItem(
-                    icon = Icons.AutoMirrored.Rounded.Reply,
-                    label = "Reply",
-                    onClick = onReply,
-                )
-                ActionPillItem(
-                    icon = Icons.Outlined.ContentCopy,
-                    label = "Copy",
-                    onClick = onCopy,
-                )
-                if (onEdit != null) {
-                    ActionPillItem(
-                        icon = Icons.Outlined.Edit,
-                        label = "Edit",
-                        onClick = onEdit,
-                    )
-                }
-                if (onToggleReadAloud != null) {
-                    ActionPillItem(
-                        icon = if (isReadingAloud) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
-                        label = "Read aloud",
-                        contentDescription = if (isReadingAloud) "Stop reading" else "Read aloud",
-                        tint = MaterialTheme.colorScheme.primary,
-                        onClick = onToggleReadAloud,
-                    )
-                }
-                ActionPillItem(
-                    icon = Icons.Rounded.MoreHoriz,
-                    label = null,
-                    contentDescription = "More message actions",
-                    onClick = { expandedMore = true },
+                    icon = if (isReadingAloud) Icons.Rounded.Stop else Icons.Rounded.GraphicEq,
+                    label = "Read aloud",
+                    contentDescription = if (isReadingAloud) "Stop reading" else "Read aloud",
+                    tint = MaterialTheme.colorScheme.primary,
+                    onClick = onToggleReadAloud,
                 )
             }
         }
@@ -1732,14 +1796,113 @@ private fun VoiceCaptureBottomSheet(
     }
 }
 
+@Composable
+private fun AssistantInlineSearchBar(
+    query: String,
+    matchCount: Int,
+    activeIndex: Int,
+    onQueryChange: (String) -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onClose: () -> Unit,
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp),
+            )
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = "Search messages...",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(AlphaCobalt),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = { onNext() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotBlank()) {
+                Text(
+                    text = if (matchCount == 0) "0 of 0" else "${activeIndex + 1} of $matchCount",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            IconButton(
+                onClick = onPrevious,
+                enabled = matchCount > 0,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "Previous match",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(
+                onClick = onNext,
+                enabled = matchCount > 0,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Next match",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.size(32.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close search",
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AttachMediaBottomSheet(
-    remainingSlots: Int,
     onPhotoLibrary: () -> Unit,
     onTakePhoto: () -> Unit,
     onFiles: () -> Unit,
     onCaptureScreenshot: () -> Unit,
+    onSearchChat: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -1752,25 +1915,14 @@ private fun AttachMediaBottomSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
+                .padding(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = "Attach",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-                Text(
-                    text = "$remainingSlots of ${AssistantScreenshotCodec.MAX_ATTACHMENTS} remaining",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Text(
+                text = "Actions",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1808,11 +1960,11 @@ private fun AttachMediaBottomSheet(
                 )
             }
 
-            Text(
-                text = "Images up to 5 MB; PDF, TXT, CSV, MD, and JSON files up to 15 MB total.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
+            AttachSheetTile(
+                icon = Icons.Outlined.Search,
+                label = "Search chat",
+                onClick = onSearchChat,
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }
