@@ -1,13 +1,13 @@
-// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "Story: Pause for a phone call"; spec/app/voice/index.md, "A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown"; spec/app/voice/index.md, "Speaker mute is offered after the current speech bridge confirms gain control"; spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
+// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open"; spec/app/voice/index.md, "Story: Pause for a phone call"; spec/app/voice/index.md, "A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown"; spec/app/voice/index.md, "Speaker mute is offered after the current speech bridge confirms gain control"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"
 import { Button, ConfirmDialog, cn } from "@repo/ui";
 import type { ManagedRuntime } from "effect";
-import type { ReactNode } from "react";
-import { Mic, MicOff, Volume2, VolumeX } from "lucide-react";
+import { type ReactNode, useCallback, useRef } from "react";
+import { ArrowUp, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Machine } from "../../gen/app__voice.effect.vibe";
 import { useMachine } from "../../gen/app__voice.react.ts";
-import { micHeld, opened, type Phase } from "../../gen/app__voice.ts";
+import { micHeld, type Phase } from "../../gen/app__voice.ts";
 import { untimed } from "../runtime/index.vibe";
 import { VoiceStopIcon } from "./VoiceStopIcon.tsx";
 import { VoiceWaveform } from "./VoiceWaveform.tsx";
@@ -23,44 +23,69 @@ const spoken: Record<Phase | "Muted", string> = {
   Speaking: "Speaking", Stopping: "Stopping voice", Failed: "", Muted: "Microphone muted",
 };
 
+const STOP_EVENT = { type: "stop", keyboard: false } as const;
+const SEND_EVENT = { type: "sendTurn" } as const;
+
+function isInteractiveTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  if (target.isContentEditable) return true;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || tag === "BUTTON" || tag === "A";
+}
+
 /**
- * The controls the Voice machine offers while Talk owns the composer, copied from the Sunday demo build the owner approved
- * (v119, old-line Alpha 45f6bed30): the sheet's voice composer (apps/app/src/prototype/template.html:4730-4737; phone.css:856
- * 68px row, 6px gap, 6px 6px 6px 20px padding, 28px corners; phone.css:870-871 48px controls and the accent Stop) and the
- * pill's voice controls (template.html:4831-4838, phone.css:875-880). The row holds only the phase motion, the speaker,
- * the microphone and Stop: v119 has no keyboard control in Talk. Stop speaking is offered only where the speech bridge
- * gives no speaker control (voice-adapter.ts:1117); the speaker control stands dimmed while Talk starts and while its
- * first receipt is awaited (voice-adapter.ts:1120-1121, speakerMuteDisabled while starting or pending; demo frame v89-064);
- * the microphone control stays in place, dimmed, while it cannot act (voice-adapter.ts:1631-1633, phone.css:920), and
- * while Alpha answers with the microphone really closed it shows it paused, as v119 did only while its input was held
- * (voice-adapter.ts:1116-1118; demo frames v89-072, v89-076), as the Cloud relay holds it through the reply; once the
- * phone's own recognizer opens it again while Alpha speaks it shows it open and mutes it, as v119 offered Mute whenever input was not held (voice-adapter.ts:1117, 1631); Stop is always
- * there. While Talk connects the 18px ring turns in place of the motion (voice-adapter.ts:1646-1650,
- * phone.css:1075-1083). v119 also wrote the phase in words ("Connecting…", "Listening", "Voice stopped",
- * voice-adapter.ts:1646); the owner's rule removes every voice status word, so the phase name is read to assistive
- * technology only, as v119's pill did (phone.css:1081).
+ * The controls the Voice machine offers while Talk owns the composer: phase motion (or connecting ring while starting),
+ * speaker mute/interrupt, microphone mute, Stop (which cancels immediately and exits Talk), and Send (shown while
+ * starting, listening, or committing so the owner can commit captured speech right away, even in a loud room).
  */
 export function TalkControls({ runtime, trailing, compact = false }: TalkControlsProps) {
   const { state, can, send } = useMachine(runtime);
   const shell = useShell(runtime);
+  const keyActionsRef = useRef<{
+    canSend: boolean;
+    canStop: boolean;
+    disclosing: boolean;
+    send: typeof send;
+  }>({ canSend: false, canStop: false, disclosing: false, send });
+  const canSend = state !== undefined && can(SEND_EVENT);
+  const canStop = state !== undefined && can(STOP_EVENT);
+  keyActionsRef.current = { canSend, canStop, disclosing: state?.disclosing ?? false, send };
+  const bindKeys = useCallback((section: HTMLElement | null) => {
+    if (section === null) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+      const current = keyActionsRef.current;
+      if (current.disclosing) return;
+      if (event.key === "Escape" && current.canStop) {
+        event.preventDefault();
+        void current.send(STOP_EVENT);
+      } else if (event.key === "Enter" && current.canSend && !isInteractiveTarget(event.target)) {
+        event.preventDefault();
+        void current.send(SEND_EVENT);
+      }
+    };
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, []);
   if (!state || state.phase === "Idle" || state.phase === "Failed") return null;
   const decline = { type: "answerDisclosure", agree: false, now: untimed } as const;
   const allow = { ...decline, agree: true } as const;
-  const stop = { type: "stop", keyboard: false } as const;
   const mute = { type: state.muted ? "unmute" : "mute" } as const;
   const open = { type: "raise", detent: "Sheet" } as const;
   const connecting = state.phase === "Starting";
   const phase = state.muted ? "Muted" : state.phase;
   const canMute = can(mute);
-  const micUnconfirmed = connecting || state.phase === "Stopping" || (state.ending && state.mic === "Closing");
+  const showSend = connecting || state.phase === "Listening" || state.phase === "Transcribing" || canSend;
+  const micUnconfirmed = connecting || state.phase === "Stopping";
   const speakerMuted = state.speaker === "SpeakerOff" || state.speaker === "SpeakerUnmuting";
   const speakerConfirmed = speakerMuted || state.speaker === "SpeakerOn" || state.speaker === "SpeakerMuting";
   const speakerWaits = !speakerConfirmed && (connecting || state.speaker === "SpeakerChecking");
-  const off = state.muted || (state.ending && state.mic === "Off");
+  const off = state.muted;
   const held = !micUnconfirmed && !off && micHeld(state);
   const micLabel = micUnconfirmed ? "Microphone status unconfirmed"
     : canMute ? (state.muted ? "Unmute microphone" : "Mute microphone")
-    : state.ending && opened(state.mic) ? "Microphone listening until you finish speaking"
     : off ? "Microphone off"
     : held ? "Microphone paused while Alpha responds" : "Microphone control unavailable";
   const setSpeaker = { type: "setSpeakerMuted", muted: !speakerMuted } as const;
@@ -74,10 +99,10 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
   );
   return (
     <>
-      <section aria-label="Voice conversation" data-alpha-pill-voice={compact ? "" : undefined}
+      <section ref={bindKeys} aria-label="Voice conversation" data-alpha-pill-voice={compact ? "" : undefined}
         className={cn("flex shrink-0 items-center bg-secondary",
           compact ? "gap-0.5 self-center rounded-dock-compact p-1.25 shadow-dock-compact dark:shadow-dock-compact-dark"
-            : "min-h-17 gap-1.5 rounded-sheet py-1.5 pr-1.5 pl-5 [&>button]:size-12")}>
+            : "min-h-17 gap-1 rounded-sheet py-1.5 pr-1.5 pl-4 [&>button]:size-11 sm:gap-1.5 sm:pl-5 sm:[&>button]:size-12")}>
         {compact && shell.can(open) && <Button variant="ghost" size="icon" aria-label="Open conversation" onClick={() => void shell.send(open)}>
           {connecting ? spinner : activity}
         </Button>}
@@ -96,9 +121,12 @@ export function TalkControls({ runtime, trailing, compact = false }: TalkControl
           aria-label={micLabel} onClick={() => void send(mute)}>
           {off || held ? <MicOff /> : <Mic />}
         </Button>
-        <Button size="icon" className="bg-alpha text-alpha-foreground hover:bg-alpha/90" disabled={!can(stop)} aria-label="Stop voice conversation" onClick={() => void send(stop)}>
+        <Button variant="outline" size="icon" className="disabled:opacity-35" disabled={!canStop} aria-label="Stop voice conversation" onClick={() => void send(STOP_EVENT)}>
           <VoiceStopIcon />
         </Button>
+        {showSend && <Button variant="primary" size="icon" className="disabled:opacity-35" disabled={!canSend} aria-label="Send voice message" onClick={() => void send(SEND_EVENT)}>
+          <ArrowUp aria-hidden />
+        </Button>}
         {trailing}
       </section>
       <ConfirmDialog open={state.disclosing} title="Use cloud speech?" confirmLabel="Use cloud speech" cancelLabel="Use on-device speech"
