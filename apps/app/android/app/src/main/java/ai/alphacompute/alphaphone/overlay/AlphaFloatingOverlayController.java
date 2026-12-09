@@ -680,6 +680,7 @@ public final class AlphaFloatingOverlayController implements
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
     private AssistEntry assistEntry;
     private LinearLayout screenReviewRow;
+    private TextView screenReviewQueueBadge;
     private Consumer<Boolean> pendingScreenReview;
     private String pendingReviewId;
     private boolean pendingScreenReviewRequiresCoreVisit;
@@ -2131,7 +2132,9 @@ public final class AlphaFloatingOverlayController implements
                 presentNextQueuedReview();
                 return;
             }
-            queuedReviews.removeIf(request -> reviewId.equals(request.reviewId()));
+            if (queuedReviews.removeIf(request -> reviewId.equals(request.reviewId()))) {
+                updateReviewQueueBadge();
+            }
         });
     }
 
@@ -2153,17 +2156,37 @@ public final class AlphaFloatingOverlayController implements
                     }
                     queuedReviews.removeIf(queued -> reviewId.equals(queued.reviewId()));
                 }
-                if (!requireCoreVisit || pendingScreenReviewRequiresCoreVisit) {
-                    queuedReviews.add(request);
+                if (pendingScreenReviewRequiresCoreVisit && !requireCoreVisit) {
+                    enqueueReviewNewestFirst(request);
+                    updateReviewQueueBadge();
                     return;
                 }
-                ReviewRequest proposal = presentedReview;
+                ReviewRequest displaced = presentedReview;
                 clearReviewCard();
-                queuedReviews.addFirst(proposal);
+                pendingScreenReviewRequiresCoreVisit = false;
+                if (displaced != null) {
+                    enqueueReviewNewestFirst(displaced);
+                }
             }
             presentReviewCard(request);
             presentNextQueuedReview();
         });
+    }
+
+    private void enqueueReviewNewestFirst(ReviewRequest request) {
+        if (request == null) return;
+        if (request.requireCoreVisit() || queuedReviews.isEmpty() || !queuedReviews.peekFirst().requireCoreVisit()) {
+            queuedReviews.addFirst(request);
+            return;
+        }
+        List<ReviewRequest> headScreenReviews = new ArrayList<>();
+        while (!queuedReviews.isEmpty() && queuedReviews.peekFirst().requireCoreVisit()) {
+            headScreenReviews.add(queuedReviews.pollFirst());
+        }
+        queuedReviews.addFirst(request);
+        for (int i = headScreenReviews.size() - 1; i >= 0; i--) {
+            queuedReviews.addFirst(headScreenReviews.get(i));
+        }
     }
 
     /** A review awaiting the owner; a proposal ({@code requireCoreVisit == false}) resolves {@code null} unless the owner chooses. */
@@ -2176,6 +2199,14 @@ public final class AlphaFloatingOverlayController implements
         boolean requireCoreVisit,
         Consumer<Boolean> choose
     ) {
+        boolean isTracked() {
+            return reviewId != null && !reviewId.isBlank();
+        }
+
+        boolean isUntrackedLocalProposal() {
+            return !requireCoreVisit && !isTracked();
+        }
+
         Boolean undecided() {
             return requireCoreVisit ? Boolean.FALSE : null;
         }
@@ -2222,6 +2253,21 @@ public final class AlphaFloatingOverlayController implements
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
         headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView queueBadge = new TextView(ctx);
+        queueBadge.setTextColor(activePalette.secondary());
+        queueBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        queueBadge.setPadding(dp(8), dp(2), dp(8), dp(2));
+        queueBadge.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(10)));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        badgeLp.setMarginStart(dp(8));
+        headerRow.addView(queueBadge, badgeLp);
+        screenReviewQueueBadge = queueBadge;
+        updateReviewQueueBadge();
+
         card.addView(headerRow);
 
         if (detail != null && !detail.isBlank()) {
@@ -2279,10 +2325,40 @@ public final class AlphaFloatingOverlayController implements
         scrollToLatestMessage();
     }
 
+    private void updateReviewQueueBadge() {
+        if (screenReviewQueueBadge == null) return;
+        int total = (pendingScreenReview != null ? 1 : 0) + queuedReviews.size();
+        if (total > 1) {
+            screenReviewQueueBadge.setText("1 of " + total);
+            screenReviewQueueBadge.setVisibility(View.VISIBLE);
+        } else {
+            screenReviewQueueBadge.setText("");
+            screenReviewQueueBadge.setVisibility(View.GONE);
+        }
+    }
+
+    private void pruneAbandonedLocalReviewCards() {
+        List<ReviewRequest> pruned = new ArrayList<>();
+        queuedReviews.removeIf(request -> request.isUntrackedLocalProposal() && pruned.add(request));
+        if (presentedReview != null && presentedReview.isUntrackedLocalProposal()) {
+            ReviewRequest active = presentedReview;
+            clearReviewCard();
+            pendingScreenReviewRequiresCoreVisit = false;
+            pruned.add(active);
+            presentNextQueuedReview();
+        } else {
+            updateReviewQueueBadge();
+        }
+        for (ReviewRequest request : pruned) {
+            request.choose().accept(request.undecided());
+        }
+    }
+
     private void presentNextQueuedReview() {
         while (pendingScreenReview == null && !queuedReviews.isEmpty()) {
             presentReviewCard(queuedReviews.poll());
         }
+        updateReviewQueueBadge();
     }
 
     private void finishCoreScreenReview() {
@@ -2291,6 +2367,8 @@ public final class AlphaFloatingOverlayController implements
         for (ReviewRequest request : declined) request.choose().accept(false);
         if (pendingScreenReviewRequiresCoreVisit) {
             finishScreenReview(false);
+        } else {
+            updateReviewQueueBadge();
         }
     }
 
@@ -2309,6 +2387,7 @@ public final class AlphaFloatingOverlayController implements
         presentedReview = null;
         pendingScreenReview = null;
         pendingReviewId = null;
+        screenReviewQueueBadge = null;
         if (screenReviewRow != null && messagesList != null) messagesList.removeView(screenReviewRow);
         screenReviewRow = null;
         return choose;
@@ -5823,6 +5902,7 @@ public final class AlphaFloatingOverlayController implements
         }
         uiTurnEpoch.incrementAndGet();
         clearLeasePrompt();
+        pruneAbandonedLocalReviewCards();
         turnInFlight = true;
         inputField.setText("");
         appendMessageEntry(true, text, false, sentQuote, sentAttachments);
