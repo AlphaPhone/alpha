@@ -8,6 +8,7 @@ import { generate } from "../../gen.ts";
 import { parseIrJson } from "../../gen/types.ts";
 import { publishGen } from "../../units.ts";
 import { ensureTargetsLoaded, getTarget } from "../index.ts";
+import { collectTargetFastStamps } from "../stamps.ts";
 import { tsTarget, vibelangTarget } from "../ts.ts";
 import type { Model } from "../../gen.ts";
 import type { Spec } from "../../parse.ts";
@@ -378,16 +379,134 @@ export function parseEvent(event) {
     expect(replayed).toEqual([[false, "traces", expect.any(String), expect.stringContaining("replayed, 1 events"), "test/drivers/counter.ts"]]);
   });
 
-  it("shelled() detects apply imports across .effect.vibe, .effect.ts, and .store.ts", () => {
+  it("shelled() detects apply imports across .effect.vibe, .effect.ts, .store.ts, and Cargo workspace crates/*/src", () => {
     const root = makeTempDir("vibestack-shelled-");
     writeTree(root, {
       "src/a.vibe": `import { apply, Machine } from "../gen/alpha.effect.vibe"\n`,
       "src/b.ts": `import { apply as runApply } from "../gen/beta.effect.ts";\n`,
       "src/c.ts": `import { createMachine, apply } from "../gen/gamma.store.ts";\n`,
       "src/d.ts": `import { Machine, machine } from "../gen/delta.effect.ts";\nimport { createMachine } from "../gen/epsilon.store.ts";\n`,
+      "Cargo.toml": '[workspace]\nmembers = ["gen", "crates/*"]\n',
+      "gen/Cargo.toml": '[package]\nname = "demo_gen"\nversion = "0.1.0"\n',
+      "crates/game/Cargo.toml": '[package]\nname = "game"\nversion = "0.1.0"\n',
+      "crates/game/src/engine.rs": "use demo_gen::vault_machine::Machine;\n",
+      "crates/game/src/bin/driver.rs": "use demo_gen::ignored_machine::Machine;\n",
     });
     const found = shelled(root);
-    expect([...found].sort()).toEqual(["alpha", "beta", "gamma"]);
+    expect([...found].sort()).toEqual(["alpha", "beta", "gamma", "vault"]);
+  });
+
+  it("runs seeded random walks and auto-probes JSONL v2 string drivers while respecting explicit probeRaw: false", async () => {
+    const root = makeTempDir("vibestack-conform-walks-");
+    const logFile = path.join(root, "walk.log");
+    const driverScript = `
+import fs from "node:fs";
+import readline from "node:readline";
+let count = 0;
+const rl = readline.createInterface({ input: process.stdin });
+for await (const line of rl) {
+  if (!line.trim()) continue;
+  const req = JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(logFile)}, line + "\\n");
+  if (req.reset || Object.keys(req).length === 0) {
+    count = 0;
+    process.stdout.write(JSON.stringify({ state: { count } }) + "\\n");
+    continue;
+  }
+  if (Object.hasOwn(req, "raw")) {
+    process.stdout.write(JSON.stringify({ state: { count }, outcome: "refused" }) + "\\n");
+    continue;
+  }
+  const ev = req.event;
+  if (ev?.type === "inc" && typeof ev.n === "number" && ev.n > 0 && count + ev.n <= 5) {
+    count += ev.n;
+    process.stdout.write(JSON.stringify({ state: { count }, outcome: "accepted" }) + "\\n");
+  } else if (ev?.type === "dec" && count > 0) {
+    count -= 1;
+    process.stdout.write(JSON.stringify({ state: { count }, outcome: "accepted" }) + "\\n");
+  } else {
+    process.stdout.write(JSON.stringify({ state: { count }, outcome: "refused" }) + "\\n");
+  }
+}
+`;
+    writeTree(root, {
+      "package.json": JSON.stringify({ name: "walk-test", type: "module" }),
+      "driver.mjs": driverScript,
+      "vibestack.json": JSON.stringify({
+        drivers: {
+          counter: `${JSON.stringify(process.execPath)} driver.mjs`,
+        },
+      }),
+    });
+
+    const owner = ownerConfigFor(root, "");
+    const machines = new Map([["counter", makeCounterMachine()]]);
+    const { remember } = makeMemoryRemember();
+    const res = await conformance(root, machines, {}, remember, new Map(), "normal", { owner });
+    expect(res[0][0]).toBe(true);
+    const logged = fs.readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(logged.length).toBeGreaterThan(200);
+    expect(logged.some((r) => Object.hasOwn(r, "raw"))).toBe(true);
+
+    fs.writeFileSync(logFile, "");
+    writeTree(root, {
+      "vibestack.json": JSON.stringify({
+        drivers: {
+          counter: { command: `${JSON.stringify(process.execPath)} driver.mjs`, probeRaw: false, cache: false },
+        },
+      }),
+    });
+    const noRawOwner = ownerConfigFor(root, "");
+    const resNoRaw = await conformance(root, machines, {}, makeMemoryRemember().remember, new Map(), "normal", { owner: noRawOwner });
+    expect(resNoRaw[0][0]).toBe(true);
+    const loggedNoRaw = fs.readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(loggedNoRaw.some((r) => Object.hasOwn(r, "raw"))).toBe(false);
+  });
+
+  it("stamps Rust/Python config files and binaries and excludes gen/ ctime across Web3 and Native targets", () => {
+    const rustDir = makeTempDir("vibestack-stamps-rust-");
+    writeTree(rustDir, {
+      "Cargo.toml": '[package]\nname = "demo"\n',
+      "clippy.toml": "too-many-lines-threshold = 250\n",
+      "rustfmt.toml": "max_width = 100\n",
+      "deny.toml": "[advisories]\n",
+      "rust-toolchain.toml": '[toolchain]\nchannel = "stable"\n',
+      ".cargo/config.toml": "[build]\n",
+      "src/lib.rs": "pub fn ok() {}\n",
+    });
+    const rustStamps = new Map(collectTargetFastStamps("rust", rustDir, rustDir));
+    for (const rel of ["Cargo.toml", "clippy.toml", "rustfmt.toml", "deny.toml", "rust-toolchain.toml", ".cargo/config.toml", "src/lib.rs"]) {
+      expect(rustStamps.has(rel)).toBe(true);
+    }
+
+    const pyDir = makeTempDir("vibestack-stamps-py-");
+    writeTree(pyDir, {
+      "pyproject.toml": '[project]\nname = "demo"\n',
+      "mypy.ini": "[mypy]\nstrict = True\n",
+      "ty.toml": "[rules]\n",
+      "conftest.py": "",
+      "src/app.py": "x = 1\n",
+    });
+    const pyStamps = new Map(collectTargetFastStamps("python", pyDir, pyDir));
+    for (const rel of ["pyproject.toml", "mypy.ini", "ty.toml", "conftest.py", "src/app.py"]) {
+      expect(pyStamps.has(rel)).toBe(true);
+    }
+
+    const solDir = makeTempDir("vibestack-stamps-sol-");
+    writeTree(solDir, {
+      "foundry.toml": '[profile.default]\n',
+      "src/gen/Vault.sol": "contract Gen {}\n",
+    });
+    const clock = { maxCtimeMs: 0 };
+    collectTargetFastStamps("solidity", solDir, solDir, clock);
+    expect(clock.maxCtimeMs).toBeGreaterThan(0);
+    const onlyGenDir = makeTempDir("vibestack-stamps-sol-gen-");
+    writeTree(onlyGenDir, {
+      "src/gen/Vault.sol": "contract Gen {}\n",
+    });
+    const genOnlyClock = { maxCtimeMs: 0 };
+    collectTargetFastStamps("solidity", onlyGenDir, onlyGenDir, genOnlyClock);
+    expect(genOnlyClock.maxCtimeMs).toBe(0);
   });
 });
 

@@ -1202,7 +1202,7 @@ describe("Rust frozen, toolchain parity, Verus workspace, and nextest checks", (
       expect(nextestRes?.ok, nextestRes?.detail).toBe(true);
       expect(nextestRes?.summary).toContain("nextest + doctests");
       const logged = fs.readFileSync(logFile, "utf8");
-      expect(logged).toContain("cargo:nextest run --workspace --build-jobs 2 --test-threads 2|PROPTEST_CASES=512|VIBESTACK_NIGHTLY=1");
+      expect(logged).toContain("cargo:nextest run --no-tests=warn --workspace --build-jobs 2 --test-threads 2|PROPTEST_CASES=512|VIBESTACK_NIGHTLY=1");
       expect(logged).toContain("cargo:test --workspace --doc -j 2 -- --test-threads=2|PROPTEST_CASES=512|VIBESTACK_NIGHTLY=1");
     } finally {
       process.env.PATH = origPath;

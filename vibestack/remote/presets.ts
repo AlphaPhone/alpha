@@ -14,19 +14,30 @@ export const TARGET_PRESETS: Readonly<Record<TargetPresetId, RemoteProject>> = {
   },
   rust: {
     setup: ["cargo fetch --locked"],
-    setupInputs: ["Cargo.toml", "Cargo.lock", "**/Cargo.toml", "rust-toolchain.toml"],
+    setupInputs: ["Cargo.toml", "Cargo.lock", "**/Cargo.toml", "**/Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml"],
     lazyOutputs: ["target/**", "**/target/**", "gen/traces/**", "**/gen/traces/**"],
     provision: [
       "which sccache || cargo install sccache --locked",
       "rustup component add clippy rustfmt",
+      "which cargo-nextest || cargo install cargo-nextest --locked",
+      "which cargo-audit || cargo install cargo-audit --locked",
     ],
     env: ["RUSTC_WRAPPER=sccache", "CARGO_INCREMENTAL=0"],
     memoryGb: 8,
+    cpus: 4,
   },
   python: {
     setup: ["uv sync --frozen"],
-    setupInputs: ["pyproject.toml", "uv.lock", ".python-version", "**/pyproject.toml"],
-    lazyOutputs: [".venv/**", "**/.venv/**", "**/__pycache__/**", "gen/traces/**", "**/gen/traces/**"],
+    setupInputs: ["pyproject.toml", "uv.lock", ".python-version", "**/pyproject.toml", "**/uv.lock", "**/pyrightconfig.json", "**/ruff.toml", "**/.ruff.toml"],
+    lazyOutputs: [
+      ".venv/**", "**/.venv/**", "**/__pycache__/**",
+      ".pytest_cache/**", "**/.pytest_cache/**",
+      ".ruff_cache/**", "**/.ruff_cache/**",
+      ".mypy_cache/**", "**/.mypy_cache/**",
+      ".hypothesis/**", "**/.hypothesis/**",
+      ".ty_cache/**", "**/.ty_cache/**",
+      "gen/traces/**", "**/gen/traces/**",
+    ],
     provision: [
       "which uv || curl -LsSf https://astral.sh/uv/install.sh | sh",
       "which ruff || uv tool install ruff",
@@ -42,11 +53,12 @@ export const TARGET_PRESETS: Readonly<Record<TargetPresetId, RemoteProject>> = {
   },
   solana: {
     setup: ["cargo fetch --locked"],
-    setupInputs: ["Anchor.toml", "Cargo.toml", "Cargo.lock", "**/Cargo.toml"],
+    setupInputs: ["Anchor.toml", "Cargo.toml", "Cargo.lock", "**/Cargo.toml", "**/Cargo.lock"],
     lazyOutputs: ["target/**", "**/target/**", "gen/traces/**", "**/gen/traces/**"],
     provision: [
       "which sccache || cargo install sccache --locked",
       "rustup component add clippy rustfmt",
+      "which cargo-nextest || cargo install cargo-nextest --locked",
       'which solana && which cargo-build-sbf || { echo "Solana CLI (solana / cargo-build-sbf) not installed on box; install Agave CLI: https://docs.anza.xyz/cli/install" >&2; exit 1; }',
       'which anchor || echo "note: anchor CLI not installed (optional for Pinocchio; install via avm install latest)" >&2',
     ],
@@ -153,13 +165,17 @@ export function detectTargetPresets(root: string): RemoteProject {
   const detected = new Set<TargetPresetId>();
   let hasCargoLock = false;
   let hasUvLock = false;
-  const inspectDir = (dir: string) => {
+  const pythonDirs = new Map<string, { hasLock: boolean }>();
+  const inspectDir = (dir: string, relDir: string) => {
     if (fs.existsSync(path.join(dir, "package.json")) || fs.existsSync(path.join(dir, "pnpm-lock.yaml"))) detected.add("node");
     const hasAnchor = fs.existsSync(path.join(dir, "Anchor.toml"));
     if (hasAnchor) detected.add("solana");
     if (fs.existsSync(path.join(dir, "foundry.toml"))) detected.add("foundry");
     if (fs.existsSync(path.join(dir, "Cargo.toml")) && !hasAnchor) detected.add("rust");
-    if (fs.existsSync(path.join(dir, "pyproject.toml"))) detected.add("python");
+    if (fs.existsSync(path.join(dir, "pyproject.toml"))) {
+      detected.add("python");
+      pythonDirs.set(relDir, { hasLock: fs.existsSync(path.join(dir, "uv.lock")) });
+    }
     if (fs.existsSync(path.join(dir, "Package.swift"))) detected.add("swift");
     if (["build.gradle.kts", "build.gradle", "settings.gradle.kts", "settings.gradle"].some((f) => fs.existsSync(path.join(dir, f)))) {
       detected.add("kotlin");
@@ -168,7 +184,7 @@ export function detectTargetPresets(root: string): RemoteProject {
     if (fs.existsSync(path.join(dir, "uv.lock"))) hasUvLock = true;
   };
 
-  inspectDir(resolvedRoot);
+  inspectDir(resolvedRoot, "");
   const config = readVibestackJson(resolvedRoot);
   const defaultLang = record(config?.defaults)?.lang;
   if (typeof defaultLang === "string") {
@@ -182,7 +198,8 @@ export function detectTargetPresets(root: string): RemoteProject {
     if (typeof dir !== "string" || path.isAbsolute(dir)) continue;
     const ownerDir = path.resolve(resolvedRoot, dir);
     if (ownerDir !== resolvedRoot && !ownerDir.startsWith(`${resolvedRoot}${path.sep}`)) continue;
-    inspectDir(ownerDir);
+    const relDir = path.relative(resolvedRoot, ownerDir).split(path.sep).join("/");
+    inspectDir(ownerDir, relDir);
     const langs: unknown[] = [owner?.lang, ...(Array.isArray(owner?.targets) ? owner.targets : [])];
     for (const lang of langs) {
       const preset = typeof lang === "string" ? languagePreset.get(lang) : undefined;
@@ -199,13 +216,26 @@ export function detectTargetPresets(root: string): RemoteProject {
       return { ...base, setup: base.setup.map((cmd) => (cmd === "cargo fetch --locked" ? "cargo fetch" : cmd)) };
     }
     if (id === "python") {
-      const setup = !hasUvLock && base.setup
-        ? base.setup.map((cmd) => (cmd === "uv sync --frozen" ? "uv sync" : cmd))
-        : base.setup;
+      let setup: string[];
+      if (pythonDirs.size > 0) {
+        setup = [...pythonDirs.entries()]
+          .sort(([a], [b]) => a.localeCompare(b))
+          .map(([relDir, info]) => {
+            const syncCmd = info.hasLock ? "uv sync --frozen" : "uv sync";
+            return relDir ? `(cd ${JSON.stringify(relDir)} && ${syncCmd})` : syncCmd;
+          });
+      } else {
+        setup = [hasUvLock ? "uv sync --frozen" : "uv sync"];
+      }
+      const wantsPyright = typesModes.has("pyright") || typesModes.has("auto") || typesModes.size === 0;
       const provision = [
         ...(base.provision ?? []),
-        ...(typesModes.has("pyright") ? ["which pyright || uv tool install pyright"] : []),
+        ...(wantsPyright ? ["which pyright || uv tool install pyright"] : []),
+        ...(typesModes.has("basedpyright") ? ["which basedpyright || uv tool install basedpyright"] : []),
+        ...(typesModes.has("mypy") ? ["which mypy || uv tool install mypy"] : []),
         ...(typesModes.has("ty") ? ["which ty || uv tool install ty"] : []),
+        ...(verifyModes.has("crosshair") ? ["which crosshair || uv tool install crosshair-tool"] : []),
+        ...(verifyModes.has("audit") ? ["which pip-audit || uv tool install pip-audit"] : []),
       ];
       return { ...base, setup, provision };
     }
@@ -213,6 +243,8 @@ export function detectTargetPresets(root: string): RemoteProject {
       const provision = [
         ...(base.provision ?? []),
         ...(verifyModes.has("halmos") ? ["which halmos || uv tool install halmos"] : []),
+        ...(verifyModes.has("slither") || verifyModes.has("audit") ? ["which slither || uv tool install slither-analyzer"] : []),
+        ...(verifyModes.has("aderyn") || verifyModes.has("audit") ? ["which aderyn || cargo install aderyn --locked"] : []),
       ];
       return { ...base, provision };
     }
