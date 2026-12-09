@@ -296,7 +296,8 @@ route, Ask Alpha can press **Resize directions sheet**. The receipt waits for
 the same sheet to settle at its next size through the owner's usual resize
 control. Resizing Place details keeps the current place and sends no provider
 request. The place resize is available in the Place details view while the
-name editor and sharing sheet are closed.
+name editor and sharing sheet are closed, including while Maps waits for
+its quiet location fix on opening.
 
 ```quint
 pure def canResize(m: Maps, sheet: Sheet): bool =

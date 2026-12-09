@@ -214,6 +214,13 @@ results draw on the same loaded overview. Clear restores its smart lists.
 The query and matching reminders stay on the phone, with the reminder
 records and schedules intact.
 
+In the launcher and standalone app, a loaded search shows **Open reminder
+in position N** for its fully visible results in sorted order. The press
+checks the same query revision and the same saved reminder at that position,
+even when another query would yield the same results. The query, result
+contents, and their list names stay on the phone. **Back** from the saved
+reminder confirms that the same search field and results are displayed again.
+
 ```quint
 pure def canSelectSmartView(s: Reminders, view: SmartView): bool =
   s.view != Smart({ view: view })

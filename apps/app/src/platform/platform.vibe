@@ -20,8 +20,15 @@ module web {
       return undefined
     }
   }
+
+  /** Reads an app-private value from persistent storage without using the in-memory fallback. @throws {never} */
+  export function persistentLocalValue(key: string): string | undefined {
+    try { return probeStorage()?.getItem(key) ?? undefined }
+    catch { return undefined }
+  }
 }
 import { probeStorage } from web
+export { persistentLocalValue } from web
 
 /** Every service of the world outside Alpha. Areas reach the world only through these. */
 export type Platform = KeyValueStore.KeyValueStore | Time | Install | Agent | Cloud | Device | Vault | Plugins

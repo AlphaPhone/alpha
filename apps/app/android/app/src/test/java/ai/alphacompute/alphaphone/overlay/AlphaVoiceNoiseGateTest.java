@@ -160,7 +160,7 @@ public final class AlphaVoiceNoiseGateTest {
         byte[] fakeJpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x01, 0x02, 0x03, 0x04 };
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, null,
             () -> new AlphaAccessibilityService.CapturedObservation(1, "ai.alphacompute.native.browser", "", null,
-                AlphaControlPolicy.ScreenProtection.ScreenClear, 1, List.of()),
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 1, List.of()),
             () -> fakeJpeg);
         try {
             String browserContext = new JSONObject()

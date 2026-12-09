@@ -17,6 +17,13 @@ emergency call.
 - [Phone details](./details.md): Settings → Phone: each line's SIM, carrier, number and network, and the role holders
 - [Agent requests](../contacts/agent.md): calls and contact changes the agent proposes, which the owner approves on the phone
 
+In standalone Phone, Ask Alpha can open a fully visible alphabetical
+Contacts row or Favorites card by position. Positions count separately
+within the filtered list and the Favorites carousel. The offer keeps
+contact details on the device. Phone confirms the selected contact's
+detail sheet after its contents and Close control are drawn. Closing a
+sheet Ask Alpha opened confirms the original row or card is visible again.
+
 ## Domain
 
 ### What Phone holds
@@ -95,6 +102,13 @@ pure val weight_press = 3
 > As the owner, I want my recent calls listed, all or only the missed ones,
 > and to be told plainly when there are none, when they could not be read
 > and when Alpha has no access to the call log.
+
+In standalone Phone, Ask Alpha can expand or collapse the actions on a
+fully visible Recents row by naming its position in the current filtered
+list. Positions count calls in their displayed order across date groups.
+The offer keeps names, numbers, times, and call details on the device.
+Phone confirms the same row's action panel appeared or closed. This press
+does not look up the caller, send a message, place a call, or save a contact.
 
 ### Phone reads the call log whenever Recents comes to the front
 
