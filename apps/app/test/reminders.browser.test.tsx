@@ -412,7 +412,7 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
     expect(shared).not.toContain(privateValue);
   }
   await minimize.click();
-  await resultsArea.filter({ has: allHeading }).getByRole("button", { name: "Back", exact: true }).click();
+  await resultsArea.getByRole("button", { name: "Back", exact: true }).click();
   await expect.element(smartLists).toBeVisible();
   const search = resultsArea.getByRole("searchbox", { name: "Search reminders", exact: true });
   const query = "second notes";
