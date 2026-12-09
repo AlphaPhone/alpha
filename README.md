@@ -385,6 +385,15 @@ interface used for both arrows.
 [Eliza Inbox route fix](https://github.com/elizaOS/eliza/pull/41775) ·
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
 
+Signed Core and Browser from `7f664d5083` passed the Find replay on
+Android 35 with the official Eliza pin. Ask Alpha opened the menu and
+Find, filled its search field, and described the available controls.
+The query, page address and match count stayed private. **Previous match**
+and **Next match** each returned an applied native receipt as the displayed
+position moved from **1 of 2** to **2 of 2** and back. **Close find in page**
+kept the same document open. The lab removed its fixture tab and restored
+the original Android roles.
+
 With signed Core from `952733ff15` and Browser from `aad30f4187`,
 Ask Alpha described **Open tab in position 3** in the retained tab switcher
 on Android 35. It confirmed the press. The selected WebView kept its document
@@ -517,6 +526,11 @@ At `c8a4b9577e`, all 18 companion debug APKs passed package ID, byte length,
 SHA-256 and signing certificate verification against their build manifest.
 The unfiltered Reminders and shared Launcher-control Chromium files passed
 all 65 tests at that revision.
+At `7f664d5083`, all 18 companion debug APKs again matched their build
+records and reached their mounted views in separate foreground activities
+on Android 35. The Android lab verified each installed digest. The shared
+Launcher-control, Reminders and Calendar Chromium journeys passed all
+71 tests at the same revision.
 
 The signed monolithic Launcher from `4ba2f96f55` served as Android 35's
 selected Home on the isolated lab device. With Calendar access granted,
@@ -537,6 +551,13 @@ action had an applied device receipt. The next description omitted the
 title value, and the draft reopened with the exact unsaved title. The
 lab discarded only that draft and restored the original Android roles
 and Calendar permission flags.
+
+Signed Launcher from `7f664d5083` passed the nested Calendar editor
+journey as Android 35's selected Home with Calendar access granted.
+Ask Alpha opened the new-event form, filled the synthetic Title and
+returned to the Calendar day. The description left out the title value.
+The exact draft reopened unsaved, the lab discarded it, and the original
+Android roles and denied Calendar permissions returned.
 
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
@@ -1196,9 +1217,9 @@ Telegram each got the phone's unavailable answer. Dismissing Ask Alpha
 left each companion in the same activity. The earlier Core from
 `da28b9f844` had answered those screens using the Reminders exchange.
 
-With signed Core and Inbox from `0ed62d52ae`, the standalone Inbox on
-Android 35 described the public **Sign in to Alpha** screen without
-issuing any action handles. When the owner opened Account, the screen
+With signed Core and Inbox from `0ed62d52ae` and again from `7f664d5083`,
+the standalone Inbox on Android 35 described the public **Sign in to
+Alpha** screen and issued zero action handles. When the owner opened Account, the screen
 offer expired. Android Back returned to the public description. The lab
 restored the original HOME and Assistant roles. No account was linked.
 
