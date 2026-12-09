@@ -91,14 +91,16 @@ of an editor the owner has open on a saved reminder, and the agent is told
 whether the blank form shows. When Reminders opens in its own app from the
 Ask Alpha overlay, that app confirms the handoff only when the form opens.
 
-In a loaded custom list, Ask Alpha can press **Open reminder in position N**
-on a fully visible saved reminder. The position counts the list's displayed
-rows in their sorted and filtered order, including rows outside the viewport.
-The press confirms when that reminder's saved revision is drawn in the
-editor. Ask Alpha sees the position and the editor's field labels. The saved
-title and notes stay in the editor for the owner. **Back** returns to the
-same list without saving or completing the reminder. The press leaves a
-Quick Add draft or selected date in place when the owner has started one.
+In a loaded custom list or Smart view, Ask Alpha can press **Open reminder
+in position N** on a fully visible saved reminder. Positions count the rows
+in their displayed order across groups, including rows outside the viewport.
+The press checks that the row still holds that position after any sort, filter,
+refresh, or due-time change and confirms when its saved revision draws in
+the editor. Ask Alpha sees the position and the editor's field labels. Private
+group names and saved titles, notes, dates, times, and list names stay on the
+phone. **Back** returns to the same list without saving or completing the
+reminder. The press leaves a Quick Add draft or selected date in place when
+the owner has started one.
 
 ```quint
 pure def canOpenNew(e: Editor, listId: ListId): bool = not(e.open) and listId >= 1

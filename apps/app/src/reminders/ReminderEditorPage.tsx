@@ -10,7 +10,7 @@ import { morningMinute } from "../../gen/app__reminders.ts";
 import type * as Editor from "../../gen/app__reminders__editor.effect.vibe";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
 import type { EditorPage } from "../../gen/app__reminders__editor.ts";
-import { claimScreenPress, isScreenTargetProtected } from "../assistant/screen-dom.ts";
+import { bindScreenControlVisit, claimScreenPress, isScreenTargetProtected } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { backFromReminderEditor, keepMineReminderDraft, takeSavedReminderDraft, updateEditorDraft } from "./editor.vibe";
 import { formatMinuteOfDay, inputTimeToMinute, minuteToInputTime, quickDatePresets, reminderRecurrences } from "./recurrence.ts";
@@ -224,9 +224,13 @@ export function ReminderEditorPage({
   const dated = fields.dueDate !== null;
   const timed = fields.dueMinute !== null;
   const title = fields.itemId === null ? "New reminder" : "Edit reminder";
+  const savedValueWithheld = fields.itemId === null ? undefined : "";
+  const bindSavedTiming: RefCallback<HTMLInputElement> = (input) => input && savedValueWithheld !== undefined
+    ? bindScreenControlVisit(input, fields) : undefined;
   const draftRevision = `${state.itemId}:${state.draft.base}:${state.draft.edits}`;
   const setting = (to: ChoicePage, value: string) => (
     <ListRow title={PAGE_TITLES[to]} data-screen-label={PAGE_TITLES[to]} data-alpha-thin-control={EDITOR_LAYERS[to]}
+      data-screen-value-withheld={to === "ListPage" ? savedValueWithheld : undefined}
       disabled={!can({ type: "openPage", page: to })} trailing={<><span data-screen-value="">{value}</span><ChevronRight aria-hidden /></>} onClick={() => open(to)} />
   );
   return (
@@ -249,9 +253,9 @@ export function ReminderEditorPage({
       ) : null}
 
       <div className="flex flex-col gap-2.5 rounded-tile bg-card p-3">
-        <Input aria-label="Title" data-alpha-thin-control="" data-screen-value-withheld={fields.itemId === null ? undefined : ""}
+        <Input aria-label="Title" data-alpha-thin-control="" data-screen-value-withheld={savedValueWithheld}
           disabled={!canEdit} value={fields.title} placeholder="Title" onChange={(event) => patch({ title: event.target.value })} />
-        <Textarea aria-label="Notes" data-alpha-thin-control="" data-screen-value-withheld={fields.itemId === null ? undefined : ""}
+        <Textarea aria-label="Notes" data-alpha-thin-control="" data-screen-value-withheld={savedValueWithheld}
           rows={2} disabled={!canEdit} value={fields.notes} placeholder="Notes" onChange={(event) => patch({ notes: event.target.value })} />
       </div>
 
@@ -267,7 +271,8 @@ export function ReminderEditorPage({
         />
         {dated ? (
           <div className="px-4 pb-3">
-            <Input type="date" aria-label="Due date" data-alpha-thin-control="" disabled={!canEdit} value={fields.dueDate ?? today} onChange={(event) => { if (event.target.value) patch({ dueDate: event.target.value }); }} />
+            <Input ref={bindSavedTiming} type="date" aria-label="Due date" data-alpha-thin-control="" data-screen-value-withheld={savedValueWithheld}
+              disabled={!canEdit} value={fields.dueDate ?? today} onChange={(event) => { if (event.target.value) patch({ dueDate: event.target.value }); }} />
           </div>
         ) : null}
         <SwitchRow
@@ -280,7 +285,8 @@ export function ReminderEditorPage({
         />
         {timed ? (
           <div className="px-4 pb-3">
-            <Input type="time" aria-label="Due time" data-alpha-thin-control="" disabled={!canEdit} value={minuteToInputTime(fields.dueMinute)} onChange={(event) => { const minute = inputTimeToMinute(event.target.value); if (minute !== null) patch({ dueMinute: minute }); }} />
+            <Input ref={bindSavedTiming} type="time" aria-label="Due time" data-alpha-thin-control="" data-screen-value-withheld={savedValueWithheld}
+              disabled={!canEdit} value={minuteToInputTime(fields.dueMinute)} onChange={(event) => { const minute = inputTimeToMinute(event.target.value); if (minute !== null) patch({ dueMinute: minute }); }} />
           </div>
         ) : null}
         {dated ? (

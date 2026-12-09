@@ -325,7 +325,7 @@ it('Ask Alpha from a reminder and its repeat page (spec/app/reminders/editor.md,
   expect(world.reminders.items).toEqual([]);
 });
 
-it('Opens the second saved reminder from Launcher (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
+it('Opens saved reminders by their visible position from Launcher (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   onTestFinished(closeAll);
   await page.viewport(412, 915);
   const world = { ...scene(), phone: true, image: true };
@@ -338,8 +338,9 @@ it('Opens the second saved reminder from Launcher (spec/app/reminders/editor.md,
     revision: 1, createdAtMs: world.now, updatedAtMs: world.now,
   } as const;
   const second = { ...first, id: "saved-fixture-second", title: "Private second errand", notes: "Private second notes", dueDate: "2026-12-20" } as const;
+  const defaultItem = { ...first, id: "saved-fixture-default", listId: "default", title: "Private default task", notes: "Private default notes", dueDate: "2026-12-21" } as const;
   world.reminders.lists.push(list);
-  world.reminders.items.push(second, first);
+  world.reminders.items.push(second, defaultItem, first);
   const opening = { type: "screen_press", label: "Open reminder in position 2" } as const;
   const review = textReview(world.notes.owner, "open-second-reminder", opening);
   world.telephony.textReview = review;
@@ -380,5 +381,93 @@ it('Opens the second saved reminder from Launcher (spec/app/reminders/editor.md,
   await expect.element(page.getByText(first.title, { exact: true })).toBeVisible();
   await expect.element(page.getByText(second.title, { exact: true })).toBeVisible();
   expect(JSON.stringify(world.ask.metadata)).not.toMatch(/Private first errand|Private first notes|Private second errand|Private second notes/u);
-  expect([writes, world.reminders.items]).toEqual([[], [second, first]]);
+
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByRole("region", { name: "Smart lists", exact: true }).getByRole("button", { name: /^\d+ All$/u }).click();
+  await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
+  await expect.element(heading).toBeVisible();
+  await expect.element(page.getByText(defaultItem.title, { exact: true })).toBeVisible();
+  const groupedTurns = world.ask.metadata.length;
+  await send(opening.label, proposeDirect(world, review, "open-first-in-second-group", opening));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-first-in-second-group", outcome: "applied" }));
+  const groupedScreen = JSON.stringify(world.ask.metadata.at(-1));
+  expect(groupedScreen).toMatch(/Open reminder in position 1.*Open reminder in position 2/u);
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(first.title);
+  await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(first.notes);
+  await send("Back", proposeDirect(world, review, "back-to-smart-all", { type: "screen_press", label: "Back" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "back-to-smart-all", outcome: "applied" }));
+  await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
+  await expect.element(heading).toBeVisible();
+  const shared = JSON.stringify(world.ask.metadata.slice(groupedTurns));
+  for (const privateValue of [list.name, first.title, first.notes, first.dueDate, second.title, second.notes, defaultItem.title]) {
+    expect(shared).not.toContain(privateValue);
+  }
+  expect([writes, world.reminders.items]).toEqual([[], [second, defaultItem, first]]);
+}, 30_000);
+
+it('Opens a scheduled reminder across groups and opens a completed reminder (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
+  onTestFinished(closeAll);
+  await page.viewport(412, 1000);
+  const world = { ...scene(), phone: true, image: true, now: new Date(2026, 11, 8, 11, 59, 0).getTime() };
+  const list = { id: "grouped-schedule", name: "Private schedule group", color: "accent", icon: "list", isDefault: false,
+    order: 1, createdAtMs: world.now, updatedAtMs: world.now } as const;
+  const first = { id: "grouped-schedule-noon", listId: list.id, title: "Private noon errand", notes: "Private noon note",
+    dueDate: "2026-12-08", dueMinute: 720, alertMinutes: null, recurrence: "none", priority: "none", flagged: false, subtasks: [],
+    completed: false, completedAtMs: null, snoozedUntilMs: null, notifiedAtMs: null, agentTaskId: null,
+    revision: 1, createdAtMs: world.now, updatedAtMs: world.now } as const;
+  const future = { ...first, id: "grouped-schedule-future", title: "Private future errand", notes: "Private future note", dueDate: "2026-12-09" } as const;
+  const completed = { ...first, id: "grouped-schedule-completed", title: "Private completed errand", notes: "Private completion note",
+    dueDate: null, dueMinute: null, completed: true, completedAtMs: world.now } as const;
+  world.reminders.lists.push(list);
+  world.reminders.items.push(future, completed, first);
+  const writes: string[] = [];
+  const { agent } = services(world);
+  const { alpha } = await openOver(fakeWorld(world, { agent: (request) => {
+    const path = new URL(request.url).pathname;
+    if (path.startsWith("/api/alpha/reminders/") && request.method !== "GET") writes.push(`${request.method} ${path}`);
+    return agent(request);
+  } }), only("view:Reminders", "notice"), { world, surface: { mode: "app", view: "Reminders" } });
+  const host: Window & { alphaThinScreen?: ThinWebScreenBridge } = window;
+  const bridge = () => host.alphaThinScreen;
+  const offer = () => bridge()?.read()?.offer;
+  const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id;
+  const press = async (label: string) => {
+    await expect.poll(() => id(label)).toBeDefined();
+    const handle = id(label) ?? "";
+    const outcome = bridge()?.perform(handle);
+    await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome).toBe("applied");
+  };
+  const firstPosition = "Open reminder in position 1";
+  const secondPosition = "Open reminder in position 2";
+  await press("Scheduled");
+  const today = page.getByRole("region", { name: "Today", exact: true });
+  const tomorrow = page.getByRole("region", { name: "Tomorrow", exact: true });
+  await expect.element(today.getByText(first.title, { exact: true })).toBeVisible();
+  await expect.element(tomorrow.getByText(future.title, { exact: true })).toBeVisible();
+  await expect.poll(() => id(firstPosition)).toBeDefined();
+  await expect.poll(() => id(secondPosition)).toBeDefined();
+  const privateValues = [list.name, first.title, first.notes, first.dueDate, future.title, future.notes, future.dueDate, completed.title, completed.notes];
+  const privateDescription = () => JSON.stringify([offer(), seeScreen(document)?.text, seeScreen(document)?.controls.map(({ control }) => control)]);
+  for (const value of privateValues) expect(privateDescription()).not.toContain(value);
+
+  const beforeDue = id(firstPosition) ?? "";
+  await later(alpha, 120_000);
+  const overdue = page.getByRole("region", { name: "Overdue", exact: true });
+  await expect.element(overdue.getByText(first.title, { exact: true })).toBeVisible();
+  expect(bridge()?.perform(beforeDue)).toBe("refused");
+  await press(secondPosition);
+  const editor = page.getByRole("group", { name: "Edit reminder", exact: true });
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(future.title);
+  await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(future.notes);
+  for (const value of privateValues) expect(privateDescription()).not.toContain(value);
+  await press("Back");
+  await expect.element(tomorrow.getByText(future.title, { exact: true })).toBeVisible();
+  await press("Back");
+  await press("Completed");
+  await expect.element(page.getByRole("textbox", { name: "Quick add reminder", exact: true })).not.toBeInTheDocument();
+  await press(firstPosition);
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(completed.title);
+  await press("Back");
+  await expect.element(page.getByText(completed.title, { exact: true })).toBeVisible();
+  expect([writes, world.reminders.items]).toEqual([[], [future, completed, first]]);
 }, 30_000);
