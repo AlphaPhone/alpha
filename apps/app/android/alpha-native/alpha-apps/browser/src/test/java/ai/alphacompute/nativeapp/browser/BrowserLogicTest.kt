@@ -193,7 +193,6 @@ class BrowserLogicTest {
 
         assertFalse(store.askAlphaAboutActivePage())
         assertEquals("Ask Alpha overlay is not available right now.", store.uiState.value.statusBanner)
-        assertNull(store.uiState.value.askAlphaReply)
     }
 
     @Test

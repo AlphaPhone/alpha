@@ -3,7 +3,6 @@ package ai.alphacompute.nativeapp.browser
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
@@ -58,7 +57,6 @@ enum class BrowserSheet {
     BOOKMARKS,
     HISTORY,
     MENU,
-    ASK_ALPHA_FALLBACK,
 }
 
 data class FindInPageState(
@@ -83,10 +81,6 @@ data class BrowserUiState(
     val statusBanner: String? = null,
     val privateDataClearNonce: Long = 0L,
     val allDataClearNonce: Long = 0L,
-    val askAlphaLoading: Boolean = false,
-    val askAlphaReply: AssistantAgentReply? = null,
-    val askAlphaPageTitle: String = "",
-    val askAlphaPageUrl: String = "",
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
@@ -598,18 +592,6 @@ class BrowserStore(
             }
         }
         return opened
-    }
-
-    suspend fun runAskAlphaFallbackForActivePage(): Boolean = askAlphaAboutActivePage()
-
-    fun dismissAskAlphaFallback() {
-        _uiState.update {
-            it.copy(
-                activeSheet = if (it.activeSheet == BrowserSheet.ASK_ALPHA_FALLBACK) BrowserSheet.NONE else it.activeSheet,
-                askAlphaLoading = false,
-                askAlphaReply = null,
-            )
-        }
     }
 
     private fun dispatchActiveCommand(action: BrowserNavAction) {

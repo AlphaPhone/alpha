@@ -45,6 +45,7 @@ class AndroidBrowserOverlayBridge(
     override fun connect() {
         val signal: CompletableDeferred<Boolean>
         val conn: ServiceConnection
+        val previous: ServiceConnection?
         synchronized(lock) {
             if (isConnected) return
             if (bound && bindSignal?.isActive == true) return
@@ -83,7 +84,11 @@ class AndroidBrowserOverlayBridge(
                     }
                 }
             }
+            previous = connection
             connection = conn
+        }
+        if (previous != null) {
+            runCatching { appContext.unbindService(previous) }
         }
         val intent = Intent(BrowserPlatformBrokerContract.ACTION_PLATFORM_BROKER).apply {
             setPackage(AlphaBinderContract.CORE_PACKAGE)
@@ -107,17 +112,15 @@ class AndroidBrowserOverlayBridge(
 
     override fun disconnect() {
         val connToUnbind: ServiceConnection?
-        val wasBound: Boolean
         synchronized(lock) {
             connToUnbind = connection
-            wasBound = bound
             connection = null
             remoteBinder = null
             bound = false
             bindSignal?.complete(false)
             bindSignal = null
         }
-        if (connToUnbind != null && wasBound) {
+        if (connToUnbind != null) {
             runCatching { appContext.unbindService(connToUnbind) }
         }
     }

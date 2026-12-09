@@ -131,7 +131,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onFindNext = store::findNext,
                     onCloseFindInPage = store::closeFindInPage,
                     onDismissBanner = store::dismissStatusBanner,
-                    onDismissAskAlphaFallback = store::dismissAskAlphaFallback,
                     onCoverChanged = ::coverChanged,
                 )
 
