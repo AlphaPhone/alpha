@@ -1,12 +1,19 @@
 // spec/app/voice/index.md, "What voice asks the phone and the voice service to do"; spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk"
 import type { CloudSpeechListenerHandle, CloudSpeechStarted, CloudStreamEvent, CloudStreamPort, SpeechSessionId } from "@elizaos/os-bridges";
 import { relaysPageSpeech } from "../../gen/app__voice.ts";
+import {
+  BARGE_IN_PREROLL_BYTES,
+  PcmFrameAssembler,
+  PcmRingBuffer,
+  SpeechOnsetVad,
+  VOICE_FRAME_BYTES,
+  VOICE_SAMPLE_RATE,
+} from "./unifiedVoice.ts";
 
-const RATE = 16_000;
-const FRAME_BYTES = 3_200;
 const PHRASE = 1_024;
 const identity = /^[A-Za-z0-9_-]{1,64}$/;
 const speechPath = "/api/v1/voice/speech";
+const TEXT_DECODER = new TextDecoder();
 
 type Listener = (event: CloudStreamEvent) => void;
 
@@ -19,18 +26,28 @@ interface Utterance {
 
 interface Live {
   readonly sessionId: SpeechSessionId;
-  readonly socket: WebSocket;
+  socket: WebSocket | undefined;
   readonly microphone: MediaStream;
   readonly capture: AudioContext;
   readonly output: AudioContext;
   readonly gain: GainNode;
   readonly utterances: Map<string, Utterance>;
-  readonly serverId: string;
+  readonly ring: PcmRingBuffer;
+  readonly turnRing: PcmRingBuffer;
+  readonly preRollRing: PcmRingBuffer;
+  readonly assembler: PcmFrameAssembler;
+  readonly vad: SpeechOnsetVad;
+  readonly pendingOutgoing: string[];
+  sourceNode: MediaStreamAudioSourceNode | undefined;
+  workletNode: AudioWorkletNode | undefined;
+  serverId: string | undefined;
+  streamedToUnified: boolean;
+  ready: boolean;
   muted: boolean;
+  outputMuted: boolean;
   turn: boolean;
   heard: string;
   playhead: number;
-  pending: Uint8Array;
   ended: boolean;
 }
 
@@ -38,6 +55,28 @@ interface Minted {
   readonly version: number;
   readonly sessionId: string;
   readonly token: string;
+}
+
+/** Optional hooks connecting the page speech relay to unified streaming playback and voice-onset barge-in. */
+export interface PageSpeechOptions {
+  readonly isExternalPlaybackActive?: () => boolean;
+  readonly onUplinkFrame?: (frame: Uint8Array<ArrayBuffer>) => boolean;
+  readonly onBargeIn?: (sessionId: SpeechSessionId) => void;
+  readonly onLevel?: (peak: number) => void;
+}
+
+/** Page Cloud speech relay port extended with ring-buffer inspection and zero-latency playback stop. */
+export interface PageSpeechRelay extends CloudStreamPort {
+  /** @throws {never} */
+  hasBufferedAudio(): boolean;
+  /** @throws {never} */
+  consumeBufferedAudio(): Uint8Array<ArrayBuffer>;
+  /** @throws {never} */
+  flushBufferedTo(emit: (frame: Uint8Array<ArrayBuffer>) => void): void;
+  /** @throws {never} */
+  discardBufferedAudio(): void;
+  /** @throws {never} */
+  stopAllPlayback(): void;
 }
 
 /** The server's own /cloud relay, which the dev server names in the page's head; undefined where it names none or any other path. @throws {never} */
@@ -58,36 +97,13 @@ export async function pageMicrophone(request: boolean): Promise<"granted" | "den
   return status?.state ?? "prompt";
 }
 
-function int16(samples: Float32Array): Uint8Array {
-  const out = new Uint8Array(samples.length * 2);
-  const view = new DataView(out.buffer);
-  for (let i = 0; i < samples.length; i += 1) {
-    const value = Math.max(-1, Math.min(1, Number.isNaN(samples[i]) ? 0 : samples[i] ?? 0));
-    view.setInt16(i * 2, Math.max(-32768, Math.min(32767, Math.round(value < 0 ? value * 0x8000 : value * 0x7fff))), true);
-  }
-  return out;
-}
-
 function floats(bytes: Uint8Array): Float32Array<ArrayBuffer> {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const out = new Float32Array(bytes.byteLength >> 1);
-  for (let i = 0; i < out.length; i += 1) {
+  const sampleCount = bytes.byteLength >> 1;
+  const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
+  const out = new Float32Array(sampleCount);
+  for (let i = 0; i < sampleCount; i += 1) {
     const value = view.getInt16(i * 2, true);
     out[i] = value < 0 ? value / 0x8000 : value / 0x7fff;
-  }
-  return out;
-}
-
-function resampled(samples: Float32Array, from: number): Float32Array {
-  if (from === RATE) return samples;
-  const ratio = from / RATE;
-  const out = new Float32Array(Math.floor(samples.length / ratio));
-  for (let i = 0; i < out.length; i += 1) {
-    const start = Math.floor(i * ratio);
-    const end = Math.max(start + 1, Math.floor((i + 1) * ratio));
-    let sum = 0;
-    for (let j = start; j < end; j += 1) sum += samples[j] ?? 0;
-    out[i] = sum / (end - start);
   }
   return out;
 }
@@ -109,189 +125,374 @@ function phrases(text: string): string[] {
   return parts;
 }
 
-function joined(head: Uint8Array, tail: Uint8Array): Uint8Array {
-  const out = new Uint8Array(head.length + tail.length);
-  out.set(head);
-  out.set(tail, head.length);
-  return out;
+type EmitEvent = (session: SpeechSessionId, event: Omit<CloudStreamEvent, "sessionId">) => void;
+
+function isLocalPlaying(own: Live): boolean {
+  for (const utterance of own.utterances.values()) if (utterance.playing > 0) return true;
+  return false;
+}
+
+function stopLivePlayback(own: Live): void {
+  own.gain.gain.value = 0;
+  for (const utterance of own.utterances.values()) {
+    for (const source of utterance.sources) {
+      source.onended = null;
+      try {
+        source.stop();
+        source.disconnect();
+      } catch {
+        continue;
+      }
+    }
+    utterance.sources.clear();
+    utterance.playing = 0;
+  }
+  own.playhead = own.output.currentTime;
+  own.gain.gain.value = own.outputMuted ? 0 : 1;
+  own.vad.reset();
+}
+
+function sendOrQueueFrame(own: Live, payload: string): void {
+  if (own.ended) return;
+  if (own.ready && own.socket !== undefined && own.socket.readyState === WebSocket.OPEN) {
+    own.socket.send(payload);
+    return;
+  }
+  own.pendingOutgoing.push(payload);
+}
+
+function flushLiveSocket(own: Live): void {
+  if (own.ended || !own.ready || own.socket === undefined || own.socket.readyState !== WebSocket.OPEN) return;
+  const socket = own.socket;
+  own.ring.drainFrames(VOICE_FRAME_BYTES, (frame) => {
+    if (!own.ended && socket.readyState === WebSocket.OPEN) socket.send(frame);
+  });
+  if (own.pendingOutgoing.length > 0) {
+    const queued = own.pendingOutgoing.splice(0);
+    for (const frame of queued) {
+      if (!own.ended && socket.readyState === WebSocket.OPEN) socket.send(frame);
+    }
+  }
+}
+
+function settleLiveUtterance(own: Live, id: string, utterance: Utterance, emit: EmitEvent): void {
+  if (!utterance.complete || utterance.playing > 0 || own.utterances.get(id) !== utterance) return;
+  own.utterances.delete(id);
+  if (!isLocalPlaying(own)) own.vad.reset();
+  emit(own.sessionId, { type: "audio-end", utteranceId: id });
+}
+
+function playLiveFrame(own: Live, frame: Uint8Array, emit: EmitEvent): void {
+  const size = frame[1] ?? 0;
+  const id = TEXT_DECODER.decode(frame.subarray(2, 2 + size));
+  const utterance = own.utterances.get(id);
+  const pcm = frame.subarray(2 + size);
+  if (frame[0] !== 1 || utterance === undefined || pcm.byteLength < 2) return;
+  const samples = floats(pcm);
+  const buffer = own.output.createBuffer(1, samples.length, VOICE_SAMPLE_RATE);
+  buffer.copyToChannel(samples, 0);
+  const source = own.output.createBufferSource();
+  source.buffer = buffer;
+  source.connect(own.gain);
+  const at = Math.max(own.playhead, own.output.currentTime);
+  own.playhead = at + buffer.duration;
+  utterance.playing += 1;
+  utterance.sources.add(source);
+  source.onended = () => {
+    utterance.sources.delete(source);
+    utterance.playing -= 1;
+    settleLiveUtterance(own, id, utterance, emit);
+  };
+  source.start(at);
+  if (!utterance.started) {
+    utterance.started = true;
+    own.vad.reset();
+    emit(own.sessionId, { type: "audio-start", utteranceId: id });
+  }
+}
+
+function handleLiveHeard(own: Live, type: string, transcript: string, emit: EmitEvent): void {
+  if (type === "start-of-turn" && !own.turn) {
+    own.turn = true;
+    own.heard = "";
+    emit(own.sessionId, { type: "speech-start" });
+  } else if ((type === "transcript-update" || type === "eager-end-of-turn") && own.turn && transcript !== own.heard) {
+    own.heard = transcript;
+    emit(own.sessionId, { type: "transcript", text: transcript, final: false });
+  } else if (type === "end-of-turn") {
+    if (!own.turn) emit(own.sessionId, { type: "speech-start" });
+    own.turn = false;
+    own.heard = "";
+    own.turnRing.clear();
+    own.streamedToUnified = false;
+    emit(own.sessionId, { type: "speech-end", text: transcript, final: true });
+  }
+}
+
+function closeLiveSession(own: Live, base: string, clearLive: () => void, emit: EmitEvent, code?: string): void {
+  if (own.ended) return;
+  own.ended = true;
+  clearLive();
+  stopLivePlayback(own);
+  own.utterances.clear();
+  own.ring.clear();
+  own.turnRing.clear();
+  own.preRollRing.clear();
+  own.streamedToUnified = false;
+  own.assembler.reset();
+  own.pendingOutgoing.length = 0;
+  if (own.workletNode !== undefined) {
+    own.workletNode.port.onmessage = null;
+    try {
+      own.workletNode.disconnect?.();
+    } catch {
+      own.workletNode = undefined;
+    }
+    own.workletNode = undefined;
+  }
+  if (own.sourceNode !== undefined) {
+    try {
+      own.sourceNode.disconnect?.();
+    } catch {
+      own.sourceNode = undefined;
+    }
+    own.sourceNode = undefined;
+  }
+  for (const track of own.microphone.getTracks()) track.stop();
+  if (own.socket !== undefined && (own.socket.readyState === WebSocket.OPEN || own.socket.readyState === WebSocket.CONNECTING)) {
+    own.socket.close(1000);
+  }
+  void own.capture.close().catch(() => undefined);
+  void own.output.close().catch(() => undefined);
+  if (own.serverId !== undefined) {
+    void fetch(`${base}${speechPath}/session/${encodeURIComponent(own.serverId)}/revoke`, { method: "POST" }).catch(() => undefined);
+  }
+  if (code !== undefined) emit(own.sessionId, { type: "error", code });
+}
+
+async function attachLiveUplink(own: Live, options: PageSpeechOptions): Promise<void> {
+  await own.capture.audioWorklet.addModule("/voice/uplink-worklet.js");
+  if (own.ended) return;
+  const source = own.capture.createMediaStreamSource(own.microphone);
+  const node = new AudioWorkletNode(own.capture, "eliza-voice-session-uplink");
+  own.sourceNode = source;
+  own.workletNode = node;
+  node.port.onmessage = (message: MessageEvent<{ pcm: Float32Array; sampleRate: number }>) => {
+    if (own.ended) return;
+    const pcm = message.data.pcm;
+    const sampleRate = message.data.sampleRate;
+    const input = own.muted ? new Float32Array(pcm.length) : pcm;
+    own.assembler.pushFloat32(input, sampleRate, (frame, peak) => {
+      if (own.ended) return;
+      options.onLevel?.(own.muted ? 0 : peak);
+      if (!own.muted) {
+        own.preRollRing.push(frame);
+        const playbackActive = isLocalPlaying(own) || (options.isExternalPlaybackActive?.() ?? false);
+        if (playbackActive) {
+          if (own.vad.observePcm16(frame, true)) {
+            stopLivePlayback(own);
+            const activeIds = [...own.utterances.keys()];
+            own.utterances.clear();
+            for (const utteranceId of activeIds) {
+              sendOrQueueFrame(own, JSON.stringify({ t: "cancel", id: utteranceId }));
+            }
+            const preRoll = own.preRollRing.readAll();
+            own.turnRing.clear();
+            own.ring.clear();
+            own.streamedToUnified = false;
+            if (preRoll.byteLength > 0) {
+              own.ring.push(preRoll);
+              if (options.onUplinkFrame !== undefined) {
+                let allSent = true;
+                for (let offset = 0; offset < preRoll.byteLength; offset += VOICE_FRAME_BYTES) {
+                  const slice = preRoll.slice(offset, Math.min(offset + VOICE_FRAME_BYTES, preRoll.byteLength));
+                  if (!options.onUplinkFrame(slice)) {
+                    own.turnRing.push(slice);
+                    allSent = false;
+                  }
+                }
+                if (allSent) own.streamedToUnified = true;
+              } else {
+                own.turnRing.push(preRoll);
+              }
+            }
+            flushLiveSocket(own);
+            options.onBargeIn?.(own.sessionId);
+          }
+          return;
+        }
+        own.vad.observePcm16(frame, false);
+        if (options.onUplinkFrame?.(frame) === true) {
+          own.streamedToUnified = true;
+        } else {
+          own.turnRing.push(frame);
+        }
+      }
+      own.ring.push(frame);
+      if (own.ready && own.socket !== undefined && own.socket.readyState === WebSocket.OPEN) {
+        flushLiveSocket(own);
+      }
+    });
+  };
+  source.connect(node);
 }
 
 /**
- * eliza's Cloud speech relay for a page, by the wire `CloudSpeechWire.java` speaks for the phone: consent and a minted
- * session at the page's own Cloud, whose server adds the account's key, then the relay socket with the browser's
- * microphone sent as 16 kHz PCM16 and each reply played as it arrives. The page holds no credential.
+ * eliza's Cloud speech relay for a page, opening the microphone into a bounded 15 s 32 ms PCM16 ring buffer
+ * immediately before the WebSocket handshake settles, playing downlink audio with zero playhead padding, and
+ * running adaptive voice-onset barge-in over the echo-cancelled uplink stream.
  * @throws {never}
  */
-export function pageSpeechRelay(base: string): CloudStreamPort {
+export function pageSpeechRelay(base: string, options: PageSpeechOptions = {}): PageSpeechRelay {
   const listeners = new Set<Listener>();
   let live: Live | undefined;
 
-  const emit = (session: SpeechSessionId, event: Omit<CloudStreamEvent, "sessionId">) => {
+  const emit: EmitEvent = (session, event) => {
     for (const listener of listeners) listener({ ...event, sessionId: session });
   };
 
+  const close = (own: Live, code?: string) => closeLiveSession(own, base, () => { if (live === own) live = undefined; }, emit, code);
+
   const post = async (route: string, body: unknown) => {
-    const answer = await fetch(`${base}${speechPath}/${route}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const answer = await fetch(`${base}${speechPath}/${route}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
     if (!answer.ok) throw Object.assign(new Error(`voice-http-${answer.status}`), { code: `voice-http-${answer.status}` });
     return { body: await answer.json() as Record<string, unknown>, extend: answer.headers.get("X-Eliza-Speech-Extend") === "1" };
   };
 
-  const settle = (own: Live, id: string, utterance: Utterance) => {
-    if (!utterance.complete || utterance.playing > 0 || own.utterances.get(id) !== utterance) return;
-    own.utterances.delete(id);
-    emit(own.sessionId, { type: "audio-end", utteranceId: id });
-  };
-
-  const play = (own: Live, frame: Uint8Array) => {
-    const size = frame[1] ?? 0;
-    const id = new TextDecoder().decode(frame.subarray(2, 2 + size));
-    const utterance = own.utterances.get(id);
-    const pcm = frame.subarray(2 + size);
-    if (frame[0] !== 1 || utterance === undefined || pcm.byteLength < 2) return;
-    const samples = floats(pcm);
-    const buffer = own.output.createBuffer(1, samples.length, RATE);
-    buffer.copyToChannel(samples, 0);
-    const source = own.output.createBufferSource();
-    source.buffer = buffer;
-    source.connect(own.gain);
-    const at = Math.max(own.playhead, own.output.currentTime + 0.02);
-    own.playhead = at + buffer.duration;
-    utterance.playing += 1;
-    utterance.sources.add(source);
-    source.onended = () => {
-      utterance.sources.delete(source);
-      utterance.playing -= 1;
-      settle(own, id, utterance);
-    };
-    source.start(at);
-    if (!utterance.started) {
-      utterance.started = true;
-      emit(own.sessionId, { type: "audio-start", utteranceId: id });
-    }
-  };
-
-  const heard = (own: Live, type: string, transcript: string) => {
-    if (type === "start-of-turn" && !own.turn) {
-      own.turn = true;
-      own.heard = "";
-      emit(own.sessionId, { type: "speech-start" });
-    } else if ((type === "transcript-update" || type === "eager-end-of-turn") && own.turn && transcript !== own.heard) {
-      own.heard = transcript;
-      emit(own.sessionId, { type: "transcript", text: transcript, final: false });
-    } else if (type === "end-of-turn") {
-      if (!own.turn) emit(own.sessionId, { type: "speech-start" });
-      own.turn = false;
-      own.heard = "";
-      emit(own.sessionId, { type: "speech-end", text: transcript, final: true });
-    }
-  };
-
-  const close = (own: Live, code?: string) => {
-    if (own.ended) return;
-    own.ended = true;
-    if (live === own) live = undefined;
-    for (const utterance of own.utterances.values()) for (const source of utterance.sources) source.stop();
-    own.utterances.clear();
-    for (const track of own.microphone.getTracks()) track.stop();
-    if (own.socket.readyState === WebSocket.OPEN || own.socket.readyState === WebSocket.CONNECTING) own.socket.close(1000);
-    void own.capture.close().catch(() => undefined);
-    void own.output.close().catch(() => undefined);
-    void fetch(`${base}${speechPath}/session/${encodeURIComponent(own.serverId)}/revoke`, { method: "POST" }).catch(() => undefined);
-    if (code !== undefined) emit(own.sessionId, { type: "error", code });
-  };
-
   const received = (own: Live, data: unknown) => {
     if (own.ended) return;
-    if (data instanceof ArrayBuffer) return play(own, new Uint8Array(data));
-    const frame = JSON.parse(String(data)) as { t?: string; id?: string; code?: string; event?: { type?: string; transcript?: string } };
-    if (frame.t === "stt") return heard(own, frame.event?.type ?? "", frame.event?.transcript ?? "");
+    if (data instanceof ArrayBuffer) return playLiveFrame(own, new Uint8Array(data), emit);
+    if (ArrayBuffer.isView(data)) return playLiveFrame(own, new Uint8Array(data.buffer, data.byteOffset, data.byteLength), emit);
+    const frame = JSON.parse(String(data)) as {
+      t?: string;
+      version?: number;
+      sampleRate?: number;
+      channels?: number;
+      id?: string;
+      code?: string;
+      event?: { type?: string; transcript?: string };
+    };
+    if (frame.t === "ready") {
+      if (frame.version === 1 && frame.sampleRate === VOICE_SAMPLE_RATE && frame.channels === 1) {
+        own.ready = true;
+        flushLiveSocket(own);
+      } else {
+        close(own, frame.code ?? "protocol");
+      }
+      return;
+    }
+    if (frame.t === "stt") return handleLiveHeard(own, frame.event?.type ?? "", frame.event?.transcript ?? "", emit);
     if (frame.t === "complete" && frame.id !== undefined) {
       const utterance = own.utterances.get(frame.id);
       if (utterance === undefined) return;
       utterance.complete = true;
-      return settle(own, frame.id, utterance);
+      return settleLiveUtterance(own, frame.id, utterance, emit);
     }
     if (frame.t === "error") close(own, frame.code ?? "protocol");
   };
 
-  const uplink = async (own: Live) => {
-    await own.capture.audioWorklet.addModule("/voice/uplink-worklet.js");
-    const source = own.capture.createMediaStreamSource(own.microphone);
-    const node = new AudioWorkletNode(own.capture, "eliza-voice-session-uplink");
-    node.port.onmessage = (message: MessageEvent<{ pcm: Float32Array; sampleRate: number }>) => {
-      if (own.ended || own.socket.readyState !== WebSocket.OPEN) return;
-      const samples = resampled(message.data.pcm, message.data.sampleRate);
-      own.pending = joined(own.pending, int16(own.muted ? new Float32Array(samples.length) : samples));
-      while (own.pending.length >= FRAME_BYTES) {
-        own.socket.send(own.pending.slice(0, FRAME_BYTES));
-        own.pending = own.pending.slice(FRAME_BYTES);
-      }
-    };
-    source.connect(node);
-  };
-
-  const opened = (socket: WebSocket, hello: string) => new Promise<void>((resolve, reject) => {
-    const ready = (message: MessageEvent) => {
-      if (typeof message.data !== "string") return;
-      const frame = JSON.parse(message.data) as { t?: string; version?: number; sampleRate?: number; channels?: number; code?: string };
-      socket.removeEventListener("message", ready);
-      if (frame.t === "ready" && frame.version === 1 && frame.sampleRate === RATE && frame.channels === 1) resolve();
-      else reject(Object.assign(new Error("Cloud speech refused the session"), { code: frame.code ?? "protocol" }));
-    };
-    socket.addEventListener("message", ready);
-    socket.addEventListener("open", () => socket.send(hello), { once: true });
-    socket.addEventListener("close", () => reject(Object.assign(new Error("Cloud speech closed"), { code: "connection-lost" })), { once: true });
-  });
-
   return {
     async startCloudSpeech({ sessionId, muted }): Promise<CloudSpeechStarted> {
       if (live !== undefined) close(live);
-      const microphone = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
-      try {
+      const microphone = await navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
+      });
+      const capture = new AudioContext();
+      const output = new AudioContext();
+      const gain = output.createGain();
+      gain.connect(output.destination);
+      const own: Live = {
+        sessionId,
+        socket: undefined,
+        microphone,
+        capture,
+        output,
+        gain,
+        utterances: new Map(),
+        ring: new PcmRingBuffer(),
+        turnRing: new PcmRingBuffer(),
+        preRollRing: new PcmRingBuffer(BARGE_IN_PREROLL_BYTES),
+        assembler: new PcmFrameAssembler(VOICE_FRAME_BYTES, VOICE_SAMPLE_RATE),
+        vad: new SpeechOnsetVad(),
+        pendingOutgoing: [],
+        sourceNode: undefined,
+        workletNode: undefined,
+        serverId: undefined,
+        streamedToUnified: false,
+        ready: false,
+        muted: muted === true,
+        outputMuted: false,
+        turn: false,
+        heard: "",
+        playhead: 0,
+        ended: false,
+      };
+      live = own;
+
+      const micReady = Promise.all([attachLiveUplink(own, options), output.resume().catch(() => undefined)]);
+      let socketFailure: Error | undefined;
+      const socketConnect = (async () => {
         const consent = await post("consent", {});
         const minted = await post("session", { consentNonce: consent.body.consentNonce });
         const session = minted.body as unknown as Minted;
         if (session.version !== 1 || typeof session.token !== "string" || typeof session.sessionId !== "string" || !identity.test(session.sessionId)) {
           throw Object.assign(new Error("Cloud speech minted no session"), { code: "connect" });
         }
+        if (own.ended) return;
+        own.serverId = session.sessionId;
         const socket = new WebSocket(`${location.origin.replace(/^http/, "ws")}${base}${speechPath}/ws?sessionId=${encodeURIComponent(session.sessionId)}`);
         socket.binaryType = "arraybuffer";
-        const capture = new AudioContext();
-        const output = new AudioContext();
-        const gain = output.createGain();
-        gain.connect(output.destination);
-        const own: Live = {
-          sessionId, socket, microphone, capture, output, gain, utterances: new Map(), serverId: session.sessionId,
-          muted: muted === true, turn: false, heard: "", playhead: 0, pending: new Uint8Array(0), ended: false,
-        };
-        live = own;
-        try {
-          await opened(socket, JSON.stringify({ t: "hello", token: session.token, errorReasons: true, ...(minted.extend ? { extend: true } : {}) }));
-          socket.addEventListener("message", (message: MessageEvent) => received(own, message.data));
-          socket.addEventListener("close", () => close(own, "connection-lost"));
-          await uplink(own);
-          await output.resume();
-        } catch (failure) {
-          close(own);
-          throw failure;
+        own.socket = socket;
+        const hello = JSON.stringify({ t: "hello", token: session.token, errorReasons: true, ...(minted.extend ? { extend: true } : {}) });
+        socket.addEventListener("message", (message: MessageEvent) => received(own, message.data));
+        socket.addEventListener("open", () => {
+          if (!own.ended && socket.readyState === WebSocket.OPEN) socket.send(hello);
+        }, { once: true });
+        socket.addEventListener("close", () => close(own, "connection-lost"), { once: true });
+      })().catch((failure: unknown) => {
+        socketFailure = failure instanceof Error ? failure : Object.assign(new Error(String(failure)), { code: "connect" });
+        if (!own.ended) {
+          const code = typeof failure === "object" && failure !== null && "code" in failure && typeof failure.code === "string"
+            ? failure.code
+            : "connect";
+          close(own, code);
         }
-        if (own.ended) throw Object.assign(new Error("Cloud speech stopped"), { code: "session-changed" });
-        return { sessionId, sampleRate: RATE, echoCancelled: microphone.getAudioTracks()[0]?.getSettings().echoCancellation === true };
+      });
+
+      try {
+        await micReady;
       } catch (failure) {
-        for (const track of microphone.getTracks()) track.stop();
+        close(own);
         throw failure;
       }
+      for (let step = 0; step < 6 && own.socket === undefined && !own.ended; step += 1) {
+        await Promise.resolve();
+      }
+      void socketConnect;
+      if (socketFailure !== undefined) throw socketFailure;
+      if (own.ended) throw Object.assign(new Error("Cloud speech stopped"), { code: "session-changed" });
+      return { sessionId, sampleRate: VOICE_SAMPLE_RATE, echoCancelled: microphone.getAudioTracks()[0]?.getSettings().echoCancellation === true };
     },
     stopCloudSpeech({ sessionId }) {
       if (live?.sessionId === sessionId) close(live);
       return Promise.resolve();
     },
     setCloudSpeechOutputMuted({ sessionId, muted }) {
-      if (live?.sessionId === sessionId) live.gain.gain.value = muted ? 0 : 1;
+      if (live?.sessionId === sessionId) {
+        live.outputMuted = muted;
+        live.gain.gain.value = muted ? 0 : 1;
+      }
       return Promise.resolve();
     },
     setCloudSpeechMuted({ sessionId, muted }) {
-      if (live?.sessionId === sessionId) live.muted = muted;
+      if (live?.sessionId === sessionId) {
+        live.muted = muted;
+        if (muted) live.vad.reset();
+      }
       return Promise.resolve();
     },
     speakCloudSpeech({ sessionId, utteranceId, text }) {
@@ -300,8 +501,8 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
       if (!identity.test(utteranceId)) return Promise.reject(new Error("Invalid speech identity"));
       try {
         own.utterances.set(utteranceId, { started: false, complete: false, playing: 0, sources: new Set() });
-        for (const phrase of phrases(text)) own.socket.send(JSON.stringify({ t: "tts", id: utteranceId, text: phrase, flush: true }));
-        own.socket.send(JSON.stringify({ t: "finish", id: utteranceId }));
+        for (const phrase of phrases(text)) sendOrQueueFrame(own, JSON.stringify({ t: "tts", id: utteranceId, text: phrase, flush: true }));
+        sendOrQueueFrame(own, JSON.stringify({ t: "finish", id: utteranceId }));
         return Promise.resolve();
       } catch (failure) {
         own.utterances.delete(utteranceId);
@@ -313,14 +514,46 @@ export function pageSpeechRelay(base: string): CloudStreamPort {
       if (own?.sessionId !== sessionId) return Promise.resolve();
       const utterance = own.utterances.get(utteranceId);
       own.utterances.delete(utteranceId);
-      for (const source of utterance?.sources ?? []) source.stop();
-      own.playhead = 0;
-      if (own.socket.readyState === WebSocket.OPEN) own.socket.send(JSON.stringify({ t: "cancel", id: utteranceId }));
+      for (const source of utterance?.sources ?? []) {
+        source.onended = null;
+        try {
+          source.stop();
+          source.disconnect();
+        } catch {
+          continue;
+        }
+      }
+      own.playhead = own.output.currentTime;
+      if (!isLocalPlaying(own)) own.vad.reset();
+      sendOrQueueFrame(own, JSON.stringify({ t: "cancel", id: utteranceId }));
       return Promise.resolve();
     },
     addListener(_event, callback): Promise<CloudSpeechListenerHandle> {
       listeners.add(callback);
       return Promise.resolve({ remove: () => { listeners.delete(callback); return Promise.resolve(); } });
+    },
+    hasBufferedAudio(): boolean {
+      return live !== undefined && !live.ended && (live.turnRing.byteLength > 0 || live.streamedToUnified);
+    },
+    consumeBufferedAudio(): Uint8Array<ArrayBuffer> {
+      if (live === undefined || live.ended) return new Uint8Array(0);
+      live.streamedToUnified = false;
+      return live.turnRing.drainAll();
+    },
+    flushBufferedTo(emit: (frame: Uint8Array<ArrayBuffer>) => void): void {
+      if (live === undefined || live.ended || live.turnRing.byteLength === 0) return;
+      live.turnRing.drainFrames(VOICE_FRAME_BYTES, (frame) => {
+        emit(frame);
+        if (live !== undefined) live.streamedToUnified = true;
+      });
+    },
+    discardBufferedAudio(): void {
+      if (live === undefined) return;
+      live.turnRing.clear();
+      live.streamedToUnified = false;
+    },
+    stopAllPlayback(): void {
+      if (live !== undefined && !live.ended) stopLivePlayback(live);
     },
   };
 }

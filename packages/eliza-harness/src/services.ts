@@ -9,6 +9,7 @@ import path from "node:path";
 import { pipeline } from "node:stream";
 import { Effect, Schema } from "effect";
 import { PayloadTooLargeError } from "vibestack/emulate";
+import { type RunningAlphaVoiceGateway, startAlphaVoiceGateway } from "./alpha-voice-gateway.ts";
 import { prepared } from "./checkout.ts";
 import { builtPack } from "./pack.ts";
 import {
@@ -539,6 +540,7 @@ export async function startCloud(
   const owners = new Map<string, DeviceKey>();
   let running: ChildProcess | undefined;
   let broker: Awaited<ReturnType<typeof startMailBroker>> | undefined;
+  let voiceGateway: RunningAlphaVoiceGateway | undefined;
   const keys: Readonly<Record<string, string>> = speech === undefined
     ? {}
     : voiceEmulator !== undefined
@@ -565,12 +567,32 @@ export async function startCloud(
     const active = running;
     broker = await startMailBroker(local, owners);
     const activeBroker = broker;
-    const front = await startFront(home, new URL(local));
+    const speechGateway = activeSpeechProfile === undefined
+      ? undefined
+      : {
+          baseUrl: activeSpeechProfile.baseUrl,
+          realtimeUrl: activeSpeechProfile.realtimeUrl,
+          apiKey: keys[speechSettings.apiKeyEnv] ?? "",
+          defaultVoiceId: activeSpeechProfile.tts.defaultVoiceId,
+          voiceIds: activeSpeechProfile.tts.voiceIds,
+          ttsModelId: activeSpeechProfile.tts.defaultModelId,
+          sttLanguage: activeSpeechProfile.stt.languageCodes[0] ?? "en",
+        };
+    voiceGateway = await startAlphaVoiceGateway({
+      upstream: new URL(local),
+      inferenceBaseUrl: `${provider.origin}/v1`,
+      inferenceApiKey: providerKey,
+      model,
+      ...(speechGateway === undefined ? {} : { speech: speechGateway }),
+      owners,
+    });
+    const activeGateway = voiceGateway;
+    const front = await startFront(home, new URL(activeGateway.origin));
     const activeVoice = voiceEmulator;
     return {
       api: front.api,
       caFile: front.caFile,
-      local,
+      local: activeGateway.origin,
       model,
       provider: provider.origin,
       ...(activeVoice === undefined ? {} : { speech: activeVoice.origin }),
@@ -578,6 +600,7 @@ export async function startCloud(
       mailAccess: activeBroker.access,
       stop: async () => {
         await front.stop();
+        await activeGateway.stop();
         await activeBroker.stop();
         await ended(active);
         if (activeVoice !== undefined) await activeVoice.stop();
@@ -585,6 +608,7 @@ export async function startCloud(
       },
     };
   } catch (cause) {
+    if (voiceGateway !== undefined) await voiceGateway.stop();
     if (broker !== undefined) await broker.stop();
     if (running !== undefined) await ended(running);
     if (voiceEmulator !== undefined) await voiceEmulator.stop();

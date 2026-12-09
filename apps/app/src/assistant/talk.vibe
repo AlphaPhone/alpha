@@ -261,6 +261,10 @@ export interface Board {
   holdTurnPage(ticket: number): (stillShown: boolean) => void
   /** Replace the loaded page, carrying only the words readers still hold, and close a newly redacted preview. */
   takeHistory(ticket: number, conversation: number, lines: readonly Line[], redacted: ReadonlySet<string>, bounds: HistoryBounds, readers: readonly HistoryReference[], shape?: (page: ReadonlyArray<Line>) => ReadonlyArray<Line>): number | undefined
+  /** Persist completed unified-voice messages under the active verified authority so they survive chat switches and restarts. */
+  recordUnifiedTurn(conversationId: string, lines: readonly Line[]): void
+  /** Persisted unified-voice lines recorded for `conversationId` under the current authority. */
+  unifiedLinesFor(conversationId: string): ReadonlyArray<Line>
   append(ticket: number, conversation: number, line: Line): void
   rename(ticket: number, line: Line, id: string): void
   drop(ticket: number, line: Line): void
@@ -307,6 +311,12 @@ function emailDraftsKey(authority: ArchiveAuthority): string {
   return `alpha/assistant/email-drafts-v1/${encodeURIComponent(JSON.stringify([authority.owner, authority.agent]))}`
 }
 
+function unifiedVoiceTurnsKey(authority: ArchiveAuthority): string {
+  return `alpha/assistant/unified-voice-turns-v1/${encodeURIComponent(JSON.stringify([authority.owner, authority.agent]))}`
+}
+
+const maxStoredUnifiedLines = 200
+
 module pure {
   /** What was kept under `key`, or nothing. @throws {never} */
   export function unkept(text: string | undefined): ReadonlyArray<{ readonly id: string; readonly roomId: string; readonly title: string }> {
@@ -319,8 +329,26 @@ module pure {
       return []
     }
   }
+
+  /** Persisted unified-voice lines decoded from storage, or empty on missing/malformed payloads. @throws {never} */
+  export function decodeUnifiedLines(text: string | undefined): ReadonlyArray<{ readonly conversationId: string; readonly id: string; readonly mine: boolean; readonly text: string }> {
+    if (text === undefined) return []
+    try {
+      const found = JSON.parse(text) as { turns?: unknown }
+      return Array.isArray(found.turns)
+        ? found.turns.filter((one): one is { conversationId: string; id: string; mine: boolean; text: string } =>
+          typeof one === "object" && one !== null
+          && typeof one.conversationId === "string" && one.conversationId !== ""
+          && typeof one.id === "string" && one.id !== ""
+          && typeof one.mine === "boolean"
+          && typeof one.text === "string" && one.text !== "")
+        : []
+    } catch {
+      return []
+    }
+  }
 }
-import { unkept } from pure
+import { decodeUnifiedLines, unkept } from pure
 
 // spec/app/assistant/cards.md, "At most one pending open-page review waits in a conversation, and asking for the same page again keeps its card"
 function singlePendingPagePerChat(media: ReadonlyArray<MediaCard>): ReadonlyArray<MediaCard> {
@@ -364,9 +392,72 @@ function restoreEmailDrafts(remembered: ReadonlyArray<EmailDraftOffer>, records:
   })
 }
 
+type UnifiedStoredLine = { readonly conversationId: string; readonly id: string; readonly mine: boolean; readonly text: string }
+
+/** Persisted authority-scoped store of unified-voice lines so they survive chat switches and restarts. */
+function createUnifiedVoiceStore(store: KeyValueStore.KeyValueStore) {
+  let storeKey: string | undefined
+  let entries: UnifiedStoredLine[] = []
+  return {
+    load(key: string | undefined, remembered: readonly UnifiedStoredLine[]) {
+      storeKey = key
+      entries = [...remembered]
+    },
+    record(conversationId: string, lines: readonly Line[]) {
+      if (conversationId === "" || lines.length === 0) return
+      let changed = false
+      for (const line of lines) {
+        if (line.text === "" || entries.some((entry) => entry.conversationId === conversationId && entry.id === line.id)) continue
+        entries.push({ conversationId, id: line.id, mine: line.mine, text: line.text })
+        changed = true
+      }
+      if (!changed) return
+      if (entries.length > maxStoredUnifiedLines) entries = entries.slice(-maxStoredUnifiedLines)
+      const key = storeKey
+      if (key !== undefined) runFork(ignore(store.set(key, JSON.stringify({ turns: entries }))))
+    },
+    forConversation(conversationId: string): ReadonlyArray<Line> {
+      return entries
+        .filter((entry) => entry.conversationId === conversationId)
+        .map((entry): Line => ({ id: entry.id, mine: entry.mine, text: entry.text }))
+    },
+    mergeMissing(conversationId: string | undefined, incoming: ReadonlyMap<string, Line>, pageExtras: readonly Line[], numberId: (id: string) => void): ReadonlyArray<Line> {
+      if (conversationId === undefined) return []
+      return entries
+        .filter((entry) => entry.conversationId === conversationId && !incoming.has(entry.id) && !pageExtras.some((other) => other.id === entry.id))
+        .map((entry): Line => {
+          numberId(entry.id)
+          return { id: entry.id, mine: entry.mine, text: entry.text }
+        })
+    },
+  }
+}
+
+/** Removes attachment payloads from cached pages after an archive authority change. */
+function stripPageAttachments(pages: ReadonlyMap<number, MessagePage>): { readonly pages: Map<number, MessagePage>; readonly changed: boolean } {
+  const next = new Map(pages)
+  let changed = false
+  for (const [ticket, page] of next) {
+    if (!page.lines.some((line) => line.attachments !== undefined)) continue
+    next.set(ticket, { ...page, lines: page.lines.map((line) => line.attachments === undefined ? line : { ...line, attachments: undefined }) })
+    changed = true
+  }
+  return { pages: next, changed }
+}
+
+/** Locates which conversation and message originally produced an open attachment preview. */
+function findPreviewOrigin(pages: ReadonlyMap<number, MessagePage>, preview: NonNullable<Seen["preview"]>): { readonly preview: NonNullable<Seen["preview"]>; readonly conversation: number; readonly id: string } | undefined {
+  for (const previous of pages.values()) {
+    const found = previous.lines.find((line) => line.attachments?.includes(preview.file))
+    if (found !== undefined) return { preview, conversation: previous.conversation, id: found.id }
+  }
+  return undefined
+}
+
 /** The board, with the conversations numbered before kept from the store, and each new one kept there. */
 export const talk = Layer.effect(Talk, effect {
   const store = try KeyValueStore.KeyValueStore
+  const unifiedStore = createUnifiedVoiceStore(store)
   let archiveAuthority: ArchiveAuthority | undefined
   let catalogue: string | undefined
   let draftsStoreKey: string | undefined
@@ -480,13 +571,7 @@ export const talk = Layer.effect(Talk, effect {
       if (previous !== undefined && authority !== undefined && sameArchiveAuthority(previous, authority)) return false
       archiveAuthority = authority
       if (previous === undefined) return false
-      const pages = new Map(seen.pages)
-      let changed = false
-      for (const [ticket, page] of pages) {
-        if (!page.lines.some((line) => line.attachments !== undefined)) continue
-        pages.set(ticket, { ...page, lines: page.lines.map((line) => line.attachments === undefined ? line : { ...line, attachments: undefined }) })
-        changed = true
-      }
+      const { pages, changed } = stripPageAttachments(seen.pages)
       if (changed || seen.preview !== undefined) board.change({ pages, preview: undefined })
       return true
     },
@@ -525,18 +610,12 @@ export const talk = Layer.effect(Talk, effect {
     },
     takeHistory: (ticket, conversation, lines, redacted, bounds, readers, shape) => {
       const incoming = new Map(lines.map((line) => [line.id, line]))
-      const raw = [...lines, ...board.page(ticket).filter((line) => !incoming.has(line.id))]
+      const pageExtras = board.page(ticket).filter((line) => !incoming.has(line.id))
+      const persistedUnified = unifiedStore.mergeMissing(records[conversation - 1]?.record.id, incoming, pageExtras, (id) => { board.messageNumber(id) })
+      const raw = [...lines, ...pageExtras, ...persistedUnified]
       const merged = shape === undefined ? raw : shape(raw)
       const preview = seen.preview
-      if (preview !== undefined && previewOrigin === undefined) {
-        for (const previous of seen.pages.values()) {
-          const found = previous.lines.find((line) => line.attachments?.includes(preview.file))
-          if (found !== undefined) {
-            previewOrigin = { preview, conversation: previous.conversation, id: found.id }
-            break
-          }
-        }
-      }
+      if (preview !== undefined && previewOrigin === undefined) previewOrigin = findPreviewOrigin(seen.pages, preview)
       const priorPreview = previewOrigin
       const closed = priorPreview?.conversation === conversation && redacted.has(priorPreview.id) ? priorPreview.preview.ticket : undefined
       readLines = readers.flatMap((reader) => {
@@ -559,6 +638,8 @@ export const talk = Layer.effect(Talk, effect {
       board.change(closed === undefined ? { pages } : { pages, preview: undefined })
       return closed
     },
+    recordUnifiedTurn: (conversationId, lines) => unifiedStore.record(conversationId, lines),
+    unifiedLinesFor: (conversationId) => unifiedStore.forConversation(conversationId),
     append: (ticket, conversation, line) => {
       const current = board.page(ticket)
       if (!current.some((one) => one.id === line.id)) board.putPage(ticket, conversation, [...current, line])
@@ -578,11 +659,14 @@ export const talk = Layer.effect(Talk, effect {
   const seat = effect (next: DraftSeat | undefined): boolean!! => {
     const key = next === undefined ? undefined : catalogueKey(next.authority)
     const draftsKey = next === undefined ? undefined : emailDraftsKey(next.authority)
+    const unifiedKey = next === undefined ? undefined : unifiedVoiceTurnsKey(next.authority)
     const preceding = key === undefined ? undefined : (store.get(selectedCatalogue) catch () => undefined)
     const remembered = key === undefined ? [] : unkept(store.get(key) catch () => undefined)
     const rememberedDrafts = draftsKey === undefined ? [] : decodeEmailDraftOffers(store.get(draftsKey) catch () => undefined)
+    const rememberedUnified = unifiedKey === undefined ? [] : decodeUnifiedLines(store.get(unifiedKey) catch () => undefined)
     catalogue = key
     draftsStoreKey = undefined
+    unifiedStore.load(undefined, rememberedUnified)
     records = remembered.map((one) => ({ record: { id: one.id, roomId: one.roomId } as ConversationRecord, title: one.title }))
     const restoredDrafts = restoreEmailDrafts(rememberedDrafts, records)
     messages.length = 0
@@ -601,6 +685,7 @@ export const talk = Layer.effect(Talk, effect {
     board.postingRequest = undefined
     board.change(emptySeen(new Map(records.map((one, at) => [at + 1, one.title])), restoredDrafts))
     draftsStoreKey = draftsKey
+    unifiedStore.load(unifiedKey, rememberedUnified)
     return key !== undefined && preceding === key && remembered.length > 0
   }
   const markSeat = effect (open: boolean): boolean!! => {

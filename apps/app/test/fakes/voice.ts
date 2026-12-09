@@ -65,6 +65,14 @@ export interface VoiceScene {
   cloudStartGate?: () => Promise<void>;
   /** Whether the relay's capture has the phone's echo canceller on, so it hears the owner while a reply plays. */
   relayEchoCancelled: boolean;
+  /** Opt-in to expose Android's unified streaming methods (`startUnifiedVoice`, `commitUnifiedVoice`, etc.) on `ElizaCloudSpeech`. */
+  unifiedCloud?: boolean;
+  unifiedStartGate?: () => Promise<void>;
+  readonly unifiedStarts: { readonly sessionId?: string; readonly environment?: string; readonly credentialId?: string }[];
+  readonly unifiedCommits: { readonly sessionId?: string; readonly turnId?: string; readonly text?: string; readonly tts?: boolean }[];
+  readonly unifiedCancels: { readonly sessionId?: string; readonly turnId?: string; readonly discardAudio?: boolean }[];
+  readonly unifiedStops: (string | undefined)[];
+  emitUnified?: (event: Record<string, unknown>) => void;
   /** While set, a relay reply is reported ended only once this settles, as a long reply plays out. */
   cloudAudioHold?: () => Promise<void>;
   /** Held while the relay is asked to unmute its microphone, as a slow phone answers it. */
@@ -145,6 +153,10 @@ export function voiceScene(): VoiceScene {
     liveCaptureReleaseFails: false,
     startCloudSpeechCalls: 0,
     relayEchoCancelled: true,
+    unifiedStarts: [],
+    unifiedCommits: [],
+    unifiedCancels: [],
+    unifiedStops: [],
     cloudStarts: [],
     relayWarmups: [],
     relayWarmupHangs: false,
@@ -347,64 +359,122 @@ type RelayExtras = {
   cloudStreamTiming(input: Record<string, never>): Promise<unknown>;
 };
 
+/** Additional native unified voice methods exposed by `AlphaCloudSpeechPlugin.java` when `voice.unifiedCloud` is enabled. */
+type UnifiedRelayExtras = {
+  startUnifiedVoice(input: { sessionId?: string; environment?: string; credentialId?: string; muted?: boolean; tts?: boolean }): Promise<unknown>;
+  updateUnifiedContext(input: Record<string, unknown>): Promise<unknown>;
+  commitUnifiedVoice(input: { sessionId?: string; turnId?: string; text?: string; tts?: boolean }): Promise<unknown>;
+  cancelUnifiedVoice(input: { sessionId?: string; turnId?: string; discardAudio?: boolean }): Promise<unknown>;
+  stopUnifiedVoice(input: { sessionId?: string }): Promise<unknown>;
+  setUnifiedVoiceMuted(input: { sessionId?: string; muted: boolean }): Promise<unknown>;
+  setUnifiedVoiceOutputMuted(input: { sessionId?: string; muted: boolean }): Promise<unknown>;
+};
+
+function makeLegacyCloudMethods(voice: VoiceScene, emit: (event: "cloudSpeechEvent", data: CloudStreamEvent) => void) {
+  const cancelled = new Set<string>();
+  return {
+    prewarmCloudSpeech: ({ environment }: { environment: string }) => {
+      voice.relayWarmups.push(environment);
+      return voice.relayWarmupHangs ? new Promise<never>(() => undefined) : Promise.resolve();
+    },
+    cloudStreamTiming: () => Promise.resolve(voice.streamTiming),
+    startCloudSpeech: async ({ sessionId, environment, credentialId }: Parameters<ElizaCloudSpeechPlugin["startCloudSpeech"]>[0]) => {
+      voice.cloudStarts.push({ environment, credentialId });
+      if (credentialId !== voice.credentialId) throw rejection("Voice is already active or unavailable");
+      voice.startCloudSpeechCalls += 1;
+      voice.activeMicSession = sessionId;
+      try {
+        await voice.cloudStartGate?.();
+      } catch (refused) {
+        if (voice.activeMicSession === sessionId) voice.activeMicSession = undefined;
+        throw refused;
+      }
+      return { sessionId, sampleRate: 16000, echoCancelled: voice.relayEchoCancelled };
+    },
+    stopCloudSpeech: ({ sessionId }: Parameters<ElizaCloudSpeechPlugin["stopCloudSpeech"]>[0]) => {
+      voice.stopCloudSpeechCalls += 1;
+      if (voice.cloudStopFails) return Promise.reject(rejection("Cloud speech could not be stopped"));
+      if (voice.activeMicSession === sessionId) voice.activeMicSession = undefined;
+      return Promise.resolve({});
+    },
+    setCloudSpeechOutputMuted: ({ muted }: Parameters<NonNullable<ElizaCloudSpeechPlugin["setCloudSpeechOutputMuted"]>>[0]) => {
+      voice.speakerMuted = muted;
+      return Promise.resolve({});
+    },
+    setCloudSpeechMuted: async ({ muted }: Parameters<ElizaCloudSpeechPlugin["setCloudSpeechMuted"]>[0]) => {
+      if (!muted) await voice.cloudUnmuteGate?.();
+      return {};
+    },
+    speakCloudSpeech: ({ sessionId, utteranceId, text }: Parameters<ElizaCloudSpeechPlugin["speakCloudSpeech"]>[0]) => {
+      voice.spoken.push({ text, append: false, replace: false, channel: "cloud" });
+      void Promise.resolve().then(async () => {
+        if (utteranceId !== undefined && cancelled.has(utteranceId)) {
+          cancelled.delete(utteranceId);
+          return;
+        }
+        emit("cloudSpeechEvent", { sessionId, type: "audio-start", utteranceId });
+        await voice.cloudAudioHold?.();
+        if (utteranceId !== undefined && cancelled.has(utteranceId)) {
+          cancelled.delete(utteranceId);
+          return;
+        }
+        emit("cloudSpeechEvent", { sessionId, type: "audio-end", utteranceId });
+      });
+      return Promise.resolve({});
+    },
+    cancelCloudSpeech: ({ sessionId, utteranceId }: Parameters<ElizaCloudSpeechPlugin["cancelCloudSpeech"]>[0]) => {
+      voice.hushCalls += 1;
+      if (utteranceId !== undefined) cancelled.add(utteranceId);
+      emit("cloudSpeechEvent", { sessionId, type: "audio-end", utteranceId, interrupted: "cancelled" });
+      return Promise.resolve({});
+    },
+  };
+}
+
 export function elizaCloudSpeech(voice: VoiceScene): Faked {
-  return plugin<ElizaCloudSpeechPlugin & RelayExtras, { cloudSpeechEvent: CloudStreamEvent }>((emit) => {
+  if (voice.unifiedCloud !== true) {
+    return plugin<ElizaCloudSpeechPlugin & RelayExtras, { cloudSpeechEvent: CloudStreamEvent }>((emit) => {
+      voice.emitCloud = (event) => emit("cloudSpeechEvent", event);
+      return makeLegacyCloudMethods(voice, emit);
+    });
+  }
+  return plugin<ElizaCloudSpeechPlugin & RelayExtras & UnifiedRelayExtras, { cloudSpeechEvent: CloudStreamEvent; unifiedVoiceEvent: Record<string, unknown> }>((emit) => {
     voice.emitCloud = (event) => emit("cloudSpeechEvent", event);
-    const cancelled = new Set<string>();
+    voice.emitUnified = (event) => emit("unifiedVoiceEvent", event);
     return {
-      prewarmCloudSpeech: ({ environment }) => {
-        voice.relayWarmups.push(environment);
-        return voice.relayWarmupHangs ? new Promise<never>(() => undefined) : Promise.resolve();
-      },
-      cloudStreamTiming: () => Promise.resolve(voice.streamTiming),
-      startCloudSpeech: async ({ sessionId, environment, credentialId }) => {
-        voice.cloudStarts.push({ environment, credentialId });
-        if (credentialId !== voice.credentialId) throw rejection("Voice is already active or unavailable");
-        voice.startCloudSpeechCalls += 1;
-        voice.activeMicSession = sessionId;
+      ...makeLegacyCloudMethods(voice, emit),
+      startUnifiedVoice: async ({ sessionId, environment, credentialId, muted }) => {
+        voice.unifiedStarts.push({ sessionId, environment, credentialId });
+        if (credentialId !== undefined && credentialId !== voice.credentialId) throw rejection("Voice is already active or unavailable");
+        const id = sessionId ?? "unified-1";
+        voice.activeMicSession = id;
         try {
-          await voice.cloudStartGate?.();
+          await voice.unifiedStartGate?.();
         } catch (refused) {
-          if (voice.activeMicSession === sessionId) voice.activeMicSession = undefined;
+          if (voice.activeMicSession === id) voice.activeMicSession = undefined;
           throw refused;
         }
-        return { sessionId, sampleRate: 16000, echoCancelled: voice.relayEchoCancelled };
+        return { sessionId: id, sampleRate: 16000, echoCancelled: voice.relayEchoCancelled, muted: muted === true, transport: "unified" };
       },
-      stopCloudSpeech: ({ sessionId }) => {
-        voice.stopCloudSpeechCalls += 1;
-        if (voice.cloudStopFails) return Promise.reject(rejection("Cloud speech could not be stopped"));
+      updateUnifiedContext: () => Promise.resolve({}),
+      commitUnifiedVoice: ({ sessionId, turnId, text, tts }) => {
+        voice.unifiedCommits.push({ sessionId, turnId, text, tts });
+        return Promise.resolve({});
+      },
+      cancelUnifiedVoice: ({ sessionId, turnId, discardAudio }) => {
+        voice.hushCalls += 1;
+        voice.unifiedCancels.push({ sessionId, turnId, discardAudio });
+        return Promise.resolve({});
+      },
+      stopUnifiedVoice: ({ sessionId }) => {
+        voice.unifiedStops.push(sessionId);
+        if (voice.cloudStopFails) return Promise.reject(rejection("Unified cloud speech could not be stopped"));
         if (voice.activeMicSession === sessionId) voice.activeMicSession = undefined;
         return Promise.resolve({});
       },
-      setCloudSpeechOutputMuted: ({ muted }) => {
+      setUnifiedVoiceMuted: () => Promise.resolve({}),
+      setUnifiedVoiceOutputMuted: ({ muted }) => {
         voice.speakerMuted = muted;
-        return Promise.resolve({});
-      },
-      setCloudSpeechMuted: async ({ muted }) => {
-        if (!muted) await voice.cloudUnmuteGate?.();
-        return {};
-      },
-      speakCloudSpeech: ({ sessionId, utteranceId, text }) => {
-        voice.spoken.push({ text, append: false, replace: false, channel: "cloud" });
-        void Promise.resolve().then(async () => {
-          if (utteranceId !== undefined && cancelled.has(utteranceId)) {
-            cancelled.delete(utteranceId);
-            return;
-          }
-          emit("cloudSpeechEvent", { sessionId, type: "audio-start", utteranceId });
-          await voice.cloudAudioHold?.();
-          if (utteranceId !== undefined && cancelled.has(utteranceId)) {
-            cancelled.delete(utteranceId);
-            return;
-          }
-          emit("cloudSpeechEvent", { sessionId, type: "audio-end", utteranceId });
-        });
-        return Promise.resolve({});
-      },
-      cancelCloudSpeech: ({ sessionId, utteranceId }) => {
-        voice.hushCalls += 1;
-        if (utteranceId !== undefined) cancelled.add(utteranceId);
-        emit("cloudSpeechEvent", { sessionId, type: "audio-end", utteranceId, interrupted: "cancelled" });
         return Promise.resolve({});
       },
     };

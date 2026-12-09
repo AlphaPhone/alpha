@@ -1,0 +1,1042 @@
+// spec/app/voice/index.md, "Story: Hold a spoken conversation"; spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+
+/** Target uplink and default downlink PCM16 sample rate in Hertz. */
+export const VOICE_SAMPLE_RATE = 16_000;
+
+/** Samples per 32 ms PCM16 voice frame at 16 kHz. */
+export const VOICE_FRAME_SAMPLES = 512;
+
+/** Bytes per 32 ms mono PCM16 voice frame at 16 kHz. */
+export const VOICE_FRAME_BYTES = VOICE_FRAME_SAMPLES * 2;
+
+/** Maximum bounded ring-buffer capacity: 15 seconds of 16 kHz mono PCM16 (480 KB). */
+export const VOICE_RING_BUFFER_BYTES = VOICE_SAMPLE_RATE * 2 * 15;
+
+/** Pre-roll PCM16 audio retained on voice-onset barge-in: 400 ms at 16 kHz mono (12.8 KB). */
+export const BARGE_IN_PREROLL_BYTES = Math.floor(VOICE_SAMPLE_RATE * 2 * 0.4);
+
+/** Leading tag byte for binary PCM16 TTS frames on the Alpha unified voice WebSocket. */
+export const VOICE_BINARY_AUDIO_TAG = 0x01;
+
+/** Single-request streaming HTTP NDJSON path for unified STT -> LLM -> TTS and Local STT -> Cloud LLM turns. */
+export const ALPHA_VOICE_TURN_PATH = "/api/v1/alpha/voice/turn";
+
+/** Full-duplex streaming WebSocket path for unified voice sessions. */
+export const ALPHA_VOICE_STREAM_PATH = "/api/v1/alpha/voice/stream";
+
+const UTF8_DECODER = new TextDecoder();
+
+/** One chat turn passed to the unified voice pipeline. */
+export interface UnifiedVoiceMessage {
+  readonly role: "system" | "user" | "assistant";
+  readonly content: string;
+}
+
+/** Structured error thrown when Alpha Cloud refuses or fails a unified voice turn. */
+export interface UnifiedVoiceError {
+  readonly status?: number;
+  readonly code: string;
+  readonly retryAfter?: number;
+  readonly message: string;
+}
+
+/** Input for streaming a single unified voice turn over HTTP NDJSON or WebSocket. */
+export interface UnifiedVoiceRequest {
+  readonly turnId: string;
+  readonly text?: string;
+  readonly audioPcm16?: Uint8Array<ArrayBuffer>;
+  readonly audioSampleRate?: number;
+  readonly messages: ReadonlyArray<UnifiedVoiceMessage>;
+  readonly tts: boolean;
+  readonly voiceId?: string;
+  readonly maxTokens?: number;
+  readonly signal?: AbortSignal;
+  readonly player?: StreamingPcmPlayer;
+  readonly onTranscript?: (text: string) => void;
+  readonly onTextDelta: (delta: string) => void;
+  readonly onAudioStart?: () => void;
+  readonly onAudioEnd?: () => void;
+}
+
+/** Result returned when a unified voice turn completes or requests fallback to the resident agent. */
+export interface UnifiedVoiceOutcome {
+  readonly transcript: string;
+  readonly text: string;
+  readonly playedAudio: boolean;
+  readonly fallbackToAgent?: boolean;
+}
+
+/** Convert an HTTP base URL or path to its matching WebSocket base URL. @throws {never} */
+export function unifiedSocketOrigin(base: string): string {
+  const clean = base.replace(/\/+$/, "");
+  if (clean.startsWith("http://") || clean.startsWith("https://")) return clean.replace(/^http/, "ws");
+  const pageOrigin = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+  const prefix = clean.startsWith("/") ? clean : `/${clean}`;
+  return `${pageOrigin.replace(/^http/, "ws")}${prefix}`;
+}
+
+/** Join a base path or origin with a leading-slash API path without duplicate slashes. @throws {never} */
+export function joinVoiceUrl(base: string, path: string): string {
+  return `${base.replace(/\/+$/, "")}${path}`;
+}
+
+/** Encode PCM16 bytes to base64 in 32 KB chunks without overflowing argument stacks. @throws {never} */
+export function encodePcm16Base64(bytes: Uint8Array): string {
+  if (bytes.byteLength === 0) return "";
+  const parts: string[] = [];
+  const stride = 0x8000;
+  for (let offset = 0; offset < bytes.byteLength; offset += stride) {
+    const slice = bytes.subarray(offset, Math.min(offset + stride, bytes.byteLength));
+    parts.push(String.fromCharCode(...slice));
+  }
+  return btoa(parts.join(""));
+}
+
+/** Decode base64 PCM16 bytes directly into a Uint8Array without intermediate arrays. @throws {never} */
+export function decodePcm16Base64(raw: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(raw);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
+/** Parse a binary WebSocket TTS frame `[0x01, turnIdLen, ...turnIdUtf8, ...pcm16Le]`. @throws {never} */
+export function parseBinaryAudioFrame(
+  data: ArrayBuffer | Uint8Array,
+): { readonly turnId: string; readonly pcm16: Uint8Array<ArrayBuffer> } | undefined {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  if (bytes.byteLength < 2 || bytes[0] !== VOICE_BINARY_AUDIO_TAG) return undefined;
+  const idLen = bytes[1] ?? 0;
+  if (bytes.byteLength < 2 + idLen) return undefined;
+  const turnId = UTF8_DECODER.decode(bytes.subarray(2, 2 + idLen));
+  const pcm16 = bytes.slice(2 + idLen);
+  return { turnId, pcm16 };
+}
+
+/**
+ * Bounded circular FIFO ring buffer for 16 kHz mono PCM16 audio.
+ * Holds up to 15 seconds (480 KB) with O(chunk) writes and zero reallocations.
+ */
+export class PcmRingBuffer {
+  readonly #buffer: Uint8Array<ArrayBuffer>;
+  readonly #capacity: number;
+  #head = 0;
+  #size = 0;
+
+  /** @throws {never} */
+  constructor(capacityBytes: number = VOICE_RING_BUFFER_BYTES) {
+    this.#capacity = Math.max(VOICE_FRAME_BYTES, capacityBytes);
+    this.#buffer = new Uint8Array(this.#capacity);
+  }
+
+  /** Number of unread PCM16 bytes currently stored in FIFO order. */
+  get byteLength(): number {
+    return this.#size;
+  }
+
+  /** Total ring capacity in bytes. */
+  get capacity(): number {
+    return this.#capacity;
+  }
+
+  /** Append PCM16 bytes, evicting the oldest bytes when full. @throws {never} */
+  push(chunk: Uint8Array): void {
+    const incoming = chunk.byteLength;
+    if (incoming === 0) return;
+    if (incoming >= this.#capacity) {
+      this.#buffer.set(chunk.subarray(incoming - this.#capacity), 0);
+      this.#head = 0;
+      this.#size = this.#capacity;
+      return;
+    }
+    const overflow = this.#size + incoming - this.#capacity;
+    if (overflow > 0) {
+      this.#head = (this.#head + overflow) % this.#capacity;
+      this.#size -= overflow;
+    }
+    const tail = (this.#head + this.#size) % this.#capacity;
+    const first = Math.min(incoming, this.#capacity - tail);
+    this.#buffer.set(chunk.subarray(0, first), tail);
+    if (first < incoming) this.#buffer.set(chunk.subarray(first), 0);
+    this.#size += incoming;
+  }
+
+  /** Read all buffered bytes in FIFO order without emptying the ring. @throws {never} */
+  readAll(): Uint8Array<ArrayBuffer> {
+    if (this.#size === 0) return new Uint8Array(0);
+    const out = new Uint8Array(this.#size);
+    const first = Math.min(this.#size, this.#capacity - this.#head);
+    out.set(this.#buffer.subarray(this.#head, this.#head + first), 0);
+    if (first < this.#size) out.set(this.#buffer.subarray(0, this.#size - first), first);
+    return out;
+  }
+
+  /** Drain all buffered bytes in FIFO order and reset read pointers. @throws {never} */
+  drainAll(): Uint8Array<ArrayBuffer> {
+    const out = this.readAll();
+    this.#head = 0;
+    this.#size = 0;
+    return out;
+  }
+
+  /** Emit full fixed-size frames in FIFO order without flattening the entire ring. @throws {never} */
+  drainFrames(frameBytes: number, emit: (frame: Uint8Array<ArrayBuffer>) => void): void {
+    const stride = Math.max(2, frameBytes);
+    while (this.#size >= stride) {
+      const frame = new Uint8Array(stride);
+      const first = Math.min(stride, this.#capacity - this.#head);
+      frame.set(this.#buffer.subarray(this.#head, this.#head + first), 0);
+      if (first < stride) frame.set(this.#buffer.subarray(0, stride - first), first);
+      this.#head = (this.#head + stride) % this.#capacity;
+      this.#size -= stride;
+      emit(frame);
+    }
+  }
+
+  /** Keep only the newest `maxBytes` of audio (e.g. 400 ms barge-in pre-roll) and return a copy. @throws {never} */
+  retainTail(maxBytes: number): Uint8Array<ArrayBuffer> {
+    const keep = Math.max(0, Math.min(this.#size, maxBytes - (maxBytes % 2)));
+    if (keep === 0) {
+      this.#head = 0;
+      this.#size = 0;
+      return new Uint8Array(0);
+    }
+    const skip = this.#size - keep;
+    this.#head = (this.#head + skip) % this.#capacity;
+    this.#size = keep;
+    return this.readAll();
+  }
+
+  /** Zero-fill backing memory and discard all buffered audio. @throws {never} */
+  clear(): void {
+    this.#buffer.fill(0);
+    this.#head = 0;
+    this.#size = 0;
+  }
+}
+
+/**
+ * Resamples browser Float32 audio worklet blocks into fixed 32 ms (1,024-byte) 16 kHz mono PCM16 frames
+ * without quadratic array reallocations.
+ */
+export class PcmFrameAssembler {
+  readonly #frameBytes: number;
+  readonly #targetRate: number;
+  readonly #scratch: Uint8Array<ArrayBuffer>;
+  readonly #view: DataView;
+  #offset = 0;
+  #phase = 0;
+  #prevSample = 0;
+  #hasPrev = false;
+
+  /** @throws {never} */
+  constructor(frameBytes: number = VOICE_FRAME_BYTES, targetRate: number = VOICE_SAMPLE_RATE) {
+    this.#frameBytes = Math.max(2, frameBytes - (frameBytes % 2));
+    this.#targetRate = targetRate;
+    this.#scratch = new Uint8Array(this.#frameBytes);
+    this.#view = new DataView(this.#scratch.buffer);
+  }
+
+  /** Resample `samples` at `fromRate` into 16 kHz Int16 LE with continuous cross-block phase and invoke `onFrame` for each complete frame. @throws {never} */
+  pushFloat32(samples: Float32Array, fromRate: number, onFrame: (frame: Uint8Array<ArrayBuffer>, peak: number) => void): void {
+    if (samples.length === 0) return;
+    let peak = 0;
+    for (let index = 0; index < samples.length; index += 1) {
+      const magnitude = Math.abs(samples[index] ?? 0);
+      if (magnitude > peak) peak = magnitude;
+    }
+    const ratio = fromRate > 0 ? fromRate / this.#targetRate : 1;
+    const emitSample = (value: number): void => {
+      const clamped = Math.max(-1, Math.min(1, value));
+      const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+      this.#view.setInt16(this.#offset, int16, true);
+      this.#offset += 2;
+      if (this.#offset >= this.#frameBytes) {
+        onFrame(this.#scratch.slice(), peak);
+        this.#offset = 0;
+      }
+    };
+
+    if (ratio === 1) {
+      for (let index = 0; index < samples.length; index += 1) emitSample(samples[index] ?? 0);
+      this.#prevSample = samples[samples.length - 1] ?? 0;
+      this.#hasPrev = true;
+      this.#phase = 0;
+      return;
+    }
+
+    if (!this.#hasPrev && this.#phase < 0) this.#phase = 0;
+    const limit = samples.length - 1;
+    while (this.#phase <= limit) {
+      const left = Math.floor(this.#phase);
+      const frac = this.#phase - left;
+      const s0 = left < 0 ? this.#prevSample : (samples[left] ?? 0);
+      const right = left + 1;
+      const s1 = right <= limit ? (samples[right] ?? s0) : s0;
+      emitSample(s0 + (s1 - s0) * frac);
+      this.#phase += ratio;
+    }
+    this.#prevSample = samples[limit] ?? 0;
+    this.#hasPrev = true;
+    this.#phase -= samples.length;
+  }
+
+  /** Discard any partial in-progress frame and reset resampler phase. @throws {never} */
+  reset(): void {
+    this.#offset = 0;
+    this.#phase = 0;
+    this.#prevSample = 0;
+    this.#hasPrev = false;
+  }
+}
+
+/** Configuration bounds for lightweight adaptive voice-onset barge-in detection. */
+export interface SpeechOnsetVadOptions {
+  readonly requiredFrames?: number;
+  readonly minRmsThreshold?: number;
+  readonly floorMultiplier?: number;
+}
+
+/**
+ * Adaptive speech-onset detector operating on 32 ms PCM16 frames from an AEC-filtered mic stream.
+ * Requires sustained speech energy (default 4 consecutive frames ≈ 128 ms) within the human voice
+ * zero-crossing band before triggering barge-in once per playback turn.
+ */
+export class SpeechOnsetVad {
+  readonly #requiredFrames: number;
+  readonly #minRmsThreshold: number;
+  readonly #floorMultiplier: number;
+  #noiseFloor = 0.008;
+  #consecutiveActive = 0;
+  #latched = false;
+
+  /** @throws {never} */
+  constructor(options: SpeechOnsetVadOptions = {}) {
+    this.#requiredFrames = Math.max(1, options.requiredFrames ?? 4);
+    this.#minRmsThreshold = options.minRmsThreshold ?? 0.022;
+    this.#floorMultiplier = options.floorMultiplier ?? 2.8;
+  }
+
+  /** Reset consecutive-frame streak and latch when playback stops or a new playback turn starts. @throws {never} */
+  reset(): void {
+    this.#consecutiveActive = 0;
+    this.#latched = false;
+  }
+
+  /**
+   * Inspect one 32 ms PCM16 LE frame while `playbackActive` indicates whether Alpha is currently speaking.
+   * Returns `true` on the exact frame where sustained voice onset crosses the barge-in threshold.
+   * @throws {never}
+   */
+  observePcm16(frame: Uint8Array, playbackActive: boolean): boolean {
+    const sampleCount = Math.floor(frame.byteLength / 2);
+    if (sampleCount < 2) return false;
+    const view = new DataView(frame.buffer, frame.byteOffset, sampleCount * 2);
+    let sumSq = 0;
+    let crossings = 0;
+    let prev = view.getInt16(0, true);
+    const firstNorm = prev / 32768;
+    sumSq += firstNorm * firstNorm;
+    for (let index = 1; index < sampleCount; index += 1) {
+      const sample = view.getInt16(index * 2, true);
+      if ((sample >= 0 && prev < 0) || (sample < 0 && prev >= 0)) crossings += 1;
+      const norm = sample / 32768;
+      sumSq += norm * norm;
+      prev = sample;
+    }
+    const rms = Math.sqrt(sumSq / sampleCount);
+    const zcr = crossings / (sampleCount - 1);
+    const threshold = Math.max(this.#minRmsThreshold, this.#noiseFloor * this.#floorMultiplier);
+    const speechLike = rms >= threshold && zcr >= 0.012 && zcr <= 0.42;
+
+    if (!speechLike) {
+      const alpha = rms < this.#noiseFloor ? 0.15 : 0.03;
+      this.#noiseFloor = Math.max(0.004, Math.min(0.06, this.#noiseFloor * (1 - alpha) + rms * alpha));
+      this.#consecutiveActive = 0;
+      return false;
+    }
+    if (!playbackActive || this.#latched) return false;
+    this.#consecutiveActive += 1;
+    if (this.#consecutiveActive >= this.#requiredFrames) {
+      this.#latched = true;
+      return true;
+    }
+    return false;
+  }
+}
+
+/**
+ * Zero-gap Web Audio PCM16 queue that schedules back-to-back AudioBufferSourceNodes at
+ * `Math.max(playhead, currentTime)` without artificial padding and stops in under 10 ms on barge-in.
+ */
+export class StreamingPcmPlayer {
+  #context: AudioContext | undefined;
+  #gain: GainNode | undefined;
+  #playhead = 0;
+  #muted = false;
+  #started = false;
+  #streamComplete = false;
+  #onStart: (() => void) | undefined;
+  #onEnd: (() => void) | undefined;
+  #drainResolve: (() => void) | undefined;
+  readonly #sources = new Set<AudioBufferSourceNode>();
+
+  /** Whether any TTS audio buffer is currently sounding or queued to play. */
+  get playing(): boolean {
+    return this.#sources.size > 0;
+  }
+
+  /** Whether speaker output is currently muted. */
+  get muted(): boolean {
+    return this.#muted;
+  }
+
+  /** Prepare lifecycle callbacks for a new streaming reply turn. @throws {never} */
+  beginTurn(onStart?: () => void, onEnd?: () => void): void {
+    this.#started = false;
+    this.#streamComplete = false;
+    this.#onStart = onStart;
+    this.#onEnd = onEnd;
+    this.#drainResolve = undefined;
+  }
+
+  /** Mute or unmute playback gain immediately. @throws {never} */
+  setMuted(muted: boolean): void {
+    this.#muted = muted;
+    if (this.#gain !== undefined) this.#gain.gain.value = muted ? 0 : 1;
+  }
+
+  /** Queue one mono Int16 LE PCM chunk for immediate, gapless playback. @throws {never} */
+  enqueuePcm16(pcmBytes: Uint8Array, sampleRate: number = VOICE_SAMPLE_RATE): void {
+    const sampleCount = Math.floor(pcmBytes.byteLength / 2);
+    if (sampleCount === 0) return;
+    const output = this.#ensureContext();
+    if (output === undefined || this.#gain === undefined) return;
+    const rate = sampleRate > 0 ? sampleRate : VOICE_SAMPLE_RATE;
+    const buffer = output.createBuffer(1, sampleCount, rate);
+    const channel = buffer.getChannelData(0);
+    const view = new DataView(pcmBytes.buffer, pcmBytes.byteOffset, sampleCount * 2);
+    for (let index = 0; index < sampleCount; index += 1) channel[index] = view.getInt16(index * 2, true) / 32768;
+
+    const source = output.createBufferSource();
+    source.buffer = buffer;
+    source.connect(this.#gain);
+    const at = Math.max(this.#playhead, output.currentTime);
+    this.#playhead = at + buffer.duration;
+    this.#sources.add(source);
+
+    if (!this.#started) {
+      this.#started = true;
+      this.#onStart?.();
+    }
+
+    source.onended = () => {
+      this.#sources.delete(source);
+      if (this.#sources.size === 0 && this.#streamComplete) {
+        this.#finishTurn();
+      }
+    };
+    source.start(at);
+  }
+
+  /** Signal that no more audio chunks will arrive for the current turn. @throws {never} */
+  markStreamComplete(): void {
+    this.#streamComplete = true;
+    if (this.#sources.size === 0) this.#finishTurn();
+  }
+
+  /** Resolve once every queued audio chunk for the current turn finishes or is stopped. */
+  waitForDrain(): Promise<void> {
+    if (this.#streamComplete && this.#sources.size === 0) return Promise.resolve();
+    return new Promise<void>((resolve) => {
+      const previous = this.#drainResolve;
+      this.#drainResolve = () => {
+        previous?.();
+        resolve();
+      };
+    });
+  }
+
+  /** Cut audio immediately (<10 ms) by zeroing gain, stopping every queued source, and resetting the playhead. @throws {never} */
+  stopNow(): void {
+    if (this.#gain !== undefined) this.#gain.gain.value = 0;
+    const active = [...this.#sources];
+    this.#sources.clear();
+    for (const source of active) {
+      source.onended = null;
+      try {
+        source.stop();
+        source.disconnect();
+      } catch {
+        continue;
+      }
+    }
+    this.#playhead = this.#context?.currentTime ?? 0;
+    if (this.#gain !== undefined) this.#gain.gain.value = this.#muted ? 0 : 1;
+    this.#streamComplete = true;
+    this.#finishTurn();
+  }
+
+  /** Stop all playback and release the underlying AudioContext. */
+  async close(): Promise<void> {
+    this.stopNow();
+    const context = this.#context;
+    this.#context = undefined;
+    this.#gain = undefined;
+    if (context !== undefined) await context.close().catch(() => undefined);
+  }
+
+  #ensureContext(): AudioContext | undefined {
+    if (typeof AudioContext === "undefined") return undefined;
+    if (this.#context === undefined) {
+      const context = new AudioContext();
+      const gain = context.createGain();
+      gain.gain.value = this.#muted ? 0 : 1;
+      gain.connect(context.destination);
+      void context.resume?.().catch(() => undefined);
+      this.#context = context;
+      this.#gain = gain;
+    } else if (this.#context.state === "suspended") {
+      void this.#context.resume?.().catch(() => undefined);
+    }
+    return this.#context;
+  }
+
+  #finishTurn(): void {
+    const wasStarted = this.#started;
+    const end = this.#onEnd;
+    const resolve = this.#drainResolve;
+    this.#started = false;
+    this.#onStart = undefined;
+    this.#onEnd = undefined;
+    this.#drainResolve = undefined;
+    if (wasStarted) end?.();
+    resolve?.();
+  }
+}
+
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : undefined;
+}
+
+function makeUnifiedError(status: number | undefined, code: string, message: string, retryAfter?: number): Error & UnifiedVoiceError {
+  return Object.assign(new Error(message), {
+    ...(status === undefined ? {} : { status }),
+    code,
+    ...(retryAfter === undefined ? {} : { retryAfter }),
+  });
+}
+
+/**
+ * Execute a single uncached streaming turn against `POST /api/v1/alpha/voice/turn` over NDJSON.
+ * Supports both Cloud Voice + Cloud LLM (`tts: true`, audio or text) and Local Voice + Cloud LLM (`tts: false`, text).
+ */
+export async function streamUnifiedVoiceHttp(
+  base: string,
+  request: UnifiedVoiceRequest,
+): Promise<UnifiedVoiceOutcome> {
+  const url = joinVoiceUrl(base, ALPHA_VOICE_TURN_PATH);
+  const body: Record<string, unknown> = {
+    turnId: request.turnId,
+    messages: request.messages,
+    tts: request.tts,
+    sampleRate: VOICE_SAMPLE_RATE,
+  };
+  if (request.text !== undefined && request.text.trim() !== "") body.text = request.text.trim();
+  if (request.audioPcm16 !== undefined && request.audioPcm16.byteLength > 0) {
+    body.audio = {
+      pcm16Base64: encodePcm16Base64(request.audioPcm16),
+      sampleRate: request.audioSampleRate ?? VOICE_SAMPLE_RATE,
+    };
+  }
+  if (request.voiceId !== undefined) body.voiceId = request.voiceId;
+  if (request.maxTokens !== undefined) body.maxTokens = request.maxTokens;
+
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+    body: JSON.stringify(body),
+    signal: request.signal,
+  });
+
+  if (response.status === 404 || response.status === 405 || response.status === 501) {
+    return { transcript: request.text ?? "", text: "", playedAudio: false, fallbackToAgent: true };
+  }
+
+  if (!response.ok) {
+    const retryHeader = Number(response.headers.get("retry-after"));
+    const retryAfter = Number.isFinite(retryHeader) && retryHeader > 0 ? retryHeader : undefined;
+    let code = `http_${response.status}`;
+    try {
+      const parsed = asObject(await response.json());
+      if (typeof parsed?.error === "string" && parsed.error !== "") code = parsed.error;
+    } catch {
+      code = `http_${response.status}`;
+    }
+    throw makeUnifiedError(response.status, code, `Unified voice turn refused (${response.status}: ${code})`, retryAfter);
+  }
+
+  const reader = response.body?.getReader();
+  if (reader === undefined) {
+    return { transcript: request.text ?? "", text: "", playedAudio: false, fallbackToAgent: true };
+  }
+
+  const player = request.tts ? request.player : undefined;
+  let playedAudio = false;
+  player?.beginTurn(
+    () => {
+      playedAudio = true;
+      request.onAudioStart?.();
+    },
+    () => {
+      request.onAudioEnd?.();
+    },
+  );
+
+  const decoder = new TextDecoder();
+  let pending = "";
+  let transcript = request.text?.trim() ?? "";
+  let text = "";
+
+  const processLine = (line: string): void => {
+    const trimmed = line.trim();
+    if (trimmed === "") return;
+    let parsed: Record<string, unknown> | undefined;
+    try {
+      parsed = asObject(JSON.parse(trimmed));
+    } catch {
+      return;
+    }
+    if (parsed === undefined) return;
+    const kind = parsed.t;
+    if (kind === "transcript" && typeof parsed.text === "string") {
+      transcript = parsed.text;
+      request.onTranscript?.(parsed.text);
+      return;
+    }
+    if (kind === "llm_delta" && typeof parsed.delta === "string" && parsed.delta.length > 0) {
+      text += parsed.delta;
+      request.onTextDelta(parsed.delta);
+      return;
+    }
+    if (kind === "audio_chunk" && player !== undefined && typeof parsed.pcm16Base64 === "string") {
+      const sampleRate = typeof parsed.sampleRate === "number" ? parsed.sampleRate : VOICE_SAMPLE_RATE;
+      player.enqueuePcm16(decodePcm16Base64(parsed.pcm16Base64), sampleRate);
+      return;
+    }
+    if (kind === "done") {
+      if (typeof parsed.transcript === "string" && parsed.transcript !== "") transcript = parsed.transcript;
+      if (typeof parsed.text === "string" && parsed.text !== "") text = parsed.text;
+      return;
+    }
+    if (kind === "error") {
+      const code = typeof parsed.code === "string" ? parsed.code : "turn_failed";
+      throw makeUnifiedError(undefined, code, typeof parsed.message === "string" ? parsed.message : code);
+    }
+  };
+
+  const onAbort = (): void => {
+    player?.stopNow();
+  };
+  request.signal?.addEventListener("abort", onAbort, { once: true });
+
+  try {
+    for (;;) {
+      if (request.signal?.aborted) {
+        await reader.cancel().catch(() => undefined);
+        player?.stopNow();
+        throw makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled");
+      }
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      pending += decoder.decode(chunk.value, { stream: true });
+      let newline = pending.indexOf("\n");
+      while (newline >= 0) {
+        const line = pending.slice(0, newline);
+        pending = pending.slice(newline + 1);
+        newline = pending.indexOf("\n");
+        processLine(line);
+      }
+    }
+    if (pending.trim() !== "") processLine(pending);
+    if (request.signal?.aborted) {
+      player?.stopNow();
+      throw makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled");
+    }
+    if (player !== undefined) {
+      player.markStreamComplete();
+      await player.waitForDrain();
+      if (request.signal?.aborted) {
+        throw makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled");
+      }
+    }
+    return { transcript, text, playedAudio };
+  } catch (failure) {
+    player?.stopNow();
+    throw failure;
+  } finally {
+    request.signal?.removeEventListener("abort", onAbort);
+    reader.releaseLock();
+  }
+}
+
+/** Optional configuration for `createBrowserUnifiedVoice`. */
+export interface BrowserUnifiedVoiceOptions {
+  readonly sharedPlayer?: StreamingPcmPlayer;
+  readonly onReady?: () => void;
+}
+
+/** Browser-side unified voice transport managing persistent WS `/api/v1/alpha/voice/stream`, HTTP NDJSON fallback, and gapless playback. */
+export interface BrowserUnifiedVoice {
+  readonly player: StreamingPcmPlayer;
+  /** @throws {never} */
+  isSocketReady(): boolean;
+  /** @throws {never} */
+  connectSocket(voiceId?: string): void;
+  /** @throws {never} */
+  pushUplinkFrame(pcm16Frame: Uint8Array<ArrayBuffer>): void;
+  /** @throws {never} */
+  flushBufferedAudio(ring: PcmRingBuffer): void;
+  streamTurn(request: UnifiedVoiceRequest & { readonly bufferedAudio?: () => Uint8Array<ArrayBuffer> }): Promise<UnifiedVoiceOutcome>;
+  /** @throws {never} */
+  cancelActiveTurn(turnId?: string): void;
+  /** @throws {never} */
+  setOutputMuted(muted: boolean): void;
+  close(): Promise<void>;
+}
+
+interface PendingWsTurn {
+  readonly turnId: string;
+  readonly tts: boolean;
+  readonly onTranscript?: (text: string) => void;
+  readonly onTextDelta: (delta: string) => void;
+  readonly resolve: (outcome: UnifiedVoiceOutcome) => void;
+  readonly reject: (reason: unknown) => void;
+  cleanup?: () => void;
+  transcript: string;
+  text: string;
+  playedAudio: boolean;
+  draining: boolean;
+  settled: boolean;
+}
+
+interface WsMessageContext {
+  readonly player: StreamingPcmPlayer;
+  readonly getSampleRate: () => number;
+  readonly setReady: (sampleRate?: number) => void;
+  readonly getActiveTurn: () => PendingWsTurn | undefined;
+  readonly clearActiveTurn: (turn: PendingWsTurn) => void;
+  readonly failActiveTurn: (reason: Error & UnifiedVoiceError) => void;
+}
+
+function handleWsServerMessage(data: unknown, ctx: WsMessageContext): void {
+  if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+    const bytes = data instanceof ArrayBuffer
+      ? new Uint8Array(data)
+      : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    const frame = parseBinaryAudioFrame(bytes);
+    const turn = ctx.getActiveTurn();
+    if (frame !== undefined && turn !== undefined && !turn.settled && turn.tts && frame.turnId === turn.turnId) {
+      ctx.player.enqueuePcm16(frame.pcm16, ctx.getSampleRate());
+    }
+    return;
+  }
+  if (typeof data !== "string") return;
+  let parsed: Record<string, unknown> | undefined;
+  try {
+    parsed = asObject(JSON.parse(data));
+  } catch {
+    return;
+  }
+  if (parsed === undefined) return;
+  const kind = parsed.t;
+  if (kind === "ready") {
+    ctx.setReady(typeof parsed.sampleRate === "number" && parsed.sampleRate > 0 ? parsed.sampleRate : undefined);
+    return;
+  }
+  const turn = ctx.getActiveTurn();
+  if (turn === undefined || turn.settled || turn.draining) return;
+  if (kind === "stt_final" && typeof parsed.text === "string") {
+    turn.transcript = parsed.text;
+    turn.onTranscript?.(parsed.text);
+    return;
+  }
+  if (kind === "llm_delta" && typeof parsed.delta === "string" && parsed.turnId === turn.turnId) {
+    turn.text += parsed.delta;
+    turn.onTextDelta(parsed.delta);
+    return;
+  }
+  if (kind === "turn_done" && parsed.turnId === turn.turnId) {
+    if (typeof parsed.transcript === "string" && parsed.transcript !== "") turn.transcript = parsed.transcript;
+    if (typeof parsed.text === "string" && parsed.text !== "") turn.text = parsed.text;
+    if (turn.tts) {
+      turn.draining = true;
+      ctx.player.markStreamComplete();
+      void ctx.player.waitForDrain().then(() => {
+        if (turn.settled) return;
+        turn.settled = true;
+        ctx.clearActiveTurn(turn);
+        turn.cleanup?.();
+        turn.resolve({ transcript: turn.transcript, text: turn.text, playedAudio: turn.playedAudio });
+      });
+    } else {
+      turn.settled = true;
+      ctx.clearActiveTurn(turn);
+      turn.cleanup?.();
+      turn.resolve({ transcript: turn.transcript, text: turn.text, playedAudio: false });
+    }
+    return;
+  }
+  if (kind === "cancelled") {
+    ctx.failActiveTurn(makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled"));
+    return;
+  }
+  if (kind === "error") {
+    const code = typeof parsed.code === "string" ? parsed.code : "turn_failed";
+    ctx.failActiveTurn(makeUnifiedError(undefined, code, typeof parsed.message === "string" ? parsed.message : code));
+  }
+}
+
+/**
+ * Create a browser unified voice client over `/api/v1/alpha/voice/stream` (WS) and `/api/v1/alpha/voice/turn` (HTTP NDJSON).
+ * Automatically falls back to HTTP NDJSON whenever the WebSocket is not ready or when `tts: false` (Local Voice + Cloud LLM).
+ * @throws {never}
+ */
+export function createBrowserUnifiedVoice(base: string, options: BrowserUnifiedVoiceOptions = {}): BrowserUnifiedVoice {
+  const player = options.sharedPlayer ?? new StreamingPcmPlayer();
+  let socket: WebSocket | undefined;
+  let socketReady = false;
+  let outputSampleRate = VOICE_SAMPLE_RATE;
+  let activeHttpAbort: AbortController | undefined;
+  let activeWsTurn: PendingWsTurn | undefined;
+  let closed = false;
+
+  const sendJson = (payload: Record<string, unknown>): boolean => {
+    if (socket === undefined || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(JSON.stringify(payload));
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const failActiveWsTurn = (reason: unknown): void => {
+    const turn = activeWsTurn;
+    if (turn === undefined || turn.settled) return;
+    turn.settled = true;
+    activeWsTurn = undefined;
+    turn.cleanup?.();
+    player.stopNow();
+    turn.reject(reason);
+  };
+
+  const messageCtx: WsMessageContext = {
+    player,
+    getSampleRate: () => outputSampleRate,
+    setReady: (rate) => {
+      socketReady = true;
+      if (rate !== undefined) outputSampleRate = rate;
+      options.onReady?.();
+    },
+    getActiveTurn: () => activeWsTurn,
+    clearActiveTurn: (turn) => {
+      if (activeWsTurn === turn) activeWsTurn = undefined;
+    },
+    failActiveTurn: failActiveWsTurn,
+  };
+
+  const attachSocket = (ws: WebSocket, voiceId?: string): void => {
+    ws.binaryType = "arraybuffer";
+    ws.onopen = () => {
+      if (socket !== ws || closed) {
+        ws.close();
+        return;
+      }
+      sendJson({
+        t: "hello",
+        sampleRate: VOICE_SAMPLE_RATE,
+        inputSampleRate: VOICE_SAMPLE_RATE,
+        tts: true,
+        ...(voiceId === undefined ? {} : { voiceId }),
+      });
+    };
+    ws.onmessage = (event) => {
+      if (socket !== ws || closed) return;
+      handleWsServerMessage(event.data, messageCtx);
+    };
+    ws.onerror = () => {
+      if (socket === ws) {
+        socketReady = false;
+        failActiveWsTurn(makeUnifiedError(undefined, "transport", "Unified voice WebSocket error"));
+      }
+    };
+    ws.onclose = () => {
+      if (socket === ws) {
+        socket = undefined;
+        socketReady = false;
+        failActiveWsTurn(makeUnifiedError(undefined, "transport", "Unified voice WebSocket closed"));
+      }
+    };
+  };
+
+  const connectSocket = (voiceId?: string): void => {
+    if (closed || typeof WebSocket === "undefined") return;
+    if (socket !== undefined && (socket.readyState === WebSocket.CONNECTING || socket.readyState === WebSocket.OPEN)) return;
+    socketReady = false;
+    try {
+      const ws = new WebSocket(`${unifiedSocketOrigin(base)}${ALPHA_VOICE_STREAM_PATH}`);
+      socket = ws;
+      attachSocket(ws, voiceId);
+    } catch {
+      socket = undefined;
+      socketReady = false;
+    }
+  };
+
+  const pushUplinkFrame = (pcm16Frame: Uint8Array<ArrayBuffer>): void => {
+    if (!socketReady || socket === undefined || socket.readyState !== WebSocket.OPEN) return;
+    try {
+      socket.send(pcm16Frame);
+    } catch {
+      socketReady = false;
+    }
+  };
+
+  const flushBufferedAudio = (ring: PcmRingBuffer): void => {
+    if (!socketReady || socket === undefined || socket.readyState !== WebSocket.OPEN) return;
+    ring.drainFrames(VOICE_FRAME_BYTES, (frame) => {
+      pushUplinkFrame(frame);
+    });
+  };
+
+  const cancelActiveTurn = (turnId?: string): void => {
+    activeHttpAbort?.abort();
+    activeHttpAbort = undefined;
+    if (activeWsTurn !== undefined && (turnId === undefined || activeWsTurn.turnId === turnId)) {
+      const targetId = activeWsTurn.turnId;
+      sendJson({ t: "cancel", turnId: targetId });
+      failActiveWsTurn(makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled"));
+      return;
+    }
+    player.stopNow();
+  };
+
+  const streamTurn = async (
+    request: UnifiedVoiceRequest & { readonly bufferedAudio?: () => Uint8Array<ArrayBuffer> },
+  ): Promise<UnifiedVoiceOutcome> => {
+    cancelActiveTurn();
+    if (request.signal?.aborted) {
+      throw makeUnifiedError(undefined, "cancelled", "Unified voice turn cancelled");
+    }
+
+    if (request.tts && socketReady && socket !== undefined && socket.readyState === WebSocket.OPEN) {
+      const buffered = request.audioPcm16 ?? request.bufferedAudio?.();
+      if (buffered !== undefined && buffered.byteLength > 0 && (request.text === undefined || request.text.trim() === "")) {
+        for (let offset = 0; offset < buffered.byteLength; offset += VOICE_FRAME_BYTES) {
+          pushUplinkFrame(buffered.subarray(offset, Math.min(offset + VOICE_FRAME_BYTES, buffered.byteLength)));
+        }
+      }
+      return new Promise<UnifiedVoiceOutcome>((resolve, reject) => {
+        const pending: PendingWsTurn = {
+          turnId: request.turnId,
+          tts: true,
+          onTranscript: request.onTranscript,
+          onTextDelta: request.onTextDelta,
+          resolve,
+          reject,
+          transcript: request.text?.trim() ?? "",
+          text: "",
+          playedAudio: false,
+          draining: false,
+          settled: false,
+        };
+        activeWsTurn = pending;
+        player.beginTurn(
+          () => {
+            pending.playedAudio = true;
+            request.onAudioStart?.();
+          },
+          () => {
+            request.onAudioEnd?.();
+          },
+        );
+        const onAbort = () => cancelActiveTurn(request.turnId);
+        pending.cleanup = () => request.signal?.removeEventListener("abort", onAbort);
+        request.signal?.addEventListener("abort", onAbort, { once: true });
+        const sent = sendJson({
+          t: "commit",
+          turnId: request.turnId,
+          messages: request.messages,
+          ...(request.text !== undefined && request.text.trim() !== "" ? { text: request.text.trim() } : {}),
+          ...(request.voiceId === undefined ? {} : { voiceId: request.voiceId }),
+          tts: true,
+          ...(request.maxTokens === undefined ? {} : { maxTokens: request.maxTokens }),
+        });
+        if (!sent) {
+          request.signal?.removeEventListener("abort", onAbort);
+          pending.settled = true;
+          activeWsTurn = undefined;
+          const fallbackAbort = new AbortController();
+          activeHttpAbort = fallbackAbort;
+          const forwardAbort = () => fallbackAbort.abort();
+          request.signal?.addEventListener("abort", forwardAbort, { once: true });
+          void streamUnifiedVoiceHttp(base, {
+            ...request,
+            audioPcm16: buffered,
+            signal: fallbackAbort.signal,
+            player,
+          }).then(resolve, reject).finally(() => {
+            request.signal?.removeEventListener("abort", forwardAbort);
+            if (activeHttpAbort === fallbackAbort) activeHttpAbort = undefined;
+          });
+        }
+      });
+    }
+
+    const abort = new AbortController();
+    activeHttpAbort = abort;
+    const forwardAbort = () => abort.abort();
+    request.signal?.addEventListener("abort", forwardAbort, { once: true });
+    try {
+      const audioPcm16 = request.tts && (request.text === undefined || request.text.trim() === "")
+        ? (request.audioPcm16 ?? request.bufferedAudio?.())
+        : undefined;
+      return await streamUnifiedVoiceHttp(base, {
+        ...request,
+        audioPcm16,
+        signal: abort.signal,
+        player: request.tts ? player : undefined,
+      });
+    } finally {
+      request.signal?.removeEventListener("abort", forwardAbort);
+      if (activeHttpAbort === abort) activeHttpAbort = undefined;
+    }
+  };
+
+  return {
+    player,
+    isSocketReady: () => socketReady,
+    connectSocket,
+    pushUplinkFrame,
+    flushBufferedAudio,
+    streamTurn,
+    cancelActiveTurn,
+    setOutputMuted: (muted) => player.setMuted(muted),
+    close: async () => {
+      closed = true;
+      cancelActiveTurn();
+      const ws = socket;
+      socket = undefined;
+      socketReady = false;
+      if (ws !== undefined && ws.readyState <= WebSocket.OPEN) {
+        try {
+          ws.close(1000, "closed");
+        } catch {
+          socket = undefined;
+        }
+      }
+      await player.close();
+    },
+  };
+}

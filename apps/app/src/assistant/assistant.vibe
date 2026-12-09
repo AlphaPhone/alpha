@@ -653,6 +653,27 @@ effect function spokenChat(session: number, turn: number, current: boolean!!): (
         settleSpoken(board, seat, chosen, record, result, spoken, resent, current), Chats.Machine, chats), Agent, agent)
       fork.detached Effect.provideContext(syncAlphaApps(result.reply.actionResults, { conversation: chosen, message: result.reply.messageId }), apps)
     },
+    settleUnified: effect (spoken, answer) => {
+      if (board.draftSeat !== seat) return
+      const base = `unified-voice-${session}-${turn}-${fresh()}`
+      const lines: Line[] = []
+      if (spoken !== "") lines.push({ id: `${base}-user`, mine: true, text: spoken })
+      if (answer !== "") lines.push({ id: `${base}-reply`, mine: false, text: answer })
+      if (lines.length === 0) return
+      board.recordUnifiedTurn(record.id, lines)
+      if (!(try selected)) return
+      const live = try chats.get()
+      if (live.chosen !== chosen || live.around !== 0 || board.draftSeat !== seat) return
+      const page = live.page.ticket
+      const prior = board.page(page)
+      const added = lines.filter((line) => !prior.some((other) => other.id === line.id))
+      if (added.length > 0) {
+        for (const line of added) board.messageNumber(line.id)
+        board.putPage(page, chosen, [...prior, ...added])
+        try Effect.provideService(keepUpTo(board, added.length, (now) => board.draftSeat === seat
+          && now.chosen === chosen && now.around === 0 && now.page.ticket === page), Chats.Machine, chats)
+      }
+    },
   }
 }
 

@@ -1,7 +1,7 @@
 // spec/cloud/rollout.md, "Story: Serve one reviewed profile from the API Worker"; spec/cloud/rollout.md, "The API Worker serves only while its bundled profile matches the pinned digest, and otherwise asks the caller to retry"
 import { isTelegramApplicationId } from "@repo/deployment"
 import { parseProfile } from "@elizaos/cloud"
-import { readOnlyCloudWorker, observeIdentity, storeLayer, type CloudBindings, type WorkerExecution, type Store } from "@elizaos/cloud-worker"
+import { readOnlyCloudWorker, observeIdentity, storeLayer, Store, type CloudBindings, type WorkerExecution, type Tx } from "@elizaos/cloud-worker"
 import { dispatchSlackEvents, slackNotifications, slackRelay, type SlackBindings } from "./slack-events.vibe"
 import { pruneSlackMailbox } from "./slack-mailbox.vibe"
 import { EdgeHeaders, EdgeRequest, EdgeResponse, isSlackBrowserReturn } from "./edge-platform.ts"
@@ -9,6 +9,9 @@ import { sha256Hex } from "./digest.ts"
 import { workerAnswer } from "../gen/cloud__rollout.effect.vibe"
 import { hostedChatFits } from "./hosted.vibe"
 import { bundledProfile, profileUnavailable, type AssetFetcher } from "./profile-asset.ts"
+import { ALPHA_VOICE_STREAM_PATH, ALPHA_VOICE_TURN_PATH, createAlphaVoiceRuntime, serveAlphaVoice, type AlphaVoiceDeps, type VoiceTurnUsage, type VoiceUsageOutcome } from "./voice-turn.vibe"
+
+export { ALPHA_VOICE_STREAM_PATH, ALPHA_VOICE_TURN_PATH, type AlphaVoiceDeps }
 
 /** The API Worker's bindings: eliza's, with the bundled profile pinned by a runtime digest. */
 export type AlphaCloudBindings = Omit<CloudBindings, "CLOUD_PROFILE" | "ASSETS"> & SlackBindings & {
@@ -54,10 +57,37 @@ async function serveMailbox(request: Request, env: AlphaCloudBindings, bound: Cl
   return response
 }
 
+effect function recordVoiceDebit(usage: VoiceTurnUsage, bound: CloudBindings) {
+  const url = bound.HYPERDRIVE?.connectionString
+  if (!url || usage.principal.sponsored === true || usage.costMicros <= 0 || !usage.principal.organizationId) {
+    return { depleted: false }
+  }
+  provide storeLayer({ kind: "pg", url }) {
+    const store = try Store
+    return try store.transaction(effect (tx: Tx) => {
+      const entryId = `${usage.principal.organizationId}:alpha_voice:${usage.turnId}`
+      const inserted = try tx.query(
+        "INSERT INTO credit_entries (id, organization_id, kind, amount, request_key, created_at) VALUES ($1, $2, 'settle', $3, $4, $5) ON CONFLICT (id) DO NOTHING RETURNING id",
+        [entryId, usage.principal.organizationId, -usage.costMicros, usage.turnId, Date.now()],
+      )
+      if (inserted.length === 0) return { depleted: false }
+      const updated = try tx.query(
+        "UPDATE organizations SET credit_balance = GREATEST(0, credit_balance - $2) WHERE id = $1 RETURNING credit_balance",
+        [usage.principal.organizationId, usage.costMicros],
+      )
+      const remaining = Number(updated[0]?.credit_balance ?? 0)
+      return { depleted: remaining <= 0 }
+    })
+  }
+}
+
 /** Alpha Cloud's API Worker checks the bundled profile once, and serves browser return pages from ASSETS. */
-export function alphaCloudWorker(profile: string | undefined) {
+export function alphaCloudWorker(profile: string | undefined, voiceDeps?: AlphaVoiceDeps) {
   const digest = profile === undefined ? undefined : sha256Hex(profile)
   const profiledBindings = new WeakMap<AlphaCloudBindings, CloudBindings>()
+  const defaultReportUsage = async (usage: VoiceTurnUsage, bound: CloudBindings): Promise<VoiceUsageOutcome> =>
+    Effect.runPromise(Effect.catch(recordVoiceDebit(usage, bound), () => Effect.succeed({ depleted: false })))
+  const voiceRuntime = createAlphaVoiceRuntime({ reportUsage: defaultReportUsage, ...voiceDeps })
   let chatRoutesFit: boolean | undefined
 
   function bindingsOf(env: AlphaCloudBindings): CloudBindings | undefined {
@@ -130,6 +160,9 @@ export function alphaCloudWorker(profile: string | undefined) {
         return new EdgeResponse(request.method === "HEAD" ? null : JSON.stringify(registered), {
           headers: { ...headers, "Content-Type": "application/json" },
         })
+      }
+      if (path === ALPHA_VOICE_TURN_PATH || path === ALPHA_VOICE_STREAM_PATH) {
+        return serveAlphaVoice(request, bound, voiceRuntime, (req, envBound, exec) => upstream.fetch(req, envBound, exec), execution)
       }
       return upstream.fetch(request, bound, execution)
     },

@@ -29,11 +29,11 @@ export function VoiceInterim({ runtime }: { runtime: ManagedRuntime.ManagedRunti
   }, [runtime]);
   const interim = useStore(heard);
   const said = useStore(told);
-  if (state !== undefined && said !== undefined && said.text !== "" && showsWhatWasSaid(state, said.session, said.turn)) {
+  if (state !== undefined && said !== undefined && (said.text !== "" || (said.reply !== undefined && said.reply !== "")) && showsWhatWasSaid(state, said.session, said.turn)) {
     const reply = said.reply === undefined ? "" : replyBlocks(said.reply, true).words;
     return (
       <>
-        <div data-alpha-voice-said="" className={bubble}>{said.text}</div>
+        {said.text !== "" && <div data-alpha-voice-said="" className={bubble}>{said.text}</div>}
         {reply !== "" ? <AssistantMessage data-alpha-voice-reply="" author="alpha" text={reply} />
           : <AssistantTurnNote status="sending" label={said.activity} />}
       </>

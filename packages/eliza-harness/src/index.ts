@@ -1,3 +1,13 @@
+export {
+  ALPHA_VOICE_STREAM_PATH,
+  ALPHA_VOICE_TURN_PATH,
+  VOICE_BINARY_AUDIO_TAG,
+  type AlphaVoiceGatewayOptions,
+  type AlphaVoiceGatewayOwner,
+  type AlphaVoiceGatewaySpeech,
+  type RunningAlphaVoiceGateway,
+  startAlphaVoiceGateway,
+} from "./alpha-voice-gateway.ts";
 export { checkout, link, pinBranchMembership, prepare, prepared, required } from "./checkout.ts";
 export { owned } from "./owned.ts";
 export { isAlphaPackManifest, packCheckout, packagedWorkflowWorker, publishWorkflowWorker, workerBuilderEntry, workerSourceIdentity } from "./pack.ts";

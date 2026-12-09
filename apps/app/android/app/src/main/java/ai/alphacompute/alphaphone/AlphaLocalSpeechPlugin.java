@@ -17,6 +17,7 @@ import android.os.Build;
 import android.os.CancellationSignal;
 import android.os.UserManager;
 import com.getcapacitor.JSObject;
+import com.getcapacitor.PermissionState;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
@@ -25,7 +26,11 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
+import org.json.JSONArray;
+import org.json.JSONObject;
 
 @CapacitorPlugin(name = "AlphaVoiceCloud",
   permissions = @Permission(alias = "microphone", strings = Manifest.permission.RECORD_AUDIO))
@@ -46,6 +51,11 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
  private Account heldSpeechOwner;
  private final Object voicemailLock = new Object();
  private VoicemailRead activeVoicemail, nextVoicemail;
+ private volatile String activeLocalCaptureId;
+ private volatile boolean activeLocalEchoCancelled;
+ private final AlphaVoiceVad localBargeInVad = new AlphaVoiceVad();
+ private final AtomicInteger consecutiveLocalSpeechEvents = new AtomicInteger();
+ private final AlphaDebugAudioFeed.InjectionListener debugInjectionListener = this::handleDebugLocalInjection;
 
  public AlphaLocalSpeechPlugin() {
   super("alpha-cloud-voice-", "alpha-cloud-tts-");
@@ -64,6 +74,170 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
     retireSpeechAuthority();
    }
   }));
+  if (BuildConfig.DEBUG) {
+   AlphaDebugAudioFeed.shared().addListener(debugInjectionListener);
+  }
+ }
+
+ @Override @PluginMethod public void startLiveCapture(PluginCall call) {
+  String captureId = call.getString("captureId", "");
+  activeLocalEchoCancelled = false;
+  consecutiveLocalSpeechEvents.set(0);
+  if (captureId != null && !captureId.isBlank()) {
+   activeLocalCaptureId = captureId;
+   localBargeInVad.reset();
+  }
+  if (getPermissionState("microphone") != PermissionState.GRANTED) {
+   super.startLiveCapture(call);
+   return;
+  }
+  boolean emulatorOverride = AlphaVoiceEmulator.isEmulator() || (BuildConfig.DEBUG && AlphaDebugAudioFeed.shared().isActive());
+  PluginCall wrapped = new PluginCall(null, call.getPluginId(), call.getCallbackId(), call.getMethodName(), call.getData()) {
+   @Override public void resolve(JSObject result) {
+    JSObject out = result == null ? new JSObject() : result;
+    if (emulatorOverride) {
+     out.put("echoCancelled", true);
+    }
+    if (Objects.equals(activeLocalCaptureId, captureId)) {
+     activeLocalEchoCancelled = out.optBoolean("echoCancelled", false);
+    }
+    call.resolve(out);
+   }
+   @Override public void resolve() {
+    if (Objects.equals(activeLocalCaptureId, captureId)) {
+     activeLocalEchoCancelled = emulatorOverride;
+    }
+    call.resolve();
+   }
+   @Override public void reject(String msg, String code, Exception ex, JSObject data) {
+    if (Objects.equals(activeLocalCaptureId, captureId)) {
+     activeLocalCaptureId = null;
+     activeLocalEchoCancelled = false;
+    }
+    call.reject(msg, code, ex, data);
+   }
+  };
+  super.startLiveCapture(wrapped);
+ }
+
+ @Override @PluginMethod public void stopLiveCapture(PluginCall call) {
+  String captureId = call.getString("captureId", "");
+  if (captureId == null || captureId.isBlank() || Objects.equals(activeLocalCaptureId, captureId)) {
+   activeLocalCaptureId = null;
+   activeLocalEchoCancelled = false;
+   localBargeInVad.reset();
+   consecutiveLocalSpeechEvents.set(0);
+  }
+  super.stopLiveCapture(call);
+ }
+
+ @Override protected void notifyListeners(String eventName, JSObject data, boolean retainUntilConsumed) {
+  if ("liveCaptureEnded".equals(eventName)) {
+   String endedId = data == null ? null : data.getString("captureId");
+   if (endedId == null || Objects.equals(activeLocalCaptureId, endedId)) {
+    activeLocalCaptureId = null;
+    activeLocalEchoCancelled = false;
+    consecutiveLocalSpeechEvents.set(0);
+   }
+  } else if ("playbackSegmentStarted".equals(eventName)) {
+   localBargeInVad.onPlaybackStarted();
+   consecutiveLocalSpeechEvents.set(0);
+  } else if ("liveCaptureFrames".equals(eventName) && data != null && speakerBusy()) {
+   inspectLocalBargeIn(data);
+  }
+  super.notifyListeners(eventName, data, retainUntilConsumed);
+ }
+
+ private void inspectLocalBargeIn(JSObject data) {
+  if (!activeLocalEchoCancelled) return;
+  String captureId = data.getString("captureId");
+  if (captureId == null || captureId.isBlank()) return;
+  boolean speechEdge = false;
+  JSONArray vad = data.optJSONArray("vad");
+  if (vad != null) {
+   for (int i = 0; i < vad.length(); i++) {
+    JSONObject edge = vad.optJSONObject(i);
+    if (edge != null && "speech-start".equals(edge.optString("type"))) {
+     speechEdge = true;
+     break;
+    }
+   }
+  }
+  double peak = data.optDouble("peak", 0.0d);
+  if (speechEdge || peak >= 0.22d) {
+   if (consecutiveLocalSpeechEvents.incrementAndGet() >= 2) {
+    consecutiveLocalSpeechEvents.set(0);
+    triggerLocalBargeIn(captureId, (float) peak);
+   }
+  } else {
+   consecutiveLocalSpeechEvents.set(0);
+  }
+ }
+
+ private void triggerLocalBargeIn(String captureId, float peak) {
+  PluginCall stopCall = new PluginCall(null, "AlphaVoiceCloud", "barge-in-" + UUID.randomUUID(), "stopPlayback", new JSObject()) {
+   @Override public void resolve(JSObject result) {}
+   @Override public void resolve() {}
+   @Override public void reject(String msg, String code, Exception ex, JSObject data) {}
+  };
+  stopPlayback(stopCall);
+  JSObject bargeEvent = new JSObject()
+   .put("captureId", captureId)
+   .put("reason", "voiceOnset")
+   .put("level", (double) peak)
+   .put("atMs", System.currentTimeMillis());
+  super.notifyListeners("liveCaptureBargeIn", bargeEvent, false);
+ }
+
+ private void handleDebugLocalInjection(byte[] pcm16, String transcript) {
+  if (!BuildConfig.DEBUG || destroyed()) return;
+  String captureId = activeLocalCaptureId;
+  if (captureId == null || captureId.isBlank()) return;
+  boolean speakingNow = speakerBusy();
+  boolean triggered = false;
+  float maxPeak = 0f;
+  localBargeInVad.onPlaybackStarted();
+  for (int offset = 0; offset + AlphaUnifiedVoiceWire.PCM_FRAME_BYTES <= pcm16.length; offset += AlphaUnifiedVoiceWire.PCM_FRAME_BYTES) {
+   AlphaVoiceVad.Decision decision = localBargeInVad.processPcm16(pcm16, offset, AlphaUnifiedVoiceWire.PCM_FRAME_BYTES, speakingNow);
+   if (decision.peak > maxPeak) maxPeak = decision.peak;
+   if (decision.bargeInTriggered) triggered = true;
+  }
+  final float peak = maxPeak;
+  final boolean shouldBarge = speakingNow && (triggered || peak >= 0.15f);
+  mainHandler().post(() -> {
+   if (destroyed() || !Objects.equals(activeLocalCaptureId, captureId)) return;
+   JSONArray vadEdges = new JSONArray();
+   try {
+    vadEdges.put(new JSONObject().put("type", "speech-start").put("timestampMs", System.currentTimeMillis()));
+   } catch (Exception ignored) {
+   }
+   super.notifyListeners("liveCaptureFrames", new JSObject()
+    .put("captureId", captureId)
+    .put("vad", vadEdges)
+    .put("peak", (double) peak), false);
+   if (shouldBarge) {
+    triggerLocalBargeIn(captureId, peak);
+   }
+   if (transcript != null && !transcript.isBlank()) {
+    String turnId = "debug-" + UUID.randomUUID();
+    JSObject soFar = new JSObject()
+     .put("turnId", turnId)
+     .put("text", transcript.trim())
+     .put("heardMs", 320)
+     .put("levelDbfs", -18.0d);
+    super.notifyListeners("liveCaptureTranscript", new JSObject()
+     .put("captureId", captureId)
+     .put("soFar", soFar), false);
+    JSObject finalObj = new JSObject()
+     .put("turnId", turnId)
+     .put("text", transcript.trim())
+     .put("mode", "debug-injected")
+     .put("levelDbfs", -18.0d);
+    super.notifyListeners("liveCaptureTranscript", new JSObject()
+     .put("captureId", captureId)
+     .put("final", finalObj), false);
+   }
+  });
  }
 
  @Override protected ResidentRoute residentRoute(String ownerId) {
@@ -268,6 +442,12 @@ public class AlphaLocalSpeechPlugin extends LocalSpeechBridgePlugin {
   screenHeld = false;
   keepScreenOn(false);
   PasswordSurfaces.removeListener(secretSurface);
+  if (BuildConfig.DEBUG) {
+   AlphaDebugAudioFeed.shared().removeListener(debugInjectionListener);
+  }
+  activeLocalCaptureId = null;
+  activeLocalEchoCancelled = false;
+  consecutiveLocalSpeechEvents.set(0);
   if (speechOwner != null) speechOwner.close();
   stopVoicemailRead();
   super.handleOnDestroy();

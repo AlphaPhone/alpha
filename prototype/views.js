@@ -1219,8 +1219,11 @@ function renderOverlays(S) {
       </div>
       <div style="display:flex;gap:14px;align-items:center">
         <button type="button" class="icon-btn ${S.voice.muted ? "solid" : ""}" style="width:56px;height:56px;background:${S.voice.muted ? "var(--foreground)" : "var(--secondary)"}" data-act="voice-mute" aria-label="${S.voice.muted ? "Unmute" : "Mute"}" data-proto-id="voice-mute-btn">${icon(S.voice.muted ? "micOff" : "mic")}</button>
-        <button type="button" class="btn btn-secondary" data-act="voice-cycle-state" data-proto-id="voice-cycle-btn">Next turn</button>
-        <button type="button" class="icon-btn danger" style="width:56px;height:56px" data-act="voice-close" aria-label="End voice" data-proto-id="voice-end-btn">${icon("x")}</button>
+        ${S.voice.status === "listening"
+          ? `<button type="button" class="icon-btn danger" style="width:56px;height:56px" data-act="voice-close" aria-label="Stop voice conversation" data-proto-id="voice-end-btn">${icon("square")}</button>
+             <button type="button" class="icon-btn primary" style="width:56px;height:56px" data-act="voice-cycle-state" aria-label="Send voice message" data-proto-id="voice-send-btn"${S.voice.muted ? " disabled" : ""}>${icon("arrowUp")}</button>`
+          : `<button type="button" class="btn btn-secondary" data-act="voice-cycle-state" data-proto-id="voice-cycle-btn">${S.voice.status === "speaking" ? "Interrupt" : "Next turn"}</button>
+             <button type="button" class="icon-btn danger" style="width:56px;height:56px" data-act="voice-close" aria-label="Stop voice conversation" data-proto-id="voice-end-btn">${icon("square")}</button>`}
       </div>
     </section>`);
   }

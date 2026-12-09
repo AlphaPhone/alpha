@@ -341,6 +341,38 @@ describe("Interrupting Alpha with admitted speech (spec/app/voice/index.md, \"On
     const talk = await speaking();
     await expectInterruptedAndSent(talk, "wait what time", "Wait, what time is it?", "Wait, what time is it?", { turnId: "owner", levelDbfs: -46 });
   });
+
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  it("immediately hushes Alpha and opens the next turn on sustained voice onset (VoiceDetected) while Speaking before any transcript arrives", async () => {
+    const talk = await speaking();
+    const { world, alpha, area, playing, hushed } = talk;
+    expect(world.voice.sounding.size).toBe(1);
+
+    world.voice.emitLocal?.("liveCaptureBargeIn", { captureId: world.voice.activeMicSession, reason: "voiceOnset", level: 0.35, atMs: Date.now() });
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
+    expect([world.voice.hushCalls > hushed, world.voice.sounding.size, world.ask.said]).toEqual([true, 0, ["Tell me a story"]]);
+
+    playing.resolve();
+    await expectNextTurn(talk, "Wait, what time is it?");
+  });
+
+  // spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"
+  it("immediately aborts Alpha while Thinking on sustained voice onset (VoiceDetected) and accepts the interrupting utterance", async () => {
+    const talk = await talking();
+    const { world, alpha, area, hear } = talk;
+    world.ask.holdAfterTools = true;
+    world.ask.nextReplyChunks = [STORY];
+    hear.final("Tell me a story");
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Thinking" && s.mic === "On");
+    await drawn(() => vi.waitFor(() => expect(world.ask.turns.size).toBe(1)));
+
+    world.voice.emitLocal?.("liveCaptureBargeIn", { captureId: world.voice.activeMicSession, reason: "voiceOnset", level: 0.35, atMs: Date.now() });
+    await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On" && s.heard);
+    await drawn(() => vi.waitFor(() => expect(world.ask.turns.size).toBe(0)));
+
+    world.ask.holdAfterTools = false;
+    await expectNextTurn(talk, "Actually, what time is it?");
+  });
 });
 
 const ELIAS = [
