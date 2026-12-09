@@ -6,7 +6,7 @@ import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
 import { promisify } from "node:util";
 import { sleepMs } from "../../lib/sleep.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, isSerial, pressKey, readySerials, versionCode, wakeAndUnlock } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, versionCode, wakeAndUnlock } from "./device-adb.ts";
 
 const run = promisify(execFile);
 
@@ -79,7 +79,12 @@ export function windowFrame(dump: string, title: string): Frame | undefined {
   const blocks = dump.split(/\n(?=\s*Window #\d+ )/);
   const block = blocks.find((one) => new RegExp(`Window\\{\\S+ \\S+ ${title}\\}:`).test(one.split("\n")[0] ?? ""));
   if (block === undefined || !/isOnScreen=true/.test(block) || !/isVisible=true/.test(block) || !/mViewVisibility=0x0\b/.test(block)) return undefined;
-  const found = /\sframe=\[(-?\d+),(-?\d+)\]\[(-?\d+),(-?\d+)\]/.exec(block);
+  return frameNamed(block, "frame");
+}
+
+/** The rectangle printed as `name=[left,top][right,bottom]` in `text`. */
+function frameNamed(text: string, name: string): Frame | undefined {
+  const found = new RegExp(`(?:^|\\s)${name}=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]`).exec(text);
   if (found === null) return undefined;
   const [, left, top, right, bottom] = found.map(Number);
   return { left: left ?? 0, top: top ?? 0, right: right ?? 0, bottom: bottom ?? 0 };
@@ -199,12 +204,7 @@ export interface OverlayState {
 /** The overlay state `dumpsys activity service …AlphaFloatingOverlayService` prints. */
 export function overlayState(dump: string): OverlayState | undefined {
   const field = (name: string) => new RegExp(`\\b${name}=(\\S+)`).exec(dump)?.[1];
-  const frame = (name: string): Frame | undefined => {
-    const found = new RegExp(`\\b${name}=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]`).exec(dump);
-    if (found === null) return undefined;
-    const [, left, top, right, bottom] = found.map(Number);
-    return { left: left ?? 0, top: top ?? 0, right: right ?? 0, bottom: bottom ?? 0 };
-  };
+  const frame = (name: string) => frameNamed(dump, name);
   const mode = field("mode");
   if (mode === undefined) return undefined;
   const sheetFrame = frame("sheet");
@@ -570,10 +570,9 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
 
 /** Walks the chosen criteria on the phone, one after another, and writes report.json beside their screenshots. */
 export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: CliContext): Promise<CommandResult<NativeReport>> {
-  const ready = await readySerials();
-  const serial = flags.serial ?? (ready.length === 1 ? ready[0] : undefined);
-  if (serial === undefined || !isSerial(serial)) return { ok: false, exitCode: 2, message: `Pass --serial: adb lists ${ready.length === 0 ? "no ready device" : ready.join(", ")}.` };
-  if (!ready.includes(serial)) return { ok: false, message: `adb does not list ${serial} as a ready device.` };
+  const phoneFound = await pickSerial(flags.serial);
+  if ("refused" in phoneFound) return { ok: false, ...(phoneFound.usage ? { exitCode: 2 } : {}), message: phoneFound.refused };
+  const { serial } = phoneFound;
   const replyMs = Number(flags.timeout ?? "120") * 1000;
   if (!Number.isFinite(replyMs) || replyMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
   const wanted = flags.only?.split(",").map((one) => one.trim()).filter((one) => one !== "");
