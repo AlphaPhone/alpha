@@ -122,6 +122,8 @@ public final class ThinNotesObservation {
     private static final int MAX_BROWSER_OTHER_TABS = 7;
     private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
     private static final String REMINDERS_SORT_FILTER = "reminders-sort-filter";
+    private static final String REMINDERS_SEARCH = "reminders-search";
+    private static final String SEARCH_REMINDERS = "Search reminders";
     private static final String REMINDER_POSITION = "Open reminder in position";
     private static final Pattern REMINDER_POSITION_LABEL = Pattern.compile(REMINDER_POSITION + " [1-9][0-9]{0,8}");
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
@@ -473,11 +475,18 @@ public final class ThinNotesObservation {
             && label != null && WORKFLOWS_RUN_POSITION_LABEL.matcher(label).matches();
     }
 
-    public static boolean opensReminderPosition(Profile profile, String layer, String role, String label) {
+    private static boolean signedRemindersApp(Profile profile) {
         return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
-            && "reminders".equals(profile.app().id()) && "ai.alphacompute.reminders".equals(profile.app().applicationId())
-            && "reminders-items".equals(layer) && "button".equals(role)
-            && label != null && REMINDER_POSITION_LABEL.matcher(label).matches();
+            && "reminders".equals(profile.app().id()) && "ai.alphacompute.reminders".equals(profile.app().applicationId());
+    }
+
+    public static boolean opensReminderPosition(Profile profile, String layer, String role, String label) {
+        return signedRemindersApp(profile) && ("reminders-items".equals(layer) || REMINDERS_SEARCH.equals(layer))
+            && "button".equals(role) && label != null && REMINDER_POSITION_LABEL.matcher(label).matches();
+    }
+
+    private static boolean remindersSearchField(String role, String label) {
+        return "field".equals(role) && SEARCH_REMINDERS.equals(label);
     }
 
     public static boolean clearsPhotoFilter(Profile profile, String layer, String role, String label) {
@@ -657,6 +666,7 @@ public final class ThinNotesObservation {
             boolean calendarNewEvent = "calendar-new-event".equals(layer);
             boolean remindersOverview = "reminders-lists".equals(layer);
             boolean remindersSortFilter = REMINDERS_SORT_FILTER.equals(layer);
+            boolean remindersSearch = REMINDERS_SEARCH.equals(layer);
             boolean voicemailPlayback = "phone-voicemail-playback".equals(layer);
             boolean photosApp = "photos".equals(profile.app().id());
             boolean photos = photosApp && APP_ACTION.equals(profile.carrier());
@@ -759,6 +769,7 @@ public final class ThinNotesObservation {
             if (calendarNewEvent && (!"calendar".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (mapsSearch && (!maps(profile) || controls.length() > 3)) return null;
             if (mapsCredits && (!maps(profile) || controls.length() != 1)) return null;
+            if (remindersSearch && !signedRemindersApp(profile)) return null;
             if ((remindersOverview || remindersSortFilter)
                 && (!"reminders".equals(profile.app().id()) || !APP_ACTION.equals(profile.carrier()))) return null;
             if (voicemailPlayback && (!phoneVoicemailPlayback(profile, layer) || controls.length() != 1)) return null;
@@ -898,6 +909,7 @@ public final class ThinNotesObservation {
                 case WORKFLOWS_CLOCK -> "Clock alarms";
                 case "workflows-filters" -> "Filter workflows";
                 case REMINDERS_SORT_FILTER -> "Sort and filter";
+                case REMINDERS_SEARCH -> SEARCH_REMINDERS;
                 case "workflows-step-input-options" -> "Input from";
                 case "workflows-step-operation-options" -> "Step";
                 case "workflows-save-review" -> "Review workflow";
@@ -942,7 +954,7 @@ public final class ThinNotesObservation {
                     case "Once", "Daily", "Weekdays", "Weekly", "This phone's calendar" -> !"toggle".equals(role);
                     default -> false;
                 }) return null;
-                if (remindersOverview && (("Search reminders".equals(label) && !"field".equals(role))
+                if (remindersOverview && ((SEARCH_REMINDERS.equals(label) && !"field".equals(role))
                     || ("Clear".equals(label) && !"button".equals(role)))) return null;
                 if (!voicemailPlayback && "phone".equals(profile.app().id()) && ("Play".equals(label) || "Pause".equals(label))) return null;
                 if (closeMediaInfo != null && !("button".equals(role) && closeMediaInfo.equals(label))) return null;
@@ -961,8 +973,12 @@ public final class ThinNotesObservation {
                     && (!"calendar".equals(profile.app().id()) || !"ai.alphacompute.calendar".equals(profile.app().applicationId())
                         || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer) || !"button".equals(role)
                         || !CALENDAR_EVENT_POSITION_LABEL.matcher(label).matches() || control.length() != 3 || id == null)) return null;
+                boolean reminderPosition = opensReminderPosition(profile, layer, role, label);
                 if (label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
-                    && (!opensReminderPosition(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
+                    && (!reminderPosition || control.length() != 3 || id == null)) return null;
+                if (remindersSearch && (control.length() != 3 || id == null || disabled || consequence != null
+                    || !(reminderPosition || remindersSearchField(role, label)
+                        || "button".equals(role) && ("Clear".equals(label) || "New reminder".equals(label))))) return null;
                 boolean openPhotoAlbum = opensBuiltInPhotoAlbum(profile, layer, role, label);
                 if (PHOTO_BUILT_IN_ALBUMS.stream().anyMatch(label::equalsIgnoreCase)
                     && (!openPhotoAlbum || control.length() != 3 || id == null || disabled || consequence != null)) return null;
@@ -1453,6 +1469,10 @@ public final class ThinNotesObservation {
                 case "Snooze minutes" -> CLOCK_DRAFT_MINUTES.matcher(value).matches();
                 default -> value.length() <= 200 && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
             };
+        }
+        if (REMINDERS_SEARCH.equals(layer)) {
+            return signedRemindersApp(profile) && remindersSearchField(role, label) && value.length() <= 4_000
+                && value.codePoints().noneMatch(code -> Character.isISOControl(code) || code == 0x2028 || code == 0x2029);
         }
         boolean walletPassField = fillsWalletPassField(profile, layer, role, label);
         boolean note = VIEW.equals(profile.app().id());

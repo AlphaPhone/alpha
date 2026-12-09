@@ -130,27 +130,35 @@ type OpenReminderRow = (item: ReminderItemRecord, current?: () => boolean) => Pr
 interface SavedReminderListVisit {
   readonly mark: string;
   readonly standalone: boolean;
-  readonly quickAdd: "blank" | "absent";
+  readonly source: { readonly kind: "list"; readonly quickAdd: "blank" | "absent" }
+    | { readonly kind: "search"; readonly draft: SearchDraft };
   readonly current: (item: ReminderItemRecord, index: number, group: string, opened: boolean) => boolean;
 }
 
 type ReminderRowPosition = { readonly index: number; readonly group: string; readonly visit: SavedReminderListVisit };
 
-const reminderListLayer = "[data-alpha-thin-layer='reminders-items']";
+const remindersLists = "reminders-lists";
+const remindersItems = "reminders-items";
+const remindersSearch = "reminders-search";
 const savedReminderEditor = `[data-alpha-thin-layer='${reminderDraftLayer}'][data-alpha-saved-reminder]`;
 const openingReminderRows = new WeakMap<HTMLButtonElement, () => Promise<boolean>>();
 
 function captureReminderRow(button: HTMLButtonElement, item: ReminderItemRecord, { index, group, visit }: ReminderRowPosition, open: OpenReminderRow) {
+  const { source } = visit;
+  const layer = source.kind === "search" ? remindersSearch : remindersItems;
   const row = button.closest("[data-alpha-thin-row]");
-  const list = row?.closest<HTMLElement>(reminderListLayer);
+  const list = row?.closest<HTMLElement>(`[data-alpha-thin-layer='${layer}']`);
   const app = list?.closest("[data-alpha-view='Reminders']");
   if (!row || !list || !app) return undefined;
   const quickAdd = list.querySelector<HTMLElement>("[data-alpha-reminders-quick-add]");
   const quickTitle = quickAdd?.querySelector<HTMLInputElement>('input[aria-label="Quick add reminder"]');
-  const quickAddReady = () => visit.quickAdd === "absent" ? list.querySelector("[data-alpha-reminders-quick-add]") === null
-    : quickAdd?.dataset.alphaRemindersQuickAdd === "ready" && quickTitle?.value === "" && list.contains(quickAdd);
+  const sourceReady = () => {
+    if (source.kind === "search") return drawnReminderSearch(list, source.draft) !== undefined;
+    if (source.quickAdd === "absent") return quickAdd === null;
+    return quickAdd?.dataset.alphaRemindersQuickAdd === "ready" && quickTitle?.value === "" && list.contains(quickAdd);
+  };
   const current = () => list.dataset.alphaRemindersRowVisit === visit.mark && row.contains(button) && !button.disabled
-    && quickAddReady() && visit.current(item, index, group, false)
+    && sourceReady() && visit.current(item, index, group, false)
     && thinScreenRowAt(list, row, index) && screenFullyVisible(button) && !isScreenTargetProtected(button);
   if (!current()) return undefined;
   let accepted = false;
@@ -937,18 +945,25 @@ function buildRemindersThinOffers(
 
 type SearchDraft = { readonly query: string; readonly revision: number };
 
+function drawnReminderSearch(root: Element, { query, revision }: SearchDraft) {
+  const searching = query.trim() !== "";
+  if (root.getAttribute("data-alpha-thin-layer") !== (searching ? remindersSearch : remindersLists)) return undefined;
+  const panel = root.querySelector<HTMLElement>("[data-reminders-search-ready]");
+  const input = panel?.querySelector<HTMLInputElement>('input[type="search"]');
+  if (!panel || !input || input.value !== query || input.dataset.alphaDraftRevision !== String(revision)
+    || panel.dataset.remindersSearchReady !== String(revision)
+    || panel.querySelector(searching ? "[data-reminders-search-results]" : "[aria-label='Smart lists']") === null) return undefined;
+  return { panel, input };
+}
+
 function overviewSearchBindings(source: SearchDraft, current: (searching: boolean) => boolean, change: (query: string) => void, visit: string) {
-  const layer = "reminders-lists";
   const capture = (input: HTMLInputElement) => {
-    const root = input.closest(`[data-alpha-thin-layer='${layer}']`);
+    const root = input.closest(`[data-alpha-thin-layer='${remindersLists}'],[data-alpha-thin-layer='${remindersSearch}']`);
     const panel = input.closest<HTMLElement>("[data-reminders-search-ready]");
     if (!root || !panel) return undefined;
-    const drawn = ({ query, revision }: SearchDraft) => {
-      const searching = query.trim() !== "";
-      return root.contains(panel) && panel.contains(input) && current(searching)
-        && input.value === query && input.dataset.alphaDraftRevision === String(revision)
-        && panel.dataset.remindersSearchReady === String(revision)
-        && panel.querySelector(searching ? "[data-reminders-search-results]" : "[aria-label='Smart lists']") !== null;
+    const drawn = (draft: SearchDraft) => {
+      const mounted = drawnReminderSearch(root, draft);
+      return mounted?.panel === panel && mounted.input === input && current(draft.query.trim() !== "");
     };
     if (!drawn(source)) return undefined;
     return { root, after: (query: string) => drawn({ query, revision: source.revision + 1 }) };
@@ -961,6 +976,8 @@ function overviewSearchBindings(source: SearchDraft, current: (searching: boolea
         return live === undefined ? undefined : {
           apply: () => change(query),
           confirmed: () => live.after(query),
+          destinationLayer: query.trim() === "" ? remindersLists : remindersSearch,
+          waitForReadback: true,
         };
       });
     },
@@ -975,26 +992,33 @@ function overviewSearchBindings(source: SearchDraft, current: (searching: boolea
   };
 }
 
-function RemindersSearchView({ standalone, searchMatches, listNames, nowMs, canCompleteItem, onToggleComplete, onEdit }: {
+function searchGroup(items: readonly ReminderItemRecord[]): ReminderItemsGroup {
+  return { key: "search", start: 0, heading: `${items.length} ${items.length === 1 ? "match" : "matches"}`, withholdHeading: true, items };
+}
+
+function RemindersSearchView({ standalone, results, listNames, nowMs, canCompleteItem, onToggleComplete, onEdit, rowVisit }: {
   readonly standalone: boolean;
-  readonly searchMatches: ReadonlyArray<ReminderItemRecord>;
+  readonly results: ReminderItemsGroup;
   readonly listNames: ReadonlyMap<string, string>;
   readonly nowMs: number;
   readonly canCompleteItem: (item: ReminderItemRecord) => boolean;
   readonly onToggleComplete: (id: string) => void;
   readonly onEdit: OpenReminderRow;
+  readonly rowVisit?: SavedReminderListVisit;
 }) {
   return (
-    <div data-reminders-search-results="" data-screen-withheld={standalone ? "" : undefined} className="contents">
-      {searchMatches.length > 0 ? (
+    <div data-reminders-search-results="" data-screen-withheld={standalone && rowVisit === undefined ? "" : undefined} className="contents">
+      {results.items.length > 0 ? (
         <ReminderItemsCard
-          group={{ key: "search", start: 0, heading: `${searchMatches.length} ${searchMatches.length === 1 ? "match" : "matches"}`, items: searchMatches }}
+          group={results}
           listNames={listNames}
           showListBadge
+          privateRows
           nowMs={nowMs}
           canCompleteItem={canCompleteItem}
           onToggleComplete={onToggleComplete}
           onEdit={onEdit}
+          rowVisit={rowVisit}
         />
       ) : (
         <EmptyState icon={<Search aria-hidden />} title="No matches" />
@@ -1087,7 +1111,7 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   );
   const activeView = state.view;
   const drilledIn = activeView.tag !== "Overview";
-  const listLayer = drilledIn ? "reminders-items" : "reminders-lists";
+  const listLayer = drilledIn ? remindersItems : remindersLists;
   const todayStr = quickDatePresets(nowMs).today;
   const searching = searchQuery.trim() !== "";
   const changeSearch = (query: string) => {
@@ -1115,9 +1139,11 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
   const listEditorReturn = buildRemindersListEditorReturn({
     runtime, state, store, storeView, standalone, open: listDialog.open, ordinaryList, listLayer, marker, editing: listDialog.editing,
   });
-  const searchScoped = standalone && !drilledIn && state.front && state.sync.status === "Loaded" && state.selectedId === 0
+  const searchScoped = !drilledIn && state.front && state.sync.status === "Loaded" && syncError === null
     && !listDialog.open && deletingList === null && !confirmClear;
-  const thinSearch = searchScoped && shownSearch === searchDraft && searching === state.searchOpen
+  const settledSearch = searchScoped && shownSearch === searchDraft && searching === state.searchOpen;
+  const retainedSearch = settledSearch && searching ? { draft: shownSearch, mark: JSON.stringify([marker, state.sync.ticket, snapshot.version, shownSearch.revision]) } : undefined;
+  const searchBindings = settledSearch && state.selectedId === 0
     ? overviewSearchBindings(searchDraft, (open) => {
       const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
       return live.front && live.searchOpen === open && live.selectedId === 0 && live.sync.status === "Loaded"
@@ -1164,22 +1190,26 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
     const items = selectViewItems(read.snapshot.items, source, { showCompleted: filter.showCompleted, priority: specToPriority(filter.priority) }, sort, read.hiddenIds, time);
     return detailGroups(items, view, read.snapshot.lists, time);
   };
-  const groups = drilledIn && !searchingShown ? groupsFor(state, storeView, nowMs) : [];
-  const rowVisit: SavedReminderListVisit | undefined = readiness !== undefined && (shownCustomList || activeView.tag === "Smart") && state.sync.status === "Loaded"
-    && state.write.outcome !== "Sent" && syncError === null ? {
-      mark: JSON.stringify([marker, state.sync.ticket, snapshot.version]),
+  const results = searchGroup(searchMatches);
+  const groups = retainedSearch !== undefined ? [results] : drilledIn && !searchingShown ? groupsFor(state, storeView, nowMs) : [];
+  const rowVisit: SavedReminderListVisit | undefined = retainedSearch !== undefined || (readiness !== undefined && (shownCustomList || activeView.tag === "Smart")) ? {
+      mark: retainedSearch?.mark ?? JSON.stringify([marker, state.sync.ticket, snapshot.version]),
       standalone,
-      quickAdd: activeView.tag === "Smart" && activeView.view === "CompletedView" ? "absent" : "blank",
+      source: retainedSearch === undefined ? {
+        kind: "list", quickAdd: activeView.tag === "Smart" && activeView.view === "CompletedView" ? "absent" : "blank",
+      } : { kind: "search", draft: retainedSearch.draft },
       current: (item, index, group, opened) => {
         const live = runtime.runSync(Effect.flatMap(RemindersMachine, (machine) => machine.get()));
         const current = store.snapshot();
         const itemId = store.specIdForItem(item.id);
-        if (!(live.front && !live.searchOpen && live.sync.status === "Loaded" && live.sync.ticket === state.sync.ticket && live.write.outcome !== "Sent"
+        if (!(live.front && live.searchOpen === (retainedSearch !== undefined) && live.sync.status === "Loaded"
+          && live.sync.ticket === state.sync.ticket && live.write.outcome !== "Sent"
           && listMark(live) === marker && current.syncError === null && current.snapshot.version === snapshot.version
           && itemId > 0 && (live.selectedId === itemId || (!opened && canOpenItem(live, itemId))) && !current.hiddenIds.has(item.id)
           && store.findItem(item.id)?.revision === item.revision)) return false;
         const time = nowShelf.snapshot();
-        const currentGroups = current === storeView && time === nowMs ? groups : groupsFor(live, current, time);
+        const currentGroups = current === storeView && time === nowMs ? groups : retainedSearch === undefined ? groupsFor(live, current, time)
+          : [searchGroup(sortReminders(searchReminders(current.snapshot.items, retainedSearch.draft.query, current.hiddenIds), live.sort))];
         const section = currentGroups.find(({ key }) => key === group);
         const row = section?.items[index - section.start];
         return row?.id === item.id && row.revision === item.revision;
@@ -1191,8 +1221,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
       <ReminderEditorPage
         runtime={runtime}
         lists={snapshot.lists}
-        returnLayer={listLayer}
-        returnMark={rowVisit === undefined ? undefined : readiness}
+        returnLayer={!drilledIn && searching ? remindersSearch : listLayer}
+        returnMark={retainedSearch?.mark ?? (rowVisit === undefined ? undefined : readiness)}
+        returnDrawn={retainedSearch === undefined ? undefined : (root) => drawnReminderSearch(root, retainedSearch.draft) !== undefined}
         canDelete={state.selectedId === 0 || offersDeleteItem(state, state.selectedId)}
         onSave={handleSaveDraft}
         onDelete={handleDeleteItem}
@@ -1202,7 +1233,8 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
 
   return (
     <>
-      <section aria-label="Reminders" data-alpha-thin-layer={listLayer} data-alpha-thin-ready={readiness} data-alpha-reminders-row-visit={rowVisit?.mark}
+      <section aria-label="Reminders" data-alpha-thin-layer={retainedSearch === undefined ? listLayer : remindersSearch}
+        data-alpha-thin-ready={retainedSearch?.mark ?? readiness} data-alpha-reminders-row-visit={rowVisit?.mark}
         className={cn("flex min-h-0 flex-1 flex-col", launcherTop)}>
         <RemindersHeader
           alpha={alpha}
@@ -1232,15 +1264,15 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           className={cn("flex min-h-0 flex-1 touch-pan-y flex-col gap-3.5 overflow-y-auto px-4 pt-2", dockClearance)}>
           {!drilledIn || searching ? (
             <SearchField
-              ref={thinSearch?.field}
+              ref={searchBindings?.field}
               aria-label="Search reminders"
-              data-alpha-thin-control={thinSearch === undefined ? undefined : ""}
+              data-alpha-thin-control={standalone && searchBindings !== undefined ? "" : undefined}
               data-alpha-draft-revision={searchScoped ? searchDraft.revision : undefined}
-              data-screen-value-withheld={standalone ? "" : undefined}
+              data-screen-value-withheld=""
               placeholder="Search reminders"
               value={searchQuery}
-              clearButtonProps={thinSearch !== undefined && searchQuery !== ""
-                ? { ref: thinSearch.clear, "data-alpha-thin-control": "reminders-lists", "data-consequence": "none" } : undefined}
+              clearButtonProps={standalone && searchBindings !== undefined && searchQuery !== ""
+                ? { ref: searchBindings.clear, "data-alpha-thin-control": remindersLists, "data-consequence": "none" } : undefined}
               onValueChange={changeSearch}
             />
           ) : null}
@@ -1253,8 +1285,9 @@ export function Reminders({ alpha, runtime }: Shown<Resident | RemindersMachines
           ) : null}
 
           {searchingShown ? (
-            <RemindersSearchView standalone={standalone} searchMatches={searchMatches} listNames={listNames} nowMs={nowMs}
-              canCompleteItem={canCompleteItem} onToggleComplete={handleToggleComplete} onEdit={openEditEditor} />
+            <RemindersSearchView standalone={standalone} results={results} listNames={listNames} nowMs={nowMs}
+              canCompleteItem={canCompleteItem} onToggleComplete={handleToggleComplete} onEdit={openEditEditor}
+              rowVisit={retainedSearch === undefined ? undefined : rowVisit} />
           ) : activeView.tag === "Overview" ? (
             <RemindersOverview
               counts={counts}

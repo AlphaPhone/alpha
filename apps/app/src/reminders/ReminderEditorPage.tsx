@@ -114,14 +114,16 @@ export function ReminderEditorPage({
   lists,
   returnLayer,
   returnMark,
+  returnDrawn,
   canDelete,
   onSave,
   onDelete,
 }: {
   readonly runtime: ManagedRuntime.ManagedRuntime<Editor.Machine | Desk | EditorDraftShelf | RemindersNowShelf | RemindersShelf | KeyValueStore.KeyValueStore, unknown>;
   readonly lists: readonly ReminderListRecord[];
-  readonly returnLayer: "reminders-lists" | "reminders-items";
+  readonly returnLayer: "reminders-lists" | "reminders-items" | "reminders-search";
   readonly returnMark?: string;
+  readonly returnDrawn?: (root: Element) => boolean;
   readonly canDelete: boolean;
   readonly onSave: () => void;
   readonly onDelete: (itemId: string) => Promise<void> | void;
@@ -154,10 +156,10 @@ export function ReminderEditorPage({
     const selector = `[data-alpha-thin-layer='${returnLayer}']`;
     if (!editor || !app || editor.getAttribute("data-alpha-saved-reminder") !== savedMark) return undefined;
     return (list = app.querySelector(selector)) => !editor.isConnected && list?.matches(selector) === true && app.contains(list)
-      && list.getAttribute("data-alpha-thin-ready") === returnMark;
+      && list.getAttribute("data-alpha-thin-ready") === returnMark && (returnDrawn?.(list) ?? true);
   };
   const bindBack: RefCallback<HTMLButtonElement> = (button) => button === null
-    ? undefined : thinScreenDestination(button, () => captureBack(button), savedMark, "local-draft");
+    ? undefined : thinScreenDestination(button, () => captureBack(button), JSON.stringify([savedMark, returnLayer, returnMark]), "local-draft");
   const open = (to: EditorPage) => {
     if (can({ type: "openPage", page: to })) void send({ type: "openPage", page: to });
   };

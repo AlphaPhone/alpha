@@ -731,6 +731,7 @@ export interface OwnedScreenFill {
   readonly confirmed: () => boolean;
   readonly waitForReadback?: true;
   readonly retainedField?: true;
+  readonly destinationLayer?: string;
   readonly acceptsTab?: true;
 }
 

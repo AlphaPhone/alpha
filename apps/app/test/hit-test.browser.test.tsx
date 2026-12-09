@@ -4365,9 +4365,10 @@ describe("Browser hit-test", () => {
     await expect.element(page.getByText("Zipper repair", { exact: true })).toBeVisible();
     await expect.element(page.getByText("Alphabetical errand", { exact: true })).not.toBeInTheDocument();
     const results = thinOffer();
-    expect(results).toMatchObject({ view: "reminders", layer: "reminders-lists" });
+    expect(results).toMatchObject({ view: "reminders", layer: "reminders-search" });
     expect(results?.controls.map(({ role, label }) => ({ role, label })))
-      .toEqual([{ role: "button", label: "New reminder" }, { role: "field", label: "Search reminders" }, { role: "button", label: "Clear" }]);
+      .toEqual([{ role: "button", label: "New reminder" }, { role: "field", label: "Search reminders" }, { role: "button", label: "Clear" },
+        { role: "button", label: "Open reminder in position 1" }]);
     expect(JSON.stringify(results)).not.toMatch(/Zipper repair|Alphabetical errand|Confidential packing/u);
     const staleClear = results?.controls.find(({ label }) => label === "Clear")?.id ?? "";
     expect(staleClear).not.toBe("");

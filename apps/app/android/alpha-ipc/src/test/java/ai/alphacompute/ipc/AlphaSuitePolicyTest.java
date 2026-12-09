@@ -3360,6 +3360,53 @@ public final class AlphaSuitePolicyTest {
         assertNull(ThinNotesObservation.offer(reminders, displayed.replace(id, "123")));
     }
 
+    @Test public void admitsSignedRemindersSearchWithOnlyPrivateQueryAndResultHandles() {
+        var policy = AlphaSuitePolicy.defaults();
+        var app = policy.ruleForView("Reminders");
+        var reminders = new ThinNotesObservation.Profile(app, ThinNotesObservation.APP_ACTION);
+        var otherCarrier = new ThinNotesObservation.Profile(app, ThinNotesObservation.ACTION);
+        var otherPackage = new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(), "com.example.reminders",
+            app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly());
+        var mislabeled = new ThinNotesObservation.Profile(otherPackage, ThinNotesObservation.APP_ACTION);
+        var otherApp = new ThinNotesObservation.Profile(policy.ruleForView("Browser"), ThinNotesObservation.APP_ACTION);
+        String search = "Search reminders";
+        String result = "Open reminder in position 2";
+        String queryId = "7dfaafbf-8e30-4dbc-a1ba-cae36d77da2f";
+        String resultId = "5caa6992-1ac8-47ce-a61d-377dc9adcb76";
+        String clearId = "3a48cf73-2800-4310-ac22-c6ff7ddedec5";
+        String createId = "c54c40df-7eb4-4cfe-ad11-6095294b63c4";
+        String packet = """
+            {"protocol":"ai.alphacompute.screen.v1","view":"reminders","layer":"reminders-search","revision":5,
+             "controls":[{"role":"field","label":"%s","id":"%s"},{"role":"button","label":"Clear","id":"%s"},
+                         {"role":"button","label":"New reminder","id":"%s"},{"role":"button","label":"%s","id":"%s"}]}
+            """.formatted(search, queryId, clearId, createId, result, resultId);
+        var offer = ThinNotesObservation.offer(reminders, packet);
+        assertNotNull(offer);
+        assertEquals(search, offer.publicTitle());
+        assertEquals(List.of(new ThinNotesObservation.Control(queryId, "field", search, null, false),
+            new ThinNotesObservation.Control(clearId, "button", "Clear", null, false),
+            new ThinNotesObservation.Control(createId, "button", "New reminder", null, false),
+            new ThinNotesObservation.Control(resultId, "button", result, null, false)), offer.controls());
+        assertTrue(ThinNotesObservation.opensReminderPosition(reminders, offer.layer(), "button", result));
+        assertTrue(ThinNotesObservation.acceptsInput(reminders, offer.layer(), "field", search, "Alpha lab fixture"));
+        assertFalse(ThinNotesObservation.acceptsInput(reminders, offer.layer(), "field", search, "Alpha\nfixture"));
+        assertFalse(ThinNotesObservation.acceptsInput(reminders, offer.layer(), "field", "Title", "Alpha lab fixture"));
+        assertNull(ThinNotesObservation.offer(otherCarrier, packet));
+        assertNull(ThinNotesObservation.offer(mislabeled, packet));
+        assertNull(ThinNotesObservation.offer(otherApp, packet.replace("\"view\":\"reminders\"", "\"view\":\"browser\"")));
+        for (String invalid : List.of("Open reminder in position 02", "Open reminder in position 2: private title", "Save", "Delete")) {
+            assertNull(ThinNotesObservation.offer(reminders, packet.replace(result, invalid)));
+        }
+        for (String id : List.of(queryId, clearId, createId, resultId)) {
+            assertNull(ThinNotesObservation.offer(reminders, packet.replace(",\"id\":\"" + id + "\"", "")));
+            for (String extra : List.of("\"value\":\"private\"", "\"disabled\":false", "\"consequence\":\"outward\"", "\"reminderId\":12")) {
+                assertNull(ThinNotesObservation.offer(reminders, packet.replace("\"id\":\"" + id, extra + ",\"id\":\"" + id)));
+            }
+        }
+        assertNull(ThinNotesObservation.offer(reminders, packet.replace("\"role\":\"field\"", "\"role\":\"button\"")));
+        assertNull(ThinNotesObservation.offer(reminders, packet.replace(resultId, queryId)));
+    }
+
     @Test public void admitsOnlyTheSignedRemindersListEditorClose() {
         var policy = AlphaSuitePolicy.defaults();
         var reminders = new ThinNotesObservation.Profile(policy.ruleForView("Reminders"), ThinNotesObservation.APP_ACTION);

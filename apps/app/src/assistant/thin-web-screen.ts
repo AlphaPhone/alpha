@@ -398,6 +398,12 @@ export function exposeThinWebScreen(node: HTMLElement, view: string): (() => voi
           && latest.controls.some(({ element }) => element === live.element);
         if (owned !== undefined) {
           flushSync(owned.apply);
+          if (owned.destinationLayer !== undefined) {
+            return confirmReadback(id, (latest) => latest.layer === owned.destinationLayer && latest.anchor === capture.displayed.anchor
+              && latest.seen.root === capture.displayed.seen.root && !isScreenTargetProtected(live.element)
+              && latest.controls.some(({ element, control }) => element === live.element && control.role === "field"
+                && control.label === live.control.label && !control.disabled) && owned.confirmed(), 4_000);
+          }
           if (owned.retainedField) {
             return confirmReadback(id, (latest) => latest.anchor.contains(live.element)
               && !isScreenTargetProtected(live.element) && owned.confirmed(), 4_000, capture.displayed);

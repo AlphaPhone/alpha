@@ -359,6 +359,8 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await until(alpha, asking, Conversation, (state) => state.ready && state.context.showing.tag === "App" && state.context.showing.view === "Reminders");
   await page.getByRole("button", { name: `${list.name} 2`, exact: true }).click();
   const heading = page.getByRole("heading", { name: list.name, exact: true });
+  const resultsArea = page.getByRole("region", { name: "Reminders", exact: true });
+  const savedRows = resultsArea.filter({ has: heading });
   await expect.element(heading).toBeVisible();
   const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
   await dock.getByRole("button", { name: "Open conversation", exact: true }).click();
@@ -378,15 +380,15 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   await send("Back", proposeDirect(world, review, "back-to-saved-reminders", { type: "screen_press", label: "Back" }));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "back-to-saved-reminders", outcome: "applied" }));
   await expect.element(heading).toBeVisible();
-  await expect.element(page.getByText(first.title, { exact: true })).toBeVisible();
-  await expect.element(page.getByText(second.title, { exact: true })).toBeVisible();
+  await expect.element(savedRows.getByText(first.title, { exact: true })).toBeVisible();
+  await expect.element(savedRows.getByText(second.title, { exact: true })).toBeVisible();
   expect(JSON.stringify(world.ask.metadata)).not.toMatch(/Private first errand|Private first notes|Private second errand|Private second notes/u);
 
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.getByRole("region", { name: "Smart lists", exact: true }).getByRole("button", { name: /^\d+ All$/u }).click();
   await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
   await expect.element(heading).toBeVisible();
-  await expect.element(page.getByText(defaultItem.title, { exact: true })).toBeVisible();
+  await expect.element(savedRows.getByText(defaultItem.title, { exact: true })).toBeVisible();
   const groupedTurns = world.ask.metadata.length;
   await send(opening.label, proposeDirect(world, review, "open-first-in-second-group", opening));
   await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-first-in-second-group", outcome: "applied" }));
@@ -402,8 +404,26 @@ it('Opens saved reminders by their visible position from Launcher (spec/app/remi
   for (const privateValue of [list.name, first.title, first.notes, first.dueDate, second.title, second.notes, defaultItem.title]) {
     expect(shared).not.toContain(privateValue);
   }
+  await resultsArea.filter({ has: heading }).getByRole("button", { name: "Back", exact: true }).click();
+  const search = resultsArea.getByRole("searchbox", { name: "Search reminders", exact: true });
+  const query = "second notes";
+  await search.fill(query);
+  await expect.element(resultsArea.getByText(second.title, { exact: true })).toBeVisible();
+  const searchTurns = world.ask.metadata.length;
+  const openingSearchResult = { type: "screen_press", label: "Open reminder in position 1" } as const;
+  await send(openingSearchResult.label, proposeDirect(world, review, "open-first-search-reminder", openingSearchResult));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "open-first-search-reminder", outcome: "applied" }));
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(second.title);
+  await expect.element(editor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(second.notes);
+  await send("Back", proposeDirect(world, review, "back-to-exact-reminder-search", { type: "screen_press", label: "Back" }));
+  await deviceReceipts(alpha, review).toContainEqual(expect.objectContaining({ operationId: "back-to-exact-reminder-search", outcome: "applied" }));
+  await expect.element(search).toHaveValue(query);
+  await expect.element(resultsArea.getByText(second.title, { exact: true })).toBeVisible();
+  const searchScreen = JSON.stringify(world.ask.metadata.slice(searchTurns));
+  expect(searchScreen).toContain(openingSearchResult.label);
+  for (const privateValue of [query, list.name, second.title, second.notes, second.dueDate]) expect(searchScreen).not.toContain(privateValue);
   expect([writes, world.reminders.items]).toEqual([[], [second, defaultItem, first]]);
-}, 30_000);
+}, 45_000);
 
 it('Opens a scheduled reminder across groups and opens a completed reminder (spec/app/reminders/editor.md, "Story: Create and edit a reminder safely")', async () => {
   onTestFinished(closeAll);
@@ -431,10 +451,10 @@ it('Opens a scheduled reminder across groups and opens a completed reminder (spe
   const bridge = () => host.alphaThinScreen;
   const offer = () => bridge()?.read()?.offer;
   const id = (label: string) => offer()?.controls.find((control) => control.label === label)?.id;
-  const press = async (label: string) => {
+  const press = async (label: string, value?: string) => {
     await expect.poll(() => id(label)).toBeDefined();
     const handle = id(label) ?? "";
-    const outcome = bridge()?.perform(handle);
+    const outcome = bridge()?.perform(handle, value);
     await expect.poll(() => outcome === "pending" ? bridge()?.status(handle) : outcome).toBe("applied");
   };
   const firstPosition = "Open reminder in position 1";
@@ -469,5 +489,38 @@ it('Opens a scheduled reminder across groups and opens a completed reminder (spe
   await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(completed.title);
   await press("Back");
   await expect.element(page.getByText(completed.title, { exact: true })).toBeVisible();
+  await press("Back");
+  await press("All");
+  await expect.poll(() => id(firstPosition)).toBeDefined();
+  const dueOrderHandle = id(firstPosition) ?? "";
+  await press("Sort and filter");
+  await press("Sort by Title");
+  expect(bridge()?.perform(dueOrderHandle)).toBe("refused");
+  await press(firstPosition);
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(future.title);
+  await press("Back");
+  await expect.element(page.getByRole("heading", { name: "All", exact: true })).toBeVisible();
+  await press("Back");
+  const search = page.getByRole("searchbox", { name: "Search reminders", exact: true });
+  await press("Search reminders", "Private future");
+  await expect.element(search).toHaveValue("Private future");
+  await expect.element(page.getByText(future.title, { exact: true })).toBeVisible();
+  expect(offer()?.layer).toBe("reminders-search");
+  const previousInputHandle = id(firstPosition) ?? "";
+  expect(previousInputHandle).not.toBe("");
+  const retainedQuery = "future errand";
+  await search.fill(retainedQuery);
+  await expect.element(page.getByText(future.title, { exact: true })).toBeVisible();
+  expect(bridge()?.perform(previousInputHandle)).toBe("refused");
+  for (const value of [...privateValues, retainedQuery]) expect(privateDescription()).not.toContain(value);
+  await press(firstPosition);
+  await expect.element(editor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(future.title);
+  await press("Back");
+  await expect.element(search).toHaveValue(retainedQuery);
+  await expect.element(page.getByText(future.title, { exact: true })).toBeVisible();
+  expect(offer()?.layer).toBe("reminders-search");
+  await press("Clear");
+  await expect.element(search).toHaveValue("");
+  expect(offer()?.layer).toBe("reminders-lists");
   expect([writes, world.reminders.items]).toEqual([[], [future, completed, first]]);
 }, 30_000);
