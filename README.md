@@ -919,6 +919,13 @@ stayed paused. The Close commands returned to the same listing order.
 The descriptions omitted filenames and paths. The lab checked both file
 hashes, removed the fixtures, and restored the original storage access.
 
+With signed Core from `4ba2f96f55` and Files from `0985f2b6d5`, Ask Alpha
+opened **Open image in position 1** and **Open image in position 2**. Both
+previews decoded the exact PNG, with distinct dimensions and pixel values.
+Each **Close** confirmed the same listing order. The descriptions withheld
+filenames and paths. The lab verified both hashes, removed its fixtures,
+and restored the original storage access.
+
 In the earlier signed Files build from `b0a59c83f6`, **Move page 1 later**
 showed the owner the
 two positions and said it would save the draft. Declining preserved the
@@ -1127,6 +1134,11 @@ showed both saved fields and the descriptions kept their values private.
 The Search return restored the query and both results, and Ask Alpha
 reported a failure. The synthetic reminders remained on the isolated lab
 copy after owner deletion attempts.
+
+With signed Core from `4ba2f96f55` and Reminders from `c8a4b9577e`, Ask
+Alpha filled the search, opened the exact second result, and confirmed
+**Back** to the same query and both ordered results. Restarting showed
+both saved reminders intact and the search field blank.
 
 On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
