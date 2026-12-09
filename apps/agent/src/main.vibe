@@ -262,6 +262,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     'import { dirname, join } from "node:path"',
     'import { fileURLToPath, pathToFileURL } from "node:url"',
     `import { runAgentCli } from "../../packages/agent-host/dist/src/cli.js"`,
+    'import { configurePlannerProfile } from "../../packages/agent-host/dist/src/conversation/planner-profile.js"',
     'import { startStore as openEarlierPGlite } from "../../packages/agent-host/dist/src/storage/migrate.js"',
     'import { Effect } from "effect"',
     ...(includesSpeech ? [
@@ -344,7 +345,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       }
       if (name === product.name) {
         const privateRoutes = includesSpeech ? "nativeSpeechScope(context), nativeRuntimeScope(context), ...browserNoteRoutes(context)" : "nativeRuntimeScope(context)"
-        factory = `(context) => Effect.map(host${index}({ openLegacyStore: openEarlierStore })(context), (module) => ({
+        factory = `(context) => Effect.map(host${index}({ openLegacyStore: openEarlierStore, configurePlannerProfile })(context), (module) => ({
           ...module, plugin: { ...module.plugin, routes: [...(module.plugin.routes ?? []), ${privateRoutes}, notesCleanup.route(context), notesCleanup.browserRoute(context, ${JSON.stringify(browserNotesCleanup)}, ${nativeNotesCleanupLimit})] }
         }))`
       }

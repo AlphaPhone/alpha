@@ -60,7 +60,7 @@ export function pinnedWorker() {
 
 /** Read a separate restored pack, then read it again with an undeclared dependency in the selected worker. */
 export async function readWorkerWithExtra(runtimeDir: string) {
-  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-worker-extra-"));
+  const copy = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "alpha-worker-extra-"));
   try {
     const relative = path.relative(pack, runtimeDir);
     const generation = path.join(copy, relative);

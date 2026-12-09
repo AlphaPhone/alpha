@@ -29,7 +29,7 @@ The on-device agent, the Android device package and the hosted services
 are the open-source [elizaOS](https://github.com/elizaOS/eliza) packages on
 its `develop` branch, eliza's Vibestack line, at a pinned commit.
 The [SDK lock](eliza.lock.json) pins the production build. At
-`898363a6fe5f`, Alpha's production agent starts and serves its route inventory
+`5d83ada8add`, Alpha's production agent starts and serves its route inventory
 with the merged [Inbox route fix](https://github.com/elizaOS/eliza/pull/41775).
 Run `pnpm --filter @repo/agent build` after a pin change to check the bundled
 agent and its allowed actions.

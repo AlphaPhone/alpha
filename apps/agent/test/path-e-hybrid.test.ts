@@ -1,0 +1,277 @@
+// spec/agent/index.md, "Story: Run Alpha's agent on the phone"
+// spec/agent/index.md, "The agent is Alpha, made by Alpha Compute, with a system prompt"
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import { characterAdmitted } from "../gen/agent.ts";
+import {
+  ALPHA_APP_GUIDE_SECTIONS,
+  ALPHA_DEFERRED_PROVIDER_NAMES,
+  ALPHA_DIRECT_DEVICE_OPS,
+  ALPHA_LAYER0_CORE_TOOLS,
+  ALPHA_LAYER0_DOMAIN_TOOLS,
+  ALPHA_MACOS_LAYER0_DOMAIN_TOOLS,
+  createAlphaAppsPlugin,
+  registerAlphaHybridConfig,
+  searchAlphaAppGuide,
+  selectAlphaCoreTools,
+  withNotesAskFirst,
+} from "../src/plugins/index.ts";
+import type { AgentAction, AgentRuntimeLike } from "../src/plugins/types.ts";
+
+const hostDir = path.resolve(import.meta.dirname, "../host");
+
+const requireAction = (actions: readonly AgentAction[] | undefined, target: string): AgentAction => {
+  const match = actions?.find(({ name }) => name === target);
+  if (match === undefined) throw new Error(`Expected action ${target}`);
+  return match;
+};
+
+describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
+  it("keeps character.json compact, immutable, deduplicated, and admitted with all Alpha safety, clock, and mode rules", () => {
+    const character = JSON.parse(readFileSync(path.join(hostDir, "character.json"), "utf8")) as {
+      name: string;
+      system: string;
+      bio: string[];
+    };
+    expect(characterAdmitted(character.name, character.system.trim())).toBe(true);
+    expect(character.system.length).toBeLessThan(9000);
+    expect(character.system).toContain("when the page has little text, say it has little on it");
+    expect(character.system).toContain("open Inbox with `VIEWS`");
+    expect(character.system).toContain("you cannot clear it yourself");
+    expect(character.system).not.toContain("alpha-updates");
+    expect(character.system).not.toContain("# Cue & Tag Protocol");
+    expect(character.system).toContain("You are Alpha, made by Alpha Compute.");
+    expect(character.system).toContain("mode=voice");
+    expect(character.system).toContain("mode=typed");
+    expect(character.system).toContain("tool_search");
+    expect(character.system).toContain("run_action");
+    expect(character.system).toContain("get_live_context");
+    expect(character.system).toContain("CLOCK_ALARM");
+    expect(character.system).toContain("CLOCK_TIMER");
+    expect(character.system).toContain("CLOCK_STOPWATCH");
+    expect(character.system).toContain("macOS/desktop/coding/computer-use");
+    expect(character.system).toContain("DECIDE_PENDING_REVIEW");
+    expect(character.system).toContain("Wallet transfers are NEVER voice-approvable");
+    expect(character.system).toContain("cannot block a number yet");
+  });
+
+  it("freezes the ASCII-sorted Layer-0 core tool set, top-18 direct device ops, exact 25 provider names, and macOS core parity", () => {
+    expect(ALPHA_LAYER0_CORE_TOOLS).toHaveLength(13);
+    const sorted = [...ALPHA_LAYER0_CORE_TOOLS].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    expect(ALPHA_LAYER0_CORE_TOOLS).toEqual(sorted);
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("DEVICE_CONTROL");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("PROPOSE_DEVICE_ACTION");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("VIEWS");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("WORKFLOW");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("tool_search");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("run_action");
+    expect(ALPHA_LAYER0_CORE_TOOLS).toContain("get_live_context");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toHaveLength(18);
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("screen_press");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("system_volume");
+    expect(ALPHA_DIRECT_DEVICE_OPS).toContain("calendar_create_local");
+
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toHaveLength(25);
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("ALPHA_REMINDERS_SUMMARY");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("INBOX_ACCESS");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("SLACK_ACCESS");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("TELEGRAM_ACCOUNT");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("SIGNAL_ACCOUNT");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("SAVED_NOTES");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("WALLET_CONTEXT");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).toContain("PENDING_REVIEWS");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).not.toContain("REMINDERS_CONTEXT");
+    expect(ALPHA_DEFERRED_PROVIDER_NAMES).not.toContain("NOTES_CONTEXT");
+
+    const phoneTools = selectAlphaCoreTools({ actions: [{ name: "CLOCK_ALARM" }] } as unknown as AgentRuntimeLike);
+    expect(phoneTools).toEqual([...ALPHA_LAYER0_DOMAIN_TOOLS]);
+
+    const macTools = selectAlphaCoreTools({ actions: [{ name: "CLOCK_ALARM" }, { name: "COMPUTER_USE" }, { name: "SHELL" }] } as unknown as AgentRuntimeLike);
+    expect(macTools).toHaveLength(ALPHA_LAYER0_DOMAIN_TOOLS.length + ALPHA_MACOS_LAYER0_DOMAIN_TOOLS.length);
+    expect(macTools).toContain("COMPUTER_USE");
+    expect(macTools).toContain("SHELL");
+    expect(macTools).toContain("READ");
+    const macSorted = [...macTools].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    expect(macTools).toEqual(macSorted);
+  });
+
+  it("extracts all 22 verbatim Alpha App Guide sections with accurate on-demand search", () => {
+    expect(ALPHA_APP_GUIDE_SECTIONS).toHaveLength(22);
+    const blockHits = searchAlphaAppGuide("How do I block a number?", 2);
+    expect(blockHits[0]?.title).toBe("Phone");
+    expect(blockHits[0]?.content).toContain("cannot block a number yet");
+
+    const darkHits = searchAlphaAppGuide("turn on dark mode theme", 2);
+    expect(darkHits[0]?.title).toBe("Settings > General");
+    expect(darkHits[0]?.content).toContain("Theme");
+
+    const historyHits = searchAlphaAppGuide("clear browsing history", 2);
+    expect(historyHits[0]?.title).toBe("Browser");
+    expect(historyHits[0]?.content).toContain("Clear history");
+
+    const homeHits = searchAlphaAppGuide("edit move remove home screen tiles", 2);
+    expect(homeHits[0]?.id).toBe("guide.home_tiles");
+    expect(homeHits[0]?.content).toContain("long press");
+
+    const gmailHits = searchAlphaAppGuide("connect gmail email google account", 2);
+    expect(gmailHits.some((section) => section.id === "guide.connect_accounts")).toBe(true);
+
+    const scanHits = searchAlphaAppGuide("scan document", 2);
+    expect(scanHits[0]?.title).toBe("Files");
+    expect(scanHits[0]?.content).toContain("Scan document");
+  });
+
+  it("registers Path E hybrid settings and owner-exclusive liveContextScopes during plugin init", async () => {
+    const settings = new Map<string, string>();
+    let capturedProfile: {
+      readonly coreTools?: readonly string[];
+      readonly directDeviceOps?: readonly string[];
+      readonly appGuideSections?: readonly unknown[];
+      readonly deferredProviders?: readonly string[];
+      readonly liveContextScopes?: readonly { readonly name: string; readonly minRole?: string; readonly ownerExclusive?: boolean }[];
+    } | undefined;
+    const fakeRuntime = {
+      setSetting: (key: string, value: string) => {
+        settings.set(key, value);
+      },
+      registerModel: () => undefined,
+      actions: [],
+    } as unknown as AgentRuntimeLike;
+
+    registerAlphaHybridConfig(fakeRuntime, {
+      hostApi: {
+        configurePlannerProfile: (_rt, profile) => {
+          capturedProfile = profile;
+        },
+      },
+    });
+    expect(settings.size).toBe(0);
+    expect(capturedProfile?.coreTools).toEqual(ALPHA_LAYER0_DOMAIN_TOOLS);
+    expect(capturedProfile?.directDeviceOps).toEqual(ALPHA_DIRECT_DEVICE_OPS);
+    expect(capturedProfile?.appGuideSections).toHaveLength(22);
+    expect(capturedProfile?.deferredProviders).toEqual(ALPHA_DEFERRED_PROVIDER_NAMES);
+
+    let initProfile: typeof capturedProfile;
+    const { plugin } = createAlphaAppsPlugin({
+      timeZone: "America/Los_Angeles",
+      configurePlannerProfile: (_rt, profile) => {
+        initProfile = profile;
+      },
+    });
+    await plugin.init?.({}, fakeRuntime);
+    expect(initProfile?.liveContextScopes).toHaveLength(4);
+    for (const scope of initProfile?.liveContextScopes ?? []) {
+      expect(scope.minRole).toBe("OWNER");
+      expect(scope.ownerExclusive).toBe(true);
+    }
+  });
+
+  it("adds the macOS Layer-0 tools when their actions are registered after Alpha's init", async () => {
+    const actions: { name: string }[] = [{ name: "CLOCK_ALARM" }];
+    let started: () => void = () => undefined;
+    const initPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const runtime = { setSetting: () => undefined, registerModel: () => undefined, actions, initPromise } as unknown as AgentRuntimeLike;
+    let coreTools: readonly string[] | undefined;
+    const { plugin } = createAlphaAppsPlugin({
+      timeZone: "America/Los_Angeles",
+      configurePlannerProfile: (_rt, profile) => {
+        if (profile.coreTools !== undefined) coreTools = profile.coreTools;
+      },
+    });
+    await plugin.init?.({}, runtime);
+    expect(coreTools).toEqual([...ALPHA_LAYER0_DOMAIN_TOOLS]);
+
+    actions.push({ name: "COMPUTER_USE" }, { name: "SHELL" });
+    started();
+    await initPromise;
+    expect(coreTools).toEqual(selectAlphaCoreTools(runtime));
+    expect(coreTools).toContain("COMPUTER_USE");
+    expect(coreTools).toContain("READ");
+  });
+
+  it("marks NOTES_CREATE terminal on success without marking NOTES_DELETE askFirst blocks terminal", async () => {
+    const noteActions: AgentAction[] = [
+      {
+        name: "NOTES_CREATE",
+        description: "create",
+        validate: () => Promise.resolve(true),
+        handler: () => Promise.resolve({ success: true, text: 'Created note "groceries".' }),
+      },
+      {
+        name: "NOTES_DELETE",
+        description: "delete",
+        validate: () => Promise.resolve(true),
+        handler: () => Promise.resolve({ success: true, text: "Deleted." }),
+      },
+    ];
+    const notesModule = withNotesAskFirst({
+      plugin: {
+        name: "notes",
+        description: "notes",
+        actions: noteActions,
+      },
+    });
+    const stubRuntime = {} as unknown as AgentRuntimeLike;
+    const ownerMsg = { id: "m1", roomId: "r1", content: { text: "delete it", metadata: { askBeforeActing: true } } } as unknown as Parameters<AgentAction["handler"]>[1];
+    const createAct = notesModule.plugin.actions?.find((entry) => entry.name === "NOTES_CREATE");
+    const deleteAct = notesModule.plugin.actions?.find((entry) => entry.name === "NOTES_DELETE");
+    if (createAct === undefined || deleteAct === undefined) throw new Error("Missing notes actions");
+    const created = await createAct.handler(stubRuntime, ownerMsg, undefined, { parameters: { content: "groceries" } });
+    expect(created?.success).toBe(true);
+    expect(created?.turnComplete).toBe(true);
+    const blockedDelete = await deleteAct.handler(stubRuntime, ownerMsg, undefined, { parameters: { content: "groceries" } });
+    expect(blockedDelete?.success).toBe(false);
+    expect(blockedDelete?.turnComplete).toBeUndefined();
+  });
+
+  it("marks safe terminal Clock and Reminders mutations with turnComplete while preserving reads and askFirst gates", async () => {
+    const { plugin } = createAlphaAppsPlugin({ timeZone: "America/Los_Angeles" });
+    const stubRuntime = { getService: () => null } as unknown as AgentRuntimeLike;
+    const ownerMsg = { content: { text: "do it", metadata: { askBeforeActing: true } } } as unknown as Parameters<AgentAction["handler"]>[1];
+
+    const stopwatch = requireAction(plugin.actions, "CLOCK_STOPWATCH");
+    expect(stopwatch.description).toContain("stops and resets to zero in one call");
+    const started = await stopwatch.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "start" } });
+    expect(started?.success).toBe(true);
+    expect(started?.turnComplete).toBe(true);
+
+    const status = await stopwatch.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "status" } });
+    expect(status?.success).toBe(true);
+    expect(status?.turnComplete).toBeUndefined();
+
+    const timer = requireAction(plugin.actions, "CLOCK_TIMER");
+    const alarmAction = requireAction(plugin.actions, "CLOCK_ALARM");
+    for (const terminal of [stopwatch, timer, alarmAction]) expect(terminal.description).not.toContain("VIEWS");
+    const timerStarted = await timer.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "start", durationSeconds: 300 } });
+    expect(timerStarted?.success).toBe(true);
+    expect(timerStarted?.turnComplete).toBe(true);
+
+    const timerList = await timer.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "list" } });
+    expect(timerList?.success).toBe(true);
+    expect(timerList?.turnComplete).toBeUndefined();
+
+    const timerBlocked = await timer.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "cancel_all" } });
+    expect(timerBlocked?.turnComplete).toBeUndefined();
+
+    const alarm = requireAction(plugin.actions, "CLOCK_ALARM");
+    const alarmSet = await alarm.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "set", hour: 7, minute: 0 } });
+    expect(alarmSet?.success).toBe(true);
+    expect(alarmSet?.turnComplete).toBe(true);
+
+    const alarmList = await alarm.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "list" } });
+    expect(alarmList?.success).toBe(true);
+    expect(alarmList?.turnComplete).toBeUndefined();
+
+    const reminders = requireAction(plugin.actions, "REMINDERS_MANAGE");
+    const remCreated = await reminders.handler(stubRuntime, ownerMsg, undefined, { parameters: { op: "create", title: "Buy milk" } });
+    expect(remCreated?.success).toBe(true);
+    expect(remCreated?.turnComplete).toBe(true);
+
+    const remList = await reminders.handler(stubRuntime, ownerMsg, undefined, { parameters: { op: "list" } });
+    expect(remList?.success).toBe(true);
+    expect(remList?.turnComplete).toBeUndefined();
+  });
+});

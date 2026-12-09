@@ -559,7 +559,7 @@ async function handleRemindersManage(
       subtasks: parseSubtasksParam(params.subtasks) ?? [],
     });
     const mirrored = (await followTask(store, runtime, undefined, created, timeZone)).item ?? created;
-    return { success: true, text: `Added reminder "${mirrored.title}"${formatDueSummary(mirrored, store.now(), timeZone)}.`, data: { op, item: mirrored } };
+    return { success: true, turnComplete: true, text: `Added reminder "${mirrored.title}"${formatDueSummary(mirrored, store.now(), timeZone)}.`, data: { op, item: mirrored } };
   }
   if (!isItemOp(op)) {
     return { success: false, text: `Unknown reminders action "${op}".` };
@@ -579,6 +579,7 @@ async function handleRemindersManage(
     const nextItem = completed.nextItem === null ? null : item;
     return {
       success: true,
+      turnComplete: true,
       text: nextItem === null ? `Completed "${target.title}".` : `Completed "${target.title}" and scheduled next occurrence on ${nextItem.dueDate}.`,
       data: { op, item, nextItem },
     };
@@ -588,7 +589,7 @@ async function handleRemindersManage(
     if (reopenedItem === undefined) return { success: false, text: "Reminder not found." };
     const { item: reopened, followed } = await followTask(store, runtime, target, reopenedItem, timeZone);
     if (!followed) return { success: false, text: `"${target.title}" kept its completed scheduled task, so it will not stay reopened.`, data: { op, item: reopened } };
-    return { success: true, text: `Reopened "${target.title}".`, data: { op, item: reopened } };
+    return { success: true, turnComplete: true, text: `Reopened "${target.title}".`, data: { op, item: reopened } };
   }
   if (op === "snooze") {
     const snoozed = store.snoozeItem(target.id, { minutes: readNumber(params, "minutes") ?? 10, untilMs: readNumber(params, "untilMs") });
@@ -598,19 +599,19 @@ async function handleRemindersManage(
       }
       await notifyReminder(runtime, `Snoozed: ${snoozed.title}`, "Reminder snoozed.", snoozed.id);
     }
-    return { success: true, text: `Snoozed "${target.title}".`, data: { op, item: snoozed } };
+    return { success: true, turnComplete: true, text: `Snoozed "${target.title}".`, data: { op, item: snoozed } };
   }
   if (op === "flag") {
     const flagged = readBoolean(params, "flagged") ?? !target.flagged;
     const updated = store.updateItem(target.id, { flagged });
-    return { success: true, text: `${flagged ? "Flagged" : "Unflagged"} "${target.title}".`, data: { op, item: updated } };
+    return { success: true, turnComplete: true, text: `${flagged ? "Flagged" : "Unflagged"} "${target.title}".`, data: { op, item: updated } };
   }
   if (op === "move") {
     const listId = findListId(store, params);
     if (listId === undefined) return { success: false, text: `Reminder list not found. Available lists: ${availableListNames(store)}.` };
     const destination = store.getReminders().lists.find((list) => list.id === listId);
     const updated = store.updateItem(target.id, { listId });
-    return { success: true, text: `Moved "${target.title}" to "${destination?.name ?? listId}".`, data: { op, item: updated } };
+    return { success: true, turnComplete: true, text: `Moved "${target.title}" to "${destination?.name ?? listId}".`, data: { op, item: updated } };
   }
   if (op === "delete") {
     const blocked = gate.requireConfirmation({
