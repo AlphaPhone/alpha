@@ -84,10 +84,11 @@ their normal overlay behavior.
 `home-back-keyboard-inputs.json` records each edited file's base and patched SHA-256.
 The LatinIME default-theme portion is split out as `keyboard-default-theme/` in
 `pixel-image-patches.json` (applied fail-closed by the Pixel builder bake and verified by every
-Pixel stage), and `apps/app/scripts/aosp.ts` stages `keyboard-overlay` together with the optional
-default `ro.boot.vendor.overlay.theme?=com.android.internal.systemui.navbar.gestural` into every
-image (deduplicating cleanly when `branding.mk` also sets `=`) and checks both in
-`pnpm aosp launcher-check --out`. The Launcher3 Home/Back-only portion of
+Pixel stage), and `apps/app/scripts/aosp.ts` alone stages `keyboard-overlay` together with the
+optional default `ro.boot.vendor.overlay.theme?=com.android.internal.systemui.navbar.gestural` into
+every image (deduplicating cleanly when `branding.mk` also sets `=`) and checks both in
+`pnpm aosp launcher-check --out`, the Alpha dark default only where the source's LatinIME carries
+that patch: Cuttlefish's does not, so it keeps the upstream default theme. The Launcher3 Home/Back-only portion of
 `home-back-keyboard.patch` is not applied automatically.
 
 ## Power and assistant defaults

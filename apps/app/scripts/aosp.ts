@@ -678,13 +678,13 @@ export const writeProductionImageProvisioning = (features: string, target: strin
 
 const GESTURE_NAV_OVERLAY = "com.android.internal.systemui.navbar.gestural";
 const THREE_BUTTON_NAV_OVERLAY = "com.android.internal.systemui.navbar.threebutton";
-// Use Android's optional default (`?=`) so `post_process_props.py` renders `=` on monolith images
-// and deduplicates cleanly against `branding.mk`'s explicit `=` on `native_ui=true` suite images.
+/** Android's optional default (`?=`), which `post_process_props.py` renders as `=` on monolith images and deduplicates against `branding.mk`'s explicit `=` on `native_ui=true` suite images. */
 const GESTURE_NAV_OVERLAY_PROP = `ro.boot.vendor.overlay.theme?=${GESTURE_NAV_OVERLAY}`;
 const KEYBOARD_OVERLAY_DIR = "aosp/branding/keyboard-overlay";
 const LATIN_IME_PACKAGE = "com.android.inputmethod.latin";
 const LATIN_IME_APKS = ["product/app/LatinIME/LatinIME.apk", "system/app/LatinIME/LatinIME.apk", "system_ext/app/LatinIME/LatinIME.apk"] as const;
 const KEYBOARD_DEFAULT_THEME_RES = "integer/config_default_keyboard_theme";
+const LATIN_IME_THEME_SOURCE = "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java";
 const KEYBOARD_DARK_BG_RES = "color/key_background_lxx_dark";
 const KEYBOARD_CONTACTS_NOTICE_RES = "string/important_notice_suggest_contact_names";
 const KEYBOARD_DARK_THEME_ID = "4";
@@ -776,8 +776,8 @@ const alphaLauncherHoldings = (options: { readonly staged: string; readonly apk:
 });
 
 /** What the built product gives Alpha: eliza's check of the launcher's install and framework defaults after every overlay, and location on by default. */
-const builtLauncherProblems = (options: { readonly staged: string; readonly out: string; readonly apk: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
-  const { staged, out, apk, aapt2, launcher, core } = options;
+const builtLauncherProblems = (options: { readonly staged: string; readonly out: string; readonly apk: string; readonly aospSource: string; readonly aapt2: string; readonly launcher: Launcher; readonly core: CoreShape }) => Effect.gen(function* () {
+  const { staged, out, apk, aospSource, aapt2, launcher, core } = options;
   const built = yield* builtLauncher({ out, apk, aapt2, moduleName: launcher.moduleName, packageName: launcher.packageName, required: [...coreAccess(core)] });
   const settings = yield* appliedResources({ out, aapt2, target: "com.android.providers.settings", base: SETTINGS_PROVIDER, resources: [LOCATION_MODE] });
   const location = settings.applied[LOCATION_MODE];
@@ -802,12 +802,18 @@ const builtLauncherProblems = (options: { readonly staged: string; readonly out:
   const policyMatches = [declaration, overlay].every((file) => existsSync(file) === provisioned)
     && markers.every((file) => existsSync(file) === provisioned && (!provisioned || readFileSync(file, "utf8") === productionImageFeatureXml(launcher.packageName)));
   const home = yield* builtHomeProblems(out, aapt2, launcher.packageName, core);
-  const uxDefaults = yield* builtKeyboardAndNavigationProblems(out, aapt2);
+  const uxDefaults = yield* builtKeyboardAndNavigationProblems(out, aapt2, yield* attempt(() => readsDefaultKeyboardTheme(aospSource)));
   return [...built.problems.map(said), ...(mode === "3" ? [] : [`SettingsProvider def_location_mode is ${mode ?? "unread"}, not 3 (on)`]), ...(policyMatches ? [] : ["the built product's image provisioning feature differs from the staged policy"]), ...home, ...uxDefaults];
 });
 
-/** Verifies the built product boots into gesture navigation (not 3-button) and ships Alpha's minimalist dark keyboard by default. */
-const builtKeyboardAndNavigationProblems = (out: string, aapt2: string) => Effect.gen(function* () {
+/** Whether the source's LatinIME selects its theme from `config_default_keyboard_theme`, which only `alpha-latinime-default-theme.patch` makes it do. */
+const readsDefaultKeyboardTheme = (aospSource: string) => {
+  const file = join(aospSource, LATIN_IME_THEME_SOURCE);
+  return existsSync(file) && readFileSync(file, "utf8").includes("R.integer.config_default_keyboard_theme");
+};
+
+/** Verifies the built product boots into gesture navigation (not 3-button) and ships Alpha's minimalist dark keyboard, by default where its LatinIME reads the default theme. */
+const builtKeyboardAndNavigationProblems = (out: string, aapt2: string, defaultThemeRead: boolean) => Effect.gen(function* () {
   const problems: string[] = [];
   const propFile = ["product/etc/build.prop", "product/build.prop"].map((rel) => join(out, rel)).find((file) => existsSync(file));
   if (propFile === undefined) {
@@ -833,7 +839,7 @@ const builtKeyboardAndNavigationProblems = (out: string, aapt2: string) => Effec
     });
     const themeEntry = keyboard.applied[KEYBOARD_DEFAULT_THEME_RES];
     const theme = themeEntry?.layers.at(-1)?.value ?? themeEntry?.base;
-    if (theme !== KEYBOARD_DARK_THEME_ID) {
+    if (defaultThemeRead && theme !== KEYBOARD_DARK_THEME_ID) {
       problems.push(`LatinIME ${KEYBOARD_DEFAULT_THEME_RES} is ${theme ?? "unread"}, not ${KEYBOARD_DARK_THEME_ID} (Alpha dark)`);
     }
     const bgEntry = keyboard.applied[KEYBOARD_DARK_BG_RES];
@@ -991,7 +997,7 @@ const launcherCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const core = existsSync(join(staged, SUITE_LAUNCHER_POLICY_DIR, CORE_PROVISIONING_CONFIG)) ? coreShapeOf(yield* aaptManifestTree(apk, { aapt })) : "HomeCore";
   const report = yield* alphaLauncherHoldings({ staged, apk, aospSource, aapt, packageName: launcher.packageName, core });
   const out = found.values.out;
-  const built = out === undefined ? [] : yield* builtLauncherProblems({ staged, out, apk, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
+  const built = out === undefined ? [] : yield* builtLauncherProblems({ staged, out, apk, aospSource, aapt2: found.values.aapt2 ?? "aapt2", launcher, core });
   const problems = [...report.problems, ...built];
   if (problems.length) return yield* new StageRefused({ problems, message: `The launcher would not hold everything it asks for: ${problems.join("; ")}` });
   return { ...report, built: out !== undefined, claims: "staging and build-tree evidence only: not a boot, roles granted on a device or acceptance" };

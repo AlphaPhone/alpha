@@ -229,9 +229,13 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(patchText).not.toContain("MANAGE_APP_OPS_MODES");
     const provisionScript = readFileSync(resolve(place("."), "../../infra/pixel-release/image/provision.sh"), "utf8");
     expect(provisionScript).toContain("row[key] === null ? !existsSync(file)");
-    const latinIme = patches.find((entry) => entry.name === "alpha-latinime-default-theme");
+  });
+
+  it('stages Alpha\'s dark keyboard overlay and gesture navigation default into every image, with the LatinIME default-theme patch for Pixel images (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
+    const latinIme = pixelImagePatches().find((entry) => entry.name === "alpha-latinime-default-theme");
     expect(latinIme).toBeDefined();
     if (latinIme !== undefined) {
+      const releasePin = JSON.parse(readFileSync(place("aosp/pixel10a-release.json"), "utf8")) as { sourceLock: { sha256: string } };
       const kbManifest = JSON.parse(readFileSync(latinIme.manifestFile, "utf8")) as {
         project: string; revision: string; baselineLockSha256: string;
         files: { path: string; beforeSha256: string | null; afterSha256: string }[];
@@ -566,6 +570,10 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     await refused("ro.boot.vendor.overlay.theme");
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("-1", "#101010");
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const keyboardTheme = join(held.source, "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java");
+    mkdirSync(dirname(keyboardTheme), { recursive: true });
+    writeFileSync(keyboardTheme, "context.getResources().getInteger(R.integer.config_default_keyboard_theme)\n");
     await refused("LatinIME integer/config_default_keyboard_theme is -1, not 4 (Alpha dark)");
     writeLatinIme("4", "#263238");
     await refused("LatinIME color/key_background_lxx_dark is #ff263238, not #ff101010 (Alpha minimalist dark keyboard)");
