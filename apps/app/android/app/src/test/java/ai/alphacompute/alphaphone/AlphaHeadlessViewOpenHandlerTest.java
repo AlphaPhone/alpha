@@ -1274,6 +1274,16 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("stopped", stopOk.status().getString("state"));
         assertEquals("alpha://maps/stop", mapsExec.agentOpenUris.get(4));
 
+        mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Unavailable");
+        AlphaHeadlessViewOpenHandler.MapsNavigationOutcome rerouteUnavailable =
+            AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(
+                new JSONObject().put("kind", "reroute"),
+                policy,
+                mapsExec
+            );
+        assertNull(rerouteUnavailable.status());
+        assertEquals("MAPS_DEVICE_UNAVAILABLE", rerouteUnavailable.failureCode());
+
         mapsExec.nextReceipt = new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "NotNavigating");
         AlphaHeadlessViewOpenHandler.MapsNavigationOutcome stopIdle =
             AlphaHeadlessViewOpenHandler.executeMapsNavigationOperation(

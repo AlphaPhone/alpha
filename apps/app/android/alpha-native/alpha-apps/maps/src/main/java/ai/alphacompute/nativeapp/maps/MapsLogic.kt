@@ -20,6 +20,12 @@ enum class MapsSheet {
     DIRECTIONS,
 }
 
+sealed interface RerouteOutcome {
+    data class Rerouted(val route: RoutePlan) : RerouteOutcome
+    data object NoRoute : RerouteOutcome
+    data object Unavailable : RerouteOutcome
+}
+
 data class MapsUiState(
     val cameraCenter: GeoPoint = GeoPoint(37.7749, -122.4194),
     val zoom: Double = 13.0,
@@ -380,7 +386,7 @@ class MapsStore(
         _uiState.update { it.copy(isNavigating = false, isFollowingUser = false) }
     }
 
-    suspend fun rerouteActiveNavigation(explicitOrigin: GeoPoint? = null): RoutePlan? {
+    suspend fun rerouteActiveNavigation(explicitOrigin: GeoPoint? = null): RerouteOutcome? {
         val stateBefore = _uiState.value
         val destination = stateBefore.selectedPlace ?: return null
         if (!stateBefore.isNavigating) return null
@@ -393,7 +399,7 @@ class MapsStore(
                     statusMessage = "Already at ${destination.name}.",
                 )
             }
-            return stateBefore.activeRoute
+            return stateBefore.activeRoute?.let { RerouteOutcome.Rerouted(it) }
         }
         _uiState.update {
             it.copy(
@@ -414,7 +420,7 @@ class MapsStore(
                     statusMessage = "Unable to reroute right now.",
                 )
             }
-            return null
+            return RerouteOutcome.Unavailable
         }
         if (route == null) {
             _uiState.update {
@@ -423,9 +429,14 @@ class MapsStore(
                     statusMessage = "No alternate route available.",
                 )
             }
-            return null
+            return RerouteOutcome.NoRoute
         }
+        var applied = false
         _uiState.update { state ->
+            applied = state.isNavigating && state.selectedPlace == destination
+            if (!applied) {
+                return@update if (state.selectedPlace == destination) state.copy(isLoadingRoute = false) else state
+            }
             state.copy(
                 userLocation = origin,
                 isLoadingRoute = false,
@@ -439,7 +450,7 @@ class MapsStore(
                 statusMessage = "Route updated.",
             )
         }
-        return route
+        return if (applied) RerouteOutcome.Rerouted(route) else null
     }
 
     fun clearDirections() {
@@ -698,12 +709,15 @@ object MapsAgentOpenHandler {
                     )
                     return false
                 }
-                val updated = store.rerouteActiveNavigation(explicitOrigin = origin)
-                if (updated != null) {
-                    verified.reply(true, """{"view":"maps","action":"reroute","state":"navigating"}""", null)
-                    return true
+                when (store.rerouteActiveNavigation(explicitOrigin = origin)) {
+                    is RerouteOutcome.Rerouted -> {
+                        verified.reply(true, """{"view":"maps","action":"reroute","state":"navigating"}""", null)
+                        return true
+                    }
+                    RerouteOutcome.NoRoute -> verified.reply(false, null, "NotFound")
+                    RerouteOutcome.Unavailable -> verified.reply(false, null, "Unavailable")
+                    null -> verified.reply(false, """{"view":"maps","action":"reroute","error":"NotNavigating"}""", "NotNavigating")
                 }
-                verified.reply(false, null, "NotFound")
                 return false
             }
             "stop", "stop-navigation", "cancel-navigation" -> {

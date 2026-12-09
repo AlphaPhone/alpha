@@ -4,6 +4,9 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -646,5 +649,78 @@ class MapsLogicTest {
         )
         assertFalse(MapsAgentOpenHandler.apply(noLocStore, missingLocReroute) { null })
         assertEquals("LocationUnavailable", noLocErr)
+    }
+
+    @Test
+    fun rerouteDropsRouteWhenNavigationStopsMidFetchAndReportsTransientFailureAsUnavailable() = runTest {
+        var pending: CompletableDeferred<RoutePlan?>? = null
+        var failNext = false
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(emptyList(), MapsDataSource.ALPHA_CLOUD, "Alpha Cloud Maps")
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? {
+                if (failNext) error("network down")
+                pending?.let { return it.await() }
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = MapsProjection.haversineMeters(from, to),
+                    durationSeconds = 300.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(RouteStep("Arrive", "arrive", 0.0, to)),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+        val store = MapsStore(remoteService = remote)
+        val navOpen = VerifiedAgentOpen(
+            uri = "alpha://maps/navigate?lat=37.7955&lng=-122.3937&name=Ferry%20Building&mode=drive",
+            claimId = "nav-start",
+            ticket = 1,
+            nonce = "n-nav-1",
+            payload = null,
+        )
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { GeoPoint(37.7749, -122.4194) })
+        assertTrue(store.uiState.value.isNavigating)
+
+        val gate = CompletableDeferred<RoutePlan?>()
+        pending = gate
+        var outcome: RerouteOutcome? = RerouteOutcome.NoRoute
+        val reroute = launch { outcome = store.rerouteActiveNavigation(GeoPoint(37.7810, -122.4100)) }
+        runCurrent()
+        store.stopNavigation()
+        gate.complete(
+            RoutePlan(
+                mode = TravelMode.DRIVE,
+                distanceMeters = 1.0,
+                durationSeconds = 1.0,
+                geometry = emptyList(),
+                steps = emptyList(),
+                attribution = "Alpha Cloud Maps",
+                source = MapsDataSource.ALPHA_CLOUD,
+            )
+        )
+        reroute.join()
+        assertNull(outcome)
+        assertFalse(store.uiState.value.isNavigating)
+        assertFalse(store.uiState.value.isLoadingRoute)
+
+        pending = null
+        assertTrue(MapsAgentOpenHandler.apply(store, navOpen) { GeoPoint(37.7749, -122.4194) })
+        failNext = true
+        var err: String? = null
+        val failingReroute = VerifiedAgentOpen(
+            uri = "alpha://maps/reroute",
+            claimId = "rr-fail",
+            ticket = 2,
+            nonce = "n-rr-fail",
+            payload = null,
+            replySink = AgentOpenReplySink { _, _, _, e -> err = e },
+        )
+        assertFalse(MapsAgentOpenHandler.apply(store, failingReroute) { GeoPoint(37.7810, -122.4100) })
+        assertEquals("Unavailable", err)
     }
 }
