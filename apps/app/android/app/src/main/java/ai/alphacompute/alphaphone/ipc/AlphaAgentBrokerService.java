@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -461,6 +462,10 @@ public final class AlphaAgentBrokerService extends Service {
             notifyRequestError(cb, callId, code, failed.getMessage());
             return;
         }
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched =
+            AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(this, policy, method, path, body);
+        body = enriched.body();
+        String headlessViewClientId = enriched.clientId();
         String key = scopedKey(owner, callId);
         if (!trackHandle(activeCalls, key, owner, callId, cb.asBinder(), () -> {
             releaseCall(owner, callId);
@@ -478,6 +483,14 @@ public final class AlphaAgentBrokerService extends Service {
                 if (outcome.kind() != OutcomeKind.RESPONSE) {
                     notifyRequestError(cb, id, failCodeWire(outcome), outcome.kind().name());
                     return;
+                }
+                if (headlessViewClientId != null && outcome.status() >= 200 && outcome.status() < 300) {
+                    AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                        AlphaAgentBrokerService.this,
+                        AgentService.channel(),
+                        replyBody,
+                        headlessViewClientId
+                    );
                 }
                 try {
                     ioWorkers.execute(() -> {
@@ -521,6 +534,13 @@ public final class AlphaAgentBrokerService extends Service {
             notifyStreamEnd(cb, callId, "failed", code);
             return;
         }
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched =
+            AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(this, policy, method, path, body);
+        body = enriched.body();
+        String headlessViewClientId = enriched.clientId();
+        AlphaHeadlessViewOpenHandler.SseViewScanner viewScanner = headlessViewClientId == null
+            ? null
+            : new AlphaHeadlessViewOpenHandler.SseViewScanner(headlessViewClientId);
         String key = scopedKey(owner, callId);
         if (!trackHandle(activeCalls, key, owner, callId, cb.asBinder(), () -> {
             releaseCall(owner, callId);
@@ -539,6 +559,16 @@ public final class AlphaAgentBrokerService extends Service {
             }
 
             @Override public void chunk(String id, long index, byte[] data) {
+                if (viewScanner != null) {
+                    AlphaHeadlessViewOpenHandler.PreparedView prepared = viewScanner.acceptChunk(data);
+                    if (prepared != null) {
+                        AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(
+                            AlphaAgentBrokerService.this,
+                            AgentService.channel(),
+                            prepared
+                        );
+                    }
+                }
                 List<byte[]> slices = PfdStreams.chunkBytes(data, AlphaIpcContract.MAX_STREAM_CHUNK_BYTES);
                 for (byte[] slice : slices) {
                     try {
@@ -554,6 +584,16 @@ public final class AlphaAgentBrokerService extends Service {
             @Override public void event(String id, long index, JSONObject event) {}
 
             @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
+                if (viewScanner != null) {
+                    AlphaHeadlessViewOpenHandler.PreparedView prepared = viewScanner.finish();
+                    if (prepared != null) {
+                        AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(
+                            AlphaAgentBrokerService.this,
+                            AgentService.channel(),
+                            prepared
+                        );
+                    }
+                }
                 releaseCall(owner, id);
                 notifyStreamEnd(cb, id, outcomeKindWire(outcome), failCodeWire(outcome));
             }
