@@ -677,7 +677,7 @@ export function pressElement(element: HTMLElement): void {
   element.click();
 }
 
-type ScreenPressReceipt = false | (() => boolean) | { readonly destination: "photos"; readonly confirmed: () => boolean };
+type ScreenPressReceipt = false | (() => boolean) | { readonly destination: "photos" | "same-view"; readonly confirmed: () => boolean };
 type PressReceiptSlot = { result?: Promise<ScreenPressReceipt> };
 const pressReceipts = new WeakMap<HTMLElement, PressReceiptSlot>();
 const controlVisits = new WeakMap<HTMLElement, { readonly visit: object | false }>();

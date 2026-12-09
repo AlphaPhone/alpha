@@ -413,13 +413,16 @@ export effect function screenAction(operation: ScreenOperation, current: () => P
       if (confirmed === false) return refused
       if (confirmed === undefined) return undefined
       if (typeof confirmed !== "function") {
-        if (view !== "camera") return undefined
-        for (let check = 0; check < 50; check += 1) {
+        const sameView = confirmed.destination === "same-view"
+        if (!sameView && view !== "camera") return undefined
+        const destination = sameView ? view : confirmed.destination
+        const checks = sameView ? Math.ceil(4_000 / settleMillis) : 50
+        for (let check = 0; check < checks; check += 1) {
           const after = try conversation.get()
           const shown = viewNamed(after.context.showing)
           if (after.context.sensitive || after.turn.send.id !== turn.send.id || after.turn.stopping
-            || (shown !== view && shown !== confirmed.destination)) return undefined
-          if (shown === confirmed.destination && (Effect.try(confirmed.confirmed) catch () => false)) return { kind: "applied" } as const
+            || (shown !== view && shown !== destination)) return undefined
+          if (shown === destination && (Effect.try(confirmed.confirmed) catch () => false)) return { kind: "applied" } as const
           try sleep(Duration.millis(settleMillis))
         }
         return undefined

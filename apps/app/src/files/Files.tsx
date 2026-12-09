@@ -614,10 +614,10 @@ const Listing = memo(function Listing(props: ListingProps) {
             const pending = captureListedOpen(button, props, item, position, offered.action);
             if (pending === undefined) return false;
             await pending.open();
-            return () => {
+            return { destination: "same-view", confirmed: () => {
               const shown = seeScreen(button.ownerDocument)?.root;
               return shown !== undefined && pending.arrived(shown);
-            };
+            } };
           })) return;
           tell(action);
         } : undefined;
