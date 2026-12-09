@@ -81,7 +81,7 @@ export async function tap(adb: Adb, point: ScreenPoint): Promise<void> {
 }
 
 /** Presses one Android key, by its KEYCODE name. */
-export async function pressKey(adb: Adb, key: "HOME" | "WAKEUP" | "ENTER" | "DEL" | "BACK" | "APP_SWITCH"): Promise<void> {
+export async function pressKey(adb: Adb, key: "HOME" | "WAKEUP" | "SLEEP" | "ENTER" | "DEL" | "BACK" | "APP_SWITCH"): Promise<void> {
   await adb.shell(`input keyevent KEYCODE_${key}`);
 }
 

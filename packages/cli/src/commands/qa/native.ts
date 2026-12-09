@@ -492,6 +492,24 @@ export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
     },
   },
   {
+    id: "hidden-on-lock-screen",
+    criterion: "Ask Alpha never shows over the lock screen",
+    needsAgent: false,
+    run: async (phone) => {
+      await pressKey(phone.adb, "SLEEP");
+      await sleepMs(1500);
+      await pressKey(phone.adb, "WAKEUP");
+      await sleepMs(2500);
+      if (!/isKeyguardShowing=true/.test(await phone.adb.shell("dumpsys window | grep isKeyguardShowing"))) {
+        return setup("the phone has no lock screen to show (lock screen disabled)");
+      }
+      const at = await dock(phone);
+      const file = await shot(phone, "lock-screen");
+      await wakeAndUnlock(phone.adb);
+      return at === undefined ? pass("nothing of Ask Alpha over the lock screen", file) : fail(`over the lock screen: ${describe(phone, at)}`, file);
+    },
+  },
+  {
     id: "screen-vision",
     criterion: "Asked what is on screen over another app, Alpha describes that app",
     needsAgent: true,
