@@ -475,7 +475,21 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         client.selectThemeMode(mode)
     }
 
-    fun refreshOobePermissions() = oobeController.refreshPermissions()
+    fun refreshOobePermissions() {
+        oobeController.refreshPermissions()
+        viewModelScope.launch {
+            val rawFacts = runCatching { platformBridge.diagnosticsFactsJson() }.getOrNull()
+            if (!rawFacts.isNullOrBlank()) {
+                oobeController.applyCorePermissionFacts(
+                    OobeController.parseCorePermissionFacts(rawFacts),
+                )
+            }
+        }
+    }
+
+    fun openOobeMicPermissionSettings(): Boolean = oobeController.openMicPermissionSettings()
+
+    fun openAndroidSettings(): Boolean = oobeSystemAdapter.openAndroidSettings()
 
     fun refreshOobeDeviceBasics() = oobeController.refreshDeviceBasics()
 

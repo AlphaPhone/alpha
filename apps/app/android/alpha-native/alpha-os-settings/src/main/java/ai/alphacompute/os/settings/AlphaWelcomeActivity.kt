@@ -99,6 +99,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
@@ -190,6 +191,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                         }
                     },
                     onChoosePlan = viewModel::chooseBillingPlan,
+                    onOpenBillingPortal = viewModel::openBillingPortal,
                     onRedeemCode = viewModel::redeemSubscriptionCode,
                     onApplyReferralCode = viewModel::applyReferralCode,
                     onSelectLlmProvider = viewModel::selectByokLlmProvider,
@@ -216,7 +218,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onRefreshLocalAi = viewModel::refreshLocalAiStatus,
                     onConnectGoogle = viewModel::connectGoogleAccount,
                     onRequestMicPermission = {
-                        micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        if (!viewModel.openOobeMicPermissionSettings()) {
+                            micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
                     },
                     onRequestOverlayPermission = {
                         viewModel.openOobeOverlaySettings()
@@ -270,6 +274,7 @@ private fun AlphaWelcomeWizardScreen(
     onCloseEmailForm: () -> Unit,
     onSelectAiOption: (OobeAiOption) -> Unit,
     onChoosePlan: (String) -> Unit,
+    onOpenBillingPortal: () -> Unit,
     onRedeemCode: (String) -> Unit,
     onApplyReferralCode: (String) -> Unit,
     onSelectLlmProvider: (String) -> Unit,
@@ -345,6 +350,7 @@ private fun AlphaWelcomeWizardScreen(
                         onSelectAiOption = onSelectAiOption,
                         onGoToSignIn = { onGoToStep(OobeStep.SIGN_IN) },
                         onChoosePlan = onChoosePlan,
+                        onOpenBillingPortal = onOpenBillingPortal,
                         onRedeemCode = onRedeemCode,
                         onApplyReferralCode = onApplyReferralCode,
                         onSelectLlmProvider = onSelectLlmProvider,
@@ -929,6 +935,7 @@ private fun PowerYourAiStepContent(
     onSelectAiOption: (OobeAiOption) -> Unit,
     onGoToSignIn: () -> Unit,
     onChoosePlan: (String) -> Unit,
+    onOpenBillingPortal: () -> Unit,
     onRedeemCode: (String) -> Unit,
     onApplyReferralCode: (String) -> Unit,
     onSelectLlmProvider: (String) -> Unit,
@@ -1078,6 +1085,19 @@ private fun PowerYourAiStepContent(
                                 ) {
                                     Text("Buy Plan / Add Credits")
                                 }
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenBillingPortal,
+                                enabled = accountState.busyAction == null,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Add Balance / Manage Billing")
+                            }
+
+                            val billingNotice = accountState.billingManagementNotice
+                            if (!billingNotice.isNullOrBlank()) {
+                                WizardNoticeCard(text = billingNotice, isError = false)
                             }
 
                             HorizontalDivider(color = HairlineBorder)
@@ -1482,19 +1502,35 @@ private fun ConnectEssentialsStepContent(
                             OutlinedButton(
                                 onClick = onRequestMicPermission,
                                 enabled = !oobeState.hasMicPermission,
-                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
                             ) {
                                 Icon(Icons.Rounded.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (oobeState.hasMicPermission) "Mic granted" else "Grant mic")
+                                Text(
+                                    text = if (oobeState.hasMicPermission) "Mic granted" else "Grant mic",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                             OutlinedButton(
                                 onClick = onRequestOverlayPermission,
-                                modifier = Modifier.weight(1f),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp),
                             ) {
                                 Icon(Icons.Rounded.Layers, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (oobeState.hasOverlayPermission) "Overlay on" else "Enable overlay")
+                                Text(
+                                    text = if (oobeState.hasOverlayPermission) "Overlay on" else "Enable overlay",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
                             }
                         }
                     }

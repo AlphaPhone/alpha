@@ -12,6 +12,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -21,7 +22,6 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
         val appContext = context.applicationContext
         val systemAdapter = AndroidOobeSystemAdapter(appContext)
         if (!systemAdapter.isUserUnlocked()) return
-        if (!systemAdapter.isUserSetupComplete()) return
 
         val prefs = AndroidOobePreferences(appContext)
         val hasByokFile = AlphaByokKeyStore.hasConfiguredKeysFile(appContext)
@@ -44,6 +44,9 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
         scope.launch {
             val bridge = AndroidSettingsPlatformBridge(appContext)
             try {
+                if (!awaitUserSetupComplete(systemAdapter)) {
+                    return@launch
+                }
                 val liveConfigured = checkLiveCoreConfigured(bridge)
                 val shouldLaunch = evaluateAndApplyFirstBoot(
                     prefs = prefs,
@@ -69,6 +72,26 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
 
     companion object {
         private const val LIVE_PROBE_TIMEOUT_MS = 1_500L
+        private const val PROVISION_WAIT_TIMEOUT_MS = 6_000L
+        private const val PROVISION_POLL_INTERVAL_MS = 250L
+
+        internal suspend fun awaitUserSetupComplete(
+            systemAdapter: OobeSystemAdapter,
+            timeoutMs: Long = PROVISION_WAIT_TIMEOUT_MS,
+            pollIntervalMs: Long = PROVISION_POLL_INTERVAL_MS,
+        ): Boolean {
+            if (systemAdapter.isUserSetupComplete()) return true
+            val safeTimeout = timeoutMs.coerceAtLeast(0L)
+            val safeInterval = pollIntervalMs.coerceAtLeast(1L)
+            var waited = 0L
+            while (waited < safeTimeout) {
+                val step = minOf(safeInterval, safeTimeout - waited)
+                delay(step)
+                waited += step
+                if (systemAdapter.isUserSetupComplete()) return true
+            }
+            return systemAdapter.isUserSetupComplete()
+        }
 
         internal suspend fun checkLiveCoreConfigured(
             bridge: SettingsPlatformBridge,

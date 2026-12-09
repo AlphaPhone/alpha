@@ -235,6 +235,7 @@ private fun AlphaSettingsNavApp(
                     reportHub()
                 },
                 onOpenWelcomeSetup = viewModel::openWelcomeSetup,
+                onOpenAndroidSettings = { viewModel.openAndroidSettings() },
             )
             SideEffect { reportHub() }
         }

@@ -28,14 +28,18 @@ import ai.eliza.plugins.signin.CloudRequestPolicy;
 import ai.eliza.plugins.signin.CloudRequests;
 import ai.eliza.plugins.signin.DeviceCustody;
 import ai.eliza.plugins.signin.LargeBodyGrant;
+import android.Manifest;
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.ParcelFileDescriptor;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.provider.Settings;
+import androidx.core.content.ContextCompat;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -189,20 +193,7 @@ public final class AlphaPlatformBrokerService extends Service {
 
         @Override public String diagnosticsFactsJson() {
             requireAuthorizedPackage();
-            JSONObject facts = new JSONObject();
-            try {
-                facts.put("appVersion", BuildConfig.VERSION_NAME)
-                    .put("versionCode", BuildConfig.VERSION_CODE)
-                    .put("variant", "core")
-                    .put("buildType", BuildConfig.BUILD_TYPE)
-                    .put("testMocks", false)
-                    .put("sdkInt", Build.VERSION.SDK_INT)
-                    .put("androidRelease", Build.VERSION.RELEASE)
-                    .put("securityPatch", Build.VERSION.SECURITY_PATCH);
-            } catch (JSONException impossible) {
-                throw new IllegalStateException(impossible);
-            }
-            return facts.toString();
+            return buildDiagnosticsFactsJson();
         }
 
         @Override public String corePluginCall(String pluginName, String method, String argsJson) {
@@ -326,6 +317,30 @@ public final class AlphaPlatformBrokerService extends Service {
         return AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPkg)
             || "ai.alphacompute.settings".equals(callingPkg)
             || AlphaIpcContract.CORE_PACKAGE.equals(callingPkg);
+    }
+
+    String buildDiagnosticsFactsJson() {
+        JSONObject facts = new JSONObject();
+        try {
+            boolean overlayGranted = Settings.canDrawOverlays(this);
+            boolean micGranted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED;
+            facts.put("appVersion", BuildConfig.VERSION_NAME)
+                .put("versionCode", BuildConfig.VERSION_CODE)
+                .put("variant", "core")
+                .put("buildType", BuildConfig.BUILD_TYPE)
+                .put("testMocks", false)
+                .put("sdkInt", Build.VERSION.SDK_INT)
+                .put("androidRelease", Build.VERSION.RELEASE)
+                .put("securityPatch", Build.VERSION.SECURITY_PATCH)
+                .put("overlayPermissionGranted", overlayGranted)
+                .put("recordAudioPermissionGranted", micGranted);
+        } catch (JSONException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+        return facts.toString();
     }
 
     @Override public void onCreate() {
