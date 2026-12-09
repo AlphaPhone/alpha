@@ -236,7 +236,7 @@ public final class AlphaHeadlessReviewCoordinatorTest {
     }
 
     @Test
-    public void pollApprovalsSurfacesCalendarAndWorkflowApprovalsAndStrictlyBlocksWallet() throws Exception {
+    public void pollApprovalsSurfacesOnlyCalendarChangesAndNeverTransfers() throws Exception {
         FakeRpc rpc = new FakeRpc();
         JSONArray approvals = new JSONArray()
             .put(new JSONObject()
@@ -281,6 +281,24 @@ public final class AlphaHeadlessReviewCoordinatorTest {
                 .put("action", "approveWalletTransfer")
                 .put("reason", "Transfer funds"))
             .put(new JSONObject()
+                .put("id", "apr-transfer-1")
+                .put("state", "pending")
+                .put("revision", "rev-t-1")
+                .put("expiresAt", "2026-12-09T19:00:00Z")
+                .put("action", "transfer")
+                .put("reason", "Pay Sam back")
+                .put("payload", new JSONObject()
+                    .put("to", "0xabc")
+                    .put("amount", "25")
+                    .put("token", "USDC")))
+            .put(new JSONObject()
+                .put("id", "apr-payment-1")
+                .put("state", "pending")
+                .put("revision", "rev-p-1")
+                .put("expiresAt", "2026-12-09T19:00:00Z")
+                .put("action", "payment.send")
+                .put("reason", "Send payment"))
+            .put(new JSONObject()
                 .put("id", "apr-expired-1")
                 .put("state", "pending")
                 .put("revision", "rev-exp-1")
@@ -299,8 +317,11 @@ public final class AlphaHeadlessReviewCoordinatorTest {
         RecordingPresenter presenter = new RecordingPresenter();
 
         int count = coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
-        assertEquals(2, count);
-        assertEquals(2, presenter.shown.size());
+        assertEquals(1, count);
+        assertEquals(1, presenter.shown.size());
+        AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot pending = coordinator.captureSnapshot(false);
+        assertEquals(1, pending.summaries().size());
+        assertEquals("calendar:apr-cal-1", pending.summaries().get(0).id());
 
         PresentedCard calCard = presenter.shown.get(0);
         assertEquals("calendar:apr-cal-1", calCard.reviewId());
@@ -308,26 +329,15 @@ public final class AlphaHeadlessReviewCoordinatorTest {
         assertEquals("Create calendar event: Taco Night", calCard.title());
         assertTrue(calCard.detail().contains("Location: Home"));
 
-        PresentedCard wfCard = presenter.shown.get(1);
-        assertEquals("approval:apr-wf-1", wfCard.reviewId());
-        assertEquals("device_action", wfCard.kind());
-
         calCard.choose().accept(true);
-        wfCard.choose().accept(false);
 
         List<RpcCall> posts = rpc.calls.stream().filter(c -> "POST".equals(c.method())).toList();
-        assertEquals(2, posts.size());
+        assertEquals(1, posts.size());
         assertEquals("/api/approvals/apr-cal-1/resolve", posts.get(0).path());
         JSONObject calResolveBody = new JSONObject(posts.get(0).body());
         assertEquals(2, calResolveBody.length());
         assertEquals("approve", calResolveBody.getString("decision"));
         assertEquals("rev-cal-1", calResolveBody.getString("revision"));
-
-        assertEquals("/api/approvals/apr-wf-1/resolve", posts.get(1).path());
-        JSONObject wfResolveBody = new JSONObject(posts.get(1).body());
-        assertEquals(2, wfResolveBody.length());
-        assertEquals("reject", wfResolveBody.getString("decision"));
-        assertEquals("rev-wf-2", wfResolveBody.getString("revision"));
         coordinator.close();
     }
 
@@ -543,6 +553,13 @@ public final class AlphaHeadlessReviewCoordinatorTest {
                     .put("reviewId", "slack:same-turn-1")
                     .put("kind", "slack")
                     .put("decision", "approve")))
+            .put(new JSONObject()
+                .put("action", "DECIDE_PENDING_REVIEW")
+                .put("data", new JSONObject()
+                    .put("reviewId", "slack:pre-choose")
+                    .put("kind", "slack")
+                    .put("decision", "choose")
+                    .put("choiceIndex", 0)))
             .put(new JSONObject()
                 .put("action", "DECIDE_PENDING_REVIEW")
                 .put("data", new JSONObject()

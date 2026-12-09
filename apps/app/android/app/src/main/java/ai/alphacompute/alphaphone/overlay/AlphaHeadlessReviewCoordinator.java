@@ -160,8 +160,7 @@ public final class AlphaHeadlessReviewCoordinator {
     /** Parsed {@code DECIDE_PENDING_REVIEW} structured decision from {@code actionResults}. */
     public record PendingReviewDecision(
         String reviewId,
-        String decision,
-        Integer choiceIndex
+        String decision
     ) {}
 
     /** Validated summary entry carried in {@code metadata.pendingReviews}. */
@@ -432,14 +431,8 @@ public final class AlphaHeadlessReviewCoordinator {
             String reviewId = data.optString("reviewId", "").trim();
             String decision = data.optString("decision", "").trim();
             if (reviewId.isEmpty() || !isValidReviewId(reviewId) || !seen.add(reviewId)) continue;
-            if (!"approve".equals(decision) && !"decline".equals(decision) && !"choose".equals(decision)) continue;
-            Integer choiceIndex = null;
-            if (data.has("choiceIndex") && !data.isNull("choiceIndex")) {
-                int parsed = data.optInt("choiceIndex", -1);
-                if (parsed >= 0) choiceIndex = parsed;
-            }
-            if ("choose".equals(decision) && choiceIndex == null) continue;
-            decisions.add(new PendingReviewDecision(reviewId, decision, choiceIndex));
+            if (!"approve".equals(decision) && !"decline".equals(decision)) continue;
+            decisions.add(new PendingReviewDecision(reviewId, decision));
         }
         return Collections.unmodifiableList(decisions);
     }
@@ -567,7 +560,7 @@ public final class AlphaHeadlessReviewCoordinator {
         executor.execute(() -> pollAndReviewPending(rpc, presenter, safeSkip, Instant.now()));
     }
 
-    /** Polls all pending non-Wallet approvals and messaging drafts/proposals and presents owner-review cards. */
+    /** Polls pending Calendar approvals and messaging drafts/proposals and presents owner-review cards. */
     public int pollAndReviewPending(
         Rpc rpc,
         ReviewPresenter presenter,
@@ -664,7 +657,7 @@ public final class AlphaHeadlessReviewCoordinator {
         return presented;
     }
 
-    /** Parses pending non-Wallet approvals from {@code GET /api/approvals}. */
+    /** Parses pending Calendar change approvals from {@code GET /api/approvals}; every other action stays tap-only. */
     public static List<ApprovalItem> parsePendingApprovals(JSONArray approvals, Instant now) {
         if (approvals == null || approvals.length() == 0) return List.of();
         List<ApprovalItem> result = new ArrayList<>();
@@ -682,26 +675,12 @@ public final class AlphaHeadlessReviewCoordinator {
 
             JSONObject payload = row.optJSONObject("payload");
             JSONObject change = payload == null ? null : payload.optJSONObject("change");
-            String action = row.optString("action", "").trim();
-            String reason = row.optString("reason", "").trim();
-            String kind;
-            String reviewId;
-            String title;
-            String detail;
-
-            if (change != null && isCalendarChangeAction(change.optString("action", ""))) {
-                kind = "calendar";
-                reviewId = makeReviewId("calendar", id);
-                title = formatCalendarApprovalTitle(change);
-                detail = formatCalendarApprovalDetail(change, reason);
-            } else {
-                kind = "device_action";
-                reviewId = makeReviewId("approval", id);
-                title = formatGenericApprovalTitle(action, reason);
-                detail = formatGenericApprovalDetail(reason, payload);
-            }
+            if (change == null || !isCalendarChangeAction(change.optString("action", ""))) continue;
+            String reviewId = makeReviewId("calendar", id);
+            String title = formatCalendarApprovalTitle(change);
             if (reviewId == null || title.isEmpty()) continue;
-            result.add(new ApprovalItem(id, revision, reviewId, kind, title, detail));
+            String detail = formatCalendarApprovalDetail(change, row.optString("reason", "").trim());
+            result.add(new ApprovalItem(id, revision, reviewId, "calendar", title, detail));
         }
         return Collections.unmodifiableList(result);
     }
@@ -1054,28 +1033,6 @@ public final class AlphaHeadlessReviewCoordinator {
             lines.add(reason.trim());
         }
         return cleanMultiLine(String.join("\n", lines), MAX_DETAIL_CHARS);
-    }
-
-    private static String formatGenericApprovalTitle(String action, String reason) {
-        String candidate = firstNonBlank(action, reason, "Review request");
-        return cleanSingleLine(candidate, MAX_TITLE_CHARS);
-    }
-
-    private static String formatGenericApprovalDetail(String reason, JSONObject payload) {
-        if (reason != null && !reason.isBlank()) {
-            return cleanMultiLine(reason, MAX_DETAIL_CHARS);
-        }
-        if (payload != null) {
-            String summary = firstNonBlank(
-                payload.optString("summary", ""),
-                payload.optString("description", ""),
-                payload.optString("title", "")
-            );
-            if (!summary.isEmpty()) {
-                return cleanMultiLine(summary, MAX_DETAIL_CHARS);
-            }
-        }
-        return "";
     }
 
     private static String buildEmailReviewDetail(
