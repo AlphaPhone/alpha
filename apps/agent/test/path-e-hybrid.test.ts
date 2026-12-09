@@ -167,6 +167,31 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     }
   });
 
+  it("adds the macOS Layer-0 tools when their actions are registered after Alpha's init", async () => {
+    const actions: { name: string }[] = [{ name: "CLOCK_ALARM" }];
+    let started: () => void = () => undefined;
+    const initPromise = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const runtime = { setSetting: () => undefined, registerModel: () => undefined, actions, initPromise } as unknown as AgentRuntimeLike;
+    let coreTools: readonly string[] | undefined;
+    const { plugin } = createAlphaAppsPlugin({
+      timeZone: "America/Los_Angeles",
+      configurePlannerProfile: (_rt, profile) => {
+        if (profile.coreTools !== undefined) coreTools = profile.coreTools;
+      },
+    });
+    await plugin.init?.({}, runtime);
+    expect(coreTools).toEqual([...ALPHA_LAYER0_DOMAIN_TOOLS]);
+
+    actions.push({ name: "COMPUTER_USE" }, { name: "SHELL" });
+    started();
+    await initPromise;
+    expect(coreTools).toEqual(selectAlphaCoreTools(runtime));
+    expect(coreTools).toContain("COMPUTER_USE");
+    expect(coreTools).toContain("READ");
+  });
+
   it("marks NOTES_CREATE terminal on success without marking NOTES_DELETE askFirst blocks terminal", async () => {
     const noteActions: AgentAction[] = [
       {

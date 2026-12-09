@@ -597,6 +597,7 @@ interface AgentHostHybridApi {
 
 interface HybridRuntimeLike {
   readonly actions?: readonly { readonly name?: string }[];
+  readonly initPromise?: Promise<void>;
 }
 
 const MACOS_ACTION_SET: ReadonlySet<string> = new Set(ALPHA_MACOS_LAYER0_DOMAIN_TOOLS);
@@ -618,14 +619,16 @@ export function registerAlphaHybridConfig(
   } = {},
 ): void {
   if (runtime === undefined) return;
-  const coreTools = selectAlphaCoreTools(runtime);
-  const profile: AlphaPlannerProfile = {
-    coreTools,
+  const configure = options.hostApi?.configurePlannerProfile;
+  if (configure === undefined) return;
+  configure(runtime, {
+    coreTools: selectAlphaCoreTools(runtime),
     directDeviceOps: ALPHA_DIRECT_DEVICE_OPS,
     appGuideSections: ALPHA_APP_GUIDE_SECTIONS,
     deferredProviders: ALPHA_DEFERRED_PROVIDER_NAMES,
     liveContextScopes: options.liveContextScopes,
-  };
-
-  options.hostApi?.configurePlannerProfile?.(runtime, profile);
+  });
+  void (runtime as unknown as HybridRuntimeLike).initPromise?.then(() => {
+    configure(runtime, { coreTools: selectAlphaCoreTools(runtime) });
+  });
 }
