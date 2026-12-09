@@ -28,12 +28,14 @@ import { fakeWorld } from "./fakes/world.vibe";
 underAct();
 afterEach(closeAll);
 
+const openPhotoMenu = (menuLabel = "Photo actions") => drawn(() => {
+  const menu = button(menuLabel);
+  if (!menu) throw new Error(`No ${menuLabel} menu`);
+  menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+});
+
 const photoAction = async (label: string, menuLabel = "Photo actions") => {
-  await drawn(() => {
-    const menu = button(menuLabel);
-    if (!menu) throw new Error(`No ${menuLabel} menu`);
-    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
-  });
+  await openPhotoMenu(menuLabel);
   await drawn(() => {
     const item = [...document.querySelectorAll<HTMLElement>("[role=menuitem]")].find((option) => option.textContent === label);
     if (!item) throw new Error(`No ${label} photo action`);
@@ -271,7 +273,20 @@ it('Use a photo in Messages from its still-open viewer (spec/app/photos/viewer.m
     await press(source.name);
     await until(alpha, runtime, Viewer, (state) => state.read.status === "Loaded");
   };
+  const setProvisioned = async (admitted: boolean) => {
+    world.image = admitted;
+    await drawn(() => window.dispatchEvent(new Event("alpha-image-provisioning")));
+    await until(alpha, alpha.runtime, Shell, (shell) => shell.image === admitted);
+  };
   await openPicture();
+  await setProvisioned(false);
+  await openPhotoMenu();
+  const menu = document.querySelector<HTMLElement>("[role=menu]");
+  if (!menu) throw new Error("The viewer action menu did not open");
+  expect(menu.textContent).toContain("Email");
+  expect(menu.textContent).not.toContain("Use in Messages");
+  await drawn(() => menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+  await setProvisioned(true);
   await photoAction("Use in Messages");
   await started.promise;
   await press("Back from photo");
