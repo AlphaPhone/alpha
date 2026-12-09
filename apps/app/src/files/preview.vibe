@@ -11,7 +11,7 @@ import * as KeyValueStore from "effect/persistence/KeyValueStore"
 import * as Browser from "../../gen/app__files.effect.vibe"
 import * as Shown from "../../gen/app__files__preview.effect.vibe"
 import * as Recent from "../../gen/app__files__recent.effect.vibe"
-import type { Item } from "../../gen/app__files__shared.effect.vibe"
+import type { Item, Kind } from "../../gen/app__files__shared.effect.vibe"
 import { kindOf as storageKind, loadFilesClient, parentPath } from "./entries.vibe"
 import { type MediaHandoff, attachToAlpha } from "../assistant/handoff.vibe"
 import * as Inbox from "../../gen/app__inbox.effect.vibe"
@@ -264,12 +264,18 @@ export effect function view(item: Item, siblings: ReadonlyArray<string>, owner: 
 
 type StoredView = "owner" | "known" | { readonly kind: "screen"; readonly current: boolean!!; readonly viewers: number }
 
-/** Opens a listed PDF, audio or video while the exact owner row and unopened preview still stand. */
+export type ListedPreviewKind = Extract<Kind, "Pdf" | "Image" | "Audio" | "Video">
+
+/** Whether this storage kind can open an exact on-device preview from a listed row. */
+export function isListedPreviewKind(kind: Kind): kind is ListedPreviewKind {
+  return kind === "Pdf" || kind === "Image" || kind === "Audio" || kind === "Video"
+}
+
+/** Opens a listed PDF, image, audio or video while the exact owner row and unopened preview still stand. */
 export effect function viewListedPreview(item: Item, current: boolean!!): (number | undefined)!!(Browser.Machine | Files | Handles | Documents | Opened | Recent.Machine | Shown.Machine | Toasts | Said) {
   const before = try (try Browser.Machine).get()
   const shown = try (try Shown.Machine).get()
-  if ((item.kind !== "Pdf" && item.kind !== "Audio" && item.kind !== "Video")
-    || shown.viewer !== 0 || !Browser.canView(before, item, "Owner") || !(try current)) return undefined
+  if (!isListedPreviewKind(item.kind) || shown.viewer !== 0 || !Browser.canView(before, item, "Owner") || !(try current)) return undefined
   const planned = Browser.view(before, item, "Owner").out[0]
   if (planned?.tag !== "Show") return undefined
   return try viewStored(item, planned.siblings, { kind: "screen", current, viewers: shown.viewers })

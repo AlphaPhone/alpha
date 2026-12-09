@@ -17,7 +17,7 @@ import type { Machine as Drafts } from "../../gen/app__inbox__drafts.effect.vibe
 import { useMachine as useDrafts } from "../../gen/app__inbox__drafts.react.ts";
 import { changedOn, folderLocation, parentPath, sized, validFileName } from "./entries.vibe";
 import { Handles } from "./handles.vibe";
-import { type Content, type Grant, Opened, emailAccount, pictureFits } from "./preview.vibe";
+import { type Content, type Grant, type ListedPreviewKind, Opened, emailAccount, pictureFits } from "./preview.vibe";
 import { bindScreenControlVisit, claimScreenPress, reportScreenPress, screenFullyVisible, seeScreen } from "../assistant/screen-dom.ts";
 import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { isAndroidNative } from "../platform/index.vibe";
@@ -69,13 +69,19 @@ function firstPdfPageDrawn(preview: Element, state: PreviewState): boolean {
     && pdfPageDrawn(preview, pdfPageMark(state));
 }
 
-/** Whether the exact opened file is in the visible PDF or paused media preview. @throws {never} */
-export function listedPreviewDrawn(preview: Element, state: PreviewState, kind: "Pdf" | "Audio" | "Video", content: Content): boolean {
+/** Whether the exact opened file is in the visible image, PDF or paused media preview. @throws {never} */
+export function listedPreviewDrawn(preview: Element, state: PreviewState, kind: ListedPreviewKind, content: Content): boolean {
   if (kind === "Pdf") return firstPdfPageDrawn(preview, state);
-  const media = kind === "Audio" ? "audio" : "video";
-  if (state.kind !== "Media" || state.secret || state.playing || !loaded(state) || content.viewer !== state.viewer || content.uri === undefined
-    || preview.getAttribute("data-alpha-thin-layer") !== `files-preview-${media}`
+  if (state.secret || !loaded(state) || content.viewer !== state.viewer || content.uri === undefined
     || preview.getAttribute("data-alpha-thin-ready") !== JSON.stringify([state.viewer, state.revision])) return false;
+  if (kind === "Image") {
+    const image = preview.querySelector<HTMLImageElement>("img[data-alpha-files-preview-image]");
+    return state.kind === "Photo" && preview.getAttribute("data-alpha-thin-layer") === "files-preview"
+      && image !== null && image.getAttribute("src") === content.uri && image.currentSrc === image.src && image.complete
+      && image.naturalWidth > 0 && image.naturalHeight > 0 && screenFullyVisible(image);
+  }
+  const media = kind === "Audio" ? "audio" : "video";
+  if (state.kind !== "Media" || state.playing || preview.getAttribute("data-alpha-thin-layer") !== `files-preview-${media}`) return false;
   const player = preview.querySelector<HTMLMediaElement>(media);
   return player !== null && player.getAttribute("src") === content.uri && player.currentSrc === player.src && player.paused
     && player.currentTime === 0 && !player.error && player.readyState >= HTMLMediaElement.HAVE_METADATA && screenFullyVisible(player)
@@ -110,6 +116,8 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
   const tell = <E extends Parameters<typeof send>[0]>(event: E) => void send(event, From.owner);
   const mine = content.viewer === state.viewer && loaded(state);
   const pdf = state.kind === "Pdf";
+  const photo = state.kind === "Photo";
+  const privateTitle = pdf || photo;
   const privateFile = state.secret || (state.kind === "Text" && !mine);
   const grant = recent.state.shown.key === state.item ? recent.state.shown.grant : 0;
   const file = Option.getOrUndefined(runtime.runSync(Effect.flatMap(Opened, (opened) => opened.grant(grant))));
@@ -207,8 +215,9 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
     setRename(undefined);
   };
   return (
-    <section ref={focusOnOpen} role="dialog" aria-label={mediaLayer === undefined ? "Preview" : media === "audio" ? "Audio preview" : "Video preview"} tabIndex={-1} data-alpha-subview="files-preview"
+    <section ref={focusOnOpen} role="dialog" aria-label={photo && !privateFile ? "Image preview" : mediaLayer === undefined ? "Preview" : media === "audio" ? "Audio preview" : "Video preview"} tabIndex={-1} data-alpha-subview="files-preview"
       data-alpha-thin-layer={previewLayer} data-alpha-thin-describe={mediaLayer === undefined ? undefined : ""}
+      data-alpha-files-image-preview={photo && !privateFile ? "" : undefined}
       data-alpha-thin-ready={previewVisit}
       onKeyDown={(event) => {
         if (event.key !== "Escape" || !event.currentTarget.contains(event.target as Node) || !owner({ type: "close" })) return;
@@ -239,20 +248,21 @@ export const Preview = memo(function Preview({ runtime, day }: PreviewProps) {
           )}
         </div>
         <div data-screen-withheld={privateFile ? "" : undefined} className={cn("min-h-0 flex-1 touch-pan-y overflow-y-auto px-6 pt-1", dockClearance)}>
-          <h2 aria-label={renameTitle ? name : undefined} data-screen-withheld={media !== undefined || (pdf && !renameTitle) ? "" : undefined} className="font-display text-title font-light break-words">
-            {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} data-screen-label={pdf ? "Rename" : undefined}
+          <h2 aria-label={renameTitle && !photo ? name : undefined} data-screen-withheld={media !== undefined || (privateTitle && !renameTitle) ? "" : undefined} className="font-display text-title font-light break-words">
+            {renameTitle ? <button ref={nameButtonRef} type="button" aria-label={`Rename ${name}`} data-screen-label={privateTitle ? "Rename" : undefined}
               data-alpha-thin-control="files-rename" className="block w-full text-left" onClick={startRename}>
-              {pdf ? <span data-screen-withheld="">{name}</span> : name}
+              {privateTitle ? <span data-screen-withheld="">{name}</span> : name}
             </button> : name}
           </h2>
-          {facts !== undefined && <p data-screen-withheld={pdf || media !== undefined ? "" : undefined} className="mt-2.5 mb-5 flex items-start gap-2.5 text-sm wrap-anywhere text-muted-foreground"><span aria-hidden data-facts-slot className="size-4.5 shrink-0" />{caption}</p>}
+          {facts !== undefined && <p data-screen-withheld={photo || pdf || media !== undefined ? "" : undefined} className="mt-2.5 mb-5 flex items-start gap-2.5 text-sm wrap-anywhere text-muted-foreground"><span aria-hidden data-facts-slot className="size-4.5 shrink-0" />{caption}</p>}
           {state.attempt.outcome === "Unknown" && state.offered.item === state.item && state.offered.revision === state.revision && <Alert variant="warn">Offer unconfirmed</Alert>}
           {!usable(state) && <Alert variant="warn">File unavailable</Alert>}
           {state.content.status === "Loading" && <Spinner label="Opening the file" />}
           {state.content.status === "Failed" && <Alert variant="warn">{state.why === "Locked" ? "Locked PDF" : state.why === "TooLarge" ? "File too large" : state.why === "TooSlow" ? "PDF timed out" : state.why === "Unsealed" ? "PDF blocked" : "Can't preview file"}</Alert>}
           {state.drawing.status === "Failed" && <Alert variant="warn">{state.why === "Unsealed" ? "Page blocked" : "Can't preview page"}</Alert>}
           {mine && content.text !== undefined && <TextCards name={name} text={content.text} />}
-          {mine && state.kind === "Photo" && content.uri !== undefined && <img alt={name} src={content.uri} decoding="async" className="mx-auto w-full max-h-[55dvh] object-contain" />}
+          {mine && photo && content.uri !== undefined && <img alt={name} src={content.uri} data-alpha-files-preview-image="" data-screen-withheld=""
+            decoding="async" className="mx-auto w-full max-h-[55dvh] object-contain" />}
           {media !== undefined && mediaSource !== undefined && file !== undefined && <MediaPreview
             runtime={runtime} state={state} media={media} mediaSource={mediaSource} name={name} file={file} grant={grant}
             previewRef={previewRef} contentShelf={contentShelf} screenAllowed={mediaLayer !== undefined} canPlay={owner(play)} />}

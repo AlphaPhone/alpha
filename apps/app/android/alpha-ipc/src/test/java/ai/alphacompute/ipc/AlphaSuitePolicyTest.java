@@ -1807,7 +1807,7 @@ public final class AlphaSuitePolicyTest {
         var wrongFilePackage = new ThinNotesObservation.Profile(new AlphaSuitePolicy.AppRule(app.id(), app.view(), app.surface(),
             "com.example.files", app.agentRoutePrefixes(), app.cloudRoutePrefixes(), app.secureStoreSlots(), app.imageOnly()),
             ThinNotesObservation.APP_ACTION);
-        for (String label : List.of("Open folder in position 2", "Open PDF in position 2", "Open audio in position 2",
+        for (String label : List.of("Open folder in position 2", "Open PDF in position 2", "Open image in position 2", "Open audio in position 2",
             "Open video in position 2", "Go to folder in path position 2")) {
             String position = retry.replace("Retry", label);
             var positionOffer = ThinNotesObservation.offer(files, position);
@@ -1833,6 +1833,7 @@ public final class AlphaSuitePolicyTest {
             assertNull(ThinNotesObservation.offer(new ThinNotesObservation.Profile(files.app(), ThinNotesObservation.ACTION), position));
         }
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open pdf in position 2")));
+        assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open Image in position 2")));
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open Audio in position 2")));
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "Open Video in position 2")));
         assertNull(ThinNotesObservation.offer(files, retry.replace("Retry", "go to folder in path position 2")));

@@ -28,7 +28,7 @@ import { useMachine as useScan } from "../../gen/app__files__scan.react.ts";
 import { canStart as canStartScanner, type Scan as Scanner } from "../../gen/app__files__scan.ts";
 import { useMachine as usePreview } from "../../gen/app__files__preview.react.ts";
 import { showing as showingPreview, type Preview as PreviewState } from "../../gen/app__files__preview.ts";
-import { Opened, viewListedPreview } from "./preview.vibe";
+import { isListedPreviewKind, Opened, viewListedPreview, type ListedPreviewKind } from "./preview.vibe";
 import { listedPreviewDrawn, Preview, RecentFiles } from "./Preview.tsx";
 import { Trash, Undo } from "./Trash.tsx";
 import type { TrashFacts } from "./trashFacts.vibe";
@@ -506,14 +506,10 @@ type ListedOpen = Extract<FilesEvent, { type: "openFolder" | "view" }>;
 const maxListedPosition = 999_999_999;
 const listedPreviewNames = {
   Pdf: { name: "PDF", layer: "files-preview" },
+  Image: { name: "image", layer: "files-preview" },
   Audio: { name: "audio", layer: "files-preview-audio" },
   Video: { name: "video", layer: "files-preview-video" },
-} as const;
-type ListedPreviewKind = keyof typeof listedPreviewNames;
-
-function listedPreviewKind(kind: Kind): kind is ListedPreviewKind {
-  return kind === "Pdf" || kind === "Audio" || kind === "Video";
-}
+} satisfies Record<ListedPreviewKind, { readonly name: string; readonly layer: string }>;
 
 const listedPresses = new WeakMap<HTMLButtonElement, () => Promise<void>>();
 
@@ -536,7 +532,7 @@ function captureListedOpen(button: HTMLButtonElement, { runtime, state, folderNa
   if (!current(before)) return undefined;
   if (open.type === "view") {
     const kind = item.kind;
-    if (!listedPreviewKind(kind)) return undefined;
+    if (!isListedPreviewKind(kind)) return undefined;
     let viewer: number | undefined;
     return {
       async open() {
@@ -598,9 +594,9 @@ const Listing = memo(function Listing(props: ListingProps) {
         const detail = summaryOf(runtime, item, showFolder, today);
         const action = selecting ? toggle : open;
         const canClick = owner(action);
-        const privateMedia = item.kind === "Audio" || item.kind === "Video";
+        const privateMedia = item.kind === "Image" || item.kind === "Audio" || item.kind === "Video";
         const listedTarget = action.type === "openFolder" ? { name: "folder", layer: "files-library" }
-          : action.type === "view" && listedPreviewKind(item.kind) ? listedPreviewNames[item.kind] : undefined;
+          : action.type === "view" && isListedPreviewKind(item.kind) ? listedPreviewNames[item.kind] : undefined;
         const offered = folderNavigation !== undefined && position < maxListedPosition && canClick
           && (folderNavigation.standalone || privateMedia) && listedTarget !== undefined && action.type !== "toggle"
           ? { action, target: listedTarget } : undefined;

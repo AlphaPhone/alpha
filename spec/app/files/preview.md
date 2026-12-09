@@ -46,6 +46,13 @@ listing or position is refused. A failed PDF read never opens Android's
 external chooser or confirms that the page has drawn. The filename, path
 and document contents stay on the phone.
 
+In Files in the Launcher and as its own app, **Open image in position N**
+uses the same numbered row in a settled storage listing. The phone's file
+type must be an image. Alpha confirms the press after that file's image
+appears in its own preview at the listed revision. A missing or broken
+image never confirms the press or opens another app. The filename, path
+and image stay on the phone. Closing brings back the same listing.
+
 ### The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries
 
 Viewers are numbered as they open; no viewer is showing when the number is

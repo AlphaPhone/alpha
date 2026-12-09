@@ -557,8 +557,8 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
   const overlay = Array.from(doc.querySelectorAll(layers))
     .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
-  const mediaPreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
-  const front = overlay ?? (mediaPreview !== null && mediaPreview.closest(away) === null && rendered(mediaPreview) ? mediaPreview : undefined);
+  const filePreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-files-image-preview],[data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
+  const front = overlay ?? (filePreview !== null && filePreview.closest(away) === null && rendered(filePreview) ? filePreview : undefined);
   if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;

@@ -6,6 +6,7 @@ import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Scan } from "../gen/app__files__scan.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
 import assistant from "../src/assistant/index.tsx";
+import { seeScreen } from "../src/assistant/screen-dom.ts";
 import type { ThinWebScreenBridge } from "../src/assistant/thin-web-screen.ts";
 import filesArea from "../src/files/index.tsx";
 import { changeDraft, readDraft, type StoredPage } from "../src/files/scanStore.vibe";
@@ -300,6 +301,107 @@ it.each([
       expect([bridge.perform(playId), bridge.perform(pauseId), bridge.perform(staleMute)]).toEqual(["refused", "refused", "refused"]);
     }
     expect(world.files.texts[path]).toBe(bytes);
+  } finally {
+    await closeAll();
+  }
+}, 30_000);
+
+// spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
+it.each(["Launcher", "standalone Files"] as const)('Opens a visible stored image in %s (spec/app/files/preview.md, "Story: Look at a file")', async (surface) => {
+  const name = "Private preview fixture.png";
+  const brokenName = "Private unreadable fixture.png";
+  const bytes = String.fromCharCode(...new Uint8Array(await (await scannedPage(23)).arrayBuffer()));
+  const seed = (world: FilesScene) => {
+    world.files.drawsPages = true;
+    for (const [file, data] of [[name, bytes], [brokenName, "Invalid local PNG"]] as const) {
+      const path = `Documents/${file}`;
+      world.files.texts[path] = data;
+      world.files.stored.push({ volume: "primary", path, directory: false, mimeType: "image/png", size: data.length, modified: 8 });
+    }
+  };
+  try {
+    const opening = "open-listed-image";
+    const launcher = surface === "Launcher" ? await openLauncherFiles(opening, { type: "screen_press", label: "Open image in position 1" }, seed) : undefined;
+    const world: FilesScene = launcher?.world ?? { ...scene(), phone: true, image: true };
+    if (launcher === undefined) {
+      seed(world);
+      await page.viewport(390, 844);
+      await openOver(fakeWorld(world), only("view:Files", "notice"), { world, surface: { mode: "app", view: "Files" } });
+    }
+    await page.getByRole("button", { name: "Internal storage", exact: true }).click();
+    const listing = page.getByRole("group", { name: "Listed", exact: true });
+    await listing.getByRole("button", { name: "Documents", exact: true }).click();
+    const labelFor = async (file: string) => {
+      const row = listing.getByRole("button", { name: file, exact: true });
+      await expect.element(row).toBeVisible();
+      return `Open image in position ${Array.from(listing.element().children).findIndex((entry) => entry.contains(row.element())) + 1}`;
+    };
+    const label = await labelFor(name);
+    const retained = listing.element();
+    const stored = structuredClone(world.files.stored);
+    const bridge = (window as Window & { alphaThinScreen?: ThinWebScreenBridge }).alphaThinScreen;
+    const offered = (label: string) => bridge?.read()?.offer?.controls.find((control) => control.label === label)?.id;
+    const closedExternal = [...world.files.opened];
+    const privateDetails = /Private (preview|unreadable) fixture|Documents\/|data:image/u;
+    const dock = page.getByRole("region", { name: "Ask Alpha", exact: true });
+    let handle: string | undefined;
+    if (launcher !== undefined) {
+      const review = textReview(world.notes.owner, opening, { type: "screen_press", label });
+      world.telephony.textReview = review;
+      await dock.getByRole("button", { name: "Open conversation" }).click();
+      await dock.getByRole("textbox", { name: "Message Alpha", exact: true }).fill(`Press ${label}`);
+      world.ask.metadata = [];
+      world.ask.nextReplyChunks = ["Opening the image."];
+      world.ask.nextActions = () => bindDirect(world, review);
+      await dock.getByRole("button", { name: "Send", exact: true }).click();
+      await deviceReceipts(launcher.alpha, review).toEqual([expect.objectContaining({ outcome: "applied", operationId: opening })]);
+      const metadata = world.ask.metadata?.at(-1);
+      expect(metadata).toMatchObject({ screen: { view: "files", controls: expect.arrayContaining([{ role: "button", label }]) } });
+      expect(JSON.stringify(metadata)).not.toMatch(privateDetails);
+    } else {
+      await expect.poll(() => offered(label)).toBeDefined();
+      const offer = bridge?.read()?.offer;
+      handle = offer?.controls.find((control) => control.label === label)?.id;
+      if (bridge === undefined || handle === undefined) throw new Error("Files did not offer the visible stored image");
+      expect(JSON.stringify(offer)).not.toMatch(privateDetails);
+      const result = bridge.perform(handle);
+      await expect.poll(() => result === "pending" ? bridge.status(handle ?? "") : result).toBe("applied");
+    }
+    const preview = page.getByRole("dialog", { name: "Image preview", exact: true });
+    const picture = preview.getByRole("img", { name, exact: true });
+    await expect.element(picture).toBeVisible();
+    const img = picture.element();
+    if (!(img instanceof HTMLImageElement)) throw new Error("Files did not mount an image");
+    expect([img.complete, img.naturalWidth, img.naturalHeight, img.currentSrc]).toEqual([true, 23, 50, `data:image/png;base64,${btoa(bytes)}`]);
+    const screen = seeScreen(document);
+    expect(screen?.root).toBe(preview.element());
+    expect(screen?.layer).toBe("Image preview");
+    await expect.element(preview.getByRole("button", { name: `Rename ${name}`, exact: true })).toBeEnabled();
+    expect(screen?.controls.some(({ control }) => control.role === "button" && control.label === "Rename")).toBe(true);
+    expect(JSON.stringify([screen?.text, screen?.controls.map(({ control }) => control)])).not.toMatch(/Private (preview|unreadable) fixture|Internal storage|Documents|data:image/u);
+    if (launcher !== undefined) await minimizeFilesChat(dock);
+    await preview.getByRole("button", { name: "Close", exact: true }).click();
+    await expect.element(preview).not.toBeInTheDocument();
+    expect([img.isConnected, listing.element()]).toEqual([false, retained]);
+    if (bridge !== undefined && handle !== undefined) {
+      expect(bridge.perform(handle)).toBe("refused");
+      const broken = await labelFor(brokenName);
+      await expect.poll(() => offered(broken)).toBeDefined();
+      const brokenHandle = offered(broken);
+      if (brokenHandle === undefined) throw new Error("Files did not offer the visible image before reading it");
+      expect(bridge.perform(brokenHandle)).toBe("pending");
+      const brokenPicture = preview.getByRole("img", { name: brokenName, exact: true });
+      await expect.element(brokenPicture).toBeVisible();
+      await expect.poll(() => {
+        const img = brokenPicture.element();
+        return img instanceof HTMLImageElement && img.complete && img.naturalWidth === 0;
+      }).toBe(true);
+      await expect.poll(() => bridge.status(brokenHandle), { timeout: 6_000 }).toBe("uncertain");
+      await preview.getByRole("button", { name: "Close", exact: true }).click();
+      await expect.element(preview).not.toBeInTheDocument();
+      expect(listing.element()).toBe(retained);
+    }
+    expect([world.files.opened, world.files.stored, world.files.texts[`Documents/${name}`]]).toEqual([closedExternal, stored, bytes]);
   } finally {
     await closeAll();
   }
