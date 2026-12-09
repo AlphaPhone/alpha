@@ -4,6 +4,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaCoreSignInHost;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BillingReturn;
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -729,13 +730,23 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
     private void handleAgentRequest(String callId, JSONObject options) {
         String id = options.optString("id", "");
         String resolvedId = id.isEmpty() ? UUID.randomUUID().toString() : id;
-        FailCode refused = askAgent(options, resolvedId, false, new AgentChannel.Listener() {
+        PreparedAgentAsk prepared = prepareAgentAsk(options);
+        FailCode refused = dispatchPreparedAsk(prepared, resolvedId, false, new AgentChannel.Listener() {
             @Override public void head(String id, long index, int status, Map<String, String> headers) {}
             @Override public void chunk(String id, long index, byte[] data) {}
             @Override public void event(String id, long index, JSONObject event) {}
 
             @Override public void settled(String id, Outcome outcome, byte[] body) {
                 if (outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.RESPONSE) {
+                    if (prepared.viewClientId() != null) {
+                        AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                            appContext,
+                            AgentService.channel(),
+                            body,
+                            prepared.viewClientId(),
+                            browserReviewer()
+                        );
+                    }
                     resolveCall(callId, agentResponseJson(outcome.status(), body));
                 } else {
                     FailCode code = outcome.kind() == ai.eliza.os.agent.ChannelPolicy.OutcomeKind.FAILED
@@ -751,7 +762,11 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
     private void handleAgentStream(String callId, JSONObject options) {
         String id = options.optString("id", "");
-        FailCode refused = askAgent(options, id, true, new AgentChannel.Listener() {
+        PreparedAgentAsk prepared = prepareAgentAsk(options);
+        AlphaHeadlessViewOpenHandler.SseViewScanner scanner = prepared.viewClientId() == null
+            ? null
+            : new AlphaHeadlessViewOpenHandler.SseViewScanner(prepared.viewClientId());
+        FailCode refused = dispatchPreparedAsk(prepared, id, true, new AgentChannel.Listener() {
             @Override public void head(String streamId, long index, int status, Map<String, String> headers) {
                 JSONObject frame = agentFrame(streamId, "head", index);
                 JSONObject named = new JSONObject();
@@ -769,6 +784,16 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             }
 
             @Override public void chunk(String streamId, long index, byte[] data) {
+                if (scanner != null) {
+                    AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.acceptChunk(data);
+                    if (preparedView != null) {
+                        AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, AgentService.channel(), preparedView);
+                    }
+                    AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
+                    if (browserOpen != null && browserOpen.atOnce()) {
+                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, browserOpen, null);
+                    }
+                }
                 JSONObject frame = agentFrame(streamId, "chunk", index);
                 try {
                     frame.put("dataBase64", Base64.encodeToString(data, Base64.NO_WRAP));
@@ -780,6 +805,21 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             @Override public void event(String streamId, long index, JSONObject event) {}
 
             @Override public void settled(String streamId, Outcome outcome, byte[] body) {
+                if (scanner != null) {
+                    scanner.finish();
+                    AlphaHeadlessViewOpenHandler.PreparedView preparedView = scanner.latest();
+                    if (preparedView != null) {
+                        AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, AgentService.channel(), preparedView);
+                    }
+                    AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen = scanner.latestBrowserOpen();
+                    if (browserOpen != null) {
+                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
+                            appContext,
+                            browserOpen,
+                            browserReviewer()
+                        );
+                    }
+                }
                 emitPluginEvent("ElizaAgent", "streamEnd", agentEnding(streamId, outcome));
             }
         });
@@ -827,7 +867,17 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         }
     }
 
-    private FailCode askAgent(JSONObject options, String id, boolean streamed, AgentChannel.Listener listener) {
+    record PreparedAgentAsk(
+        String method,
+        String path,
+        byte[] body,
+        Map<String, Object> headers,
+        String viewClientId
+    ) {}
+
+    private PreparedAgentAsk prepareAgentAsk(JSONObject options) {
+        String method = options.optString("method", "");
+        String path = options.optString("path", "");
         Object body = options.opt("body");
         String text = body == null || body == JSONObject.NULL
             ? null
@@ -841,14 +891,75 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 headers.put(key, obj.opt(key));
             }
         }
+        return prepareCoreScreenAgentAsk(
+            BuildConfig.ALPHA_CORE_HEADLESS && coreScreenTurn != null,
+            method,
+            path,
+            bytes,
+            headers,
+            (turnMethod, turnPath, turnBody) ->
+                AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(appContext, suitePolicy, turnMethod, turnPath, turnBody)
+        );
+    }
+
+    /** Enriches a conversation turn body with the Core screen's view context. */
+    @FunctionalInterface
+    interface TurnEnrichment {
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody enrich(String method, String path, byte[] body);
+    }
+
+    static PreparedAgentAsk prepareCoreScreenAgentAsk(
+        boolean headlessCoreScreenTurn,
+        String method,
+        String path,
+        byte[] rawBody,
+        Map<String, Object> headers,
+        TurnEnrichment enrichment
+    ) {
+        byte[] outgoingBody = rawBody;
+        String viewClientId = null;
+        if (headlessCoreScreenTurn
+            && rawBody != null
+            && rawBody.length > 0
+            && AlphaHeadlessViewOpenHandler.isConversationTurnRequest(method, path)) {
+            AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched = enrichment.enrich(method, path, rawBody);
+            outgoingBody = enriched.body();
+            viewClientId = enriched.clientId();
+            if (viewClientId == null) {
+                viewClientId = AlphaHeadlessViewOpenHandler.extractBoundClientId(outgoingBody);
+            }
+        }
+        return new PreparedAgentAsk(method, path, outgoingBody, headers, viewClientId);
+    }
+
+    private AlphaHeadlessViewOpenHandler.BrowserOpenReviewer browserReviewer() {
+        return (title, detail, approveLabel, cancelLabel, choose) -> {
+            if (BuildConfig.ALPHA_CORE_HEADLESS) {
+                try {
+                    AlphaFloatingOverlayController.shared(appContext)
+                        .onProposalReview(title, detail, approveLabel, cancelLabel, choose);
+                    return;
+                } catch (RuntimeException ignored) {
+                }
+            }
+            choose.accept(false);
+        };
+    }
+
+    private FailCode dispatchPreparedAsk(
+        PreparedAgentAsk prepared,
+        String id,
+        boolean streamed,
+        AgentChannel.Listener listener
+    ) {
         return AgentService.channel().ask(
             owner,
             id,
-            options.optString("method", ""),
-            options.optString("path", ""),
+            prepared.method(),
+            prepared.path(),
             streamed,
-            bytes,
-            headers,
+            prepared.body(),
+            prepared.headers(),
             listener
         );
     }

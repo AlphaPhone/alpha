@@ -28,6 +28,7 @@ import android.util.Log;
 import android.view.Display;
 import java.io.IOException;
 import java.io.ByteArrayOutputStream;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Locale;
@@ -132,7 +133,27 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         void onLeaseRequested(String packageName, String appLabel);
         void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps);
         default void onScreenReview(String title, String detail, Consumer<Boolean> choose) { choose.accept(false); }
+        default void onProposalReview(
+            String title,
+            String detail,
+            String approveLabel,
+            String cancelLabel,
+            Consumer<Boolean> choose
+        ) {
+            choose.accept(null);
+        }
     }
+
+    /** Structured non-sensitive Browser page snapshot captured for Turn 4 {@code metadata.browserPage}. */
+    public record BrowserPageSnapshot(
+        String tabId,
+        String revision,
+        String url,
+        String title,
+        long capturedAt,
+        String text,
+        boolean truncated
+    ) {}
 
     /** Policy-gated screen context captured before expanding the Ask Alpha sheet. */
     public static final class ScreenSnapshot {
@@ -144,6 +165,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         public final String summary;
         public final int readableNodes;
         public final boolean ownedDirectActionApp;
+        public final BrowserPageSnapshot browserPage;
+        final String visibleText;
 
         ScreenSnapshot(
             String packageName,
@@ -154,7 +177,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String summary,
             int readableNodes
         ) {
-            this(packageName, appLabel, webUri, protectedScreen, blockedTarget, summary, readableNodes, false);
+            this(packageName, appLabel, webUri, protectedScreen, blockedTarget, summary, readableNodes, false, null, "");
         }
 
         ScreenSnapshot(
@@ -167,6 +190,21 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             int readableNodes,
             boolean ownedDirectActionApp
         ) {
+            this(packageName, appLabel, webUri, protectedScreen, blockedTarget, summary, readableNodes, ownedDirectActionApp, null, "");
+        }
+
+        ScreenSnapshot(
+            String packageName,
+            String appLabel,
+            String webUri,
+            boolean protectedScreen,
+            boolean blockedTarget,
+            String summary,
+            int readableNodes,
+            boolean ownedDirectActionApp,
+            BrowserPageSnapshot browserPage,
+            String visibleText
+        ) {
             this.packageName = packageName;
             this.appLabel = appLabel;
             this.webUri = webUri;
@@ -175,6 +213,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             this.summary = summary;
             this.readableNodes = readableNodes;
             this.ownedDirectActionApp = ownedDirectActionApp;
+            this.browserPage = browserPage;
+            this.visibleText = visibleText == null ? "" : visibleText;
         }
 
         public boolean canShare() {
@@ -207,6 +247,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final Handler voiceHandler = new Handler(Looper.getMainLooper());
 
     private static final int MAX_SCREEN_JPEG_BYTES = 1_500_000;
+    private static final int MAX_BROWSER_PAGE_URL_CHARS = 2_048;
+    private static final int MAX_BROWSER_PAGE_TITLE_CHARS = 300;
+    private static final int MAX_BROWSER_PAGE_TEXT_CHARS = 6_000;
+    private static final int MAX_BROWSER_A11Y_TEXT_CHARS = 4_000;
+    private static final Pattern BROWSER_TOKEN_PATTERN = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._:@=+-]{0,255}$");
     private static final String NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser";
     private static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
 
@@ -218,6 +263,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile Function<Runnable, AutoCloseable> readySubscriber = AlphaAgentService::onReady;
     private volatile long agentReadyTimeoutMs = AGENT_READY_TIMEOUT_MS;
     private volatile long agentReadyPollMs = AGENT_READY_POLL_MS;
+    private volatile AlphaHeadlessDeviceActionClient deviceActionClient;
     private final AlphaVoiceNoiseGate.LevelBargeInGuard bargeInGuard = new AlphaVoiceNoiseGate.LevelBargeInGuard();
     private AlphaCoreSpeechHost speechHost;
     private volatile String conversationId = "";
@@ -254,6 +300,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         };
         this.screenJpeg = screenJpeg != null ? screenJpeg : this::captureScreenJpeg;
         this.ensureAgentStarted = () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
+        this.deviceActionClient = new AlphaHeadlessDeviceActionClient(this.appContext);
+    }
+
+    void setDeviceActionClientForTest(AlphaHeadlessDeviceActionClient client) {
+        AlphaHeadlessDeviceActionClient previous = this.deviceActionClient;
+        this.deviceActionClient = client;
+        if (previous != null && previous != client) {
+            previous.close();
+        }
     }
 
     void setSpeechDispatchForTest(SpeechDispatch speechDispatchOverride) {
@@ -346,22 +401,43 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             summary.append("\nURL: ").append(webUri.trim());
         }
         int readable = 0;
+        StringBuilder fullVisible = new StringBuilder();
+        boolean collectBrowserText = isBrowserAppPackage(pkg);
         if (nodes != null && !nodes.isEmpty()) {
             StringBuilder items = new StringBuilder();
             for (AlphaAccessibilityService.SerializedNode node : nodes) {
                 if (node == null || node.sensitive) continue;
                 String text = firstNonBlank(node.text, node.contentDescription, node.hintText);
                 if (text.isEmpty()) continue;
-                if (readable > 0) items.append(" | ");
-                items.append(truncate(text, 64));
-                readable++;
-                if (readable >= MAX_CONTEXT_NODES) break;
+                if (collectBrowserText && fullVisible.length() < MAX_BROWSER_A11Y_TEXT_CHARS) {
+                    if (fullVisible.length() > 0) fullVisible.append('\n');
+                    fullVisible.append(text.trim());
+                }
+                if (readable < MAX_CONTEXT_NODES) {
+                    if (readable > 0) items.append(" | ");
+                    items.append(truncate(text, 64));
+                    readable++;
+                }
             }
             if (readable > 0) {
                 summary.append("\nVisible on screen: ").append(items);
             }
         }
-        ScreenSnapshot base = new ScreenSnapshot(pkg, appLabel, webUri, false, false, summary.toString(), readable);
+        String visibleText = fullVisible.length() == 0
+            ? ""
+            : truncate(fullVisible.toString(), MAX_BROWSER_A11Y_TEXT_CHARS);
+        ScreenSnapshot base = new ScreenSnapshot(
+            pkg,
+            appLabel,
+            webUri,
+            false,
+            false,
+            summary.toString(),
+            readable,
+            false,
+            null,
+            visibleText
+        );
         return applyActiveContext(base, activeContextJson);
     }
 
@@ -393,19 +469,36 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 return base;
             }
             JSONObject snapshot = root.optJSONObject("snapshot");
-            JSONObject meta = snapshot == null ? null : snapshot.optJSONObject("metadata");
+            JSONObject meta = snapshot == null
+                ? null
+                : (snapshot.optJSONObject("meta") != null
+                    ? snapshot.optJSONObject("meta")
+                    : snapshot.optJSONObject("metadata"));
+            String route = root.optString("route", "").trim();
             boolean ctxSensitive = root.optBoolean("sensitive", false)
                 || (snapshot != null && snapshot.optBoolean("sensitive", false))
-                || (meta != null && "true".equalsIgnoreCase(meta.optString("private", "")));
+                || (meta != null && "true".equalsIgnoreCase(meta.optString("private", "")))
+                || "/browser/private".equals(route);
             String appLabel = baseEmpty ? fallbackAppLabelFromPackage(ctxPkg, root.optString("view", "")) : base.appLabel;
             if (ctxSensitive) {
-                return new ScreenSnapshot(ctxPkg, appLabel, null, true, false, "", 0);
+                return new ScreenSnapshot(ctxPkg, appLabel, null, true, false, "", 0, false, null, "");
             }
-            String ctxUrl = extractValidWebUrl(meta == null ? "" : firstNonBlank(meta.optString("url", ""), meta.optString("webUri", "")));
-            String resolvedUri = (base != null && base.webUri != null && !base.webUri.isBlank())
-                ? base.webUri.trim()
-                : ctxUrl;
+            JSONObject browserPageJson = snapshot == null ? null : snapshot.optJSONObject("browserPage");
+            BrowserPageSnapshot parsedPage = isBrowserAppPackage(ctxPkg)
+                ? parseBrowserPageSnapshot(browserPageJson, root, snapshot, meta)
+                : null;
+            String ctxUrl = extractValidWebUrl(firstNonBlank(
+                parsedPage == null ? "" : parsedPage.url(),
+                meta == null ? "" : meta.optString("url", ""),
+                meta == null ? "" : meta.optString("webUri", "")
+            ));
+            String resolvedUri = (ctxUrl != null && !ctxUrl.isEmpty())
+                ? ctxUrl
+                : (base != null && base.webUri != null && !base.webUri.isBlank() ? base.webUri.trim() : null);
             String pageSummary = snapshot == null ? "" : snapshot.optString("summary", "").trim();
+            String pageTitle = parsedPage != null && !parsedPage.title().isEmpty()
+                ? parsedPage.title()
+                : (meta == null ? "" : meta.optString("title", "").trim());
             String host = meta == null ? "" : meta.optString("host", "").trim();
             StringBuilder summary = new StringBuilder();
             if (base != null && base.summary != null && !base.summary.isBlank()) {
@@ -413,8 +506,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             } else {
                 summary.append("App: ").append(appLabel).append(" (").append(ctxPkg).append(")");
             }
-            if (!pageSummary.isEmpty() && !summary.toString().contains(pageSummary)) {
-                summary.append("\nPage: ").append(truncate(pageSummary, 160));
+            String headline = firstNonBlank(pageTitle, pageSummary);
+            if (!headline.isEmpty() && !summary.toString().contains(headline)) {
+                summary.append("\nPage: ").append(truncate(headline, 160));
             }
             if (!host.isEmpty() && !summary.toString().contains(host)) {
                 summary.append("\nHost: ").append(truncate(host, 96));
@@ -423,13 +517,225 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 summary.append("\nURL: ").append(resolvedUri);
             }
             int readable = base == null ? 0 : base.readableNodes;
-            if (readable == 0 && (!pageSummary.isEmpty() || (resolvedUri != null && !resolvedUri.isEmpty()))) {
+            boolean hasPageText = parsedPage != null && !parsedPage.text().isBlank();
+            if (readable == 0 && (!headline.isEmpty() || hasPageText || (resolvedUri != null && !resolvedUri.isEmpty()))) {
                 readable = 1;
             }
-            return new ScreenSnapshot(ctxPkg, appLabel, resolvedUri, false, false, summary.toString(), readable);
+            String visibleText = base == null ? "" : base.visibleText;
+            return new ScreenSnapshot(
+                ctxPkg,
+                appLabel,
+                resolvedUri,
+                false,
+                false,
+                summary.toString(),
+                readable,
+                false,
+                parsedPage,
+                visibleText
+            );
         } catch (JSONException ignored) {
             return base;
         }
+    }
+
+    private static BrowserPageSnapshot parseBrowserPageSnapshot(
+        JSONObject browserPageJson,
+        JSONObject root,
+        JSONObject snapshot,
+        JSONObject meta
+    ) {
+        if (browserPageJson == null) return null;
+        String rawUrl = extractValidWebUrl(browserPageJson.optString("url", ""));
+        if (rawUrl == null) return null;
+        String tabId = sanitizeBrowserToken(
+            firstNonBlank(
+                browserPageJson.optString("tabId", ""),
+                snapshot == null ? "" : snapshot.optString("focusedEntityId", "")
+            ),
+            "tab-1"
+        );
+        String revision = sanitizeBrowserToken(browserPageJson.optString("revision", ""), "1");
+        String title = sanitizePlainLine(
+            firstNonBlank(
+                browserPageJson.optString("title", ""),
+                meta == null ? "" : meta.optString("title", ""),
+                snapshot == null ? "" : snapshot.optString("summary", "")
+            ),
+            MAX_BROWSER_PAGE_TITLE_CHARS
+        );
+        long capturedAt = browserPageJson.optLong("capturedAt", root == null ? 0L : root.optLong("updatedAtMs", 0L));
+        if (capturedAt < 0L) capturedAt = 0L;
+        String rawText = browserPageJson.optString("text", "");
+        SanitizedLines sanitized = sanitizePlainLines(rawText, MAX_BROWSER_PAGE_TEXT_CHARS);
+        boolean truncated = browserPageJson.optBoolean("truncated", false) || sanitized.truncated();
+        return new BrowserPageSnapshot(tabId, revision, rawUrl, title, capturedAt, sanitized.text(), truncated);
+    }
+
+    private record SanitizedLines(String text, boolean truncated) {}
+
+    /** Normalizes an HTTPS web address to canonical WHATWG {@code URL.parse(v).href} form accepted by {@code agent.mjs}. */
+    static String canonicalHttpsBrowserPageUrl(String raw) {
+        if (raw == null) return null;
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty() || trimmed.length() > 8_192) return null;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char ch = trimmed.charAt(i);
+            if (ch <= 0x20 || ch == 0x7F) return null;
+        }
+        try {
+            URI uri = new URI(trimmed);
+            if (!"https".equalsIgnoreCase(uri.getScheme())) return null;
+            String host = uri.getHost();
+            String rawAuthority = uri.getRawAuthority();
+            if (host == null || host.isBlank() || rawAuthority == null || rawAuthority.isBlank()) return null;
+            if (uri.getRawUserInfo() != null || rawAuthority.indexOf('@') >= 0) return null;
+            int port = uri.getPort();
+            String lowerHost = host.toLowerCase(Locale.ROOT);
+            String canonicalAuthority = (port > 0 && port != 443) ? (lowerHost + ":" + port) : lowerHost;
+            String rawPath = uri.getRawPath();
+            String canonicalPath = (rawPath == null || rawPath.isEmpty()) ? "/" : rawPath;
+            StringBuilder out = new StringBuilder("https://")
+                .append(canonicalAuthority)
+                .append(canonicalPath);
+            if (uri.getRawQuery() != null) {
+                out.append('?').append(uri.getRawQuery());
+            }
+            String result = out.toString();
+            if (result.length() > MAX_BROWSER_PAGE_URL_CHARS || result.indexOf('#') >= 0) {
+                return null;
+            }
+            return result;
+        } catch (Exception malformed) {
+            return null;
+        }
+    }
+
+    private static String sanitizeBrowserToken(String raw, String fallback) {
+        if (raw != null) {
+            String trimmed = raw.trim();
+            if (BROWSER_TOKEN_PATTERN.matcher(trimmed).matches()) {
+                return trimmed;
+            }
+            String cleaned = trimmed.replaceAll("[^A-Za-z0-9._:@=+-]", "");
+            if (!cleaned.isEmpty() && Character.isLetterOrDigit(cleaned.charAt(0))) {
+                return truncate(cleaned, 256);
+            }
+        }
+        return fallback;
+    }
+
+    private static int parseObservationRevision(String revision) {
+        if (revision == null || revision.isBlank()) return 1;
+        try {
+            long parsed = Long.parseLong(revision.trim());
+            if (parsed >= 1L && parsed <= Integer.MAX_VALUE) {
+                return (int) parsed;
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        return 1;
+    }
+
+    private static String sanitizePlainLine(String value, int maxChars) {
+        if (value == null || value.isEmpty()) return "";
+        String line = value
+            .replaceAll("[\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]", " ")
+            .replaceAll("\\s+", " ")
+            .trim();
+        if (line.length() > maxChars) {
+            line = line.substring(0, maxChars);
+        }
+        if (!line.isEmpty() && Character.isHighSurrogate(line.charAt(line.length() - 1))) {
+            line = line.substring(0, line.length() - 1);
+        }
+        return line;
+    }
+
+    private static SanitizedLines sanitizePlainLines(String value, int maxChars) {
+        if (value == null || value.isEmpty()) return new SanitizedLines("", false);
+        String normalized = value.replace("\r\n", "\n").replace('\r', '\n');
+        StringBuilder out = new StringBuilder(Math.min(normalized.length(), maxChars));
+        boolean truncated = false;
+        for (int i = 0; i < normalized.length(); i++) {
+            char ch = normalized.charAt(i);
+            if (ch == '\u2028' || ch == '\u2029') {
+                ch = '\n';
+            } else if ((ch < 0x20 && ch != '\t' && ch != '\n') || (ch >= 0x7F && ch <= 0x9F)) {
+                continue;
+            }
+            if (out.length() >= maxChars) {
+                truncated = true;
+                break;
+            }
+            out.append(ch);
+        }
+        String text = out.toString().trim();
+        if (!text.isEmpty() && Character.isHighSurrogate(text.charAt(text.length() - 1))) {
+            text = text.substring(0, text.length() - 1);
+        }
+        return new SanitizedLines(text, truncated);
+    }
+
+    private static void attachBrowserPageMetadata(JSONObject metadata, ScreenSnapshot screen) throws JSONException {
+        if (metadata == null || screen == null || screen.protectedScreen || screen.blockedTarget
+            || !isBrowserAppPackage(screen.packageName)) {
+            return;
+        }
+        BrowserPageSnapshot bp = screen.browserPage;
+        String canonicalUrl;
+        String tabId;
+        String revStr;
+        String title;
+        long capturedAt;
+        String text;
+        boolean truncated;
+        if (bp != null) {
+            canonicalUrl = canonicalHttpsBrowserPageUrl(bp.url());
+            if (canonicalUrl == null) return;
+            tabId = sanitizeBrowserToken(bp.tabId(), "tab-1");
+            revStr = sanitizeBrowserToken(bp.revision(), "1");
+            title = sanitizePlainLine(bp.title(), MAX_BROWSER_PAGE_TITLE_CHARS);
+            capturedAt = bp.capturedAt() > 0L ? bp.capturedAt() : System.currentTimeMillis();
+            SanitizedLines cleaned = sanitizePlainLines(bp.text(), MAX_BROWSER_PAGE_TEXT_CHARS);
+            text = cleaned.text();
+            truncated = bp.truncated() || cleaned.truncated();
+            if (text.isEmpty() && !screen.visibleText.isBlank()) {
+                SanitizedLines fallbackLines = sanitizePlainLines(screen.visibleText, MAX_BROWSER_PAGE_TEXT_CHARS);
+                text = fallbackLines.text();
+                truncated = fallbackLines.truncated();
+            }
+        } else {
+            canonicalUrl = canonicalHttpsBrowserPageUrl(screen.webUri);
+            if (canonicalUrl == null || screen.visibleText.isBlank()) return;
+            tabId = "tab-1";
+            revStr = "1";
+            title = sanitizePlainLine(screen.appLabel, MAX_BROWSER_PAGE_TITLE_CHARS);
+            capturedAt = System.currentTimeMillis();
+            SanitizedLines fallbackLines = sanitizePlainLines(screen.visibleText, MAX_BROWSER_PAGE_TEXT_CHARS);
+            text = fallbackLines.text();
+            truncated = fallbackLines.truncated();
+            if (text.isEmpty()) return;
+        }
+        JSONObject selectedObject = new JSONObject()
+            .put("kind", "browser-tab")
+            .put("id", tabId)
+            .put("revision", revStr);
+        JSONObject observation = new JSONObject()
+            .put("view", "browser")
+            .put("revision", parseObservationRevision(revStr))
+            .put("sensitive", false)
+            .put("selectedObject", selectedObject);
+        JSONObject browserPage = new JSONObject()
+            .put("tabId", tabId)
+            .put("revision", revStr)
+            .put("url", canonicalUrl)
+            .put("title", title)
+            .put("capturedAt", capturedAt)
+            .put("text", text)
+            .put("truncated", truncated);
+        metadata.put("observation", observation);
+        metadata.put("browserPage", browserPage);
     }
 
     private static String extractValidWebUrl(String raw) {
@@ -789,6 +1095,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 speechHost = null;
             }
         }
+        AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
+        if (devClient != null) {
+            devClient.close();
+        }
         bridgeClient.disconnect();
         worker.shutdownNow();
     }
@@ -971,11 +1281,14 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AlphaHeadlessViewOpenHandler.enrichTurnPayload(appContext, payload, headlessViewClientId);
             byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
             while (isTurnCurrent(turnGen)) {
+                AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
+                Map<String, Object> turnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
                 StreamTurnResult result = streamTurnInternal(
                     turnGen,
                     channel,
                     convId,
                     requestBody,
+                    turnHeaders,
                     screen,
                     speakReply,
                     new StreamedReply(prompt),
@@ -1125,6 +1438,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String text = baseText;
         if (shareScreen) {
             String context = screen.summary == null ? "" : screen.summary;
+            if (isBrowserAppPackage(screen.packageName) && screen.browserPage != null
+                && screen.browserPage.text() != null && !screen.browserPage.text().isBlank()) {
+                String excerpt = truncate(screen.browserPage.text(), 1200);
+                if (!context.contains(excerpt)) {
+                    context += (context.isEmpty() ? "" : "\n") + "Page text: " + excerpt;
+                }
+            }
             if (!vision.isEmpty()) context += (context.isEmpty() ? "" : "\n") + "Visual description: " + vision;
             if (!context.isEmpty()) text = "[Screen context]\n" + context + "\n[/Screen context]\n\n" + baseText;
         }
@@ -1137,6 +1457,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 .put("appMode", foregroundAppMode);
             if (screen.webUri != null && !screen.webUri.isBlank()) meta.put("webUri", screen.webUri);
             metadata.put("overlayContext", meta);
+            attachBrowserPageMetadata(metadata, screen);
         }
         if (quotedText != null && !quotedText.isBlank()) {
             metadata.put("quote", truncate(quotedText.trim(), 500));
@@ -1317,7 +1638,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     void streamTurn(AgentChannel channel, String convId, byte[] body, ScreenSnapshot screen, boolean speakReply,
         StreamedReply reply, long timeoutMs) throws Exception {
-        streamTurnInternal(-1L, channel, convId, body, screen, speakReply, reply, timeoutMs, false);
+        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false);
     }
 
     private StreamTurnResult streamTurnInternal(
@@ -1325,6 +1646,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         AgentChannel channel,
         String convId,
         byte[] body,
+        Map<String, Object> requestHeaders,
         ScreenSnapshot screen,
         boolean speakReply,
         StreamedReply reply,
@@ -1332,6 +1654,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean allowNotReadyRetry
     ) throws Exception {
         reply.viewChannel = channel;
+        Map<String, Object> safeHeaders = requestHeaders == null ? Map.of() : requestHeaders;
         ByteArrayOutputStream sseRemainder = new ByteArrayOutputStream();
         AtomicBoolean terminalReported = new AtomicBoolean(false);
         String path = "/api/conversations/" + convId + "/messages/stream";
@@ -1343,7 +1666,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             "POST",
             path,
             body,
-            Map.of(),
+            safeHeaders,
             new AgentChannel.Listener() {
                 @Override public void head(String id, long index, int status, Map<String, String> headers) {
                     if (status >= 400 && terminalReported.compareAndSet(false, true)) {
@@ -1409,6 +1732,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         } else {
                             if (speakReply && !finalText.isEmpty()) speakText(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
+                            AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowser = reply.pendingBrowserOpen;
+                            if (pendingBrowser != null) {
+                                reply.pendingBrowserOpen = null;
+                                AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(
+                                    appContext,
+                                    pendingBrowser,
+                                    listener::onProposalReview
+                                );
+                            }
+                            AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
+                            if (devClient != null && !safeHeaders.isEmpty()) {
+                                devClient.pollAndReviewPendingProposalsAsync(channel, listener::onProposalReview);
+                            }
                         }
                     }
                     refreshControlState();
@@ -1447,6 +1783,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean ready;
         boolean done;
         AgentChannel viewChannel;
+        final String turnScope = UUID.randomUUID().toString();
+        AlphaHeadlessViewOpenHandler.PreparedBrowserOpen pendingBrowserOpen;
 
         StreamedReply(String prompt) {
             quiet = QUIET.matcher(prompt).find();
@@ -1527,7 +1865,25 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 listener.onAssistantDelta(full);
             }
             if (reply.viewChannel != null) {
-                AlphaHeadlessViewOpenHandler.handleSseEventAsync(appContext, reply.viewChannel, obj, headlessViewClientId);
+                JSONArray actionResults = obj.optJSONArray("actionResults");
+                AlphaHeadlessViewOpenHandler.PreparedView preparedView =
+                    AlphaHeadlessViewOpenHandler.extractPreparedView(actionResults, headlessViewClientId);
+                if (preparedView != null) {
+                    AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(appContext, reply.viewChannel, preparedView);
+                }
+                AlphaHeadlessViewOpenHandler.PreparedBrowserOpen browserOpen =
+                    AlphaHeadlessViewOpenHandler.extractPreparedBrowserOpen(
+                        actionResults,
+                        headlessViewClientId,
+                        AlphaHeadlessViewOpenHandler.extractTurnKey(obj, reply.turnScope)
+                    );
+                if (browserOpen != null) {
+                    if (browserOpen.atOnce()) {
+                        AlphaHeadlessViewOpenHandler.dispatchBrowserOpenAsync(appContext, browserOpen, null);
+                    } else {
+                        reply.pendingBrowserOpen = browserOpen;
+                    }
+                }
             }
         } else if (!reply.ready && (type.isEmpty() || "token".equals(type) || "chunk".equals(type) || "delta".equals(type))) {
             if (obj.has("fullText")) {
