@@ -49,6 +49,7 @@ public final class AlphaApplication extends Application {
   if (main) AlphaAgentNoticesPlugin.observe(this, reader, null);
   if (main && BuildConfig.ALPHA_CORE_HEADLESS) {
    ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController.shared(this);
+   ai.alphacompute.alphaphone.headless.AlphaHeadlessWidgetSync.shared(this).start();
   }
   AlphaNotificationChannels.describe(this);
  }
