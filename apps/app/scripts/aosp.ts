@@ -2090,6 +2090,30 @@ export function renderNativePartnerDefaultLayout(baseXml: string): string {
   return updated;
 }
 
+/** Rewrites SystemUI's staged alpha-secure-camera.xml gesture package to the pure-native Alpha Camera. */
+export function renderNativeSecureCameraOverlay(baseXml: string): string {
+  const pattern = /(<string\s+name="config_cameraGesturePackage"[^>]*>)[^<]+(<\/string>)/;
+  if (!pattern.test(baseXml)) {
+    throw new Error("alpha-secure-camera.xml is missing config_cameraGesturePackage");
+  }
+  return baseXml.replace(pattern, "$1ai.alphacompute.native.camera$2");
+}
+
+function stageBrandingDirectory(output: string, withNativeUi: boolean): boolean {
+  if (!existsSync(place(SUITE_BRANDING_DIR))) return false;
+  copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
+  if (withNativeUi) {
+    const secureCameraOverlay = join(
+      output,
+      "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml",
+    );
+    if (existsSync(secureCameraOverlay)) {
+      writeFileSync(secureCameraOverlay, renderNativeSecureCameraOverlay(readFileSync(secureCameraOverlay, "utf8")));
+    }
+  }
+  return true;
+}
+
 function resolveNativeApkSource(nativeApksDir: string, spec: NativeSuiteApkSpec, sharedWithThinDir: boolean): string | undefined {
   const candidates = [
     spec.apkName,
@@ -2548,8 +2572,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       const stagedDirs: string[] = [];
       const stageOutputs = yield* attempt(() => {
         mkdirSync(output, { recursive: true });
-        if (existsSync(place(SUITE_BRANDING_DIR))) {
-          copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
+        if (stageBrandingDirectory(output, withNativeUi)) {
           stagedDirs.push("branding");
         }
         if (checked.modules.launcher3.enabled && existsSync(place(SUITE_LAUNCHER3_DIR))) {

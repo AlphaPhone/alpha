@@ -9,10 +9,14 @@ import {
   ALPHA_NEXT_WALLPAPER_SOURCE,
   FRAMEWORK_DEFAULT_WALLPAPER_REL,
   HEADLESS_CORE_APK_NAME,
+  NATIVE_CAMERA_PACKAGE,
+  PIXEL_NATIVE_PLATFORM_MODULES,
   PIXEL_NATIVE_SUITE_ENTRIES,
+  SYSTEMUI_SECURE_CAMERA_OVERLAY_REL,
   applyVerifiedSourcePatch,
   parseSuiteChecksums,
   rewritePartnerLayoutForNative,
+  rewriteSecureCameraOverlayForNative,
   stageDefaultWallpaper,
   stagePixelNativeSuite,
 } from "../src/commands/pixel-native-suite.ts";
@@ -238,8 +242,18 @@ describe("pixel-native-suite", () => {
     expect(suiteMk).toContain("branding/branding.mk");
     expect(suiteMk).toContain("native-suite/native-suite.mk");
     expect(suiteMk).toContain("launcher3/launcher3.mk");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)");
     expect(suiteMk).not.toContain("overlay/config/config.xml");
     expect(existsSync(path.join(stagedDir, "alpha-next-suite/overlay-config/config.xml"))).toBe(false);
+    for (const platformModule of PIXEL_NATIVE_PLATFORM_MODULES) {
+      expect(existsSync(path.join(stagedDir, "alpha-next-suite", platformModule, "Android.bp"))).toBe(true);
+      expect(existsSync(path.join(stagedDir, "alpha-next-suite", platformModule, `${platformModule}.mk`))).toBe(true);
+    }
+    const stagedSecureCamera = readFileSync(path.join(stagedDir, "alpha-next-suite", SYSTEMUI_SECURE_CAMERA_OVERLAY_REL), "utf8");
+    expect(stagedSecureCamera).toContain(`<string name="config_cameraGesturePackage" translatable="false">${NATIVE_CAMERA_PACKAGE}</string>`);
+    expect(stagedSecureCamera).not.toContain(">ai.alphacompute.camera<");
 
     const rolesConfig = readFileSync(path.join(stagedDir, "alpha-next-suite/roles/res/values/config.xml"), "utf8");
     expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
@@ -268,6 +282,8 @@ describe("pixel-native-suite", () => {
     expect(result.wallpaperSha256).toBe(expectedWallpaperSha);
 
     const suiteManifest = JSON.parse(readFileSync(result.suiteManifestFile, "utf8")) as {
+      readonly cameraGesturePackage: string;
+      readonly platformModules: readonly string[];
       readonly wallpaper: {
         readonly source: string;
         readonly overlayDrawable: string;
@@ -276,6 +292,8 @@ describe("pixel-native-suite", () => {
         readonly height: number;
       };
     };
+    expect(suiteManifest.cameraGesturePackage).toBe(NATIVE_CAMERA_PACKAGE);
+    expect(suiteManifest.platformModules).toEqual([...PIXEL_NATIVE_PLATFORM_MODULES]);
     expect(suiteManifest.wallpaper).toMatchObject({
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
@@ -283,6 +301,14 @@ describe("pixel-native-suite", () => {
       width: 1080,
       height: 2424,
     });
+  });
+
+  it("rewrites SystemUI secure-camera gesture package to native Alpha Camera and rejects missing keys", () => {
+    const baseXml = '<?xml version="1.0" encoding="utf-8"?>\n<resources><string name="config_cameraGesturePackage" translatable="false">ai.alphacompute.camera</string></resources>\n';
+    const rewritten = rewriteSecureCameraOverlayForNative(baseXml);
+    expect(rewritten).toContain(`<string name="config_cameraGesturePackage" translatable="false">${NATIVE_CAMERA_PACKAGE}</string>`);
+    expect(rewritten).not.toContain(">ai.alphacompute.camera<");
+    expect(() => rewriteSecureCameraOverlayForNative("<resources />")).toThrow(/config_cameraGesturePackage/);
   });
 
   it("curates the 4-column Launcher3 hotseat, pre-placed native widgets, top-down page 0 layout, and Ink Dark framework defaults", () => {

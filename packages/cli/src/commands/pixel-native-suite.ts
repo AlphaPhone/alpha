@@ -13,6 +13,15 @@ export const ALPHA_NEXT_WALLPAPER_SOURCE = "apps/app/aosp/wallpaper/alpha-next-w
 /** Staged AlphaFrameworkOverlay drawable path providing Android's boot default_wallpaper. */
 export const FRAMEWORK_DEFAULT_WALLPAPER_REL = "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png";
 
+/** Staged SystemUI overlay path configuring the double-tap power camera gesture target. */
+export const SYSTEMUI_SECURE_CAMERA_OVERLAY_REL = "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml";
+
+/** Native camera package substituted into SystemUI secure-camera overlay for native-UI Pixel builds. */
+export const NATIVE_CAMERA_PACKAGE = "ai.alphacompute.native.camera";
+
+/** Alpha OS platform modules staged alongside Launcher3 and the native app suite on Pixel 10a. */
+export const PIXEL_NATIVE_PLATFORM_MODULES = ["control-bridge", "sandboxed-play", "themes"] as const;
+
 /** Pure-native Alpha NEXT APK descriptor for production Pixel 10a suite staging. */
 export interface NativeSuiteEntry {
   readonly moduleName: string;
@@ -444,6 +453,15 @@ export function rewritePartnerLayoutForNative(xml: string): string {
   return rendered;
 }
 
+/** Rewrites SystemUI's staged alpha-secure-camera.xml gesture package to the pure-native Alpha Camera. */
+export function rewriteSecureCameraOverlayForNative(xml: string): string {
+  const pattern = /(<string\s+name="config_cameraGesturePackage"[^>]*>)[^<]+(<\/string>)/;
+  if (!pattern.test(xml)) {
+    throw new Error("alpha-secure-camera.xml is missing config_cameraGesturePackage");
+  }
+  return xml.replace(pattern, `$1${NATIVE_CAMERA_PACKAGE}$2`);
+}
+
 /** Validates the canonical Alpha OLED wallpaper PNG and stages it as AlphaFrameworkOverlay's default_wallpaper drawable. */
 export function stageDefaultWallpaper(repoRoot: string, suiteOut: string): StagedDefaultWallpaper {
   const sourcePath = path.join(repoRoot, ALPHA_NEXT_WALLPAPER_SOURCE);
@@ -762,6 +780,9 @@ function writeSuiteMakefile(suiteOut: string, thinApps: readonly ThinSuiteApp[],
     "$(call inherit-product, $(alpha_next_suite_dir)/branding/branding.mk)",
     "SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS += $(alpha_next_suite_dir)/branding/launcher-policy",
     "$(call inherit-product, $(alpha_next_suite_dir)/launcher3/launcher3.mk)",
+    "$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)",
+    "$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)",
+    "$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/native-suite/native-suite.mk)",
     "",
   ];
@@ -871,11 +892,25 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   rmSync(suiteOut, { recursive: true, force: true });
   mkdirSync(suiteOut, { recursive: true });
   copyTreeClean(path.join(options.repoRoot, "apps/app/aosp/branding"), path.join(suiteOut, "branding"));
+  const secureCameraOverlay = path.join(suiteOut, SYSTEMUI_SECURE_CAMERA_OVERLAY_REL);
+  if (!existsSync(secureCameraOverlay)) {
+    throw new Error(`Missing staged secure-camera overlay: ${secureCameraOverlay}`);
+  }
+  writeFileSync(secureCameraOverlay, rewriteSecureCameraOverlayForNative(readFileSync(secureCameraOverlay, "utf8")));
   const wallpaper = stageDefaultWallpaper(options.repoRoot, suiteOut);
   copyTreeClean(path.join(options.repoRoot, "apps/app/aosp/launcher3"), path.join(suiteOut, "launcher3"));
   const partnerLayout = path.join(suiteOut, "launcher3/partner/res/xml/partner_default_layout.xml");
   if (existsSync(partnerLayout)) {
     writeFileSync(partnerLayout, rewritePartnerLayoutForNative(readFileSync(partnerLayout, "utf8")));
+  }
+  for (const platformModule of PIXEL_NATIVE_PLATFORM_MODULES) {
+    const srcModuleDir = path.join(options.repoRoot, "apps/app/aosp", platformModule);
+    const bpFile = path.join(srcModuleDir, "Android.bp");
+    const mkFile = path.join(srcModuleDir, `${platformModule}.mk`);
+    if (!existsSync(bpFile) || !existsSync(mkFile)) {
+      throw new Error(`Missing required AOSP platform module files in ${srcModuleDir}`);
+    }
+    copyTreeClean(srcModuleDir, path.join(suiteOut, platformModule));
   }
 
   const nativeOut = path.join(suiteOut, "native-suite");
@@ -922,6 +957,8 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
       height: wallpaper.height,
     },
     headlessCore: { filename: HEADLESS_CORE_APK_NAME, sha256: headlessCoreSha256 },
+    cameraGesturePackage: NATIVE_CAMERA_PACKAGE,
+    platformModules: [...PIXEL_NATIVE_PLATFORM_MODULES],
     nativeApks: nativeSources.map(({ entry, filename }) => ({
       moduleName: entry.moduleName,
       apkName: entry.apkName,
