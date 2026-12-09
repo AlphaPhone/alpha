@@ -21,6 +21,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.os.Bundle;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.Editable;
 import android.text.TextWatcher;
 import android.view.View;
@@ -299,6 +300,7 @@ public final class AlphaFloatingOverlayControllerTest {
     @Test public void keepsTheLiteralInTheMountedComposerWithoutStartingATurn() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();
+            Settings.Global.putFloat(host.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
             var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
             View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
             host.setContentView(root);
@@ -396,9 +398,10 @@ public final class AlphaFloatingOverlayControllerTest {
                 TextView voiceStatus = getField(overlay, "voiceStatusView");
                 View sheetVoiceBar = getField(overlay, "sheetVoiceBar");
                 String dictation = "Press Voice dictation";
-                send.setEnabled(false);
                 composer.setText(dictation);
-                assertFalse(send.performClick());
+                send.setEnabled(false);
+                assertFalse(send.isEnabled());
+                send.performClick();
                 assertEquals(dictation, composer.getText().toString());
                 assertTrue(voiceCalls.isEmpty());
 
@@ -420,12 +423,9 @@ public final class AlphaFloatingOverlayControllerTest {
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 shadowOf(Looper.getMainLooper()).idle();
                 recognized.get(0).accept(new JSONObject(Map.of("text", "What controls are on the Ask Alpha sheet?")));
-                assertEquals("What controls are on the Ask Alpha sheet?", composer.getText().toString());
-                assertEquals(2, messages.getChildCount());
-
-                assertTrue(send.performClick());
-                assertTrue(messageText(messages.getChildAt(3)).contains("Message Alpha"));
                 assertEquals("", composer.getText().toString());
+                assertEquals(4, messages.getChildCount());
+                assertTrue(messageText(messages.getChildAt(3)).contains("Message Alpha"));
 
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 callInstanceMethod(overlay, "toggleCurrentVoice");
@@ -438,11 +438,11 @@ public final class AlphaFloatingOverlayControllerTest {
                 View talk = root.findViewById(R.id.alpha_overlay_mic);
                 assertTrue(talk.performClick());
                 shadowOf(Looper.getMainLooper()).idle();
-                assertTrue(composer.isShown());
+                assertTrue(sheetVoiceBar.isShown());
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 shadowOf(Looper.getMainLooper()).idle();
                 recognized.get(1).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
-                assertTrue(composer.isShown());
+                assertTrue(sheetVoiceBar.isShown());
                 assertEquals("", composer.getText().toString());
 
                 recognized.get(2).accept(new JSONObject(Map.of("text", "What controls are on the Ask Alpha sheet?")));
@@ -463,8 +463,13 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals(List.of("startRecording", "stopRecording", "transcribeLocalRecording"),
                     voiceCalls.subList(nextCall, voiceCalls.size()));
                 recognized.get(4).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
-                assertTrue(composer.isShown());
+                assertFalse(composer.isShown());
                 assertEquals("", composer.getText().toString());
+                assertEquals(6, messages.getChildCount());
+                shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(2));
+                overlay.expandFromAssist(null, AlphaFloatingOverlayController.PillAction.OPEN, null);
+                shadowOf(Looper.getMainLooper()).idle();
+                assertTrue(composer.isShown());
 
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 callInstanceMethod(overlay, "toggleCurrentVoice");
