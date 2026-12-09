@@ -943,6 +943,15 @@ Calendar retained the same unsaved reminder. **What do you see?** then
 reported **Calendar reminder draft**, keeping the private draft title
 out of both answers. Android calendar read and write permissions stayed
 denied. The owner discarded the synthetic draft after the check.
+
+With signed Core from `2e63c64ed8` and Calendar from `e5df3c230f`, the owner
+saved two synthetic events to the phone's calendar on a stock Android 35
+copy with zero accounts. Ask Alpha offered both event positions. **Open
+event in position 2** confirmed the exact later event and Calendar drew
+its saved time. **Back to calendar** returned to the same day and activity
+with both events intact. The screen descriptions kept the titles and
+times in Calendar.
+
 With Core and Photos from `fba2c26ee6`, **Crop** opened the decoded test
 image and **Cancel crop** returned to the same original preview. Core
 confirmed both actions. With the same Core and Clock from `1faa737179`,
