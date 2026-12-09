@@ -395,7 +395,9 @@ public final class AlphaPlatformBrokerService extends Service {
     ) {
         byte[] requestBytes;
         try {
-            requestBytes = PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES);
+            requestBytes = normalizeCloudRequestBody(
+                PfdStreams.unpack(inlineBody, bodyFd, AlphaIpcContract.MAX_PFD_BODY_BYTES)
+            );
         } catch (IOException failed) {
             String code = failed instanceof PfdStreams.PayloadTooLargeException ? "body-too-large" : "network";
             notifyCloudError(cb, callId, code, failed.getMessage());
@@ -745,6 +747,10 @@ public final class AlphaPlatformBrokerService extends Service {
             throw new SecurityException("Unauthorized IPC caller UID " + Binder.getCallingUid());
         }
         return pkg;
+    }
+
+    static byte[] normalizeCloudRequestBody(byte[] body) {
+        return body == null || body.length == 0 ? null : body;
     }
 
     static String buildTarget(String path, String queryJson) {
