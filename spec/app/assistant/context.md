@@ -1167,8 +1167,11 @@ The phone declares `screen.control.v1`, and the agent proposes a
 `screen_press` or a `screen_fill` that names a control by the label the
 turn's description gave it
 (eliza's device operations, `spec/agent/deviceActions/operations.md`
-there, has the rule the agent and the phone share). The phone finds the control again on
-the screen as it is now, by the same reading and the same matching, and
+there, has the rule the agent and the phone share). A direct proposal has
+the same owner message identifier as the reply that offered it. The phone
+passes that identifier to Eliza's executor, so actions in the same reply
+share its execution limit. The phone finds the control again on the
+screen as it is now, by the same reading and the same matching, and
 does nothing when the label names none or several, when the control is
 disabled, on a sensitive or withheld view, or once the owner's request or
 the described screen visit is no longer current. The phone binds the control
