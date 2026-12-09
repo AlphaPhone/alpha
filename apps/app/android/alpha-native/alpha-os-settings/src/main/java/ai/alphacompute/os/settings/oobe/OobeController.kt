@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.oobe
 
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
+import ai.alphacompute.os.settings.bridge.SettingsJson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -45,6 +46,11 @@ data class OobeDeviceBasics(
     val wifiConnected: Boolean = false,
     val networkConnected: Boolean = false,
     val wifiLimited: Boolean = false,
+)
+
+data class OobeCorePermissionFacts(
+    val recordAudioGranted: Boolean? = null,
+    val overlayGranted: Boolean? = null,
 )
 
 object OobeDeviceBasicsFormatter {
@@ -281,6 +287,17 @@ class OobeController(
         }
     }
 
+    fun applyCorePermissionFacts(facts: OobeCorePermissionFacts) {
+        _state.update { current ->
+            current.copy(
+                hasMicPermission = facts.recordAudioGranted ?: systemAdapter.hasRecordAudioPermission(),
+                hasOverlayPermission = systemAdapter.canDrawOverlays() || (facts.overlayGranted == true),
+            )
+        }
+    }
+
+    fun openMicPermissionSettings(): Boolean = systemAdapter.openMicPermissionSettings()
+
     fun refreshDeviceBasics() {
         _state.update { current ->
             current.copy(deviceBasics = systemAdapter.readDeviceBasics())
@@ -345,5 +362,15 @@ class OobeController(
             )
         }
         return launchedHome
+    }
+
+    companion object {
+        fun parseCorePermissionFacts(rawJson: String?): OobeCorePermissionFacts {
+            val obj = SettingsJson.parseObject(rawJson) ?: return OobeCorePermissionFacts()
+            return OobeCorePermissionFacts(
+                recordAudioGranted = obj.bool("recordAudioPermissionGranted"),
+                overlayGranted = obj.bool("overlayPermissionGranted"),
+            )
+        }
     }
 }

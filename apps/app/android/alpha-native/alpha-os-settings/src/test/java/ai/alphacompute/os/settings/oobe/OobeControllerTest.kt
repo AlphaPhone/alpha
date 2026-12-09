@@ -8,6 +8,7 @@ import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import ai.alphacompute.os.settings.selectRecommendedLocalModel
+import android.content.Intent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,8 +58,10 @@ class OobeControllerTest {
         var languageSettingsAvailable: Boolean = true,
         var dateTimeSettingsAvailable: Boolean = true,
         var wifiSettingsAvailable: Boolean = true,
+        var micSettingsAvailable: Boolean = true,
     ) : OobeSystemAdapter {
         var receiverDisabledCount = 0
+        var micSettingsOpenedCount = 0
         var overlaySettingsOpenedCount = 0
         var languageSettingsOpenedCount = 0
         var dateTimeSettingsOpenedCount = 0
@@ -74,6 +77,10 @@ class OobeControllerTest {
 
         override fun hasRecordAudioPermission(): Boolean = micGranted
         override fun canDrawOverlays(): Boolean = overlayGranted
+        override fun openMicPermissionSettings(): Boolean {
+            micSettingsOpenedCount += 1
+            return micSettingsAvailable
+        }
         override fun openOverlayPermissionSettings(): Boolean {
             overlaySettingsOpenedCount += 1
             return true
@@ -460,5 +467,107 @@ class OobeControllerTest {
         assertEquals("Not connected", offline.statusLabel)
         assertFalse(offline.wifiConnected)
         assertFalse(offline.networkConnected)
+    }
+
+    @Test
+    fun bootActionsAcceptUserUnlockedAndAwaitSetupCompleteHandlesPostProvisionDelay() = runTest {
+        assertTrue(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_BOOT_COMPLETED))
+        assertTrue(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_LOCKED_BOOT_COMPLETED))
+        assertTrue(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_USER_UNLOCKED))
+        assertFalse(AlphaOobePolicy.isSupportedBootAction(Intent.ACTION_MY_PACKAGE_REPLACED))
+        assertFalse(AlphaOobePolicy.isSupportedBootAction(null))
+
+        val readySystem = FakeOobeSystemAdapter(userSetupComplete = true)
+        assertTrue(
+            AlphaFirstBootReceiver.awaitUserSetupComplete(
+                systemAdapter = readySystem,
+                timeoutMs = 100L,
+                pollIntervalMs = 10L,
+            ),
+        )
+
+        var checks = 0
+        val delayedSystem = object : OobeSystemAdapter {
+            override fun isUserUnlocked(): Boolean = true
+            override fun isUserSetupComplete(): Boolean {
+                checks += 1
+                return checks >= 3
+            }
+
+            override fun disableFirstBootReceiver(): Boolean = true
+            override fun hasRecordAudioPermission(): Boolean = false
+            override fun canDrawOverlays(): Boolean = false
+            override fun openOverlayPermissionSettings(): Boolean = true
+            override fun launchHome(): Boolean = true
+        }
+        assertTrue(
+            AlphaFirstBootReceiver.awaitUserSetupComplete(
+                systemAdapter = delayedSystem,
+                timeoutMs = 200L,
+                pollIntervalMs = 10L,
+            ),
+        )
+        assertEquals(3, checks)
+
+        val incompleteSystem = FakeOobeSystemAdapter(userSetupComplete = false)
+        assertFalse(
+            AlphaFirstBootReceiver.awaitUserSetupComplete(
+                systemAdapter = incompleteSystem,
+                timeoutMs = 30L,
+                pollIntervalMs = 10L,
+            ),
+        )
+    }
+
+    @Test
+    fun corePermissionFactsAndAccessibilityOverlayPolicyReflectCoreGrantState() {
+        assertTrue(
+            AlphaOobePolicy.isCoreAccessibilityOverlayEnabled(
+                "com.example.other/.Svc:ai.alphacompute.alphaphone/ai.alphacompute.control.AlphaAccessibilityService",
+            ),
+        )
+        assertTrue(
+            AlphaOobePolicy.isCoreAccessibilityOverlayEnabled(
+                "ai.alphacompute.alphaphone/.control.AlphaAccessibilityService",
+            ),
+        )
+        assertFalse(
+            AlphaOobePolicy.isCoreAccessibilityOverlayEnabled(
+                "com.example.other/ai.alphacompute.control.AlphaAccessibilityService",
+            ),
+        )
+        assertFalse(AlphaOobePolicy.isCoreAccessibilityOverlayEnabled(""))
+        assertFalse(AlphaOobePolicy.isCoreAccessibilityOverlayEnabled(null))
+
+        val parsed = OobeController.parseCorePermissionFacts(
+            """{"overlayPermissionGranted":true,"recordAudioPermissionGranted":true}""",
+        )
+        assertEquals(true, parsed.overlayGranted)
+        assertEquals(true, parsed.recordAudioGranted)
+
+        val emptyParsed = OobeController.parseCorePermissionFacts("not-json")
+        assertNull(emptyParsed.overlayGranted)
+        assertNull(emptyParsed.recordAudioGranted)
+
+        val prefs = FakeOobePreferences()
+        val system = FakeOobeSystemAdapter(micGranted = false, overlayGranted = false)
+        val controller = OobeController(preferences = prefs, systemAdapter = system)
+        controller.start(AlphaThemeMode.InkDark)
+        assertFalse(controller.state.value.hasMicPermission)
+        assertFalse(controller.state.value.hasOverlayPermission)
+
+        controller.applyCorePermissionFacts(parsed)
+        assertTrue(controller.state.value.hasMicPermission)
+        assertTrue(controller.state.value.hasOverlayPermission)
+
+        system.overlayGranted = true
+        controller.applyCorePermissionFacts(
+            OobeCorePermissionFacts(recordAudioGranted = false, overlayGranted = false),
+        )
+        assertFalse(controller.state.value.hasMicPermission)
+        assertTrue(controller.state.value.hasOverlayPermission)
+
+        assertTrue(controller.openMicPermissionSettings())
+        assertEquals(1, system.micSettingsOpenedCount)
     }
 }

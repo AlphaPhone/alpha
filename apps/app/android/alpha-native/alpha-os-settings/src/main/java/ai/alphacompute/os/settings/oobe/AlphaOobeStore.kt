@@ -78,7 +78,9 @@ interface OobeSystemAdapter {
     fun disableFirstBootReceiver(): Boolean
     fun hasRecordAudioPermission(): Boolean
     fun canDrawOverlays(): Boolean
+    fun openMicPermissionSettings(): Boolean = false
     fun openOverlayPermissionSettings(): Boolean
+    fun openAndroidSettings(): Boolean = false
     fun launchHome(): Boolean
     fun readDeviceBasics(): OobeDeviceBasics = OobeDeviceBasics()
     fun openLanguageSettings(): Boolean = false
@@ -108,13 +110,49 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
         true
     }.getOrDefault(false)
 
-    override fun hasRecordAudioPermission(): Boolean =
-        ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
+    override fun hasRecordAudioPermission(): Boolean {
+        if (isPackageInstalled(AlphaOobeContract.CORE_PACKAGE)) {
+            return runCatching {
+                appContext.packageManager.checkPermission(
+                    Manifest.permission.RECORD_AUDIO,
+                    AlphaOobeContract.CORE_PACKAGE,
+                ) == PackageManager.PERMISSION_GRANTED
+            }.getOrDefault(false)
+        }
+        return ContextCompat.checkSelfPermission(appContext, Manifest.permission.RECORD_AUDIO) ==
             PackageManager.PERMISSION_GRANTED
+    }
 
-    override fun canDrawOverlays(): Boolean = runCatching {
-        Settings.canDrawOverlays(appContext)
-    }.getOrDefault(false)
+    override fun canDrawOverlays(): Boolean {
+        if (isPackageInstalled(AlphaOobeContract.CORE_PACKAGE)) {
+            val enabledServices = runCatching {
+                Settings.Secure.getString(
+                    appContext.contentResolver,
+                    Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES,
+                )
+            }.getOrNull()
+            return AlphaOobePolicy.isCoreAccessibilityOverlayEnabled(enabledServices)
+        }
+        return runCatching {
+            Settings.canDrawOverlays(appContext)
+        }.getOrDefault(false)
+    }
+
+    override fun openMicPermissionSettings(): Boolean {
+        if (!isPackageInstalled(AlphaOobeContract.CORE_PACKAGE)) {
+            return false
+        }
+        val details = Intent(
+            Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.parse("package:${AlphaOobeContract.CORE_PACKAGE}"),
+        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        val resolved = runCatching { details.resolveActivity(appContext.packageManager) }.getOrNull()
+        if (resolved == null) return false
+        return runCatching {
+            appContext.startActivity(details)
+            true
+        }.getOrDefault(false)
+    }
 
     override fun openOverlayPermissionSettings(): Boolean {
         val targetPackage = if (isPackageInstalled(AlphaOobeContract.CORE_PACKAGE)) {
@@ -170,6 +208,9 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
 
     override fun openWifiSettings(): Boolean =
         launchSystemSettingsIntent(Settings.ACTION_WIFI_SETTINGS)
+
+    override fun openAndroidSettings(): Boolean =
+        launchSystemSettingsIntent(Settings.ACTION_SETTINGS)
 
     private fun launchSystemSettingsIntent(action: String): Boolean {
         val intent = Intent(action).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -237,5 +278,18 @@ object AlphaOobePolicy {
     ): Boolean = userUnlocked && userSetupComplete && !oobeCompleted && !alreadyConfigured
 
     fun isSupportedBootAction(action: String?): Boolean =
-        action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_LOCKED_BOOT_COMPLETED
+        action == Intent.ACTION_BOOT_COMPLETED ||
+            action == Intent.ACTION_LOCKED_BOOT_COMPLETED ||
+            action == Intent.ACTION_USER_UNLOCKED
+
+    fun isCoreAccessibilityOverlayEnabled(enabledServices: String?): Boolean {
+        if (enabledServices.isNullOrBlank()) return false
+        return enabledServices
+            .split(':')
+            .map { it.trim() }
+            .any { entry ->
+                entry.startsWith("${AlphaOobeContract.CORE_PACKAGE}/", ignoreCase = true) &&
+                    entry.contains("AlphaAccessibilityService", ignoreCase = true)
+            }
+    }
 }
