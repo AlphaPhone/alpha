@@ -333,7 +333,7 @@ public final class AlphaOgCoreSheetParityTest {
             @Override public void onAssistantError(String message) {}
             @Override public void onVoiceState(boolean listening, String statusText) {}
             @Override public void onVoiceTranscript(String transcript) {}
-            @Override public void onLeaseRequested(String packageName, String appLabel) {}
+            @Override public void onLeaseRequested(String packageName, String appLabel, long askedAt) {}
             @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
         });
         try {

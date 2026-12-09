@@ -7,6 +7,16 @@ change, a Stop or a restarted agent is shown as the agent has it, never
 through a second copy that could disagree with it. From the overlay the
 owner approves or dismisses a lease the agent asked for, and taps Stop.
 
+The asking is the agent's: the app it asked to work in and when, read from
+its control state, never the app that happened to be in front when the
+owner spoke. On Android the overlay reads it when a turn ends and whenever
+it opens. Once the agent confirms an approval, the overlay sends Alpha a
+short message in the owner's chat saying the owner allowed it in that app,
+so the request it was working on carries on without being typed again.
+When the phone cannot control other apps because Alpha's accessibility
+service is off, the agent says so in its state, and the overlay offers the
+owner Android's accessibility settings instead of an approval.
+
 ## Story: Approve and stop Alpha in another app
 
 > As the owner, I want to see when Alpha asks to work in an app and while it
@@ -46,8 +56,8 @@ pure val initial: Overlay = {
 
 pure val shownAsked: Shown = { leased: false, acting: false, app: "", usedOps: 0, maxOps: 0, asked: "f", askedAt: 1 }
 pure val shownAskedAgain: Shown = { leased: false, acting: false, app: "", usedOps: 0, maxOps: 0, asked: "f", askedAt: 2 }
-pure val shownLeased: Shown = { leased: true, acting: false, app: "f", usedOps: 0, maxOps: 6, asked: "", askedAt: 0 }
-pure val shownActing: Shown = { leased: true, acting: true, app: "f", usedOps: 1, maxOps: 6, asked: "", askedAt: 0 }
+pure val shownLeased: Shown = { leased: true, acting: false, app: "f", usedOps: 0, maxOps: 40, asked: "", askedAt: 0 }
+pure val shownActing: Shown = { leased: true, acting: true, app: "f", usedOps: 1, maxOps: 40, asked: "", askedAt: 0 }
 
 pure val shownValues = Set(nothingShown, shownAsked, shownAskedAgain, shownLeased, shownActing)
 pure val nowValues = Set(0, 1500, 3000)
@@ -100,7 +110,7 @@ pure def dismiss(o: Overlay): Overlay =
   { ...o, dismissed: if (o.shown.askedAt > o.dismissed) o.shown.askedAt else o.dismissed, grant: A::plan(o.grant.id) }
 ```
 
-### Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for
+### Approving asks the agent, once at a time, for a lease of forty steps over five minutes on the app it asked for
 
 Approval names the app and the time of the request the owner saw. A changed
 request cannot use that approval, including one changed before it reaches
@@ -108,8 +118,8 @@ the agent. What was said of an earlier stop is cleared, unless that stop is
 still under way.
 
 ```quint
-pure val approvedOps = 6
-pure val approvedMs = 60000
+pure val approvedOps = 40
+pure val approvedMs = 300000
 
 pure def canApprove(o: Overlay, app: str, askedAt: int): bool =
   asking(o) and not(A::inFlight(o.grant)) and app == o.shown.asked and askedAt == o.shown.askedAt

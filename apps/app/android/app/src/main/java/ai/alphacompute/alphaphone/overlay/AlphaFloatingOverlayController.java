@@ -702,6 +702,8 @@ public final class AlphaFloatingOverlayController implements
     private int statusTopInsetPx;
     private int imeBottomInsetPx;
     private String pendingLeasePackage = "";
+    private long pendingLeaseAskedAt;
+    private boolean pendingAccessibility;
     private String controlAppLabel = "";
     private boolean controlActive;
     private int controlUsedOps;
@@ -2286,15 +2288,39 @@ public final class AlphaFloatingOverlayController implements
         submitCurrentInput(true);
     }
 
-    @Override public void onLeaseRequested(String packageName, String appLabel) {
+    @Override public void onLeaseRequested(String packageName, String appLabel, long askedAt) {
+        String label = appLabel == null || appLabel.isBlank() ? packageName : appLabel;
+        showControlAsk(packageName == null ? "" : packageName, askedAt, false, "Allow Alpha in " + label + "?", "Allow");
+    }
+
+    @Override public void onAccessibilityNeeded(long askedAt) {
+        showControlAsk("", askedAt, true, "Turn on Alpha in Accessibility so it can work in other apps.", "Settings");
+    }
+
+    @Override public void onLeaseAnswered(String appLabel, boolean confirmed) {
         mainHandler.post(() -> {
-            pendingLeasePackage = packageName == null ? "" : packageName;
-            if (!pendingLeasePackage.isEmpty() && rootView == null) {
+            if (!confirmed) {
+                appendMessageEntry(false, "Alpha couldn't be allowed in " + appLabel + ". Ask again to retry.", false, "", List.of());
+                return;
+            }
+            if (turnInFlight || inputField == null || inputField.length() > 0) return;
+            inputField.setText("I allowed you in " + appLabel + ". Carry on with what I asked.");
+            submitCurrentInput(isVoiceSessionActive());
+        });
+    }
+
+    private void showControlAsk(String packageName, long askedAt, boolean accessibility, String prompt, String allowLabel) {
+        mainHandler.post(() -> {
+            pendingLeasePackage = packageName;
+            pendingLeaseAskedAt = askedAt;
+            pendingAccessibility = accessibility;
+            boolean asking = accessibility || !pendingLeasePackage.isEmpty();
+            if (asking && rootView == null) {
                 ensureWindowAttached(true);
             }
-            if (leaseBar != null && leasePromptText != null && !pendingLeasePackage.isEmpty()) {
-                String label = appLabel == null || appLabel.isBlank() ? pendingLeasePackage : appLabel;
-                leasePromptText.setText("Allow Alpha in " + label + "?");
+            if (leaseBar != null && leasePromptText != null && asking) {
+                leasePromptText.setText(prompt);
+                if (leaseAllowButton != null) leaseAllowButton.setText(allowLabel);
                 leaseBar.setVisibility(View.VISIBLE);
                 if (mode == Mode.PILL) {
                     setMode(Mode.LEASE_PROMPT);
@@ -3324,7 +3350,9 @@ public final class AlphaFloatingOverlayController implements
         denyBtn.setTypeface(Typeface.DEFAULT_BOLD);
         denyBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
         denyBtn.setOnClickListener(view -> {
+            chatClient.dismissControlAsk(pendingLeaseAskedAt);
             pendingLeasePackage = "";
+            pendingAccessibility = false;
             lease.setVisibility(View.GONE);
         });
         lease.addView(denyBtn);
@@ -3338,9 +3366,17 @@ public final class AlphaFloatingOverlayController implements
         allowBtn.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(16)));
         allowBtn.setOnClickListener(view -> {
             String pkg = pendingLeasePackage;
+            long askedAt = pendingLeaseAskedAt;
+            boolean accessibility = pendingAccessibility;
             pendingLeasePackage = "";
+            pendingAccessibility = false;
             lease.setVisibility(View.GONE);
-            chatClient.approveControlLease(pkg);
+            if (accessibility) {
+                chatClient.dismissControlAsk(askedAt);
+                appContext.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } else {
+                chatClient.approveControlLease(pkg, askedAt);
+            }
             collapseToPill();
         });
         lease.addView(allowBtn);
@@ -5312,6 +5348,7 @@ public final class AlphaFloatingOverlayController implements
     private void handleDockStopClicked() {
         if (controlActive) {
             chatClient.cancelControl();
+            if (turnInFlight) cancelActiveTurnAndResetUi();
             return;
         }
         boolean cancelledTurn = false;

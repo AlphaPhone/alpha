@@ -119,7 +119,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         @Override public void onVoicePlaybackState(boolean speaking) {
             playbackStates.add(speaking);
         }
-        @Override public void onLeaseRequested(String packageName, String appLabel) {}
+        @Override public void onLeaseRequested(String packageName, String appLabel, long askedAt) {}
         @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
     }
 
@@ -345,17 +345,19 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void aCoreScreenTurnDoesNotReopenItsDeadlineWhilePreparingAnAction() throws JSONException {
         var visible = new AtomicBoolean(true);
         var shown = new AtomicBoolean(false);
-        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", visible::get,
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", () -> true, visible::get,
             ignored -> {}, (title, detail, callback) -> shown.set(true), () -> () -> {});
         ShadowSystemClock.advanceBy(Duration.ofMillis(127_600));
-        assertTrue(turn.current());
+        assertTrue(turn.onScreen());
         visible.set(false);
-        assertFalse(turn.current());
+        assertFalse(turn.onScreen());
+        assertTrue(turn.current());
         visible.set(true);
         ShadowSystemClock.advanceBy(Duration.ofMillis(52_399));
-        assertTrue(turn.current());
+        assertTrue(turn.onScreen());
         ShadowSystemClock.advanceBy(Duration.ofMillis(1));
         assertFalse(turn.current());
+        assertFalse(turn.onScreen());
         assertNull(turn.yieldFocus());
         var approval = new ArrayList<Boolean>();
         turn.review("Fill Album name", "A synthetic title", null, approval::add);
@@ -392,7 +394,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void aNoteDraftReviewIsOnlyForTheExactOfferedEditAndCanRunOnce() throws JSONException {
         var choose = new AtomicReference<Consumer<Boolean>>();
         var results = new ArrayList<Boolean>();
-        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title", () -> true,
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title", () -> true, () -> true,
             ignored -> {}, (title, detail, callback) -> choose.set(callback), () -> () -> {});
         var request = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "field")
             .put("label", "Title").put("value", "First draft");

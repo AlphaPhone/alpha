@@ -73,8 +73,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     static final String AGENT_STARTING_UP = "Alpha is still starting up -- try again in a moment.";
     private static final String REACH_FAILED = "Could not reach Alpha right now.";
     private static final int MAX_CONTEXT_NODES = 24;
-    private static final int MAX_CONTROL_OPS = 12;
-    private static final long DEFAULT_LEASE_MS = 180_000L;
+    private static final int MAX_CONTROL_OPS = 40;
+    private static final long DEFAULT_LEASE_MS = 300_000L;
     private static final int MAX_SCREEN_REQUEST_UNITS = 4_500;
     private static final Pattern NAMED_SCREEN_REQUEST = Pattern.compile(
         "(?i:press|tap|click) \\S.{0,119}|(?i:fill) \\S.{0,119}? (?i:with) \\S.*"
@@ -130,7 +130,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         default void onVoicePartialTranscript(String partial) {}
         default void onVoiceTranscript(String transcript) {}
         default void onVoiceLevelChanged(float normalizedLevel) {}
-        void onLeaseRequested(String packageName, String appLabel);
+        void onLeaseRequested(String packageName, String appLabel, long askedAt);
+        default void onLeaseAnswered(String appLabel, boolean confirmed) {}
+        default void onAccessibilityNeeded(long askedAt) {}
         void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps);
         default void onScreenReview(String title, String detail, Consumer<Boolean> choose) { choose.accept(false); }
         default void onProposalReview(
@@ -243,6 +245,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final AtomicBoolean speaking = new AtomicBoolean(false);
     private final AtomicBoolean speakerMuted = new AtomicBoolean(false);
     private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final AtomicLong dismissedControlAsk = new AtomicLong();
     private final Object speechLock = new Object();
     private final Handler voiceHandler = new Handler(Looper.getMainLooper());
 
@@ -945,23 +948,50 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return voicePaused.get();
     }
 
-    /** Grants an owner-approved device-control lease for {@code packageName}. */
-    public void approveControlLease(String packageName) {
+    /** Grants the lease the agent asked for on {@code packageName} at {@code askedAt}, and tells the listener whether the agent confirmed it. */
+    public void approveControlLease(String packageName, long askedAt) {
         if (closed.get() || packageName == null || packageName.isBlank()) return;
+        String label = resolveAppLabel(packageName);
         worker.execute(() -> {
+            boolean confirmed = false;
             try {
                 JSONObject body = new JSONObject()
                     .put("packageName", packageName.trim())
+                    .put("requestedAt", askedAt)
                     .put("maxOps", MAX_CONTROL_OPS)
                     .put("durationMs", DEFAULT_LEASE_MS);
-                AgentService.channel()
+                AgentChannel.Response response = AgentService.channel()
                     .request(CallerKind.RENDERER, "POST", "/api/alpha/control/lease", body.toString().getBytes(StandardCharsets.UTF_8))
                     .get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
-                refreshControlState();
+                confirmed = response != null && response.status() == 200;
             } catch (Exception failed) {
                 Log.w(TAG, "Lease approval failed: " + failed.getMessage());
             }
+            listener.onLeaseAnswered(label, confirmed);
+            refreshControlState();
         });
+    }
+
+    /** What the overlay offers the owner from the agent's control state: approving the app the agent asked to work in, or turning on Alpha's accessibility service. */
+    record ControlAsk(String packageName, long askedAt, boolean accessibility) {}
+
+    /** The agent's asking the owner has not dismissed, never while a lease is active and never for an Alpha app that offers its own screen controls, or null. */
+    static ControlAsk controlAsk(JSONObject state, long dismissed) {
+        JSONObject lease = state.optJSONObject("lease");
+        if (lease != null && "LeaseActive".equals(lease.optString("status", ""))) return null;
+        JSONObject asking = state.optJSONObject("leaseRequest");
+        String asked = asking == null ? "" : asking.optString("packageName", "");
+        long askedAt = asking == null ? 0L : asking.optLong("requestedAt", 0L);
+        if (!asked.isEmpty() && askedAt > dismissed && !AlphaNativeScreen.isOwnedScreenPackage(asked)) {
+            return new ControlAsk(asked, askedAt, false);
+        }
+        long accessAskedAt = state.optLong("accessRequestedAt", 0L);
+        return "TierNone".equals(state.optString("tier", "")) && accessAskedAt > dismissed ? new ControlAsk("", accessAskedAt, true) : null;
+    }
+
+    /** Records that the owner dismissed the agent's asking made at {@code askedAt}, so only a later asking is offered again. */
+    public void dismissControlAsk(long askedAt) {
+        dismissedControlAsk.accumulateAndGet(askedAt, Math::max);
     }
 
     /** Immediately halts any active device-control lease and pending operation. */
@@ -1003,6 +1033,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 int usedOps = lease.optInt("usedOps", 0);
                 int maxOps = lease.optInt("maxOps", MAX_CONTROL_OPS);
                 listener.onControlState(active, pkg, resolveAppLabel(pkg), usedOps, maxOps);
+                ControlAsk ask = controlAsk(state, dismissedControlAsk.get());
+                if (ask == null) return;
+                if (ask.accessibility()) listener.onAccessibilityNeeded(ask.askedAt());
+                else listener.onLeaseRequested(ask.packageName(), resolveAppLabel(ask.packageName()), ask.askedAt());
             } catch (Exception ignored) {
             }
         });
@@ -1360,7 +1394,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private boolean runCoreScreen(String conversation, String prompt, boolean speakReply, long epoch, AgentChannel channel,
         CoreScreenAccess access) throws Exception {
         AlphaCoreScreenTurn turn = new AlphaCoreScreenTurn(conversation, conversationRoom, prompt,
-            () -> !closed.get() && channel.policy().servingEpoch() == epoch && access.current().getAsBoolean(),
+            () -> !closed.get() && channel.policy().servingEpoch() == epoch, access.current(),
             listener::onAssistantDelta, listener::onScreenReview, access.yieldFocus());
         activeCoreTurn.set(turn);
         AlphaCoreScreenTurn.Result answer;
@@ -1897,10 +1931,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     listener.onAssistantDelta(reply.words.toString());
                 }
             }
-        }
-        String code = obj.optString("code", "");
-        if ("LEASE_REQUIRED".equals(code) && screen != null && screen.canShare() && !screen.ownedDirectActionApp) {
-            listener.onLeaseRequested(screen.packageName, screen.appLabel);
         }
         return false;
     }

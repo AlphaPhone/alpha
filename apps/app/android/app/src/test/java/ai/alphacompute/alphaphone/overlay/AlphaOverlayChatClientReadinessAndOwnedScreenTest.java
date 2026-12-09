@@ -67,7 +67,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
 
         @Override public void onVoiceState(boolean listening, String statusText) {}
-        @Override public void onLeaseRequested(String packageName, String appLabel) {
+        @Override public void onLeaseRequested(String packageName, String appLabel, long askedAt) {
             leases.add(packageName);
         }
         @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
@@ -129,8 +129,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
         }
     }
 
+    // spec/app/control/overlay.md, "The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them"
     @Test
-    public void leaseRequiredOffersNoAccessibilityLeaseOverOwnedDirectActionApps() throws Exception {
+    public void onlyTheAgentsAskingOffersALeaseAndNeverOverOwnedDirectActionApps() throws Exception {
         RecordingListener listener = new RecordingListener();
         JSONObject leaseRequired = new JSONObject().put("type", "error_hint").put("code", "LEASE_REQUIRED");
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
@@ -163,8 +164,21 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 ""
             );
             client.consumeEventObject(leaseRequired, new AlphaOverlayChatClient.StreamedReply("Press Send"), thirdParty, false);
-            assertEquals(List.of("com.example.reader"), listener.leases);
+            assertTrue(listener.leases.isEmpty());
         }
+
+        JSONObject revoked = new JSONObject().put("status", "LeaseRevoked");
+        JSONObject asking = new JSONObject().put("tier", "TierAccessibility").put("lease", revoked)
+            .put("leaseRequest", new JSONObject().put("packageName", "com.example.reader").put("requestedAt", 42L));
+        assertEquals(new AlphaOverlayChatClient.ControlAsk("com.example.reader", 42L, false), AlphaOverlayChatClient.controlAsk(asking, 0L));
+        assertNull(AlphaOverlayChatClient.controlAsk(asking, 42L));
+        assertNull(AlphaOverlayChatClient.controlAsk(new JSONObject(asking.toString()).put("lease", new JSONObject().put("status", "LeaseActive")), 0L));
+        for (String owned : List.of("ai.alphacompute.native.notes", "ai.alphacompute.native.phone", "ai.alphacompute.native.messages")) {
+            asking.getJSONObject("leaseRequest").put("packageName", owned);
+            assertNull(AlphaOverlayChatClient.controlAsk(asking, 0L));
+        }
+        JSONObject accessibilityOff = new JSONObject().put("tier", "TierNone").put("lease", revoked).put("accessRequestedAt", 7L);
+        assertEquals(new AlphaOverlayChatClient.ControlAsk("", 7L, true), AlphaOverlayChatClient.controlAsk(accessibilityOff, 0L));
     }
 
     @Test

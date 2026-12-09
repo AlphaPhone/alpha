@@ -41,7 +41,7 @@ public final class AlphaVoiceNoiseGateTest {
             levels.add(normalizedLevel);
         }
         @Override public void onVoiceTranscript(String transcript) {}
-        @Override public void onLeaseRequested(String packageName, String appLabel) {}
+        @Override public void onLeaseRequested(String packageName, String appLabel, long askedAt) {}
         @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {}
     }
 
