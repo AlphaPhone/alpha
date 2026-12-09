@@ -4,11 +4,14 @@ import { Alert, Button, Input, ListGroup, ListRow, Screen, Switch, Textarea } fr
 import { Effect, type ManagedRuntime } from "effect";
 import type * as KeyValueStore from "effect/persistence/KeyValueStore";
 import { Check, ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
-import { type ReactNode, useSyncExternalStore } from "react";
+import { type ReactNode, type RefCallback, useSyncExternalStore } from "react";
+import type { Machine as Desk } from "../../gen/app__reminders.effect.vibe";
 import { morningMinute } from "../../gen/app__reminders.ts";
-import type { EditorPage } from "../../gen/app__reminders__editor.ts";
 import type * as Editor from "../../gen/app__reminders__editor.effect.vibe";
 import { useMachine as useEditorMachine } from "../../gen/app__reminders__editor.react.ts";
+import type { EditorPage } from "../../gen/app__reminders__editor.ts";
+import { claimScreenPress, isScreenTargetProtected } from "../assistant/screen-dom.ts";
+import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { backFromReminderEditor, keepMineReminderDraft, takeSavedReminderDraft, updateEditorDraft } from "./editor.vibe";
 import { formatMinuteOfDay, inputTimeToMinute, minuteToInputTime, quickDatePresets, reminderRecurrences } from "./recurrence.ts";
 import { EditorDraftShelf, type ReminderEditorFields, RemindersNowShelf, type RemindersShelf } from "./shelf.vibe";
@@ -44,6 +47,10 @@ const PAGE_TITLES: Readonly<Record<ChoicePage, string>> = {
 };
 
 export const reminderDraftLayer = "reminders-task-draft";
+
+export function savedReminderEditorMark(itemId: string, revision: number): string {
+  return JSON.stringify([itemId, revision]);
+}
 
 const EDITOR_LAYERS: Readonly<Record<EditorPage, string>> = {
   FormPage: reminderDraftLayer,
@@ -106,13 +113,15 @@ export function ReminderEditorPage({
   runtime,
   lists,
   returnLayer,
+  returnMark,
   canDelete,
   onSave,
   onDelete,
 }: {
-  readonly runtime: ManagedRuntime.ManagedRuntime<Editor.Machine | EditorDraftShelf | RemindersNowShelf | RemindersShelf | KeyValueStore.KeyValueStore, unknown>;
+  readonly runtime: ManagedRuntime.ManagedRuntime<Editor.Machine | Desk | EditorDraftShelf | RemindersNowShelf | RemindersShelf | KeyValueStore.KeyValueStore, unknown>;
   readonly lists: readonly ReminderListRecord[];
   readonly returnLayer: "reminders-lists" | "reminders-items";
+  readonly returnMark?: string;
   readonly canDelete: boolean;
   readonly onSave: () => void;
   readonly onDelete: (itemId: string) => Promise<void> | void;
@@ -128,6 +137,9 @@ export function ReminderEditorPage({
   const canBack = can({ type: "closePage" }) || can({ type: "close" });
   const canSaveDraft = can({ type: "save" }) && fields.title.trim() !== "";
   const conflicted = can({ type: "keepMine" }) || can({ type: "takeSaved" });
+  const savedMark = fields.itemId === null || state.draft.base !== fields.revision || state.draft.edits !== 0
+    ? undefined : savedReminderEditorMark(fields.itemId, fields.revision);
+  const exactBack = page === "FormPage" && savedMark !== undefined && returnMark !== undefined;
   const listChoices: readonly Choice[] = lists.map((list) => ({ value: list.id, label: list.name }));
   const publicChoices: PublicChoices = { RepeatPage: fields.recurrence, AlertPage: alertValue(fields), PriorityPage: fields.priority };
 
@@ -135,6 +147,17 @@ export function ReminderEditorPage({
     if (canEdit) void runtime.runPromise(updateEditorDraft(next));
   };
   const back = () => runtime.runPromise(backFromReminderEditor());
+  const captureBack = (button: HTMLButtonElement) => {
+    if (!exactBack || button.disabled || isScreenTargetProtected(button)) return undefined;
+    const editor = button.closest("[data-alpha-saved-reminder]");
+    const app = editor?.closest("[data-alpha-view='Reminders']");
+    const selector = `[data-alpha-thin-layer='${returnLayer}']`;
+    if (!editor || !app || editor.getAttribute("data-alpha-saved-reminder") !== savedMark) return undefined;
+    return (list = app.querySelector(selector)) => !editor.isConnected && list?.matches(selector) === true && app.contains(list)
+      && list.getAttribute("data-alpha-thin-ready") === returnMark;
+  };
+  const bindBack: RefCallback<HTMLButtonElement> = (button) => button === null
+    ? undefined : thinScreenDestination(button, () => captureBack(button), savedMark, "local-draft");
   const open = (to: EditorPage) => {
     if (can({ type: "openPage", page: to })) void send({ type: "openPage", page: to });
   };
@@ -153,7 +176,17 @@ export function ReminderEditorPage({
     "data-alpha-thin-layer": EDITOR_LAYERS[page],
     "data-alpha-thin-ready": page === "FormPage" ? choiceWitness(publicChoices) : undefined,
     actions,
-    leading: <Button variant="ghost" size="icon" aria-label="Back" data-alpha-thin-control={page === "FormPage" ? returnLayer : EDITOR_LAYERS.FormPage} className={backButton} disabled={!canBack} onClick={() => void back()}><ChevronLeft aria-hidden /></Button>,
+    leading: <Button variant="ghost" size="icon" aria-label="Back" data-alpha-thin-control={page === "FormPage" ? returnLayer : EDITOR_LAYERS.FormPage}
+      data-screen-press-receipt={exactBack ? "" : undefined}
+      ref={exactBack ? bindBack : undefined}
+      className={backButton} disabled={!canBack} onClick={({ currentTarget: button }) => {
+        if (exactBack && claimScreenPress(button, async () => {
+          const arrived = captureBack(button);
+          if (!arrived || !await back()) return false;
+          return () => arrived();
+        })) return;
+        void back();
+      }}><ChevronLeft aria-hidden /></Button>,
   });
 
   if (page !== "FormPage") {
@@ -197,7 +230,7 @@ export function ReminderEditorPage({
       disabled={!can({ type: "openPage", page: to })} trailing={<><span data-screen-value="">{value}</span><ChevronRight aria-hidden /></>} onClick={() => open(to)} />
   );
   return (
-    <Screen role="group" aria-label={title} {...header(title, <Button key={draftRevision} size="sm"
+    <Screen role="group" aria-label={title} data-alpha-saved-reminder={savedMark} {...header(title, <Button key={draftRevision} size="sm"
       data-alpha-thin-control="" data-consequence="outward" disabled={!canSaveDraft} onClick={onSave}>Save</Button>)}>
       {conflicted ? (
         <Alert variant="warn" role="status">
@@ -216,8 +249,10 @@ export function ReminderEditorPage({
       ) : null}
 
       <div className="flex flex-col gap-2.5 rounded-tile bg-card p-3">
-        <Input aria-label="Title" data-alpha-thin-control="" disabled={!canEdit} value={fields.title} placeholder="Title" onChange={(event) => patch({ title: event.target.value })} />
-        <Textarea aria-label="Notes" data-alpha-thin-control="" rows={2} disabled={!canEdit} value={fields.notes} placeholder="Notes" onChange={(event) => patch({ notes: event.target.value })} />
+        <Input aria-label="Title" data-alpha-thin-control="" data-screen-value-withheld={fields.itemId === null ? undefined : ""}
+          disabled={!canEdit} value={fields.title} placeholder="Title" onChange={(event) => patch({ title: event.target.value })} />
+        <Textarea aria-label="Notes" data-alpha-thin-control="" data-screen-value-withheld={fields.itemId === null ? undefined : ""}
+          rows={2} disabled={!canEdit} value={fields.notes} placeholder="Notes" onChange={(event) => patch({ notes: event.target.value })} />
       </div>
 
       <ListGroup>

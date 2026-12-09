@@ -118,6 +118,8 @@ public final class ThinNotesObservation {
     private static final int MAX_BROWSER_OTHER_TABS = 7;
     private static final Set<String> CALENDAR_EVENT_ALERTS = Set.of("None", "At start", "10 min", "1 hour");
     private static final String REMINDERS_SORT_FILTER = "reminders-sort-filter";
+    private static final String REMINDER_POSITION = "Open reminder in position";
+    private static final Pattern REMINDER_POSITION_LABEL = Pattern.compile(REMINDER_POSITION + " [1-9][0-9]{0,8}");
     private static final Set<String> MAPS_ROUTE_CHOICES = Set.of("Recommended", "Alternative 1", "Alternative 2");
     private static final Set<String> CONTACTS_LIST_READS = Set.of("Retry", "More contacts");
     private static final String CONTACT_POSITION_PREFIX = "Open contact in position";
@@ -467,6 +469,13 @@ public final class ThinNotesObservation {
             && "workflows".equals(profile.app().id()) && "ai.alphacompute.workflows".equals(profile.app().applicationId())
             && WORKFLOWS_RUN_HISTORY.equals(layer) && "button".equals(role)
             && label != null && WORKFLOWS_RUN_POSITION_LABEL.matcher(label).matches();
+    }
+
+    public static boolean opensReminderPosition(Profile profile, String layer, String role, String label) {
+        return profile != null && !profile.cameraCapture() && APP_ACTION.equals(profile.carrier())
+            && "reminders".equals(profile.app().id()) && "ai.alphacompute.reminders".equals(profile.app().applicationId())
+            && "reminders-items".equals(layer) && "button".equals(role)
+            && label != null && REMINDER_POSITION_LABEL.matcher(label).matches();
     }
 
     public static boolean clearsPhotoFilter(Profile profile, String layer, String role, String label) {
@@ -950,6 +959,8 @@ public final class ThinNotesObservation {
                     && (!"calendar".equals(profile.app().id()) || !"ai.alphacompute.calendar".equals(profile.app().applicationId())
                         || !APP_ACTION.equals(profile.carrier()) || !"calendar-day".equals(layer) || !"button".equals(role)
                         || !CALENDAR_EVENT_POSITION_LABEL.matcher(label).matches() || control.length() != 3 || id == null)) return null;
+                if (label.stripLeading().regionMatches(true, 0, REMINDER_POSITION, 0, REMINDER_POSITION.length())
+                    && (!opensReminderPosition(profile, layer, role, label) || control.length() != 3 || id == null)) return null;
                 boolean openPhotoAlbum = opensBuiltInPhotoAlbum(profile, layer, role, label);
                 if (PHOTO_BUILT_IN_ALBUMS.stream().anyMatch(label::equalsIgnoreCase)
                     && (!openPhotoAlbum || control.length() != 3 || id == null || disabled || consequence != null)) return null;

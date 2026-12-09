@@ -4339,8 +4339,8 @@ describe("Browser hit-test", () => {
       completed: true, completedAtMs: world.now, snoozedUntilMs: null, notifiedAtMs: null, agentTaskId: null,
       revision: 1, createdAtMs: world.now, updatedAtMs: world.now,
     } as const;
-    const alphabetical = { ...completed, id: "private-active-a", title: "Alphabetical errand", notes: "", dueDate: "2026-12-24", priority: "high", completed: false, completedAtMs: null } as const;
-    const scheduled = { ...alphabetical, id: "private-active-z", title: "Zipper repair", dueDate: "2026-12-20", priority: "low", createdAtMs: world.now + 1 } as const;
+    const alphabetical = { ...completed, id: "private-active-a", title: "Alphabetical errand", notes: "Private envelope directions", dueDate: "2026-12-24", priority: "high", completed: false, completedAtMs: null } as const;
+    const scheduled = { ...alphabetical, id: "private-active-z", title: "Zipper repair", notes: "", dueDate: "2026-12-20", priority: "low", createdAtMs: world.now + 1 } as const;
     world.reminders.items.push(completed, alphabetical, scheduled);
     const writes: string[] = [];
     const { agent } = services(world);
@@ -4474,6 +4474,17 @@ describe("Browser hit-test", () => {
     await quickToday.click();
     await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
     await expect.element(quickTomorrow).toHaveAttribute("aria-pressed", "false");
+    const openDuringQuickDraft = () => {
+      const id = thinOffer()?.controls.find(({ label }) => label === "Open reminder in position 2")?.id ?? "";
+      expect(id).not.toBe("");
+      expect(thinBridge()?.perform(id)).toBe("refused");
+    };
+    openDuringQuickDraft();
+    await expect.element(quick).toHaveValue("Private quick add draft");
+    await quick.fill("");
+    openDuringQuickDraft();
+    await expect.element(quickToday).toHaveAttribute("aria-pressed", "true");
+    await quick.fill("Private quick add draft");
     const quickOffer = thinOffer();
     const quickControl = quickOffer?.controls.find(({ label }) => label === "Quick add reminder");
     expect(quickControl).toMatchObject({ role: "field", label: "Quick add reminder", id: expect.any(String) as unknown });
@@ -4500,6 +4511,36 @@ describe("Browser hit-test", () => {
     await expect.element(quick).toHaveValue("");
     expect(thinBridge()?.perform(closedDraft, "Closed quick draft")).toBe("refused");
     await expect.element(quick).toHaveValue("");
+
+    const opening = (position: number) => thinOffer()?.controls.find(({ label }) => label === `Open reminder in position ${position}`);
+    const second = page.getByText(alphabetical.title, { exact: true });
+    await expect.element(second).toBeVisible();
+    await expect.poll(() => opening(1)?.id).toBeDefined();
+    await expect.poll(() => opening(2)?.id).toBeDefined();
+    const captured = thinOffer();
+    expect(JSON.stringify(captured)).not.toMatch(/Alphabetical errand|Private envelope directions|Zipper repair|Complete Alphabetical/u);
+    const oldSecond = captured?.controls.find(({ label }) => label === "Open reminder in position 2")?.id ?? "";
+    expect(oldSecond).not.toBe("");
+    const row = second.element().closest("[data-alpha-thin-row]");
+    if (!row) throw new Error("Expected the rendered Reminder row");
+    await page.viewport(412, Math.floor(row.getBoundingClientRect().bottom - 2));
+    expect(thinBridge()?.perform(oldSecond)).toBe("refused");
+    await expect.poll(() => opening(2)).toBeUndefined();
+    await page.viewport(412, 915);
+    await actThin("Open reminder in position 2");
+    const savedEditor = page.getByRole("group", { name: "Edit reminder", exact: true });
+    await expect.element(savedEditor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(alphabetical.title);
+    await expect.element(savedEditor.getByRole("textbox", { name: "Notes", exact: true })).toHaveValue(alphabetical.notes);
+    expect(JSON.stringify(thinOffer())).not.toMatch(/Alphabetical errand|Private envelope directions|Zipper repair/u);
+    await expect.element(savedEditor.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+    await actThin("Back");
+    await expect.element(quick).toHaveValue("");
+    await expect.element(page.getByRole("heading", { name: privateList, exact: true })).toBeVisible();
+    await second.click();
+    await expect.element(savedEditor.getByRole("textbox", { name: "Title", exact: true })).toHaveValue(alphabetical.title);
+    await savedEditor.getByRole("button", { name: "Back", exact: true }).click();
+    await expect.element(second).toBeVisible();
+    expect([writes, [...world.reminders.scheduled]]).toEqual([[], schedules]);
 
     const doneItem = page.getByText(completed.title, { exact: true });
     const sortMenu = page.getByRole("menu", { name: "Sort and filter", exact: true });
