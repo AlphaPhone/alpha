@@ -203,8 +203,10 @@ and pick a different sort by due date, priority, title or creation time, or
 press Show completed or Hide completed. It can also choose a different
 priority filter or return to All priorities. Each press confirms the changed
 sort or filter on the same list after the menu closes and preserves the other
-settings. These local view preferences keep the reminder records intact.
-Clear completed stays in the app.
+settings. The description names Sort and filter and marks the visible
+current sort and priority as selected. Their rows describe what is already
+in effect and carry no press handle. These local view preferences keep the
+reminder records intact. Clear completed stays in the app.
 
 In the standalone overview, Ask Alpha can fill Search reminders and press
 the visible Clear button. It confirms the search after the current query's

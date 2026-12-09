@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.messages
 
+import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.content.ClipData
@@ -41,6 +42,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -49,6 +51,7 @@ import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilledIconButton
@@ -68,7 +71,11 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -92,10 +99,13 @@ internal fun MessagesScreen(
     uiState: MessagesUiState,
     mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onCloseThread: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
+    onRequestReplyDraft: () -> Unit = {},
+    onDismissReplyDraftStatus: () -> Unit = {},
     onDismissSendError: () -> Unit = {},
     onDismissDigest: () -> Unit,
     onNewChatDialogChange: (Boolean) -> Unit,
@@ -109,6 +119,7 @@ internal fun MessagesScreen(
         ConversationListScreen(
             uiState = uiState,
             onSearchChange = onSearchChange,
+            onSearchPillPlaced = onSearchPillPlaced,
             onOpenThread = onOpenThread,
             onDismissDigest = onDismissDigest,
             onNewChatClick = { onNewChatDialogChange(true) },
@@ -122,9 +133,13 @@ internal fun MessagesScreen(
             mounts = mounts,
             hasSendSmsPermission = uiState.permissions.sendSms,
             lastSendError = uiState.lastSendError,
+            isDraftingReply = uiState.isDraftingReply,
+            replyDraftStatus = uiState.replyDraftStatus,
             onBack = onCloseThread,
             onComposerChange = onComposerChange,
             onSendMessage = onSendMessage,
+            onRequestReplyDraft = onRequestReplyDraft,
+            onDismissReplyDraftStatus = onDismissReplyDraftStatus,
             onDismissSendError = onDismissSendError,
             onAttachSheetChange = onAttachSheetChange,
             onRequestPermissions = onRequestPermissions,
@@ -134,6 +149,7 @@ internal fun MessagesScreen(
     uiState.newChatDraft?.let { draft ->
         NewChatDialog(
             draft = draft,
+            mounts = mounts,
             onDraftChange = onNewChatDraftChange,
             onDismiss = { onNewChatDialogChange(false) },
             onCreate = onStartChat,
@@ -145,6 +161,7 @@ internal fun MessagesScreen(
 private fun ConversationListScreen(
     uiState: MessagesUiState,
     onSearchChange: (String) -> Unit,
+    onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
     onDismissDigest: () -> Unit,
     onNewChatClick: () -> Unit,
@@ -171,6 +188,7 @@ private fun ConversationListScreen(
                     query = uiState.searchQuery,
                     onQueryChange = onSearchChange,
                     placeholder = MESSAGES_SEARCH_LABEL,
+                    onPlaced = onSearchPillPlaced,
                 )
             }
         },
@@ -402,9 +420,13 @@ private fun ConversationThreadScreen(
     mounts: MessagesScreenMounts,
     hasSendSmsPermission: Boolean,
     lastSendError: String?,
+    isDraftingReply: Boolean,
+    replyDraftStatus: String?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
+    onRequestReplyDraft: () -> Unit,
+    onDismissReplyDraftStatus: () -> Unit,
     onDismissSendError: () -> Unit,
     onAttachSheetChange: (Boolean) -> Unit,
     onRequestPermissions: () -> Unit,
@@ -515,6 +537,38 @@ private fun ConversationThreadScreen(
                             }
                         }
                     }
+                } else if (replyDraftStatus != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        shape = RoundedCornerShape(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = replyDraftStatus,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = onDismissReplyDraftStatus,
+                                modifier = Modifier.size(28.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Close,
+                                    contentDescription = "Dismiss draft notice",
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
                 } else if (!hasSendSmsPermission && thread.transport == MessageTransportKind.SMS) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -545,8 +599,11 @@ private fun ConversationThreadScreen(
                     value = composerText,
                     attachModifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
                     transport = thread.transport,
+                    canDraftReply = composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
+                    isDraftingReply = isDraftingReply,
                     onValueChange = onComposerChange,
                     onAttachClick = { onAttachSheetChange(true) },
+                    onRequestReplyDraft = onRequestReplyDraft,
                     onSend = onSendMessage,
                 )
             }
@@ -764,8 +821,11 @@ private fun MessageComposerBar(
     value: String,
     attachModifier: Modifier,
     transport: MessageTransportKind,
+    canDraftReply: Boolean = false,
+    isDraftingReply: Boolean = false,
     onValueChange: (String) -> Unit,
     onAttachClick: () -> Unit,
+    onRequestReplyDraft: () -> Unit = {},
     onSend: () -> Unit,
 ) {
     Surface(
@@ -839,6 +899,28 @@ private fun MessageComposerBar(
                         )
                     }
 
+                    if (canDraftReply) {
+                        IconButton(
+                            onClick = onRequestReplyDraft,
+                            enabled = !isDraftingReply,
+                            modifier = Modifier.size(34.dp),
+                        ) {
+                            if (isDraftingReply) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    contentDescription = "Draft reply with Alpha",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+
                     FilledIconButton(
                         onClick = onSend,
                         enabled = value.isNotBlank(),
@@ -865,10 +947,15 @@ private fun MessageComposerBar(
 @Composable
 private fun NewChatDialog(
     draft: NewChatDraft,
+    mounts: MessagesScreenMounts,
     onDraftChange: (NewChatField, String) -> Unit,
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
+    var messageVisible by remember(draft.visit) { mutableStateOf(false) }
+    DisposableEffect(draft.visit) {
+        onDispose { mounts.newChat(draft, false) }
+    }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("New conversation") },
@@ -889,9 +976,14 @@ private fun NewChatDialog(
                 OutlinedTextField(
                     value = draft.message,
                     onValueChange = { onDraftChange(NewChatField.MESSAGE, it) },
-                    label = { Text("Message (optional)") },
+                    label = { Text(MESSAGES_OPTIONAL_MESSAGE_LABEL) },
+                    modifier = Modifier.onGloballyPositioned {
+                        messageVisible = it.fullyVisible()
+                        if (!messageVisible) mounts.newChat(draft, false)
+                    },
                     maxLines = 3,
                 )
+                SideEffect { mounts.newChat(draft, messageVisible) }
             }
         },
         confirmButton = {

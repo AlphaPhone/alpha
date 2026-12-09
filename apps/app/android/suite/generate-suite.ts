@@ -294,6 +294,7 @@ const FLAVOR_PLUGIN_PROFILES: Readonly<Record<string, FlavorPluginProfile>> = {
       "ai.alphacompute.thinapp.ThinContactsPlugin",
       "ai.alphacompute.thinapp.ThinOngoingCallPlugin",
       "ai.alphacompute.thinapp.ThinTelephonyActionJournalPlugin",
+      "ai.alphacompute.alphaphone.AlphaCallStatePlugin",
     ],
   },
   messages: {
@@ -1003,6 +1004,16 @@ function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string
     `            </intent-filter>`,
     ...extraFilters,
     `        </activity>`,
+    ...(app.id === "photos" ? [
+      `        <activity`,
+      `            android:name="ai.alphacompute.thinapp.ThinCameraCaptureActivity"`,
+      `            android:exported="false"`,
+      `            android:taskAffinity="${escapeXml(app.taskAffinity)}.camera_capture"`,
+      `            android:excludeFromRecents="true"`,
+      `            android:windowSoftInputMode="adjustResize"`,
+      `            android:configChanges="orientation|keyboardHidden|keyboard|screenSize|locale|smallestScreenSize|screenLayout|uiMode|density|navigation"`,
+      `            android:theme="@style/AlphaTheme.Launch" />`,
+    ] : []),
     ...(slackCallback === undefined ? [] : [
       `        <activity`,
       `            android:name="ai.alphacompute.alphaphone.slack.AlphaSlackCallbackActivity"`,
@@ -1018,6 +1029,7 @@ function renderThinManifest(registry: SuiteRegistry, app: SuiteAppEntry): string
     `            android:name="ai.alphacompute.runtime.AlphaAgentOpenActivity"`,
     `            android:exported="true"`,
     `            android:permission="${escapeXml(registry.ipcPermission)}"`,
+    ...(app.id === "photos" ? [`            android:taskAffinity=""`] : []),
     `            android:excludeFromRecents="true"`,
     `            android:noHistory="true"`,
     `            android:theme="@android:style/Theme.Translucent.NoTitleBar">`,

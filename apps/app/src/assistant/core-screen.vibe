@@ -56,6 +56,7 @@ const preparedReview = Schema.decodeUnknownOption(Schema.Struct({
 }))
 const refused = { kind: "refused", code: NOT_DISPATCHED } as const
 const screenNoLongerCurrent = { kind: "finished", text: "I couldn’t start that action because the screen changed or expired." } as const
+const screenControlUnavailable = { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const
 const screenReviewUnavailable = { kind: "finished", text: "I couldn’t show the approval card, so the screen action didn’t run." } as const
 
 effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof bridge>, setController: (value: TurnController) => void) {
@@ -66,6 +67,13 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const captured = nativeScreenShown(offer, offer.view, offer.revision, false, true)
   const visit = screenVisit(captured, input.text)
   if (captured === undefined || visit === undefined) return { kind: "unavailable" } as const
+  const lens = offer.view === "camera" && offer.layer === "camera-mode"
+    ? /^(?:please )?(?:press|tap|click) (switch to (?:front|back) camera)[.!]?$/iu.exec(input.text.trim())?.[1]?.toLowerCase()
+    : undefined
+  if (lens !== undefined && !offer.controls.some(({ role, label, disabled }, index) =>
+    role === "button" && label.toLowerCase() === lens && !disabled && offer.actionable?.includes(index) !== false)) {
+    return (try tryPromise(current)) ? screenControlUnavailable : screenNoLongerCurrent
+  }
   const peerStatus = tryPromise(() => runtime.request("/api/status")) catch () => undefined
   const peer = statusRead(peerStatus)
   if (!sendsOptionalFields(learnPeer(notLearned, peer), peer)) return { kind: "failed" } as const
@@ -119,7 +127,7 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   }) === true
   const run = screenRunNow(operation, false, visit)
   if (run === "ControlNotRun" && !needsPreparation) {
-    return proposal.direct ? { kind: "finished", text: "That control isn’t available to Ask Alpha on this screen." } as const : screenReviewUnavailable
+    return proposal.direct ? screenControlUnavailable : screenReviewUnavailable
   }
   const prepared = needsPreparation
     ? preparedReview(try tryPromise(() => port.prepare({ id: input.id, lease: offer.lease, label: operation.label })))

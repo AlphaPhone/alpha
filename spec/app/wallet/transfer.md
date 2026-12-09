@@ -75,6 +75,12 @@ pure val termsValues = Set(
 
 ### The send form opens when nothing else is under way, and closes without asking anything
 
+Ask Alpha can describe **Send** and use **Close transfer draft** while the
+form is still being written with no recipient or amount. That press uses the
+normal close action and confirms the same Crypto tab returns. Owner input,
+holdings and the Review action stay private. Once the owner enters a value,
+the prior close offer no longer applies and the owner can still close the form.
+
 ```quint
 pure def canCompose(t: Transfer): bool = t.stage == Closed
 

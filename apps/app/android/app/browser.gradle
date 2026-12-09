@@ -1,5 +1,7 @@
 android {
+ sourceSets.test.manifest.srcFile 'src/test/AndroidManifest.xml'
  testOptions {
+  unitTests.includeAndroidResources = true
   unitTests.all {
    // Robolectric resolves its framework JARs outside Gradle's Maven Central configuration.
    systemProperty 'robolectric.dependency.repo.url', 'https://maven-central.storage-download.googleapis.com/maven2'

@@ -40,7 +40,7 @@ its editor is not available.
 
 ```quint
 type Kind = Still | Clip
-type ViewerOrigin = LibraryItem | CameraCapture
+type ViewerOrigin = LibraryItem | CameraCapture | BorrowedCameraCapture
 type Look = Original | Vivid | Warm | Cool | Mono | Fade | Noir
 type CropBounds = { x: int, y: int, width: int, height: int }
 type Edit = { turns: int, cropped: bool, bounds: CropBounds, look: Look, start: int, end: int }
@@ -171,6 +171,11 @@ in the Photos the owner is looking at, never from the lock screen and never
 while a change of the agent's waits for the owner; neither replaces an item
 being edited. When asked for the newest item, Photos opens the highest numbered
 item in the current grid that matches the requested media kind, if given.
+Standalone Photos may also show the single capture released by the verified
+Camera activity. That temporary identity stays outside the library grid.
+The signed capture activity describes a borrowed still as **Camera photo**
+and a borrowed clip as **Camera video** while it is showing the decoded capture. Its
+screen description omits storage identities and the owner's file details.
 
 ```quint
 pure def reading(photo: int, v: Viewer): Done =
@@ -183,7 +188,7 @@ pure def reading(photo: int, v: Viewer): Done =
 pure def canOpenItem(s: Viewer, photo: int, listed: bool, secure: bool, only: Set[int], reviewing: bool, origin: ViewerOrigin, by: Actor): bool =
   s.visible and photo > 0 and not(s.editing) and listed and (secure implies only.contains(photo))
     and (by == Owner or (by == Agent and not(secure) and not(reviewing)))
-    and (origin == CameraCapture implies (by == Owner and not(secure)))
+    and (origin != LibraryItem implies (by == Owner and not(secure)))
 
 pure def openItem(s: Viewer, photo: int, listed: bool, secure: bool, only: Set[int], reviewing: bool, origin: ViewerOrigin, by: Actor): Done =
   reading(photo, { ...s, secure: secure, scope: if (secure) only else Set(), openedBy: by, origin: origin, listed: listed })
@@ -201,6 +206,21 @@ pure def alwaysOpensOnlyWhatPhotosLists(s: Viewer): bool =
 When the owner has opened the last capture from Camera, Back returns along
 the shell's trail if Camera is directly behind Photos. Crop, edit and item
 info take Back first. An item opened from the grid returns to the grid.
+Back from a borrowed Camera capture releases the temporary read and leaves
+its dedicated Photos activity, returning to the same Camera task.
+Ask Alpha can press the borrowed viewer's visible **Back to Camera** button.
+Photos releases that capture by its current read ticket and sends a one-use
+return witness to the exact Camera activity that supplied it. The agent turn
+confirms only when that same Camera activity is foreground and its live
+viewfinder is drawn. A manual Back or a different activity does not confirm
+the agent's turn.
+
+When a signed Camera or Photos handoff completes while Ask Alpha is open,
+the same sheet can take a fresh Android Assist observation of the focused
+destination for the next turn. The old screen's offers expire on the switch.
+While See screen is off or the destination is protected, the sheet takes
+no fresh observation. Stopping the turn retires its pending observation.
+A missing observation does not undo the handoff.
 
 For an ordinary photo or video the owner opened in standalone Photos,
 Ask Alpha can press Back from photo when its Library or album grid is still
@@ -208,10 +228,12 @@ mounted. The press is confirmed when that exact grid is showing again.
 
 ```quint
 pure def cameraBack(s: Viewer): bool =
-  s.visible and s.open != 0 and s.origin == CameraCapture and not(s.cropping or s.editing or s.info)
+  s.visible and s.open != 0 and s.origin != LibraryItem and not(s.cropping or s.editing or s.info)
+
+pure def borrowed(s: Viewer): bool = s.origin == BorrowedCameraCapture
 
 pure def alwaysCameraOriginBelongsToTheOwner(s: Viewer): bool =
-  s.origin == CameraCapture implies (s.open != 0 and s.openedBy == Owner and not(s.secure))
+  s.origin != LibraryItem implies (s.open != 0 and s.openedBy == Owner and not(s.secure))
 
 pure def canClose(s: Viewer, by: Actor): bool = by == Owner and s.open != 0 and not(s.editing)
 
@@ -262,11 +284,12 @@ pure def alwaysNothingOfAnItemBeingRead(s: Viewer): bool =
 
 ### The owner swipes to the next or previous item Photos lists, and on the lock screen only within its session
 
-Photos says which item is next to the one open.
+Photos says which item is next to the one open. A borrowed camera capture
+has no neighbor.
 
 ```quint
 pure def canSwipe(s: Viewer, neighbour: int, by: Actor): bool =
-  by == Owner and showing(s) and not(s.editing) and neighbour > 0 and neighbour != s.open
+  by == Owner and showing(s) and not(s.editing or borrowed(s)) and neighbour > 0 and neighbour != s.open
     and (s.secure implies s.scope.contains(neighbour))
 
 pure def swipe(s: Viewer, neighbour: int, by: Actor): Done = reading(neighbour, { ...s, openedBy: Owner })
@@ -322,7 +345,19 @@ shows the corresponding control. The action stays pending while the
 same player's control is being redrawn. Leaving that view retires the
 confirmation. The screen description uses the fixed
 Video title and the available playback label. The owner keeps the
-clip's file details and other playback controls.
+clip's file details.
+
+Ask Alpha can press **Mute video** or **Unmute video** on the current
+decoded original clip in the owner's library. Confirmation waits for the
+same mounted player's sound state and visible toggle to agree. The action
+leaves playback and its position alone. The standalone offer names the
+current toggle without including the clip's details.
+
+The signed standalone Photos activity for a borrowed Camera clip offers
+the same visible Play, Pause, Mute and Unmute controls after the clip has
+decoded. A press belongs to that temporary capture and is confirmed by its
+mounted player. Closing that capture retires every pending offer. The
+temporary viewer keeps the capture outside library and editing controls.
 
 In standalone Photos, Ask Alpha can press Preview trim or Pause preview
 on the current loaded video edit. The press is confirmed only when the
@@ -377,7 +412,7 @@ the same item. Its screen description names the panel and its close button.
 The sheet's metadata remains visible to the owner.
 
 ```quint
-pure def canToggleInfo(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure)
+pure def canToggleInfo(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure or borrowed(s))
 
 pure def toggleInfo(s: Viewer, by: Actor): Viewer = { ...s, info: not(s.info) }
 ```
@@ -459,7 +494,7 @@ deleting moves on to the neighbour Photos lists, or closes the viewer when
 there is none.
 
 ```quint
-pure def canAskAlpha(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing) and not(s.secure)
+pure def canAskAlpha(s: Viewer, by: Actor): bool = by == Owner and shown(s) and not(s.editing or s.secure or borrowed(s))
 
 pure def askAlpha(s: Viewer, by: Actor): Done = emit(List(AskAbout({ photo: s.open, revision: s.revision, ticket: s.read.ticket })), { ...s, playing: false })
 
@@ -550,14 +585,22 @@ pure def sometimesMovedOn(s: Viewer): bool = s.open == 2 and s.read.ticket >= 2 
 
 Ask Alpha stays available while a video is open for editing. It can fill
 Start seconds and End seconds to tenths of a second within the range shown
-by the trim handles. Saving the video copy requires the owner's review of
+by the trim handles. Each fill confirms when the same mounted editor has
+drawn both handles for the accepted edit and the paused player reaches the
+requested handle. The next preview still starts at Start seconds. Filling
+the value already shown leaves the preview and playback untouched. Saving
+the video copy from Ask Alpha on the launcher requires the owner's review of
 the current edit.
 
 In standalone Photos, the elected assistant can press Edit video on the
 open clip. The phone gives Photos focus for the existing editor opening.
 The press is confirmed when the same clip's new editor has a decoded video
 and the phone confirms its preview. In that editor the assistant can rotate
-the clip and use the two trim controls. Close video editor can return
+the clip, toggle Crop video and use the two trim controls. A rotation confirms
+when the same clip draws the accepted angle. Crop video confirms when the
+same clip draws the new crop and the control shows its new pressed state.
+These actions change the unsaved edit.
+Close video editor can return
 to the same paused clip as soon as its editor opens, including while the
 first preview is pending. A late preview cannot reopen that editor.
 The owner saves a standalone edit directly.
@@ -572,7 +615,7 @@ the photo.
 
 ```quint
 pure def canStartEdit(s: Viewer, by: Actor): bool =
-  by == Owner and shown(s) and not(s.editing) and not(s.secure) and not(unresolved(s))
+  by == Owner and shown(s) and not(s.editing or s.secure or borrowed(s)) and not(unresolved(s))
 
 pure def startEdit(s: Viewer, by: Actor): Done =
   val fresh = untouched(s.duration)

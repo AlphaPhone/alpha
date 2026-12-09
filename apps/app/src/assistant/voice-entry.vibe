@@ -30,11 +30,13 @@ import { From } from "../runtime/index.vibe"
 export effect function beginTalk() {
   const voice = try Voice.Machine
   const shell = try Shell.Machine
+  const bridge = try VoiceBridge
   const call = liveCall(try (try Phone).get())
   const speaker = try (try Speaker).get()
   const before = try voice.get()
   if (call || speaker.stage !== "Silent" || speaker.retiring
-    || !(try (try Device).showing()) || !(try (try VoiceBridge).available()) || !Voice.canStartTalking(before, untimed)) return
+    || !(try (try Device).showing()) || !(try bridge.available()) || !Voice.canStartTalking(before, untimed)) return
+  bridge.unlockAudio?.()
   const page = try shell.get()
   if (Voice.talkRaisesTheSheet(page.assistant === "Typing", page.assistant === "Bar", Voice.onNetwork(before.route, untimed)) && Shell.canRaise(page, "Sheet")) {
     try contained(shell.send({ type: "raise", detent: "Sheet" }), "opening Ask Alpha for Talk")

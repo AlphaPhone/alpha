@@ -6,6 +6,8 @@ export interface SeenControl {
   readonly control: ScreenControl;
   readonly element: HTMLElement;
   readonly near: boolean;
+  /** The accessible name before two controls with that name were numbered. */
+  readonly sharedLabel?: string;
 }
 
 /** What the view in front draws: the chosen tab, the layer in front of the view, its first heading, its labeled controls in screen order and its visible text, and whether reading stopped before the end of a very large page. */
@@ -21,10 +23,33 @@ export interface SeenScreen {
 
 export const walletSectionsLayer = "wallet-sections";
 export const walletPassDraftLayer = "wallet-add-pass";
+export const walletPassDetailLayer = "wallet-pass-detail";
+export const walletReceiveLayer = "wallet-receive";
+export const walletTransferDraftLayer = "wallet-transfer-draft";
 export const walletPassDraftFields = ["Pass title", "Issuer", "Subtitle"] as const;
+export const walletManualPassKinds = [
+  ["BoardingPass", "Boarding pass"],
+  ["EventTicket", "Event ticket"],
+  ["LoyaltyCard", "Loyalty card"],
+  ["MembershipCard", "Membership"],
+  ["TransitPass", "Transit pass"],
+] as const;
 export const mapsCreditsLayer = "maps-credits";
+export const workflowsClockLayer = "workflows-clock-alarms";
+const workflowRepeatDay = /^Repeat on (?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)$/u;
+
+export function workflowRepeatValue(view: string, layer: string, { role, label, value, disabled, consequence }: ScreenControl): "on" | "off" | undefined {
+  return view === "workflows" && layer === workflowsClockLayer && role === "toggle" && workflowRepeatDay.test(label)
+    && !disabled && consequence === undefined && (value === "on" || value === "off") ? value : undefined;
+}
+
 const contactsCardLayer = "contacts-detail";
 const walletTabLabels = ["Crypto", "Passes & Cards"] as const;
+const walletCloseSheets = new Map([
+  [walletPassDetailLayer, { label: "Close pass", text: "Pass details" }],
+  [walletReceiveLayer, { label: "Close receive", text: "Receive" }],
+  [walletTransferDraftLayer, { label: "Close transfer draft", text: "Send" }],
+]);
 const withheldViews: ReadonlySet<string> = new Set(["passwords", "wallet", "approvals"]);
 const withheldView = "[data-screen-withheld-view],[data-alpha-sensitive='true']";
 const withheld = `[data-screen-withheld],${withheldView},[data-alpha-review],[data-alpha-review-send]`;
@@ -63,7 +88,9 @@ export function layerVisit(root: Element): number | undefined {
   if (Observer === undefined) return undefined;
   let visit = 0;
   const observer = new Observer((changes) => { visit += changes.length; });
-  observer.observe(root, { attributes: true, attributeFilter: ["data-state", "hidden", "data-alpha-thin-layer"] });
+  observer.observe(root, { attributes: true, attributeFilter: root.hasAttribute("data-alpha-subview")
+    ? ["data-state", "hidden", "data-alpha-thin-layer", "data-alpha-subview", "inert", "aria-hidden"]
+    : ["data-state", "hidden", "data-alpha-thin-layer"] });
   const current = () => { visit += observer.takeRecords().length; return visit; };
   layerVisits.set(root, current);
   return current();
@@ -72,6 +99,13 @@ export function layerVisit(root: Element): number | undefined {
 /** The document Alpha draws in, or nothing where there is none. @throws {never} */
 export function frontDocument(): Document | undefined {
   return typeof document === "undefined" ? undefined : document;
+}
+
+/** The mounted, visible subviews inside a screen root and the visits in which they were shown. @throws {never} */
+export function screenSubviews(root: Element): ReadonlyMap<Element, number | undefined> {
+  return new Map([...root.querySelectorAll("[data-alpha-subview]")]
+    .filter((element) => element.closest(`${unseen},[data-secret]`) === null && rendered(element))
+    .map((element) => [element, layerVisit(element)]));
 }
 
 /** A viewfinder setting the Camera itself assigned to its visible control. @throws {never} */
@@ -118,13 +152,46 @@ function boxed(element: Element): boolean {
   return element.ownerDocument.defaultView?.getComputedStyle(element).display !== "none";
 }
 
-function inViewport(element: Element): boolean {
+function inViewport(element: Element, complete = false): boolean {
   const view = element.ownerDocument.defaultView;
   const box = element.getBoundingClientRect();
-  if (view === null || (box.width === 0 && box.height === 0)) return true;
+  if (view === null || (box.width === 0 && box.height === 0)) return !complete;
   const scroll = element.closest("[data-screen-scrollport]")?.getBoundingClientRect();
+  if (complete) return box.width > 0 && box.height > 0
+    && box.top >= Math.max(0, scroll?.top ?? 0) && box.left >= Math.max(0, scroll?.left ?? 0)
+    && box.bottom <= Math.min(view.innerHeight, scroll?.bottom ?? view.innerHeight)
+    && box.right <= Math.min(view.innerWidth, scroll?.right ?? view.innerWidth);
   if (scroll !== undefined && (box.bottom <= scroll.top || box.top >= scroll.bottom || box.right <= scroll.left || box.left >= scroll.right)) return false;
   return box.bottom > 0 && box.right > 0 && box.top < view.innerHeight && box.left < view.innerWidth;
+}
+
+/** Whether the entire drawn element fits inside its scrollport and the window. @throws {never} */
+export function screenFullyVisible(element: Element): boolean {
+  return element.isConnected && rendered(element) && inViewport(element, true);
+}
+
+/** The two adjacent positions named by a Files document scanner control. */
+export function scanPageMoveOf(label: string): { readonly from: number; readonly to: number } | undefined {
+  const words = /^Move page ([1-9][0-9]?) (earlier|later)$/u.exec(label);
+  if (words === null) return undefined;
+  const from = Number(words[1]);
+  const to = from + (words[2] === "earlier" ? -1 : 1);
+  return from <= 20 && to >= 1 && to <= 20 ? { from, to } : undefined;
+}
+
+/** Whether a mounted image or player has a drawn area in the current view. */
+export function screenMediaVisible(media: HTMLImageElement | HTMLVideoElement): boolean {
+  const { width, height } = media.getBoundingClientRect();
+  return width > 0 && height > 0 && !isScreenTargetProtected(media) && inViewport(media);
+}
+
+// spec/app/camera/index.md, "The last capture opens in Photos"
+export function cameraCaptureDrawn(root: ParentNode, kind: "Still" | "Clip", uri: string): boolean {
+  const selector = kind === "Clip" ? "video" : "[data-alpha-photo-frame] img";
+  const media = root.querySelector(`[data-alpha-view="Photos"] [data-alpha-subview="photos-viewer"] ${selector}`);
+  if (!(media instanceof HTMLImageElement || media instanceof HTMLVideoElement)
+    || !screenMediaVisible(media) || media.getAttribute("src") !== uri || media.currentSrc !== media.src) return false;
+  return media instanceof HTMLVideoElement ? media.readyState >= media.HAVE_CURRENT_DATA && media.videoWidth > 0 : media.naturalWidth > 0;
 }
 
 function visibleSurface(root: Element) {
@@ -394,10 +461,24 @@ export function walletSections(page: ParentNode): Element | null {
   return page.querySelector("[data-alpha-wallet-root] [data-alpha-wallet-sections]");
 }
 
+function walletButton(root: Element, selector: string, label: string): SeenControl[] {
+  const [button, duplicate] = root.querySelectorAll(selector);
+  const seen = button === undefined || duplicate !== undefined ? undefined : controlOf(button, visibleSurface(root));
+  return seen?.near && !seen.control.disabled && seen.control.role === "button" && seen.control.label === label
+    && seen.control.value === undefined && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element) ? [seen] : [];
+}
+
 function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   const unavailable = { controls: [], text: "" };
   if (front !== undefined) {
-    if (!front.matches(`[data-alpha-thin-layer="${walletPassDraftLayer}"][data-state="open"]`) || front.closest(withheld) !== null) return unavailable;
+    if (!front.matches('[data-state="open"]') || front.closest(withheld) !== null) return unavailable;
+    const layer = front.getAttribute("data-alpha-thin-layer") ?? "";
+    const sheet = walletCloseSheets.get(layer);
+    if (sheet !== undefined) {
+      const { label, text } = sheet;
+      return { root: front, layer, controls: walletButton(front, `button[aria-label="${label}"][data-screen-press-receipt]`, label), text };
+    }
+    if (layer !== walletPassDraftLayer) return unavailable;
     const surface = visibleSurface(front);
     const fields = [
       ['button[aria-label="Close add pass"][data-screen-press-receipt]', "button", "Close add pass"],
@@ -411,6 +492,14 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
         && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element)
         && (role !== "field" || ownedFills.has(seen.element)) ? [seen] : [];
     });
+    if (front.hasAttribute("data-alpha-wallet-empty-pass-kind-draft")) {
+      for (const [kind, label] of walletManualPassKinds) {
+        const [element, duplicate] = front.querySelectorAll(`button[data-alpha-wallet-pass-kind="${kind}"][data-alpha-thin-control][data-screen-press-receipt]`);
+        const seen = element !== undefined && duplicate === undefined ? controlOf(element, surface) : undefined;
+        if (seen?.near && !seen.control.disabled && seen.control.role === "toggle" && seen.control.label === label
+          && seen.control.value === "off" && seen.control.consequence === undefined && !isScreenTargetProtected(seen.element)) controls.push(seen);
+      }
+    }
     return { root: front, layer: walletPassDraftLayer, controls, text: "Add to Passes" };
   }
   if (page.closest(away) !== null) return unavailable;
@@ -427,12 +516,9 @@ function walletScreen(page: Element, front: Element | undefined): SeenScreen {
   });
   const [selected, second] = controls.filter(({ control }) => control.value === "selected");
   if (controls.length !== walletTabLabels.length || selected === undefined || second !== undefined) return unavailable;
-  const [add, duplicate] = scope.querySelectorAll("button[data-alpha-wallet-add-pass]");
-  if (selected.control.label === "Passes & Cards" && add !== undefined && duplicate === undefined) {
-    const seen = controlOf(add, visibleSurface(scope));
-    if (seen?.near && seen.control.role === "button" && seen.control.label === "Add pass"
-      && seen.control.consequence === undefined && !seen.control.disabled && !isScreenTargetProtected(seen.element)) controls.push(seen);
-  }
+  controls.push(...(selected.control.label === "Passes & Cards"
+    ? walletButton(scope, "button[data-alpha-wallet-add-pass]", "Add pass")
+    : walletButton(scope, "button[data-alpha-wallet-receive][data-screen-press-receipt]", "Receive")));
   return { root: scope, tab: selected.control.label, layer: walletSectionsLayer, controls, text: "Wallet sections" };
 }
 
@@ -460,9 +546,11 @@ function mapsCreditsScreen(holder: Element): SeenScreen {
 export function seeScreen(doc: Document): SeenScreen | undefined {
   const page = frontShellPage(doc);
   if (page === undefined || page.querySelector(withheldView) !== null) return undefined;
-  const front = Array.from(doc.querySelectorAll(layers))
+  const overlay = Array.from(doc.querySelectorAll(layers))
     .filter((layer) => !layer.matches("[data-alpha-menu-actions],[data-alpha-choice-list],:is([data-alpha-menu-dialog],[data-alpha-choice-dialog])[data-state='closed']")
       && !page.contains(layer) && layer.closest(beside) === null && layer.closest(away) === null && rendered(layer)).at(-1);
+  const mediaPreview = page.querySelector('[data-alpha-subview="files-preview"]:is([data-alpha-thin-layer="files-preview-audio"],[data-alpha-thin-layer="files-preview-video"])');
+  const front = overlay ?? (mediaPreview !== null && mediaPreview.closest(away) === null && rendered(mediaPreview) ? mediaPreview : undefined);
   if (page.querySelector("[data-alpha-wallet-root]") !== null) return walletScreen(page, front);
   if (front === undefined ? page.closest(away) !== null : front.closest(withheld) !== null) return { controls: [], text: "" };
   const contact = front === undefined ? page.querySelector("[data-alpha-contacts-card-screen]") : null;
@@ -491,6 +579,7 @@ export function seeScreen(doc: Document): SeenScreen | undefined {
 
 /** Where `target` stands on `seen`, in the words its review card shows and its approval is bound to: the layer, tab and heading in front, the group it sits in (by its name or heading, or a row by its words), and the fields of that group with their values. @throws {never} */
 export function screenSpot(seen: SeenScreen, target: SeenControl): string {
+  if (walletCloseSheets.has(seen.layer ?? "")) return seen.text;
   const group = target.element.parentElement?.closest(groups) ?? undefined;
   const page = frontShellPage(target.element.ownerDocument);
   const layer = target.element.closest(layers);
@@ -523,7 +612,7 @@ function toldApart(controls: readonly SeenControl[]): SeenControl[] {
     } while (reserved.has(key(control, label)));
     reserved.add(key(control, label));
     next.set(name, number);
-    return { ...one, control: { ...control, label } };
+    return { ...one, sharedLabel: control.label, control: { ...control, label } };
   });
 }
 
@@ -531,11 +620,14 @@ function bytes(description: ScreenDescription): number {
   return new TextEncoder().encode(JSON.stringify(description)).byteLength;
 }
 
-/** The bounded description of `seen` a turn carries for `view` at `revision`: controls on the visible part of the screen first when there are too many, then text, cut until it fits. @throws {never} */
-export function describeScreen(seen: SeenScreen, view: string, revision: number): ScreenDescription {
-  const kept = seen.controls.length <= controlsMost ? seen.controls
-    : [...seen.controls.filter(({ near }) => near), ...seen.controls.filter(({ near }) => !near)].slice(0, controlsMost);
-  const ordered = seen.controls.filter((control) => kept.includes(control)).map(({ control }) => control);
+/** The bounded description of `seen`, retaining the control the owner named and preferring controls in the viewport when space is limited. @throws {never} */
+export function describeScreen(seen: SeenScreen, view: string, revision: number, requested?: SeenControl): ScreenDescription {
+  const visibilityOrder = [...seen.controls.filter(({ near }) => near), ...seen.controls.filter(({ near }) => !near)];
+  const priority = requested === undefined ? visibilityOrder : [requested, ...visibilityOrder.filter((one) => one !== requested)];
+  const inScreenOrder = (count: number) => {
+    const kept = new Set(priority.slice(0, count));
+    return seen.controls.filter((one) => kept.has(one)).map(({ control }) => control);
+  };
   const fitted = (controls: readonly ScreenControl[], text: string, truncated: boolean): ScreenDescription => ({
     view, revision,
     ...(seen.tab === undefined ? {} : { tab: seen.tab }),
@@ -543,12 +635,15 @@ export function describeScreen(seen: SeenScreen, view: string, revision: number)
     controls, text, truncated,
   });
   const whole = seen.text.toWellFormed();
-  let controls = ordered;
+  let controls = inScreenOrder(controlsMost);
   let text = whole.length <= textUnits ? whole : `${whole.slice(0, textUnits - 6).trimEnd()} [...]`;
   let description = fitted(controls, text, seen.partial === true || controls.length < seen.controls.length || text !== whole);
-  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > 8)) {
+  while (bytes(description) > screenBytes && (text.length > 200 || controls.length > (requested === undefined ? 8 : 1))) {
     if (text.length > 200) text = `${text.slice(0, Math.floor(text.length / 2)).trimEnd()} [...]`;
-    else controls = controls.slice(0, Math.floor(controls.length * 3 / 4));
+    else {
+      const count = Math.floor(controls.length * 3 / 4);
+      controls = requested === undefined ? controls.slice(0, count) : inScreenOrder(count);
+    }
     description = fitted(controls, text, true);
   }
   return bytes(description) <= screenBytes ? description : fitted([], "", true);
@@ -574,7 +669,7 @@ export function pressElement(element: HTMLElement): void {
   element.click();
 }
 
-type ScreenPressReceipt = false | (() => boolean);
+type ScreenPressReceipt = false | (() => boolean) | { readonly destination: "photos"; readonly confirmed: () => boolean };
 type PressReceiptSlot = { result?: Promise<ScreenPressReceipt> };
 const pressReceipts = new WeakMap<HTMLElement, PressReceiptSlot>();
 const controlVisits = new WeakMap<HTMLElement, { readonly visit: object | false }>();
@@ -598,6 +693,14 @@ export function reportScreenPress(element: HTMLElement, result: Promise<ScreenPr
   else void result.catch(() => undefined);
 }
 
+/** Runs an owner handler's screen-specific path only for a requested screen receipt. @throws {never} */
+export function claimScreenPress(element: HTMLElement, run: () => Promise<ScreenPressReceipt>): boolean {
+  const slot = pressReceipts.get(element);
+  if (slot === undefined) return false;
+  slot.result ??= run();
+  return true;
+}
+
 /** Presses a control that requires its owner handler's receipt, when the control declares one. @throws {never} */
 export function pressWithScreenReceipt(element: HTMLElement): Promise<ScreenPressReceipt> | undefined {
   if (!element.hasAttribute("data-screen-press-receipt")) return undefined;
@@ -615,7 +718,7 @@ function sameWords(one: string, other: string): boolean {
   return plain(one).toLowerCase() === plain(other).toLowerCase();
 }
 
-interface OwnedScreenFill {
+export interface OwnedScreenFill {
   readonly apply: () => void;
   readonly confirmed: () => boolean;
   readonly waitForReadback?: true;

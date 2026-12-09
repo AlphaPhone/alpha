@@ -1,6 +1,9 @@
 package ai.alphacompute.os.overlay
 
 import android.content.Intent
+import android.os.RemoteException
+import ai.alphacompute.nativeapp.common.screen.ScreenActions
+import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.notifications.NotificationPrivacyFilter
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
@@ -19,6 +22,7 @@ import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
+import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
 import ai.alphacompute.os.overlay.model.StepReadbackStatus
@@ -29,7 +33,10 @@ import ai.alphacompute.os.overlay.voice.VoiceCapturePhase
 import ai.alphacompute.os.overlay.voice.VoiceCaptureReducer
 import ai.alphacompute.os.overlay.voice.VoiceCaptureState
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.runBlocking
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -96,6 +103,108 @@ class OverlayStateTest {
         val digestTab = PhoneUseHudReducer.selectTab(connectedIdle, HudSheetTab.NOTIFICATION_DIGEST)
         assertEquals(HudSheetTab.NOTIFICATION_DIGEST, digestTab.activeTab)
         assertTrue(digestTab.digestEntries.isEmpty())
+    }
+
+    @Test
+    fun phoneUseHud_confirmsTheDrawnSheetAndSelectedTabInTheSameVisit() = runBlocking {
+        var state = PhoneUseHudReducer.toggleSheetExpanded(PhoneUseHudState.idleState(brokerConnected = true))
+        var supportedWindow = true
+        val navigation = HudScreenNavigation(
+            requestedPane = { state.navigationPane().takeIf { supportedWindow } },
+            resize = { state = PhoneUseHudReducer.toggleSheetExpanded(state) },
+            select = { state = PhoneUseHudReducer.selectTab(state, it) },
+            onRendered = {},
+        )
+        val actions = ScreenActions<Any, HudScreenFrame>(navigation::describe)
+        val core = Any()
+
+        assertNull(actions.offer(core, navigation.current()))
+        navigation.rendered(state.navigationPane())
+        val collapsed = requireNotNull(navigation.current())
+        val header = requireNotNull(actions.offer(core, collapsed))
+        assertEquals("phone-use-hud-collapsed", header.layer)
+        val expand = header.targets.single()
+        assertEquals("Expand HUD sheet" to "button", expand.label to expand.role)
+        val expanding = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, collapsed, expand.id, ScreenInput.Press)
+        }
+        assertTrue(state.sheetExpanded)
+        assertFalse(expanding.isCompleted)
+        assertNull(actions.offer(core, navigation.current()))
+        navigation.rendered(state.navigationPane())
+        assertEquals(true, expanding.await())
+
+        val phone = requireNotNull(navigation.current())
+        val offer = requireNotNull(actions.offer(core, phone))
+        assertEquals("phone-use-hud", offer.view)
+        assertEquals("phone-use-hud-phone", offer.layer)
+        assertEquals(listOf("Digest", "Collapse HUD sheet"), offer.targets.map { it.label })
+        val digest = offer.targets.first()
+        assertEquals("Digest" to "button", digest.label to digest.role)
+        assertEquals(false, actions.perform(Any(), phone, digest.id, ScreenInput.Press))
+        assertEquals(false, actions.perform(core, phone, digest.id, ScreenInput.Fill("anything")))
+
+        val before = state
+        val press = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, phone, digest.id, ScreenInput.Press)
+        }
+        assertEquals(before.copy(activeTab = HudSheetTab.NOTIFICATION_DIGEST), state)
+        assertFalse(press.isCompleted)
+        assertNull(navigation.current())
+        navigation.rendered(state.navigationPane())
+        assertEquals(true, press.await())
+
+        val onDigest = requireNotNull(navigation.current())
+        state = state.copy(digestLoaded = true)
+        navigation.rendered(state.navigationPane())
+        assertEquals(onDigest, navigation.current())
+        val reverse = requireNotNull(actions.offer(core, onDigest))
+        assertEquals("phone-use-hud-digest", reverse.layer)
+        assertEquals(listOf("Phone Use", "Collapse HUD sheet"), reverse.targets.map { it.label })
+        val collapse = reverse.targets.last()
+        supportedWindow = false
+        assertEquals(false, actions.perform(core, navigation.current(), collapse.id, ScreenInput.Press))
+        supportedWindow = true
+        val expandedDigest = requireNotNull(navigation.current())
+        val digestControls = requireNotNull(actions.offer(core, expandedDigest)).targets
+        val collapsing = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, expandedDigest, digestControls.last().id, ScreenInput.Press)
+        }
+        assertEquals(HudSheetTab.NOTIFICATION_DIGEST, state.activeTab)
+        assertFalse(state.sheetExpanded)
+        assertFalse(collapsing.isCompleted)
+        assertNull(navigation.current())
+        navigation.rendered(state.navigationPane())
+        assertEquals(true, collapsing.await())
+
+        val stillDigest = requireNotNull(navigation.current())
+        val expandDigest = requireNotNull(actions.offer(core, stillDigest)).targets.single()
+        val interruptedExpand = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, stillDigest, expandDigest.id, ScreenInput.Press)
+        }
+        state = PhoneUseHudReducer.toggleSheetExpanded(state)
+        navigation.current()
+        state = PhoneUseHudReducer.toggleSheetExpanded(state)
+        navigation.current()
+        navigation.rendered(state.navigationPane())
+        assertNull(interruptedExpand.await())
+
+        state = state.copy(lifecycle = HudLifecycleState.RUNNING)
+        val mounted = requireNotNull(navigation.current())
+        val currentOffer = requireNotNull(actions.offer(core, mounted))
+        assertEquals("phone-use-hud-digest", currentOffer.layer)
+        assertEquals(false, actions.perform(core, mounted, collapse.id, ScreenInput.Press))
+        val leaving = currentOffer.targets.first()
+        val interrupted = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(core, mounted, leaving.id, ScreenInput.Press)
+        }
+        state = PhoneUseHudReducer.triggerTakeover(state, TakeoverTrigger.PROTECTED_SCREEN)
+        assertEquals(HudLifecycleState.PAUSED_FOR_TAKEOVER, state.lifecycle)
+        navigation.hide()
+        assertNull(interrupted.await())
+        navigation.rendered(state.navigationPane())
+        assertNull(actions.offer(core, navigation.current()))
+        assertEquals(false, actions.perform(core, navigation.current(), leaving.id, ScreenInput.Press))
     }
 
     @Test
@@ -404,6 +513,7 @@ class OverlayStateTest {
         assertFalse(assist.isSending)
     }
 
+    // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
     @Test
     fun assistSheet_executesRealBrokerChatAndSurfacesHonestDisconnectedOrErrorState() = runBlocking {
         val sentPrompts = mutableListOf<String>()
@@ -466,6 +576,37 @@ class OverlayStateTest {
         assertEquals(listOf("content://media/1/photo-a.jpg", "content://media/1/photo-b.jpg"), sentAttachments.single())
         assertTrue(settled.sharedAttachments.isEmpty())
 
+        val rem = ActiveAppContext("Reminders", "ai.alphacompute.reminders", "Reminders", 0, false)
+        val previous = AssistSheetReducer.withForegroundContext(settled, rem)
+        val request = previous.copy(composerText = "  Please describe the screen!  ")
+        val typed = AssistSheetReducer.executeChatTurn(request, liveTransport)
+        assertEquals("", typed.composerText)
+        assertEquals(rem, typed.activeContext)
+        val restarted = AssistSheetReducer.incomingContext(
+            typed,
+            null,
+            AlphaAssistSheetActivity.isNewAssistLaunch(AlphaAssistSheetActivity.ACTION_TEXT_ASK),
+        )
+        assertNull(restarted.activeContext)
+        val spoken = AssistSheetReducer.executeChatTurn(restarted, liveTransport, "What do you see?")
+        assertEquals(listOf("Please describe the screen!", "What do you see?"), spoken.turns.filter { it.isLocal }.map { it.userPrompt })
+        assertTrue(spoken.turns.filter { it.isLocal }.all { !it.isPending && it.receipts.isEmpty() && it.answer.contains("couldn’t see") })
+        assertEquals(1, sentPrompts.size)
+
+        val stagedRead = AssistSheetReducer.beginSubmission(prepared, "Look at my screen", AssistSheetReducer.SubmissionOrigin.Launch)
+            as AssistSheetReducer.Submission.Local
+        assertEquals(prepared.composerText, stagedRead.state.composerText)
+        assertEquals(prepared.sharedAttachments, stagedRead.state.sharedAttachments)
+        assertEquals(prepared.activeContext, AssistSheetReducer.incomingContext(prepared, null, newLaunch = false).activeContext)
+        AssistSheetReducer.executeChatTurn(prepared, liveTransport, "Describe the screen")
+        assertEquals(prepared.sharedAttachments, sentAttachments.last())
+
+        val ordinary = AssistSheetReducer.executeChatTurn(spoken, liveTransport, "Describe the screen door in the story")
+        assertEquals(listOf("Describe the screen", "Describe the screen door in the story"), sentPrompts.takeLast(2))
+        val localStore = OverlayReceiptStore(InMemoryOverlayStore())
+        localStore.saveTurns(ordinary.turns)
+        assertEquals(listOf(turn.userPrompt, "Describe the screen door in the story"), localStore.loadTurns()?.map { it.userPrompt })
+
         val offlineTransport = object : OverlayChatTransport {
             override suspend fun sendChat(
                 prompt: String,
@@ -509,6 +650,34 @@ class OverlayStateTest {
         assertTrue(failedTurn.isError)
         assertTrue(failedTurn.receipts.isEmpty())
         assertEquals("Alpha Core returned HTTP 503.", failedTurn.answer)
+    }
+
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+    @Test
+    fun assistSheet_ownsLocalDraftFillForOneForegroundEdit() {
+        val base = AssistSheetState.defaultState().copy(sharedAttachments = listOf("content://fixture/owner-share"))
+        val visit = OwnerComposerVisit()
+        val literal = "  The \"exact\" draft.  "
+        val command = "Fill Message Alpha with $literal"
+        val imported = AssistSheetReducer.updateComposer(base, command)
+        val retained = OwnerComposerVisit.Submission.KeepDraft(imported)
+        assertEquals(retained, visit.submit(imported) { true })
+        assertEquals(retained, visit.submit(visit.edit(base, command)) { false })
+        assertEquals(retained, visit.submit(imported) { true })
+
+        val edited = visit.edit(base, command)
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(base.copy(composerText = literal)), visit.submit(edited) { true })
+        assertEquals(retained, visit.submit(edited) { true })
+
+        for (invalid in listOf("Fill Message Alpha with", "Fill Message Alpha with missing\nline", "Fill Message Alpha with\twrong separator")) {
+            val invalidEdit = visit.edit(base, invalid)
+            assertEquals(OwnerComposerVisit.Submission.KeepDraft(invalidEdit), visit.submit(invalidEdit) { true })
+        }
+        val retired = visit.edit(base, command)
+        visit.retire()
+        assertEquals(retained, visit.submit(retired) { true })
+        val ordinary = visit.edit(base, "Summarize this attachment")
+        assertEquals(OwnerComposerVisit.Submission.Send, visit.submit(ordinary) { error("Ordinary sends use the existing path") })
     }
 
     @Test
@@ -867,6 +1036,25 @@ class OverlayStateTest {
         assertTrue((contract.flags and Intent.FLAG_ACTIVITY_NEW_TASK) != 0)
         assertTrue((contract.flags and Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0)
         assertTrue((contract.flags and Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0)
+    }
+
+    @Test
+    fun quickSettingsTile_opensTheStandaloneSheetOnlyWhenCoreCannotOpen() = runBlocking {
+        val opened = mutableListOf<String>()
+        val openStandalone: () -> Unit = { opened += "standalone" }
+
+        openQuickSettingsAssist(openCore = {
+            opened += "core"
+            true
+        }, openStandalone)
+        openQuickSettingsAssist(openCore = { throw RemoteException() }, openStandalone)
+        openQuickSettingsAssist(openCore = { false }, openStandalone)
+        openQuickSettingsAssist(openCore = { throw SecurityException() }, openStandalone)
+        async(start = CoroutineStart.UNDISPATCHED) {
+            openQuickSettingsAssist(openCore = { awaitCancellation() }, openStandalone)
+        }.cancelAndJoin()
+
+        assertEquals(listOf("core", "standalone", "standalone"), opened)
     }
 
     @Test

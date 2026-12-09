@@ -190,6 +190,7 @@ export function useMessageRows({ runtime, board, lines, later, chats, writing, r
         return {
           id: line.id,
           author: line.mine ? "owner" : "alpha",
+          ...(line.phoneCommand === true ? { literal: true } : {}),
           text: line.notice === undefined ? text : noticeText(line.notice, previous?.mine === true),
           attachments: line.attachments?.map(chip),
           quote: line.quote === undefined ? undefined : wordsOf({ mine: false, text: line.quote }),

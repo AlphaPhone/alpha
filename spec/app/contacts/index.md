@@ -233,6 +233,11 @@ pure def listed(s: Contacts, ticket: int, ok: bool, grant: P::Grant, count: int,
 
 ### An empty address book, a search that matches nothing, a failed read and missing access are told apart
 
+In standalone Contacts, Ask Alpha can describe the visible list as Contacts
+even when it has no available actions. While the access prompt is shown, Ask
+Alpha sees Contacts access and no controls. Only the owner can press Allow
+or Open Settings. The description contains no contact rows or filter text.
+
 ```quint
 pure def listedEmpty(s: Contacts): bool = readable(s) and s.list.status == R::Loaded and s.rows == 0 and not(narrowed(s))
 pure def noMatches(s: Contacts): bool = readable(s) and s.list.status == R::Loaded and s.rows == 0 and narrowed(s)

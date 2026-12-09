@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fail-closed preimage verifier and applier for the Alpha NEXT Launcher3 QSB Ask Alpha hook."""
+"""Fail-closed preimage verifier and applier for the pinned Launcher3 Ask Alpha foreground actions."""
 from pathlib import Path
 import argparse
 import hashlib
@@ -33,6 +33,14 @@ def main() -> None:
 
     patch_path = ROOT / manifest['patch']
     require(sha256_bytes(patch_path.read_bytes()) == manifest['patchSha256'], 'Patch digest drift')
+
+    expected_paths = {row['path'] for row in manifest['files']}
+    require(len(expected_paths) == len(manifest['files']), 'Duplicate patch target path')
+    numstat = subprocess.check_output(
+        ['git', 'apply', '--numstat', '-z', str(patch_path)], cwd=source, text=True
+    )
+    paths = [entry.split('\t', 2)[-1] for entry in numstat.rstrip('\0').split('\0')]
+    require(len(paths) == len(expected_paths) and set(paths) == expected_paths, 'Unexpected patch target path')
 
     states = []
     for row in manifest['files']:

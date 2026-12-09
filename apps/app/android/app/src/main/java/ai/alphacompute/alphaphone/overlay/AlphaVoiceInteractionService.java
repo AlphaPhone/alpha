@@ -3,9 +3,16 @@ package ai.alphacompute.alphaphone.overlay;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.MainActivity;
+import ai.alphacompute.control.AlphaAccessibilityService;
+import android.app.KeyguardManager;
 import android.content.ComponentName;
 import android.content.Context;
+import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.provider.Settings;
 import android.service.voice.VoiceInteractionService;
 import android.service.voice.VoiceInteractionSession;
 import java.lang.ref.WeakReference;
@@ -15,7 +22,7 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
     public static final String EXTRA_ENTRY_SOURCE = "alpha.overlay.entrySource";
     public static final String EXTRA_START_VOICE = "alpha.overlay.startVoice";
     public static final String EXTRA_INITIAL_QUERY = "alpha.overlay.initialQuery";
-    private static final String FLOATING_ENTRY = "alpha.overlay.floatingEntry";
+    private static final String SCREEN_ENTRY = "alpha.overlay.screenEntry";
 
     private static volatile WeakReference<AlphaVoiceInteractionService> liveService = new WeakReference<>(null);
 
@@ -36,13 +43,13 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
         super.onShutdown();
     }
 
-    static boolean showFloatingScreen(Context context, String entry) {
+    static boolean showScreenEntry(Context context, String entry) {
         AlphaVoiceInteractionService service = liveService.get();
         if (service == null) return false;
         try {
             if (!isActiveService(context, new ComponentName(context, AlphaVoiceInteractionService.class))) return false;
             Bundle args = new Bundle();
-            args.putString(FLOATING_ENTRY, entry);
+            args.putString(SCREEN_ENTRY, entry);
             service.showSession(args, VoiceInteractionSession.SHOW_WITH_ASSIST);
             return true;
         } catch (RuntimeException ignored) {
@@ -50,8 +57,22 @@ public final class AlphaVoiceInteractionService extends VoiceInteractionService 
         }
     }
 
-    static String floatingEntry(Bundle args) {
-        return args == null ? null : args.getString(FLOATING_ENTRY);
+    static String screenEntry(Bundle args) {
+        return args == null ? null : args.getString(SCREEN_ENTRY);
+    }
+
+    /** Queues a short-lived entry from the authenticated OS tile, without launching an activity. */
+    public static boolean requestQuickSettingsAssist(Context context) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || Build.VERSION.SDK_INT < 33 || liveService.get() == null
+            || !isActiveService(context, new ComponentName(context, AlphaVoiceInteractionService.class))
+            || (AlphaAccessibilityService.live() == null && !Settings.canDrawOverlays(context))) return false;
+        KeyguardManager keyguard = context.getSystemService(KeyguardManager.class);
+        if (keyguard == null || keyguard.isDeviceLocked() || keyguard.isKeyguardLocked()) return false;
+        Context app = context.getApplicationContext();
+        long expires = SystemClock.uptimeMillis() + AlphaFloatingOverlayController.ASSIST_ENTRY_TTL_MS;
+        return new Handler(Looper.getMainLooper()).post(
+            () -> AlphaFloatingOverlayController.shared(app).openQuickSettingsAssist(expires)
+        );
     }
 
     /** Shows only an already-bound {@link VoiceInteractionSession} overlay, returning {@code false} when unbound. */

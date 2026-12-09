@@ -24,12 +24,12 @@ import { useMachine as useShare } from "../../gen/app__browser__share.react.ts";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import type { Shell as ShellState } from "../../gen/app__shell.ts";
 import type { Machine as Shell } from "../../gen/app__shell.effect.vibe";
-import { type BrowserDownloadsHandoff, SafariExtension, TabHost } from "../platform/index.vibe";
+import { type BrowserDownloadsHandoff, nativeFindSteps, SafariExtension, stepFind, TabHost } from "../platform/index.vibe";
 import type { Alpha, Resident } from "../runtime/ui.tsx";
 import { Time } from "../runtime/index.vibe";
 import { AppBack } from "../shell/ui.tsx";
 import { bindScreenFill } from "../assistant/screen-dom.ts";
-import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
+import { thinScreenConfirmation, thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { desktopPreview } from "../shell/index.vibe";
 import { StandaloneView } from "../surface.ts";
 import type { ManagedRuntime } from "effect";
@@ -145,6 +145,7 @@ interface BrowserThinInput {
   readonly libraryState: ReturnType<typeof useLibrary>["state"];
   readonly shareState: ReturnType<typeof useShare>["state"];
   readonly pages: Effect.Success<typeof Pages>;
+  readonly pagesRevision: number;
   readonly tabHost: Effect.Success<typeof TabHost>;
   readonly review: Effect.Success<typeof PageReading>["review"];
   readonly reviewed: unknown;
@@ -163,7 +164,7 @@ interface BrowserThinInput {
 }
 
 function useBrowserThinBindings({
-  runtime, tabs, page, state, browserCan, libraryState, shareState, pages, tabHost, review, reviewed,
+  runtime, tabs, page, state, browserCan, libraryState, shareState, pages, pagesRevision, tabHost, review, reviewed,
   native, hasLibrary, standalone, editing, findShown, finding, screenWithheld, shownAddress, nativePage, draft, changeDraft, seek,
 }: BrowserThinInput) {
   const browserRootRef = useRef<HTMLDivElement>(null);
@@ -184,6 +185,8 @@ function useBrowserThinBindings({
     ? tabHost.session.pageBinding(tabId, { https: true }) : undefined;
   const loadedPage = loadedControls ? committedPage : undefined;
   const findPage = findShown ? committedPage : undefined;
+  const findSteps = findPage?.navigation !== undefined && nativeFindSteps() && state.find.status === "Loaded"
+    && state.matches > 1 && state.position > 0 && state.position <= state.matches && finding !== "";
   const addressPage = editing && loadedPage !== undefined && draft.page !== undefined && tabHost.session.current(draft.page, tabId)
     ? draft.page : undefined;
   const libraryInFront = standalone && tabs.layer === "Library" && libraryState?.confirming === false
@@ -343,10 +346,35 @@ function useBrowserThinBindings({
         && runtime.runSync(pages.sought(tab)) === "";
     });
   };
+  const bindFindStep = (button: HTMLButtonElement | null, forward: boolean) => {
+    if (button === null || !findSteps || findPage?.navigation === undefined) return;
+    const root = browserRootRef.current;
+    const bar = button.closest('[role="search"]');
+    const input = bar?.querySelector<HTMLInputElement>('input[type="search"]');
+    const status = bar?.querySelector('[role="status"]');
+    if (root === null || bar == null || input == null || status == null) return;
+    const { position: index, matches: count } = state;
+    const ticket = state.find.ticket;
+    const next = ((index - 1 + (forward ? 1 : -1) + count) % count) + 1;
+    const rendered = (position: number) => {
+      const live = currentLoadedVisit(root, findPage, "Uncovered", true)?.page;
+      return root.contains(bar) && bar.contains(button) && bar.contains(input) && bar.contains(status)
+        && input.value === finding && runtime.runSync(pages.sought(tab)) === finding && pages.version() === pagesRevision
+        && live?.find.status === "Loaded" && live.find.ticket === ticket && live.matches === count
+        && live.position === position && status.textContent === `${position} of ${count}`;
+    };
+    const move = { id: tabId, navigation: findPage.navigation, ticket, index, count, forward };
+    return thinScreenConfirmation(button, JSON.stringify([loadedVisit, pagesRevision, ticket, index, count, forward]), async (press) => {
+      if (!rendered(index)) return false;
+      let movement: Promise<boolean> | undefined;
+      if (!press(() => { movement = runtime.runPromise(stepFind(move)); }) || !await movement) return false;
+      return () => rendered(next);
+    });
+  };
   return {
     browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentLoadedVisit,
     bindMenuDestination, bindBlankEdit, bindMenuClose, bindAddressDestination, bindAddressField, bindAddressClear, bindNewTab,
-    bindFindOpen, bindFindField, bindFindClose,
+    bindFindOpen, bindFindField, bindFindClose, findSteps, bindFindStep,
   };
 }
 
@@ -356,13 +384,25 @@ function Tab({ runtime, alpha, tabs, page }: BrowserProps & { tabs: State; page:
   return <OpenTab runtime={runtime} alpha={alpha} tabs={tabs} page={page} state={state} can={can} send={send} />;
 }
 
-function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps & {
+type OpenTabProps = BrowserProps & {
   tabs: State;
   page: PageRuntime;
   state: NonNullable<ReturnType<typeof usePage>["state"]>;
   can: ReturnType<typeof usePage>["can"];
   send: ReturnType<typeof usePage>["send"];
-}) {
+};
+
+function buildTabCards(tabs: State, tab: number, tabHost: Parameters<typeof useBrowserThinBindings>[0]["tabHost"]) {
+  return tabs.open.map((one) => {
+    const known = tabHost.web === undefined ? tabHost.session.info(idOf(one)) : tabHost.web.info(idOf(one));
+    const address = known?.url;
+    const cardPrivate = tabs.privates.includes(one);
+    const blank = cardPrivate ? "New private tab" : "New tab";
+    return { id: one, title: known?.title || address || blank, where: `${cardPrivate ? "Private · " : ""}${address ?? ""}`, current: one === tab, private: cardPrivate };
+  });
+}
+
+function OpenTab({ runtime, alpha, tabs, page, state, can, send }: OpenTabProps) {
   const standalone = use(StandaloneView) === "Browser";
   const browser = useMachine(runtime);
   const library = useLibrary(runtime);
@@ -459,26 +499,24 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps 
     runtime.runSync(pages.seek(tab, ""));
     void send({ type: "closeFind" });
   };
+  const ownerFindStep = (forward: boolean) => {
+    runtime.runSync(pages.notify());
+    void send({ type: "findNext", forward });
+  };
   const findStatus = finding === "" ? "" : state.find.status === "Loading" ? "Searching…" : state.matches > 0 ? `${state.position} of ${state.matches}` : "No matches";
-  const cards = tabs.open.map((one) => {
-    const known = tabHost.web === undefined ? tabHost.session.info(idOf(one)) : tabHost.web.info(idOf(one));
-    const address = known?.url;
-    const cardPrivate = tabs.privates.includes(one);
-    const blank = cardPrivate ? "New private tab" : "New tab";
-    return { id: one, title: known?.title || address || blank, where: `${cardPrivate ? "Private · " : ""}${address ?? ""}`, current: one === tab, private: cardPrivate };
-  });
+  const cards = buildTabCards(tabs, tab, tabHost);
   const safariCopilotAvailable = runtime.runSync(SafariExtension).present;
   const privateNotice = tabHost.web === undefined ? undefined : "Not saved in history";
   const fullOverlay = tabs.layer === "Library" || tabs.layer === "Switcher";
   const screenWithheld = privateTab || (shownAddress !== undefined && sensitiveReadingUrl(shownAddress));
   const thin = useBrowserThinBindings({
-    runtime, tabs, page, state, browserCan: browser.can, libraryState: library.state, shareState: share.state, pages, tabHost, review, reviewed,
+    runtime, tabs, page, state, browserCan: browser.can, libraryState: library.state, shareState: share.state, pages, pagesRevision, tabHost, review, reviewed,
     native, hasLibrary, standalone, editing, findShown, finding, screenWithheld, shownAddress, nativePage, draft, changeDraft, seek,
   });
   const {
     browserRootRef, thinBlank, thinSearch, blankEdit, loadedPage, findPage, addressPage, loadedLayer, menuInFront, loadedVisit, currentLoadedVisit,
     bindMenuDestination, bindBlankEdit, bindMenuClose, bindAddressDestination, bindAddressField, bindAddressClear, bindNewTab,
-    bindFindOpen, bindFindField, bindFindClose,
+    bindFindOpen, bindFindField, bindFindClose, findSteps, bindFindStep,
   } = thin;
   const edit = () => {
     setRefusal(undefined);
@@ -558,9 +596,12 @@ function OpenTab({ runtime, alpha, tabs, page, state, can, send }: BrowserProps 
       {editing && <AddressChoices runtime={runtime} query={draft.text} privateTab={privateTab} privateNotice={privateNotice} refusal={state.refused && refusal?.from === "Address" ? refusal.message : undefined} onOpen={submit} />}
       {findShown && (
         <BrowserFindBar value={finding} onValueChange={seek} status={findStatus}
-          thin={findPage === undefined ? undefined : { revision: pagesRevision, fieldRef: bindFindField, closeRef: bindFindClose }}
-          onPrevious={can({ type: "findNext", forward: false }) ? () => void send({ type: "findNext", forward: false }) : undefined}
-          onNext={can({ type: "findNext", forward: true }) ? () => void send({ type: "findNext", forward: true }) : undefined}
+          thin={findPage === undefined ? undefined : {
+            revision: pagesRevision, fieldRef: bindFindField, closeRef: bindFindClose,
+            ...(findSteps ? { previousRef: (button) => bindFindStep(button, false), nextRef: (button) => bindFindStep(button, true) } : {}),
+          }}
+          onPrevious={can({ type: "findNext", forward: false }) ? () => ownerFindStep(false) : undefined}
+          onNext={can({ type: "findNext", forward: true }) ? () => ownerFindStep(true) : undefined}
           onClose={closeFind} />
       )}
       {tabs.layer === "Menu" && <BrowserMenu items={offered} onClose={uncover}

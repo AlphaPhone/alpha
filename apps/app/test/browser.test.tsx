@@ -906,7 +906,7 @@ describe("The Browser on a phone", () => {
       reading.resolve();
       return captured.promise;
     };
-    const whenPageChanged = ask(running, "What do you see on screen?");
+    const whenPageChanged = ask(running, "Summarize the web page in front of me");
     await reading.promise;
     const load = selectedPage(runtime, tab).runSync(Effect.flatMap(Page, (page) => Effect.map(page.get(), (state) => state.load)));
     await drawn(() => world.browser.navigateFromPage?.(`tab${tab}`, "https://enclave.example/keys-in-hardware"));

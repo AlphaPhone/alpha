@@ -154,7 +154,7 @@ describe("Multi-surface parser, mount filtering, OCR gating, and lock scoping", 
     expect(parseView("unknown")).toBeUndefined();
 
     for (const view of SURFACE_VIEWS) {
-      const expectedOcr = view === "Camera" || view === "Files";
+      const expectedOcr = view === "Camera" || view === "Files" || view === "Photos";
       expect(needsLocalOcr({ mode: "app", view })).toBe(expectedOcr);
     }
   });

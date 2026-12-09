@@ -77,7 +77,7 @@ export interface FilesScene {
 /** A drawn PDF page: white paper with the file's name, lines of text and its page number, as an image the page can load. */
 function drawnPage(path: string, page: number): string {
   const lines = [88, 92, 80, 95, 70, 90, 84, 60].map((width, at) => `<rect x='56' y='${160 + at * 28}' width='${width * 5}' height='10' rx='5' fill='#ddd'/>`).join("");
-  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='612' height='792'><rect width='612' height='792' fill='#fff'/><text x='56' y='110' font-family='Georgia,serif' font-size='30' fill='#1a1a1a'>${leaf(path)}</text>${lines}<text x='572' y='766' font-family='sans-serif' font-size='14' text-anchor='end' fill='#555'>${page}</text></svg>`;
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='612' height='792'><rect width='612' height='792' fill='#fff'/><rect width='16' height='16' fill='rgb(${page},0,0)'/><text x='56' y='110' font-family='Georgia,serif' font-size='30' fill='#1a1a1a'>${leaf(path)}</text>${lines}<text x='572' y='766' font-family='sans-serif' font-size='14' text-anchor='end' fill='#555'>${page}</text></svg>`;
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
@@ -442,9 +442,15 @@ export function selectedDocuments(scene: FilesScene): Faked {
       },
       pdfSelected({ selectionId, page }) {
         const found = held(selectionId);
-        if (found?.mimeType === "application/pdf" && scene.refusing.includes("pdfSelected:locked")) return Promise.resolve({ status: "unsupported", message: "This PDF needs a password" });
-        if (scene.refusing.includes("pdfSelected:page") && (page ?? 1) > 1) return Promise.resolve({ status: "failed", message: "" });
-        const drawn = found?.mimeType === "application/pdf" ? { status: "rendered" as const, message: "", page, pageCount: scene.pdfPages ?? 3, imageUri: scene.drawsPages ? drawnPage(found.path, page) : `page://${found.path}/${page}` } : { status: "unsupported" as const, message: "" };
+        if (found?.mimeType !== "application/pdf") return Promise.resolve({ status: "unsupported", message: "" });
+        if (scene.refusing.includes("pdfSelected:locked")) return Promise.resolve({ status: "unsupported", message: "This PDF needs a password" });
+        const index = page ?? 0;
+        const pageCount = scene.pdfPages ?? 3;
+        if (!Number.isSafeInteger(index) || index < 0 || index >= pageCount || (scene.refusing.includes("pdfSelected:page") && index > 0)) {
+          return Promise.resolve({ status: "failed", message: "" });
+        }
+        const imageUri = scene.drawsPages ? drawnPage(found.path, index + 1) : `page://${found.path}/${index + 1}`;
+        const drawn = { status: "rendered" as const, message: "", page: index, pageCount, imageUri };
         return scene.hold === undefined ? Promise.resolve(drawn) : scene.hold.then(() => drawn);
       },
       readSelected({ selectionId }) {

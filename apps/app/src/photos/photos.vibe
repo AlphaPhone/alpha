@@ -23,23 +23,33 @@ import { From } from "../runtime/index.vibe"
 /** One explicit image chooser belongs to the Photos entry that opened it. */
 export service PhotoChooser {
   pending(): boolean!!
-  begin(): boolean!!
-  finish(): boolean!!
+  begin(origin?: Library.Photos): boolean!!
+  claim(): (PickedImageVisit | undefined)!!
+  owns(visit: PickedImageVisit): boolean!!
+  finish(visit?: PickedImageVisit): boolean!!
 }
 
+type PickedImageVisit = { readonly origin: Library.Photos | undefined }
+
 const chooser = Layer.sync(PhotoChooser, () => {
-  let waiting = false
+  let waiting: { visit: PickedImageVisit; claimed: boolean } | undefined
   return {
-    pending: () => sync(() => waiting),
-    begin: () => sync(() => {
+    pending: () => sync(() => waiting !== undefined),
+    begin: (origin?: Library.Photos) => sync(() => {
       if (waiting) return false
-      waiting = true
+      waiting = { visit: { origin }, claimed: false }
       return true
     }),
-    finish: () => sync(() => {
-      const accepted = waiting
-      waiting = false
-      return accepted
+    claim: () => sync(() => {
+      if (!waiting || waiting.claimed) return undefined
+      waiting.claimed = true
+      return waiting.visit
+    }),
+    owns: (visit: PickedImageVisit) => sync(() => waiting?.visit === visit && waiting.claimed),
+    finish: (visit?: PickedImageVisit) => sync(() => {
+      if (!waiting || (visit !== undefined && waiting.visit !== visit)) return false
+      waiting = undefined
+      return true
     }),
   }
 })
@@ -137,6 +147,13 @@ effect function permission(ask = false): (Access | undefined)!!PhotosPort {
   if (Option.isNone(phone)) return undefined
   const access = tryPromise(() => ask ? phone.value.requestLibraryAccess() : phone.value.libraryAccess()) catch () => undefined
   return access === undefined ? undefined : accessEvent(access)
+}
+
+/** Confirm the phone's scope when it delivers the owner's selected image. */
+export effect function imageScanScope(origin: Library.Photos): boolean!!PhotosPort {
+  if (Option.isNone((try PhotosPort).phone)) return true
+  const access = try permission()
+  return access !== undefined && Library.sameImageScanScope(origin, access.grant, access.videos)
 }
 
 type Fetch = Extract<Library.Effect, { readonly tag: "Fetch" }>
@@ -659,7 +676,6 @@ const lifecycle = started(effect {
       if (Option.isSome(phone)) try ignore(tryPromise(() => phone.value.watchLibrary(false)))
       return
     }
-    try picker.finish()
     const access = try permission()
     if (access !== undefined) {
       if (state.access.grant === "Granted" && access.grant === "Limited") try revoke(true)
@@ -682,6 +698,7 @@ const lifecycle = started(effect {
 const handoff = started(effect {
   const photos = try Library.Machine
   const viewer = try Viewer.Machine
+  const media = try OpenedPhoto
   const port = try PhotosPort
   const cache = try Catalog
   try Stream.runForEach(photos.changes, effect (state) => {
@@ -697,7 +714,20 @@ const handoff = started(effect {
       return row?.kind === "phone" && row.item.owned === true && row.item.id === capture.ownedId
     })
     const photo = exact ?? owned
-    if (photo !== undefined) try ignore(viewer.send({ type: "openItem", photo, listed: true, secure: state.secure, only: state.only, reviewing: false, origin: "CameraCapture" }, From.owner))
+    if (photo === undefined) return
+    const accepted = try exit(viewer.send({ type: "openItem", photo, listed: true, secure: state.secure, only: state.only, reviewing: false, origin: "CameraCapture" }, From.owner))
+    const report = capture.opened
+    if (report === undefined || !Exit.isSuccess(accepted)) return
+    const ticket = accepted.value.state.read.ticket
+    const id = rows.get(photo)?.item.id
+    try sync(() => report(() => effect {
+      const shown = try viewer.get()
+      const current = try media.current()
+      if (!shown.visible || shown.secure || shown.origin !== "CameraCapture" || shown.openedBy !== "Owner" || shown.gone
+        || shown.info || shown.editing || shown.cropping || shown.open !== photo || shown.read.ticket !== ticket || shown.read.status !== "Loaded"
+        || current.photo !== photo || !current.uri || id === undefined || (current.item ?? current.browser?.item)?.id !== id) return undefined
+      return { kind: shown.kind, uri: current.uri }
+    }))
   })
 }, "Camera photo handoff")
 

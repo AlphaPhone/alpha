@@ -70,7 +70,7 @@ export const qaCommand = defineCommand({
     if (sub === "tasks") return runQaTasks(flags, ctx);
     if (sub === "voice") return runQaVoice(flags, ctx);
     if (sub === "lint") {
-      const found = lintMatrix(ctx.rootDir, matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix));
+      const found = await lintMatrix(ctx.rootDir, matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix));
       const summary = `${String(found.cases)} cases, ${String(found.problems.length)} problems`;
       return found.problems.length === 0 ? { ok: true, data: found, lines: [summary] } : { ok: false, message: [...found.problems, summary].join("\n"), data: found };
     }

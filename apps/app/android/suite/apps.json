@@ -439,7 +439,7 @@
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
-      "assetsProfile": "thin",
+      "assetsProfile": "ocr",
       "imageOnly": false,
       "taskAffinity": "ai.alphacompute.photos"
     },
@@ -661,7 +661,7 @@
     { "id": "native_assistant", "applicationId": "ai.alphacompute.native.assistant", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/notifications/status"] },
     { "id": "native_phone", "applicationId": "ai.alphacompute.native.phone", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/views/phone/lookup"] },
     { "id": "native_messages", "applicationId": "ai.alphacompute.native.messages", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/messages/reply-draft"] },
-    { "id": "native_notes", "applicationId": "ai.alphacompute.native.notes", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/notes/ask", "/api/alpha/notes/transcription"] },
+    { "id": "native_notes", "applicationId": "ai.alphacompute.native.notes", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/notes/state", "/api/notes/interact", "/api/notes/trash", "/api/notes/ask", "/api/alpha/notes/transcription"] },
     { "id": "os_overlay", "applicationId": "ai.alphacompute.os.overlay", "allowedAgentRoutePrefixes": ["/api/health", "/api/status", "/api/conversations", "/api/chat", "/api/alpha/control/state", "/api/alpha/control/stop", "/api/alpha/notifications/status"] },
     {
       "id": "os_settings",

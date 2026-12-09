@@ -43,6 +43,7 @@ data class CalendarAccount(
     val source: CalendarSource,
     val writable: Boolean,
     val isPrimary: Boolean = false,
+    val grantId: String? = null,
 )
 
 data class CalendarEvent(
@@ -59,9 +60,19 @@ data class CalendarEvent(
     val isAllDay: Boolean = false,
     val recurrenceRule: String? = null,
     val editable: Boolean = true,
+    val providerVersion: String? = null,
+    val grantId: String? = null,
+    val cancellationMode: String = DEFAULT_CANCELLATION_MODE,
+    val backedByLifeOps: Boolean = source == CalendarSource.AGENT,
 ) {
     val numericEventId: Long?
         get() = eventId.removePrefix("dev-").toLongOrNull()
+
+    companion object {
+        const val DEFAULT_CANCELLATION_MODE = "organizer_cancel"
+        const val DECLINE_CANCELLATION_MODE = "decline_invitation"
+        const val REMOVE_COPY_CANCELLATION_MODE = "remove_private_copy"
+    }
 }
 
 data class CalendarPermissionsSnapshot(
@@ -701,6 +712,8 @@ class CalendarStore(
         val calId = current.targetCalendarId ?: selectedAccount?.id ?: "local-primary"
         val calName = selectedAccount?.displayName ?: editing?.calendarName ?: "Device Calendar"
 
+        val isRemoteBacked = editing?.backedByLifeOps
+            ?: (current.targetSource == CalendarSource.AGENT || current.targetSource == CalendarSource.GOOGLE_CLOUD)
         val candidate = CalendarEvent(
             id = editing?.id ?: "local-ev-${nextLocalEventId++}",
             eventId = editing?.eventId ?: "local-${nextLocalEventId}",
@@ -715,22 +728,38 @@ class CalendarStore(
             isAllDay = current.isAllDay,
             recurrenceRule = editing?.recurrenceRule,
             editable = true,
+            providerVersion = editing?.providerVersion,
+            grantId = editing?.grantId ?: selectedAccount?.grantId,
+            cancellationMode = editing?.cancellationMode ?: CalendarEvent.DEFAULT_CANCELLATION_MODE,
+            backedByLifeOps = isRemoteBacked,
         )
 
         var persistedEvent: CalendarEvent? = null
-        if (current.targetSource == CalendarSource.AGENT) {
+        if (isRemoteBacked) {
             val remoteSaved = if (editing != null) {
                 remoteSyncClient.updateAgentEvent(candidate, zone)
             } else {
                 remoteSyncClient.createAgentEvent(candidate, zone)
             }
-            if (remoteSaved != null) {
-                persistedEvent = remoteSaved
-                remoteEventsCache = if (editing != null) {
-                    remoteEventsCache.map { if (it.id == editing.id) remoteSaved else it }
-                } else {
-                    remoteEventsCache + remoteSaved
+            if (remoteSaved == null) {
+                _uiState.update {
+                    it.copy(
+                        draft = current.copy(
+                            errorMessage = if (editing != null) {
+                                "Could not update event on Alpha Calendar."
+                            } else {
+                                "Could not save event to Alpha Calendar."
+                            },
+                        ),
+                    )
                 }
+                return null
+            }
+            persistedEvent = remoteSaved
+            remoteEventsCache = if (editing != null) {
+                remoteEventsCache.map { if (it.id == editing.id) remoteSaved else it }
+            } else {
+                remoteEventsCache + remoteSaved
             }
         } else if (systemProvider.permissionsSnapshot().writeCalendar) {
             if (editing != null) {
@@ -746,7 +775,7 @@ class CalendarStore(
         }
 
         val finalEvent = persistedEvent ?: candidate
-        if (current.targetSource == CalendarSource.DEVICE) {
+        if (!isRemoteBacked && current.targetSource == CalendarSource.DEVICE) {
             val perms = systemProvider.permissionsSnapshot()
             if (perms.readCalendar && persistedEvent != null) {
                 val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
@@ -756,8 +785,6 @@ class CalendarStore(
             } else {
                 deviceEventsCache = replaceOrAppend(deviceEventsCache, editing?.id, finalEvent)
             }
-        } else if (persistedEvent == null) {
-            remoteEventsCache = replaceOrAppend(remoteEventsCache, editing?.id, finalEvent)
         }
 
         val merged = CalendarDateMath.mergeEvents(deviceEventsCache, remoteEventsCache)
@@ -788,15 +815,21 @@ class CalendarStore(
 
     suspend fun confirmDeleteEvent(eventId: String): Boolean {
         val target = _uiState.value.events.firstOrNull { it.id == eventId } ?: return false
-        when (target.source) {
-            CalendarSource.AGENT -> {
-                remoteSyncClient.deleteAgentEvent(target.eventId)
+        when {
+            target.backedByLifeOps || target.source == CalendarSource.AGENT || target.source == CalendarSource.GOOGLE_CLOUD -> {
+                val deleted = remoteSyncClient.deleteAgentEvent(target)
+                if (!deleted) {
+                    _uiState.update { state ->
+                        state.copy(
+                            pendingDeleteEventId = null,
+                            statusBanner = "Could not delete ${target.title}",
+                        )
+                    }
+                    return false
+                }
                 remoteEventsCache = remoteEventsCache.filterNot { it.id == eventId }
             }
-            CalendarSource.GOOGLE_CLOUD -> {
-                remoteEventsCache = remoteEventsCache.filterNot { it.id == eventId }
-            }
-            CalendarSource.DEVICE -> {
+            target.source == CalendarSource.DEVICE -> {
                 if (systemProvider.permissionsSnapshot().writeCalendar) {
                     systemProvider.deleteEvent(target.eventId)
                 }

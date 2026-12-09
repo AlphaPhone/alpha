@@ -62,7 +62,8 @@ class OverlayReceiptStore(
 
     /** Persists the latest [turns] (bounded to [maxRetainedTurns]) as clean JSON. */
     fun saveTurns(turns: List<AssistTurn>) {
-        val trimmed = turns.takeLast(maxRetainedTurns)
+        val trimmed = turns.filter { !it.isPending && !it.isError && !it.isLocal }.takeLast(maxRetainedTurns)
+        if (trimmed.isEmpty()) return
         backing.putString(KEY_RECENT_TURNS_JSON, encodeTurnsJson(trimmed))
     }
 

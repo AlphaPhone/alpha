@@ -11,25 +11,18 @@ export interface CalendarDraft extends ScannedEvent {
   readonly noteSource?: { readonly route: number; readonly owner: ResidentOwner }
 }
 
-/** The owner opened the scanner, for the active or next Files view alone. */
+/** Event drafts awaiting the Calendar visit requested by the owner. */
 export service ScanEntry {
-  readonly requests: Stream.Stream<boolean>
-  ask(): void!!
-  take(): boolean!!
   readonly events: Stream.Stream<CalendarDraft | undefined>
   calendar(draft: CalendarDraft): void!!
   takeEvent(): (CalendarDraft | undefined)!!
   releaseEvent(draft: CalendarDraft): void!!
 }
 
-/** A single handoff is consumed while Files is visible. */
+/** The Calendar editor consumes the latest event handoff once. */
 export const scanEntry = Layer.effect(ScanEntry, effect {
-  const waiting = try SubscriptionRef.make(false)
   const event = try SubscriptionRef.make<CalendarDraft | undefined>(undefined)
   return {
-    requests: SubscriptionRef.changes(waiting),
-    ask: () => SubscriptionRef.set(waiting, true),
-    take: () => SubscriptionRef.getAndSet(waiting, false),
     events: SubscriptionRef.changes(event),
     calendar: (draft: CalendarDraft) => SubscriptionRef.set(event, draft),
     takeEvent: () => SubscriptionRef.getAndSet(event, undefined),

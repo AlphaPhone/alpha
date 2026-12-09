@@ -48,6 +48,7 @@ import { versions } from "./settings/build.ts";
 import { AppBack, SurfaceProvider } from "./shell/AppBack.tsx";
 import { measureChrome, watchChrome } from "./shell/chrome.vibe";
 import { launcherHeaderTop } from "./shell/launcherFrame.ts";
+import { cameraCaptureDrawn } from "./assistant/screen-dom.ts";
 import { exposeThinWebScreen } from "./assistant/thin-web-screen.ts";
 import { AssistantHost, ShellLayerHost } from "./shell/ShellLayerHost.tsx";
 import { home, taking } from "./shell/shell.vibe";
@@ -415,6 +416,7 @@ async function handleAppViewIntent(
   alpha: Alpha,
   view: View,
   detail: AlphaIntentDetail,
+  surface: HTMLElement,
 ): Promise<AlphaIntentResult> {
   const payload = parseIntentPayload(detail.payloadJson);
   if (view === "Clock" && payload.clockTab !== undefined) {
@@ -489,6 +491,23 @@ async function handleAppViewIntent(
     const switched = await browser.runtime(alpha).runPromise(showLibrary(section, Effect.succeed(true)));
     return { switched, result: { view, uri: detail.uri, ...(switched ? { browserLibrary: payload.browserLibrary } : {}) } };
   }
+  if (view === "Photos" && detail.uri === "alpha://photos/camera-capture") {
+    if (detail.claimId.length === 0 || detail.claimId !== detail.nonce) {
+      return { switched: false, errorCode: "CameraCaptureUnavailable" };
+    }
+    const [{ default: photos }, { drawBorrowedCameraCapture }] = await Promise.all([
+      import("./photos/index.tsx"),
+      import("./photos/viewer.vibe"),
+    ]);
+    const drawn = await photos.runtime(alpha).runPromise(drawBorrowedCameraCapture(
+      detail.claimId, (kind, source) => surface.isConnected
+        && surface.ownerDocument.visibilityState === "visible"
+        && cameraCaptureDrawn(surface, kind === "video" ? "Clip" : "Still", source),
+    ));
+    return drawn
+      ? { switched: true, result: { cameraCapture: "drawn" } }
+      : { switched: false, errorCode: "CameraCaptureUnavailable" };
+  }
   if (view === "Photos" && Object.hasOwn(payload, "photoTab")) {
     const photoTab = payload.photoTab;
     if (payload.view !== view || detail.claimId.length === 0 || typeof photoTab !== "string") {
@@ -548,7 +567,7 @@ function AppSurface({ alpha, view }: { readonly alpha: Alpha; readonly view: Vie
     const stopApp = watchAppSurface(view, async (detail) => {
       await entered;
       node.ownerDocument.defaultView?.dispatchEvent(new CustomEvent("alpha-view-intent", { detail }));
-      return handleAppViewIntent(alpha, view, detail);
+      return handleAppViewIntent(alpha, view, detail, node);
     });
     const appFiber = alpha.runtime.runFork(Effect.gen(function* () {
       const shell = yield* ShellMachine;

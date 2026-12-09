@@ -277,6 +277,11 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             + "   { name: 'startCloudSpeech', rtype: 'promise' }, { name: 'stopCloudSpeech', rtype: 'promise' },"
             + "   { name: 'setCloudSpeechMuted', rtype: 'promise' }, { name: 'setCloudSpeechOutputMuted', rtype: 'promise' },"
             + "   { name: 'speakCloudSpeech', rtype: 'promise' }, { name: 'cancelCloudSpeech', rtype: 'promise' },"
+            + "   { name: 'startUnifiedVoice', rtype: 'promise' }, { name: 'updateUnifiedContext', rtype: 'promise' },"
+            + "   { name: 'commitUnifiedVoice', rtype: 'promise' }, { name: 'cancelUnifiedVoice', rtype: 'promise' },"
+            + "   { name: 'stopUnifiedVoice', rtype: 'promise' }, { name: 'setUnifiedVoiceMuted', rtype: 'promise' },"
+            + "   { name: 'setUnifiedVoiceOutputMuted', rtype: 'promise' },"
+            + "   { name: 'streamUnifiedTextTurn', rtype: 'promise' }, { name: 'cancelUnifiedTextTurn', rtype: 'promise' },"
             + "   { name: 'addListener' }, { name: 'removeListener' }"
             + "  ]},"
             + "  { name: 'AlphaDevice', methods: ["
@@ -450,6 +455,8 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         AlphaCoreScreenTurn turn = coreScreenTurn;
         coreScreenTurn = null;
         if (turn == null) return;
+        ScreenAttachment attachment = screenAttachment;
+        if (attachment != null) attachment.session().cancelCameraScreenAction();
         stoppingCoreScreen = turn;
         emitPluginEvent("AlphaCoreScreen", "stop", jsonObject("id", turn.id()));
         turn.end(AlphaCoreScreenTurn.End.FAILED, "");
@@ -540,14 +547,17 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
             case "AlphaContext" -> handleContext(callId, method);
             case "AlphaOverlayHost" -> handleOverlayHost(callId, method, options);
             case "AlphaMediaEnrollment" -> handleMediaEnrollment(callId, method, options, source);
-            case "AlphaVoiceCloud", "ElizaCloudSpeech" -> speechHost.dispatch(
-                plugin,
-                method,
-                callId,
-                options,
-                data -> resolveCall(callId, data),
-                (code, msg) -> rejectCall(callId, code, msg)
-            );
+            case "AlphaVoiceCloud", "ElizaCloudSpeech" -> {
+                JSONObject finalOptions = options;
+                runWorker(callId, () -> speechHost.dispatch(
+                    plugin,
+                    method,
+                    callId,
+                    finalOptions,
+                    data -> resolveCall(callId, data),
+                    (code, msg) -> rejectCall(callId, code, msg)
+                ));
+            }
             default -> {
                 JSONObject finalOptions = options;
                 runWorker(callId, () -> {
@@ -1149,6 +1159,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                     attachment.session().nativeScreen().perform(options,
                         () -> turn != null && turn == coreScreenTurn && enrollmentAdmitted(attachment) ? turn.yieldFocus() : null,
                         action -> turn != null && turn == coreScreenTurn && enrollmentAdmitted(attachment) && turn.consumeActionReview(action),
+                        () -> turn != null && turn == coreScreenTurn && sameAssistant(attachment) && !PasswordSurfaces.visible(),
                         applied -> resolveCall(callId, jsonObject("applied", applied)),
                         () -> rejectCall(callId, "NATIVE_SCREEN_UNCONFIRMED", "The screen action was not confirmed."));
                 }

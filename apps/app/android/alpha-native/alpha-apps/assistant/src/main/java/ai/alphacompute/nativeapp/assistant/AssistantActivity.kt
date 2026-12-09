@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
@@ -17,7 +18,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.view.PixelCopy
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -38,13 +38,21 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class AssistantActivity : ComponentActivity() {
+class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private lateinit var transport: AlphaAgentTransport
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var database: AlphaAssistantDatabase
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var speechOutput: AndroidTextToSpeechOutput
     private lateinit var store: AssistantStore
+    private val navigation = AssistantScreenNavigation(
+        { store.uiState.value },
+        { store.updateComposer(it) },
+        { state, value -> store.updateVoiceTranscript(state.voiceVisit, value, state) },
+        ::canStartScreenThread,
+        { state -> if (canStartScreenThread()) store.startNewThread(state) else null },
+        ::screenRendered,
+    )
     private var screenshotDecodeJob: Job? = null
     private var activeSendJob: Job? = null
     private var pendingCameraFile: File? = null
@@ -176,6 +184,7 @@ class AssistantActivity : ComponentActivity() {
                 AssistantScreen(
                     uiState = uiState,
                     connectionState = connectionState,
+                    navigation = navigation,
                     onSelectThread = store::selectThread,
                     onNewThread = store::startNewThread,
                     onComposerChange = store::updateComposer,
@@ -185,9 +194,9 @@ class AssistantActivity : ComponentActivity() {
                     onCloseVoice = store::closeVoiceSheet,
                     onToggleVoiceMicMuted = store::toggleVoiceMicMuted,
                     onToggleSpeakerMuted = store::toggleSpeakerMuted,
-                    onVoiceTranscriptChange = store::updateVoiceTranscript,
-                    onSubmitVoiceTranscript = { text ->
-                        submitActivePrompt(explicitPrompt = text, fromVoice = true)
+                    onVoiceTranscriptChange = { visit, text -> store.updateVoiceTranscript(visit, text) },
+                    onSubmitVoiceTranscript = { visit, text ->
+                        submitActiveVoiceTranscript(visit, text)
                     },
                     onAttachSheetOpenChange = store::setAttachSheetOpen,
                     onPickPhotoLibrary = { launchPhotoLibraryPicker() },
@@ -203,6 +212,9 @@ class AssistantActivity : ComponentActivity() {
                     onCancelEditing = store::cancelEditing,
                     onForkFromTurn = { turnId -> store.forkConversationFromTurn(turnId) },
                     onToggleReadAloud = store::toggleReadAloud,
+                    onSelectChoice = { value ->
+                        submitActivePrompt(explicitPrompt = value, fromVoice = false)
+                    },
                     onRuntimeSheetOpenChange = { open ->
                         store.setRuntimeSheetOpen(open)
                         if (open) {
@@ -215,6 +227,12 @@ class AssistantActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun currentScreen() = navigation.current()
+
+    override fun describeScreen(state: AssistantNavigationFrame) = navigation.describe(state)
+
+    private fun canStartScreenThread() = screenshotDecodeJob?.isActive != true
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
@@ -283,6 +301,13 @@ class AssistantActivity : ComponentActivity() {
         }
     }
 
+    private fun submitActiveVoiceTranscript(visit: Long, transcript: String) {
+        val state = store.uiState.value
+        if (state.voiceVisit == visit && state.isVoiceSheetOpen) {
+            submitActivePrompt(explicitPrompt = transcript, fromVoice = true)
+        }
+    }
+
     private fun retryActivePrompt() {
         if (store.uiState.value.isSending) return
         activeSendJob?.cancel()
@@ -302,7 +327,7 @@ class AssistantActivity : ComponentActivity() {
     }
 
     private fun handleVoiceMicTap() {
-        if (!voiceBridge.hasMicPermission() && voiceBridge.isRecognizerAvailable()) {
+        if (!voiceBridge.hasMicPermission()) {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         } else {
             openInlineVoiceMode()
@@ -310,8 +335,8 @@ class AssistantActivity : ComponentActivity() {
     }
 
     private fun openInlineVoiceMode() {
-        store.openVoiceSheet { finalSpoken ->
-            submitActivePrompt(explicitPrompt = finalSpoken, fromVoice = true)
+        store.openVoiceSheet { visit, finalSpoken ->
+            submitActiveVoiceTranscript(visit, finalSpoken)
         }
     }
 

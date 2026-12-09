@@ -196,7 +196,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
     const sheet = control.closest('[data-home-add-visit][data-state="open"]');
     const action = runtime.runPromise(actOnAddHome(addLayer, tileOf(id)));
     reportScreenPress(control, action.then(async (added) => {
-      if (added === undefined) return false;
+      if (added?.tag !== "Added") return false;
       const kept = await runtime.runPromise(addedTileKept(added));
       if (kept === false) return false;
       return () => {
@@ -208,6 +208,24 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       };
     }));
   } : undefined;
+  const closeAdding = addLayer === undefined ? undefined : (control?: HTMLButtonElement) => {
+    if (control === undefined) {
+      void runtime.runPromise(actOnAddHome(addLayer));
+      return;
+    }
+    const sheet = control.closest('[data-home-add-visit][data-state="open"]');
+    if (mount === undefined || !mount.current() || sheet === null || sheet.getAttribute("data-home-add-visit") !== addLayer) return false;
+    const before = mountedTileOrder(mount.frame);
+    const closing = runtime.runPromise(actOnAddHome(addLayer));
+    reportScreenPress(control, closing.then((closed) => closed?.tag !== "Closed" ? false : () => {
+      const page = mount.frame.ownerDocument;
+      return mount.current() && page.visibilityState === "visible" && !sheet.isConnected
+        && page.querySelector('[data-home-add-visit][data-state="open"]') === null
+        && mount.frame.querySelector("[data-home-add-trigger]:not(:disabled)") !== null
+        && mountedTileOrder(mount.frame) === before;
+    }));
+    return true;
+  };
   const showingApps = Home.offersDrawer(h) && s.drawer && Home.onPhone(h);
   const paired = showingApps && adjacentAskSheet(s, landscapePhone);
   const drawerActive = showingApps && layers !== undefined && !layers.inert && s.textAsk.tag === "NoTextAsk"
@@ -269,7 +287,7 @@ export function HomePage({ runtime, alpha }: Shown<HomeMachines | Resident>) {
       addInFrame={addBeside === undefined ? undefined : mount?.frame}
       hidden={Home.hiddenApps(h, s).map((view) => tileItem({ tag: "Own", view }, known.apps))}
       onAddToHome={onAddToHome}
-      onCloseAdding={addLayer === undefined ? undefined : () => { void runtime.runPromise(actOnAddHome(addLayer)); }}
+      onCloseAdding={closeAdding}
     />
   );
   return (

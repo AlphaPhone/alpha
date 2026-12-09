@@ -26,6 +26,9 @@
  </queries>
  <application>
   <activity android:name=".MainActivity" android:exported="false" android:excludeFromRecents="true" tools:replace="android:exported" />
+  <activity android:name=".AlphaHeadlessNoticeActivity" android:exported="false" android:excludeFromRecents="true" android:theme="@android:style/Theme.NoDisplay" />
+  <activity-alias android:name=".AlphaSlackReturn" android:targetActivity=".AlphaSlackReturnActivity" tools:node="remove" />
+  <activity android:name=".AlphaSlackReturnActivity" tools:node="remove" />
   <service android:name=".overlay.AlphaFloatingOverlayService" android:exported="true" android:permission="ai.alphacompute.permission.AGENT_IPC" android:foregroundServiceType="specialUse|microphone|mediaPlayback">
    <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Always-on Ask Alpha floating assistant overlay" />
   </service>

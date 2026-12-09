@@ -31,7 +31,14 @@ function authOf(device: DeviceRoute | undefined): Auth {
   return device === undefined ? "Public" : authOfClass[device.auth]
 }
 
-const streamingPaths = new Set(["/api/v1/chat/completions", "/api/v1/voice/tts", "/api/v1/voice/stt", "/api/v1/voice/speech/ws"])
+const streamingPaths = new Set([
+  "/api/v1/chat/completions",
+  "/api/v1/voice/tts",
+  "/api/v1/voice/stt",
+  "/api/v1/voice/speech/ws",
+  "/api/v1/alpha/voice/turn",
+  "/api/v1/alpha/voice/stream",
+])
 
 /** Why eliza would refuse the table, one line per route it would refuse: empty when every route is one it loads. */
 export function tableProblems(table: ReadonlyArray<TableRoute> = cloudTable): ReadonlyArray<string> {

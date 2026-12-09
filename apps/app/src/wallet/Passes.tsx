@@ -1,13 +1,13 @@
 // spec/app/wallet/passes.md, "Story: Hold my passes, boarding passes, tickets, loyalty cards, and safe bank links"; spec/app/wallet/passes.md, "Story: Pin, archive, delete passes, and open safe banking quick-links"
 import { Alert, Button, Chip, EmptyState, ListGroup, ListRow } from "@repo/ui";
-import type { ManagedRuntime } from "effect";
+import { Effect, type ManagedRuntime } from "effect";
 import { Building2, ExternalLink, FileUp, IdCard, Nfc, Pin, Plane, Plus, QrCode, Ticket, TrainFront } from "lucide-react";
 import { useMemo, useState, useSyncExternalStore } from "react";
-import type { Machine as PassesMachine, Notice, PassKind, PassSummary } from "../../gen/app__wallet__passes.effect.vibe";
-import { reportScreenPress, seeScreen, walletPassDraftLayer, walletSections } from "../assistant/screen-dom.ts";
+import { Machine as PassesMachine, type Notice, type PassKind, type PassSummary } from "../../gen/app__wallet__passes.effect.vibe";
+import { walletPassDraftLayer, walletSections } from "../assistant/screen-dom.ts";
 import { thinScreenDestination } from "../assistant/thin-web-screen.ts";
 import { AddPassSheet } from "./AddPassSheet.tsx";
-import type { Passing } from "./machines.ts";
+import { type Passing, reportWalletScreenPress } from "./machines.ts";
 import { PassDetailSheet } from "./PassDetailSheet.tsx";
 import { type PassRecords, passRecordsShelf } from "./passes.vibe";
 import type { PassRecord } from "./pkpass.ts";
@@ -157,13 +157,7 @@ export function Passes({ passing, runtime, publicPasses }: PassesProps) {
     return thinScreenDestination(button, () => manualAddArrival(button), walletSections(button.ownerDocument) ?? undefined);
   };
   const openManual = (button: HTMLButtonElement) => {
-    const arrived = offerAdd ? manualAddArrival(button) : undefined;
-    const opened = launchAdd("manual");
-    if (opened === undefined || arrived === undefined) { void opened; return; }
-    reportScreenPress(button, opened.then(() => () => {
-      const screen = seeScreen(button.ownerDocument);
-      return screen?.root !== undefined && arrived(screen.root);
-    }));
+    reportWalletScreenPress(button, offerAdd ? manualAddArrival(button) : undefined, launchAdd("manual"));
   };
 
   const visible = state.items.filter((item) => filter === "all" || item.kind === filter);
@@ -173,6 +167,10 @@ export function Passes({ passing, runtime, publicPasses }: PassesProps) {
   const bankLinks = visible.filter((item) => !item.archived && item.kind === "BankLink");
   const archived = visible.filter((item) => item.archived);
   const selectedRecord = state.selected ? records[state.selected] : undefined;
+  const selectedForScreen = () => {
+    const current = runtime.runSync(Effect.flatMap(PassesMachine, (machine) => machine.get()));
+    return current.tab === "PassesTab" && !current.adding ? shelf.snapshot()[current.selected] : undefined;
+  };
 
   return (
     <div className="flex flex-col gap-4">
@@ -295,7 +293,8 @@ export function Passes({ passing, runtime, publicPasses }: PassesProps) {
 
       </div>
       {state.adding && <AddPassSheet passing={passing} runtime={runtime} initialMode={addMode} publicPasses={publicPasses} />}
-      {selectedRecord && <PassDetailSheet passing={passing} record={selectedRecord} />}
+      {selectedRecord && <PassDetailSheet key={selectedRecord.id} passing={passing} record={selectedRecord}
+        selectedForScreen={publicPasses ? selectedForScreen : undefined} />}
     </div>
   );
 }

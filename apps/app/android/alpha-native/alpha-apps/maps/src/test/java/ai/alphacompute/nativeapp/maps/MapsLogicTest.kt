@@ -364,4 +364,98 @@ class MapsLogicTest {
         assertEquals("12 min", MapsProjection.formatDuration(720.0))
         assertEquals("1 hr 15 min", MapsProjection.formatDuration(4500.0))
     }
+
+    @Test
+    fun coldStartHybridRemoteServiceAwaitsBrokerBindBeforeFallingBackToOsm() = runTest {
+        var connected = false
+        var awaitCalls = 0
+        val cloudHits = mutableListOf<String>()
+        val probe = object : MapsCloudBrokerProbe {
+            override val isConnected: Boolean
+                get() = connected
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun awaitConnected(timeoutMs: Long): Boolean {
+                awaitCalls += 1
+                connected = true
+                return true
+            }
+            override suspend fun request(request: CloudProxyRequest, timeoutMs: Long): CloudProxyResponse {
+                cloudHits += request.path
+                return CloudProxyResponse(
+                    callId = request.callId,
+                    status = 200,
+                    bodyText = """{"providerId":"alpha-cloud","attribution":"Alpha Cloud Maps","places":[{"id":"c-1","name":"Sightglass Coffee","address":"270 7th St","coordinate":{"latitude":37.7769,"longitude":-122.4085}}]}""",
+                )
+            }
+        }
+        var nominatimCalls = 0
+        val httpGateway = object : MapsHttpGateway {
+            override suspend fun getText(url: String): String? {
+                nominatimCalls += 1
+                return null
+            }
+        }
+
+        val service = HybridMapsRemoteService(cloudProbe = probe, httpGateway = httpGateway, connectAwaitTimeoutMs = 500L)
+        val outcome = service.searchPlaces("Sightglass", GeoPoint(37.7749, -122.4194))
+        assertEquals(1, awaitCalls)
+        assertEquals(MapsDataSource.ALPHA_CLOUD, outcome.source)
+        assertEquals("Sightglass Coffee", outcome.places.single().name)
+        assertEquals(listOf(MapsCloudContract.PATH_PLACES_SEARCH), cloudHits)
+        assertEquals(0, nominatimCalls)
+    }
+
+    @Test
+    fun coldStartNavigationUsesRealGpsOriginAndRefusesZeroMeterSelfRoute() = runTest {
+        val routeRequests = mutableListOf<Pair<GeoPoint, GeoPoint>>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                return MapsSearchOutcome(
+                    places = listOf(MapPlace("p-dest", "Ferry Building", "1 Ferry Bldg", point = GeoPoint(37.7955, -122.3937))),
+                    source = MapsDataSource.ALPHA_CLOUD,
+                    attribution = "Alpha Cloud Maps",
+                )
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
+                routeRequests += from to to
+                return RoutePlan(
+                    mode = mode,
+                    distanceMeters = MapsProjection.haversineMeters(from, to),
+                    durationSeconds = 600.0,
+                    geometry = listOf(from, to),
+                    steps = listOf(
+                        RouteStep("Head east", "depart", 1000.0, from),
+                        RouteStep("Arrive", "arrive", 0.0, to),
+                    ),
+                    attribution = "Alpha Cloud Maps",
+                    source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+
+        val storeNoGps = MapsStore(remoteService = remote)
+        val coordNav = requireNotNull(MapsIntentParser.parseUri("google.navigation:q=37.7955,-122.3937&mode=w"))
+        storeNoGps.handleParsedIntent(coordNav) { null }
+        assertEquals(0, routeRequests.size)
+        assertFalse(storeNoGps.uiState.value.isNavigating)
+        assertNull(storeNoGps.uiState.value.activeRoute)
+        assertEquals(MapsSheet.PLACE_DETAIL, storeNoGps.uiState.value.activeSheet)
+        assertNotNull(storeNoGps.uiState.value.statusMessage)
+
+        val noSelfRoute = storeNoGps.requestDirectionsToSelected(TravelMode.WALK)
+        assertNull(noSelfRoute)
+        assertEquals(0, routeRequests.size)
+
+        val storeWithGps = MapsStore(remoteService = remote)
+        val gpsOrigin = GeoPoint(37.7749, -122.4194)
+        storeWithGps.handleParsedIntent(coordNav) { gpsOrigin }
+        assertEquals(1, routeRequests.size)
+        assertEquals(gpsOrigin.latitude, routeRequests.single().first.latitude, 0.0001)
+        assertEquals(37.7955, routeRequests.single().second.latitude, 0.0001)
+        assertTrue(storeWithGps.uiState.value.isNavigating)
+        assertTrue(storeWithGps.uiState.value.activeRoute!!.distanceMeters > 2000.0)
+    }
 }

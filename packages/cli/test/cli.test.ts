@@ -1522,6 +1522,13 @@ sys.exit(2)
       fs.writeFileSync(observer, packagedObserver);
       const ipcPassed = () => scanSecurityInvariants(tmpRoot).find((item) => item.id === "no-localhost-agent-ipc")?.passed;
       expect(ipcPassed()).toBe(true);
+      const contractRel = "apps/app/android/alpha-ipc/src/main/java/ai/alphacompute/ipc/AlphaCameraCaptureHandoff.java";
+      const contract = path.join(tmpRoot, contractRel);
+      fs.mkdirSync(path.dirname(contract), { recursive: true });
+      fs.copyFileSync(path.join(templateRoot, contractRel), contract);
+      expect(ipcPassed()).toBe(true);
+      fs.writeFileSync(ipcJava, "String host = AlphaCameraCaptureHandoff.PHOTOS_CAPTURE_HOST;");
+      expect(ipcPassed()).toBe(false);
       fs.writeFileSync(ipcJava, packagedObserver);
       expect(ipcPassed()).toBe(false);
       fs.writeFileSync(ipcJava, "");

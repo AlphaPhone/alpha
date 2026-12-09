@@ -905,6 +905,20 @@ effect function filesOnce(ready: (state: Browser.Files) => boolean): (Browser.Fi
   return Option.getOrUndefined(try Stream.runHead(Stream.filter(machine.changes, ready)))
 }
 
+// spec/app/files/destination.md, "Story: Choose a destination"
+export effect function moveDestinationParent(event: Extract<Event, { type: "moveUp" }>, current: (state: Browser.Files) => boolean): boolean!!Browser.Machine {
+  const machine: Browser.Machine.Shape = try Browser.Machine
+  const sent = machine.send(event, From.owner, current) catch () => undefined
+  if (sent === undefined) return false
+  const target = sent.state.sheet
+  if (target.trail.length === 0) return true
+  const ticket = target.reading.ticket
+  const settled = try Effect.timeoutOption(filesOnce((state) => !state.sheet.open
+    || state.sheet.reading.ticket !== ticket || state.sheet.reading.status !== "Loading"), "4 seconds")
+  const after = Option.getOrUndefined(settled)?.sheet
+  return after?.open === true && after.reading.ticket === ticket && after.reading.status === "Loaded"
+}
+
 function sameListing(one: Browser.Files, other: Browser.Files): boolean {
   return one.listing.ticket === other.listing.ticket && one.trash === other.trash
     && one.inCategory === other.inCategory && one.category === other.category

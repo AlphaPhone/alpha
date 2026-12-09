@@ -272,6 +272,11 @@ pure def sometimesANetworkIsUnread(w: Wallet): bool =
 
 ### Receive opens over a wallet that serves and has an account, and closes when it no longer does
 
+Ask Alpha can press **Receive** on the active Crypto tab and **Close receive**
+in that open sheet. Each action confirms when the usual owner control shows
+its destination. Only the sheet's title and close button are described to
+the agent. The addresses, QR codes and clipboard controls stay private.
+
 ```quint
 pure def canReceive(w: Wallet): bool = serves(w.custody) and w.accounts.length() > 0 and not(w.receiving)
 

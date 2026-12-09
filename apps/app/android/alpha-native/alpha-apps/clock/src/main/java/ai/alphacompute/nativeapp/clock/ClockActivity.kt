@@ -1,8 +1,12 @@
 package ai.alphacompute.nativeapp.clock
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -29,10 +33,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.lifecycleScope
 import android.content.pm.PackageManager
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 class ClockActivity : ScreenActionActivity<ClockUiState>() {
+    private lateinit var brokerProbe: AndroidBinderBrokerProbe
+    private lateinit var transport: AlphaAgentTransport
     private lateinit var database: AlphaClockDatabase
     private lateinit var scheduler: AndroidClockAlertScheduler
     private lateinit var ringer: ClockRingerController
@@ -72,6 +81,8 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
         enableAlphaEdgeToEdge()
 
         AndroidClockAlertScheduler.ensureChannels(applicationContext)
+        brokerProbe = AndroidBinderBrokerProbe(applicationContext)
+        transport = ResilientAlphaAgentTransport(probe = brokerProbe)
         database = AlphaClockDatabase(applicationContext)
         scheduler = AndroidClockAlertScheduler(applicationContext)
         ringer = ClockRingerController(applicationContext)
@@ -81,7 +92,21 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
             scheduler = scheduler,
             wallClockMs = { System.currentTimeMillis() },
             monotonicClockMs = { SystemClock.elapsedRealtime() },
+            agentClient = ClockAgentClient(brokerProbe),
+            onSyncEvent = { event ->
+                lifecycleScope.launch { store.pushSyncEvent(event) }
+            },
         )
+
+        lifecycleScope.launch {
+            transport.connectionState.collect { conn ->
+                val isLive = conn.mode == TransportMode.BINDER_LIVE
+                store.setAgentLive(isLive)
+                if (isLive) {
+                    store.syncWithAgent()
+                }
+            }
+        }
 
         requestNotificationPermissionIfNeeded()
         handleIntent(intent)
@@ -95,6 +120,13 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
                         contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                LaunchedEffect(isActivityResumed, uiState.agentLive) {
+                    while (isActive && isActivityResumed && uiState.agentLive) {
+                        delay(10_000L)
+                        store.syncWithAgent()
                     }
                 }
 
@@ -194,10 +226,12 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
         setIntent(intent)
         store.reloadFromPersistence()
         handleIntent(intent)
+        lifecycleScope.launch { store.syncWithAgent() }
     }
 
     override fun onStart() {
         super.onStart()
+        transport.connect()
         contextPublisher.connect()
     }
 
@@ -206,6 +240,7 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
         isActivityResumed = true
         store.reloadFromPersistence()
         store.tick()
+        lifecycleScope.launch { store.syncWithAgent() }
     }
 
     override fun onPause() {
@@ -216,6 +251,7 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
+        transport.disconnect()
         super.onStop()
     }
 

@@ -16,11 +16,14 @@ import android.app.Application;
 import android.app.Service;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.pm.ApplicationInfo;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.os.UserManager;
+import java.io.File;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -83,6 +86,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void localHandoffStartCommandReturnsNotStickyAndPreservesLocalRuntimeOnDestroy() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         assertTrue(AlphaAgentService.shouldUseLocalRunner(app));
@@ -108,6 +112,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void explicitActionStopInLocalModeStopsLocalRunner() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
@@ -190,8 +195,16 @@ public final class AlphaAgentServiceLocalHandoffTest {
     private void assertObsoletePayloadCannotPublish(boolean startAgain) throws Exception {
         CountDownLatch reading = new CountDownLatch(1);
         CountDownLatch unavailable = new CountDownLatch(1);
+        Path files = Files.createTempDirectory(app.getCacheDir().toPath(), "local-agent-race");
+        Files.createDirectory(files.resolve("agent-runtime"));
         Context packages = new ContextWrapper(app) {
             @Override public Context getApplicationContext() { return this; }
+            @Override public File getFilesDir() { return files.toFile(); }
+            @Override public ApplicationInfo getApplicationInfo() {
+                ApplicationInfo info = new ApplicationInfo(super.getApplicationInfo());
+                info.nativeLibraryDir = files.toString();
+                return info;
+            }
             @Override public AssetManager getAssets() {
                 reading.countDown();
                 try {
@@ -380,10 +393,13 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void keepGoogleConsentPersistsAndPreservesActiveLocalRunner() {
+        UnavailableVoiceBundle.requested.set(false);
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         AlphaAgentService.startAgent(app);
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
+        assertTrue(UnavailableVoiceBundle.requested.get());
         assertTrue(runner.isActive());
 
         assertTrue(AlphaAgentService.keep(app, new AgentConfig.GoogleConsent(true, false)));
@@ -414,6 +430,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
     }
 
     @Test
+    @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void nonForegroundSecondaryUserRefusesResidentAgentAutostart() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
         assertTrue(AlphaAgentService.isForegroundUser(app));
