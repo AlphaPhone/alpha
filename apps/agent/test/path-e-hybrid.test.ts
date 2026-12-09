@@ -35,7 +35,11 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
       bio: string[];
     };
     expect(characterAdmitted(character.name, character.system.trim())).toBe(true);
-    expect(character.system.length).toBeLessThan(7200);
+    expect(character.system.length).toBeLessThan(9000);
+    expect(character.system).toContain("when the page has little text, say it has little on it");
+    expect(character.system).toContain("open Inbox with `VIEWS`");
+    expect(character.system).toContain("you cannot clear it yourself");
+    expect(character.system).not.toContain("alpha-updates");
     expect(character.system).not.toContain("# Cue & Tag Protocol");
     expect(character.system).toContain("You are Alpha, made by Alpha Compute.");
     expect(character.system).toContain("mode=voice");
@@ -142,9 +146,7 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
         },
       },
     });
-    expect(settings.get("ELIZA_CORE_TOOLS")).toBe(ALPHA_LAYER0_DOMAIN_TOOLS.join(","));
-    expect(settings.get("ELIZA_DIRECT_DEVICE_OPS")).toBe(ALPHA_DIRECT_DEVICE_OPS.join(","));
-    expect(settings.get("ELIZA_DEFERRED_PROVIDERS")).toBe(ALPHA_DEFERRED_PROVIDER_NAMES.join(","));
+    expect(settings.size).toBe(0);
     expect(capturedProfile?.coreTools).toEqual(ALPHA_LAYER0_DOMAIN_TOOLS);
     expect(capturedProfile?.directDeviceOps).toEqual(ALPHA_DIRECT_DEVICE_OPS);
     expect(capturedProfile?.appGuideSections).toHaveLength(22);
@@ -216,6 +218,8 @@ describe("Path E Eliza-Pi Hybrid configuration in Alpha", () => {
     expect(status?.turnComplete).toBeUndefined();
 
     const timer = requireAction(plugin.actions, "CLOCK_TIMER");
+    const alarmAction = requireAction(plugin.actions, "CLOCK_ALARM");
+    for (const terminal of [stopwatch, timer, alarmAction]) expect(terminal.description).not.toContain("VIEWS");
     const timerStarted = await timer.handler(stubRuntime, ownerMsg, undefined, { parameters: { action: "start", durationSeconds: 300 } });
     expect(timerStarted?.success).toBe(true);
     expect(timerStarted?.turnComplete).toBe(true);

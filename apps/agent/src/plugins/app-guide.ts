@@ -597,7 +597,6 @@ interface AgentHostHybridApi {
 
 interface HybridRuntimeLike {
   readonly actions?: readonly { readonly name?: string }[];
-  readonly setSetting?: (key: string, value: string, secret?: boolean) => void;
 }
 
 const MACOS_ACTION_SET: ReadonlySet<string> = new Set(ALPHA_MACOS_LAYER0_DOMAIN_TOOLS);
@@ -619,13 +618,7 @@ export function registerAlphaHybridConfig(
   } = {},
 ): void {
   if (runtime === undefined) return;
-  const target = runtime as unknown as HybridRuntimeLike;
   const coreTools = selectAlphaCoreTools(runtime);
-  target.setSetting?.("ELIZA_CORE_TOOLS", coreTools.join(","), false);
-  target.setSetting?.("ELIZA_DIRECT_DEVICE_OPS", ALPHA_DIRECT_DEVICE_OPS.join(","), false);
-  target.setSetting?.("ELIZA_DEFERRED_PROVIDERS", ALPHA_DEFERRED_PROVIDER_NAMES.join(","), false);
-  target.setSetting?.("ELIZA_APP_GUIDE_SECTIONS", JSON.stringify(ALPHA_APP_GUIDE_SECTIONS), false);
-
   const profile: AlphaPlannerProfile = {
     coreTools,
     directDeviceOps: ALPHA_DIRECT_DEVICE_OPS,

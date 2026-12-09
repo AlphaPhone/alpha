@@ -750,7 +750,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
     noted(makeClockAction(
       "CLOCK_ALARM",
       ["SET_ALARM", "MANAGE_ALARM", "SNOOZE_ALARM", "DISMISS_ALARM"],
-      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. set makes a new alarm at once from the time the owner gave, with no review, and answers with when it next rings: tell the owner that time, and also show the Alarms view with VIEWS. list names when each alarm next rings; for a question about one day, list with day gives only the alarms that ring that day. restore brings back, as they were, the alarms the last delete or delete_all removed: it is the op for undoing a delete. disable_all turns every alarm off and keeps them: it is the op for turning off, silencing or disabling all alarms. delete_all deletes every alarm for good, only when the owner asks to delete, remove or clear all of them.",
+      "Alarms in Alpha Clock, which ring at a clock time. Being woken up is an alarm, and a reminder never stands in for an alarm. set makes a new alarm at once from the time the owner gave, with no review, and answers with when it next rings and ends the turn: tell the owner that time. list names when each alarm next rings; for a question about one day, list with day gives only the alarms that ring that day. restore brings back, as they were, the alarms the last delete or delete_all removed: it is the op for undoing a delete. disable_all turns every alarm off and keeps them: it is the op for turning off, silencing or disabling all alarms. delete_all deletes every alarm for good, only when the owner asks to delete, remove or clear all of them.",
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["set", "update", "toggle", "snooze", "dismiss", "delete", "restore", "disable_all", "delete_all", "list"] } },
         { name: "hour", description: "24h hour.", required: false, schema: { type: "integer", minimum: 0, maximum: 23 } },
@@ -768,7 +768,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
     noted(makeClockAction(
       "CLOCK_TIMER",
       ["START_TIMER", "SET_TIMER", "PAUSE_TIMER", "CANCEL_TIMER"],
-      "Alpha Clock countdown timers. action:'start' with durationSeconds creates and starts a timer immediately with no review (also show Timers via VIEWS). pause_all pauses running timers; cancel_all cancels all timers when explicitly asked. Use CLOCK_STOPWATCH for stopwatch.",
+      "Alpha Clock countdown timers. action:'start' with durationSeconds creates and starts a timer immediately with no review and ends the turn. pause_all pauses running timers; cancel_all cancels all timers when explicitly asked. Use CLOCK_STOPWATCH for stopwatch.",
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "pause", "pause_all", "resume", "add_time", "reset", "cancel", "cancel_all", "dismiss", "list"] } },
         { name: "durationSeconds", description: "Sec (start/add_time).", required: false, schema: { type: "integer", minimum: 1 } },
@@ -781,7 +781,7 @@ export function clockActions(store: AlphaAppsStore, launchZone: string, gate: De
     makeClockAction(
       "CLOCK_STOPWATCH",
       ["START_STOPWATCH", "STOP_STOPWATCH", "LAP_STOPWATCH", "RESET_STOPWATCH"],
-      "Alpha Clock stopwatch, immediate with no review: start (or resume), stop (pause), lap, reset (stops and resets to zero in one call), status. Also show Stopwatch via VIEWS. Report only the returned state.",
+      "Alpha Clock stopwatch, immediate with no review: start (or resume), stop (pause), lap, reset (stops and resets to zero in one call), status. A change ends the turn. Report only the returned state.",
       [
         { name: "action", description: "Op.", required: true, schema: { type: "string", enum: ["start", "stop", "lap", "reset", "status"] } },
       ],
