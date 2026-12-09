@@ -1008,7 +1008,17 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityWindowInfo appWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
             ? findPrimaryAppWindow(getWindows()) : null;
         if (appWindow != null) {
-            takeScreenshotOfWindow(appWindow.getId(), SCREENSHOT_EXECUTOR, received);
+            takeScreenshotOfWindow(appWindow.getId(), SCREENSHOT_EXECUTOR, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult result) {
+                    received.onSuccess(result);
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
+                }
+            });
         } else {
             takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
         }

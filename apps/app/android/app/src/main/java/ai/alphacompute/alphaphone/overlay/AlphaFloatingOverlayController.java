@@ -292,6 +292,7 @@ public final class AlphaFloatingOverlayController implements
     private static final Set<String> ALWAYS_HIDE_PACKAGES = Set.of(
         "ai.alphacompute.os.overlay",
         "com.android.packageinstaller",
+        "com.android.credentialmanager",
         "com.google.android.packageinstaller",
         "proton.android.pass",
         "com.x8bit.bitwarden",
@@ -6806,6 +6807,17 @@ public final class AlphaFloatingOverlayController implements
             registerBackCallback();
         }
         applyVisibilityState();
+        if (leavingSheet) moveToAccessibilityHostWhenResting();
+    }
+
+    /** Takes the accessibility overlay as Ask Alpha's window once it rests, when the service connected while the sheet was open. */
+    private void moveToAccessibilityHostWhenResting() {
+        mainHandler.post(() -> {
+            if (accessibilityHost == null || rootView == null || mode == Mode.SHEET
+                || activeWindowType != WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY) return;
+            detachWindow();
+            ensureWindowAttached();
+        });
     }
 
     private AlphaDockLayoutPolicy.ResolvedPlacement resolveCurrentPlacement() {
