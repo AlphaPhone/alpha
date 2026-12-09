@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
@@ -235,7 +236,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
 
     @Test
     public void explicitScreenshotAttachmentOnOwnedAppIncludesImageWithoutAutoCapture() throws Exception {
-        AtomicInteger autoCaptureCalls = new AtomicInteger();
+        AtomicInteger captureCalls = new AtomicInteger();
         AlphaOverlayChatClient.ScreenSnapshot notesClear = AlphaOverlayChatClient.snapshotFromObservation(
             "ai.alphacompute.native.notes",
             "Notes",
@@ -245,21 +246,20 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             Collections.emptyList(),
             ""
         );
-        AlphaOverlayAttachments.AttachmentItem explicitShot = AlphaOverlayAttachments.fromJpegBytes(
-            new byte[] {(byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xD9},
-            "screenshot.jpg"
-        );
-        assertNotNull(explicitShot);
-
+        AlphaAccessibilityService.CapturedObservation clear = captureTarget(notesClear.packageName, AlphaControlPolicy.ScreenProtection.ScreenClear);
+        AtomicReference<AlphaAccessibilityService.CapturedObservation> visible = new AtomicReference<>(clear);
+        AtomicReference<AlphaAccessibilityService.CapturedObservation> afterRead = new AtomicReference<>(clear);
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(
-            app,
-            new RecordingListener(),
-            null,
+            app, new RecordingListener(), null, visible::get,
             () -> {
-                autoCaptureCalls.incrementAndGet();
+                captureCalls.incrementAndGet();
+                visible.set(afterRead.get());
                 return new byte[] {(byte) 0xFF, (byte) 0xD8, 1, 2, (byte) 0xFF, (byte) 0xD9};
             }
         )) {
+            AlphaOverlayAttachments.AttachmentItem explicitShot = chooseScreen(client, notesClear);
+            assertNotNull(explicitShot);
+            assertEquals(1, captureCalls.get());
             JSONObject withAttachment = client.existingTurnPayload(
                 "What is on my screen right now?",
                 notesClear,
@@ -275,7 +275,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             assertEquals(1, images.length());
             assertEquals("screenshot.jpg", images.getJSONObject(0).getString("name"));
             assertNull(withAttachment.optJSONObject("metadata"));
-            assertEquals(0, autoCaptureCalls.get());
+            assertEquals(1, captureCalls.get());
 
             JSONObject withoutAttachment = client.existingTurnPayload(
                 "What is on my screen right now?",
@@ -287,8 +287,33 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 ""
             );
             assertNull(withoutAttachment);
-            assertEquals(0, autoCaptureCalls.get());
+            assertEquals(1, captureCalls.get());
+
+            for (AlphaAccessibilityService.CapturedObservation unavailable : java.util.Arrays.asList(
+                null, captureTarget("", AlphaControlPolicy.ScreenProtection.ScreenClear),
+                captureTarget("com.example.other", AlphaControlPolicy.ScreenProtection.ScreenClear),
+                captureTarget(notesClear.packageName, AlphaControlPolicy.ScreenProtection.SecureFlag)
+            )) {
+                visible.set(unavailable);
+                int before = captureCalls.get();
+                assertNull(chooseScreen(client, notesClear));
+                assertEquals(before, captureCalls.get());
+                visible.set(clear);
+                afterRead.set(unavailable);
+                assertNull(chooseScreen(client, notesClear));
+                assertEquals(before + 1, captureCalls.get());
+            }
         }
+    }
+
+    private static AlphaAccessibilityService.CapturedObservation captureTarget(String pkg, AlphaControlPolicy.ScreenProtection protection) {
+        return new AlphaAccessibilityService.CapturedObservation(1, pkg, "", null, protection, 1, Collections.emptyList());
+    }
+
+    private static AlphaOverlayAttachments.AttachmentItem chooseScreen(AlphaOverlayChatClient client, AlphaOverlayChatClient.ScreenSnapshot selected) throws Exception {
+        CompletableFuture<AlphaOverlayAttachments.AttachmentItem> result = new CompletableFuture<>();
+        client.captureScreenshotAttachment(selected, result::complete);
+        return result.get(5, TimeUnit.SECONDS);
     }
 
     @Test

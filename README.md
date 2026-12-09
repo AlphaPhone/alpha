@@ -28,17 +28,11 @@ on Effect, and the interface in React on one design system.
 The on-device agent, the Android device package and the hosted services
 are the open-source [elizaOS](https://github.com/elizaOS/eliza) packages on
 its `develop` branch, eliza's Vibestack line, at a pinned commit.
-`eliza.lock.json` records the current pin. The `b106ad2ed046` qualification
-on the resident compatibility branch completed `pnpm eliza`, then
-`pnpm --filter @repo/agent build` stopped in `LoadPlugins` with
-`ModuleRefused` for the assembled route list. That revision declares four
-Inbox parameter routes with `:id`. The resident accepts `{id}` in route
-segments. Eliza candidate `9b9b860e25c3` fixes those routes. With that
-candidate, Alpha compatibility checkout `8da14b7c529d` built and booted
-the production agent, registered Inbox and Alpha's app routes, and served
-the route inventory. The shipping pin remains `32593d70b1b8` while the
-fix is outside Eliza's released `develop` ancestry.
-[Eliza Inbox repair](https://github.com/elizaOS/eliza/commit/9b9b860e25c3be9ac8fb5b9a1af77c9c414e54bc)
+The [SDK lock](eliza.lock.json) pins the production build. At
+`898363a6fe5f`, Alpha's production agent starts and serves its route inventory
+with the merged [Inbox route fix](https://github.com/elizaOS/eliza/pull/41775).
+Run `pnpm --filter @repo/agent build` after a pin change to check the bundled
+agent and its allowed actions.
 
 ## Setup and checks
 
@@ -1449,6 +1443,13 @@ route. A change to what the agent sends shows:
   conversation's turns in one view.
 
 ### Building the image
+
+For a routine release, merge the change into `main`. Once its checks pass,
+GitHub signs and publishes the launcher, then queues the Pixel factory image
+and full OTA on GCP. The [release operator guide](docs/development.md#cut-a-pixel-release-from-github)
+covers the versioned GitHub downloads and recovery of a failed job. The
+[device guide](docs/development.md#check-the-update-channels-and-a-phone)
+covers the first launcher update, unattended install receipts and OS enrollment.
 
 `pnpm --filter @repo/app aosp` stages, signs, records, verifies and enrolls
 Alpha's image from a launcher APK on eliza's image tools; it never flashes a
