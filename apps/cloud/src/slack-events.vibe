@@ -10,7 +10,7 @@ export interface SlackBindings {
   readonly WEB_ORIGIN: string
 }
 
-export function slackNotifications(env: SlackBindings): boolean {
+export function slackNotifications(env: Omit<SlackBindings, "WEB_ORIGIN">): boolean {
   return /^\d+\.\d+$/.test(env.SLACK_CLIENT_ID ?? "") && /^A[A-Z0-9]+$/.test(env.SLACK_APP_ID ?? "") &&
     /^xapp-\S+$/.test(env.SLACK_APP_TOKEN ?? "") && /^[a-f0-9]{32}$/i.test(env.SLACK_SIGNING_SECRET ?? "")
 }
