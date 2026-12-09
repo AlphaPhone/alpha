@@ -792,4 +792,107 @@ class AccountBillingControllerTest {
         assertEquals("owner-resumed", controller.state.value.residentOwner?.id)
         controller.close()
     }
+
+    @Test
+    fun policyDeniedBillingPortalCancelAndKeepFallBackToVerifiedStripeInvoiceAndSupportGuidance() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var invoicesBody =
+            """{"invoices":[{"id":"inv-1","number":"INV-101","date":1700000000000,"status":"paid","amountDueCents":3000,"amountPaidCents":3000,"currency":"usd","hostedInvoiceUrl":"https://invoice.stripe.com/i/acct_alpha/live_101"}]}"""
+        var cancelAtPeriodEnd = false
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-bill","account":{"signedIn":true,"userId":"u-bill","organizationId":"org-1","credentialId":"cred-bill"}}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            corePluginHandler = { plugin, method, args ->
+                if (plugin == "ElizaCloud" && method == "openExternal") {
+                    val url = SettingsJson.parseObject(args)?.str("url")
+                    if (url != null) openedUrls.add(url)
+                    CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"opened":true}"""))
+                } else {
+                    CorePluginReply(ok = false)
+                }
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u-bill","email":"owner@alpha.test","name":"Owner","organization_id":"org-1"}}""",
+                    )
+                    "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":5000000},"plan":{"key":"plus_monthly","source":"subscription"},"subscription":{"id":"sub-9","planKey":"plus_monthly","status":"active","cancelAtPeriodEnd":$cancelAtPeriodEnd,"revision":4}}}""",
+                    )
+                    "GET" to "/api/v1/billing/invoices" -> SettingsBrokerReply(status = 200, body = invoicesBody)
+                    "POST" to "/api/v1/subscriptions/portal",
+                    "POST" to "/api/v1/subscriptions/cancel",
+                    "POST" to "/api/v1/subscriptions/cancel/undo",
+                    -> SettingsBrokerReply(status = 0, errorCode = "not-listed", errorMessage = "not-listed", body = "")
+                    "GET" to "/api/v1/subscriptions/cancel/undo/review" ->
+                        SettingsBrokerReply(status = 0, errorCode = "reauth-required", errorMessage = "reauth-required", body = "")
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        assertNotNull(AccountBillingController.parseStripeBillingUrl("https://invoice.stripe.com/i/acct_1/inv_1"))
+        assertNotNull(AccountBillingController.parseStripeBillingUrl("https://billing.stripe.com/p/session/live_1"))
+        assertNotNull(AccountBillingController.parseStripeBillingUrl("https://checkout.stripe.com/c/pay/cs_1"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("http://invoice.stripe.com/i/acct_1/inv_1"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("https://cloud.alphaphone.dev/billing"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("https://evil.example/i/acct_1/inv_1"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("https://invoice.stripe.com:8443/i/acct_1/inv_1"))
+        assertNull(AccountBillingController.parseStripeBillingUrl("https://user:pass@invoice.stripe.com/i/acct_1/inv_1"))
+
+        val controller = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        controller.refresh()
+        advanceUntilIdle()
+
+        controller.openBillingPortal()
+        advanceUntilIdle()
+        assertEquals(listOf("https://invoice.stripe.com/i/acct_alpha/live_101"), bridge.openedUrls)
+        assertNull(controller.state.value.errorMessage)
+        assertEquals("Opened your latest Stripe invoice.", controller.state.value.statusMessage)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains(AccountBillingController.BILLING_SUPPORT_EMAIL))
+        assertFalse(controller.state.value.billingManagementNotice.orEmpty().contains("Alpha Core suite policy"))
+
+        bridge.openedUrls.clear()
+        invoicesBody =
+            """{"invoices":[{"id":"inv-2","number":"INV-102","date":1700000001000,"status":"paid","amountDueCents":3000,"amountPaidCents":3000,"currency":"usd","hostedInvoiceUrl":"https://untrusted.example/inv/2"}]}"""
+        controller.refresh(force = true)
+        advanceUntilIdle()
+
+        controller.openBillingPortal()
+        advanceUntilIdle()
+        assertTrue(bridge.openedUrls.isEmpty())
+        assertNull(controller.state.value.errorMessage)
+        assertNull(controller.state.value.statusMessage)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains(AccountBillingController.BILLING_SUPPORT_EMAIL))
+        assertFalse(controller.state.value.billingManagementNotice.orEmpty().contains("Alpha Core suite policy"))
+
+        controller.cancelSubscription()
+        advanceUntilIdle()
+        assertNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains(AccountBillingController.BILLING_SUPPORT_EMAIL))
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains("cancel"))
+        assertFalse(controller.state.value.billingManagementNotice.orEmpty().contains("Alpha Core suite policy"))
+
+        cancelAtPeriodEnd = true
+        controller.refresh(force = true)
+        advanceUntilIdle()
+
+        controller.keepSubscription()
+        advanceUntilIdle()
+        assertNull(controller.state.value.errorMessage)
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains(AccountBillingController.BILLING_SUPPORT_EMAIL))
+        assertTrue(controller.state.value.billingManagementNotice.orEmpty().contains("keep your plan"))
+        assertFalse(controller.state.value.billingManagementNotice.orEmpty().contains("Alpha Core suite policy"))
+
+        controller.clearFeedback()
+        assertNull(controller.state.value.billingManagementNotice)
+        controller.close()
+    }
 }

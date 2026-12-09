@@ -678,6 +678,15 @@ fun AccountBillingScreen(
                 }
             }
 
+            if (!state.billingManagementNotice.isNullOrBlank()) {
+                item(key = "billing_management_notice") {
+                    SettingsInfoBanner(
+                        icon = Icons.Rounded.CreditCard,
+                        text = state.billingManagementNotice,
+                    )
+                }
+            }
+
             if (state.invoices.isNotEmpty()) {
                 item(key = "invoices_header") {
                     SettingsSectionHeader(title = "Recent invoices")
