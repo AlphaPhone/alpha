@@ -450,7 +450,7 @@ fun FilesScreen(
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 6.dp),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp),
                     ) {
                         items(uiState.visibleEntries, key = { it.id }) { entry ->
                             FileRow(

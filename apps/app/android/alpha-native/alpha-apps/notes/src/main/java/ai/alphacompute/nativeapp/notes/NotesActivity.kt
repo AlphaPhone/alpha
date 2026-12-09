@@ -279,6 +279,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         super.onDestroy()
     }
 
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenFrames.searchPills.foregroundChanged(topResumed)
+    }
+
     override fun currentScreen(): NotesScreenFrame? {
         val state = displayedNotes?.takeIf { it === store.uiState.value }
         placedControls.entries.removeAll { (control, placed) ->

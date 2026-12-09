@@ -1215,7 +1215,7 @@ service clears the receipt only after receiving its proof in that request.
 The page can read pending receipts. It cannot complete them. The phone's
 native route table is admitted only when it is exactly the native routes
 these rules name: the speech scope and live capture, the digest scope,
-status, results and acknowledgement, this cleanup, the four control routes
+status, results and acknowledgement, this cleanup, the five control routes
 and the two recap review routes.
 
 ```quint
@@ -1225,15 +1225,18 @@ pure val nativeControlObserve = "/api/alpha-control/observe"
 pure val nativeControlNext = "/api/alpha-control/next"
 pure val nativeControlReceipt = "/api/alpha-control/receipt"
 pure val nativeControlInterrupt = "/api/alpha-control/interrupt"
+pure val nativeControlNamed = "/api/alpha-control/named"
 pure val nativeControlObserveLimit = 1572864
 pure val nativeControlReceiptLimit = 65536
 pure val nativeControlInterruptLimit = 2048
+pure val nativeControlNamedLimit = 32768
 pure val nativeRecordingRoutes: List[Route] = List({ method: Post, path: nativeNotesCleanup, stream: false })
 pure val nativeControlRoutes: List[Route] = List(
   { method: Post, path: nativeControlObserve, stream: false },
   { method: Get, path: nativeControlNext, stream: false },
   { method: Post, path: nativeControlReceipt, stream: false },
   { method: Post, path: nativeControlInterrupt, stream: false },
+  { method: Post, path: nativeControlNamed, stream: false },
 )
 pure val nativeRoutes: List[Route] = List(
   { method: Get, path: "/api/alpha-speech/scope", stream: false },
@@ -1247,6 +1250,7 @@ pure val nativeRoutes: List[Route] = List(
   { method: Get, path: nativeControlNext, stream: false },
   { method: Post, path: nativeControlReceipt, stream: false },
   { method: Post, path: nativeControlInterrupt, stream: false },
+  { method: Post, path: nativeControlNamed, stream: false },
   { method: Post, path: nativeMessagesReviewPrepare, stream: false },
   { method: Post, path: nativeMessagesReview, stream: false },
 )
@@ -1262,6 +1266,18 @@ grant, and stop switch. Raw screen observations, queued operations, execution
 receipts, and touch-preemption interrupts stay on the phone's root-only native
 channel so no untrusted WebView page can inject forged UI trees or spoof
 receipts.
+
+The native Ask Alpha overlay also sends exact named Phone Use requests on
+`POST /api/alpha-control/named`, with bodies limited to 32 KiB. Its probe
+names the current app, action, label and exact acknowledged observation.
+With one matching safe control from that observation, the resident either
+requests owner approval or binds the control to that observation and its
+current foreground lease. A newer observation invalidates the probe or act. Only a new owner request after
+approval can acquire a ready binding. The overlay's act request consumes
+that binding through the existing queue and returns only a fixed proof or
+refusal. Only an admitted fill act and its native queued operation carry
+the owner's field value. The page can see that a fill is pending without
+receiving the value.
 
 ```quint
 pure val controlRouteValues: Set[Route] = nativeControlRoutes.foldl(Set(), (routes, route) => routes.union(Set(route)))

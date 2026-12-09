@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
@@ -42,6 +43,7 @@ import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
 import org.robolectric.RuntimeEnvironment;
 import org.robolectric.annotation.Config;
+import org.robolectric.util.ReflectionHelpers;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 35)
@@ -135,6 +137,17 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     public void leaseRequiredOffersNoAccessibilityLeaseOverOwnedDirectActionApps() throws Exception {
         RecordingListener listener = new RecordingListener();
         JSONObject leaseRequired = new JSONObject().put("type", "error_hint").put("code", "LEASE_REQUIRED");
+        JSONObject doneLeaseRequired = new JSONObject()
+            .put("type", "done")
+            .put("fullText", "Allow Phone Use")
+            .put("actionResults", new JSONArray().put(new JSONObject()
+                .put("action", "DEVICE_CONTROL")
+                .put("data", new JSONObject()
+                    .put("code", "LEASE_REQUIRED")
+                    .put("leaseRequest", new JSONObject()
+                        .put("packageName", "com.example.reader")
+                        .put("requestedOp", "ui_click")
+                        .put("requestedAt", 1_700_000_000_000L)))));
         try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
             for (String pkg : List.of(
                 "ai.alphacompute.native.notes",
@@ -152,6 +165,9 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
                 );
                 assertTrue(owned.canShare());
                 client.consumeEventObject(leaseRequired, new AlphaOverlayChatClient.StreamedReply("Press Send"), owned, false);
+                AlphaOverlayChatClient.StreamedReply ownedReply = new AlphaOverlayChatClient.StreamedReply("Press Send");
+                client.consumeEventObject(doneLeaseRequired, ownedReply, owned, false);
+                assertNull(ownedReply.leaseRequest);
             }
             assertTrue(listener.leases.isEmpty());
 
@@ -166,6 +182,54 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
             );
             client.consumeEventObject(leaseRequired, new AlphaOverlayChatClient.StreamedReply("Press Send"), thirdParty, false);
             assertEquals(List.of("com.example.reader"), listener.leases);
+            AlphaOverlayChatClient.StreamedReply thirdPartyReply = new AlphaOverlayChatClient.StreamedReply("Press Send");
+            client.consumeEventObject(doneLeaseRequired, thirdPartyReply, thirdParty, false);
+            assertNotNull(thirdPartyReply.leaseRequest);
+        }
+    }
+
+    @Test
+    public void captureUnderlyingScreenWithSeeScreenOffDropsActiveContext() throws Exception {
+        Class<?> recordClass = Class.forName(AlphaContextRegistryService.class.getName() + "$ActiveContext");
+        String snapshotJson = new JSONObject()
+            .put("summary", "Example Article")
+            .put("sensitive", false)
+            .put("browserPage", new JSONObject()
+                .put("tabId", "tab-1")
+                .put("revision", "2")
+                .put("url", "https://example.com/article")
+                .put("title", "Example Article")
+                .put("capturedAt", 1_700_000_000_000L)
+                .put("text", "Private article body"))
+            .toString();
+        long now = System.currentTimeMillis();
+        Object active = ReflectionHelpers.callConstructor(
+            recordClass,
+            ReflectionHelpers.ClassParameter.from(String.class, "ai.alphacompute.native.browser"),
+            ReflectionHelpers.ClassParameter.from(String.class, "browser"),
+            ReflectionHelpers.ClassParameter.from(String.class, "/browser/tab/1"),
+            ReflectionHelpers.ClassParameter.from(String.class, snapshotJson),
+            ReflectionHelpers.ClassParameter.from(boolean.class, false),
+            ReflectionHelpers.ClassParameter.from(long.class, now),
+            ReflectionHelpers.ClassParameter.from(long.class, now + 60_000L)
+        );
+        Object previous = ReflectionHelpers.getStaticField(AlphaContextRegistryService.class, "currentContext");
+        ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", active);
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, new RecordingListener())) {
+            AlphaOverlayChatClient.ScreenSnapshot hidden = client.captureUnderlyingScreen(false);
+            assertEquals("", hidden.packageName);
+            assertEquals("", hidden.summary);
+            assertEquals(0, hidden.readableNodes);
+            assertNull(hidden.webUri);
+            assertNull(hidden.browserPage);
+            assertEquals("", hidden.visibleText);
+
+            AlphaOverlayChatClient.ScreenSnapshot shared = client.captureUnderlyingScreen(true);
+            assertEquals("ai.alphacompute.native.browser", shared.packageName);
+            assertNotNull(shared.browserPage);
+            assertEquals("https://example.com/article", shared.browserPage.url());
+        } finally {
+            ReflectionHelpers.setStaticField(AlphaContextRegistryService.class, "currentContext", previous);
         }
     }
 
@@ -309,7 +373,7 @@ public final class AlphaOverlayChatClientReadinessAndOwnedScreenTest {
     }
 
     private static AlphaAccessibilityService.CapturedObservation captureTarget(String pkg, AlphaControlPolicy.ScreenProtection protection) {
-        return new AlphaAccessibilityService.CapturedObservation(1, pkg, "", null, protection, 1, Collections.emptyList());
+        return new AlphaAccessibilityService.CapturedObservation(1, pkg, "", null, protection, 1, 1, Collections.emptyList());
     }
 
     private static AlphaOverlayAttachments.AttachmentItem chooseScreen(AlphaOverlayChatClient client, AlphaOverlayChatClient.ScreenSnapshot selected) throws Exception {

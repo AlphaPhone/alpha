@@ -55,6 +55,7 @@
     "@capacitor/cli": "8.5.2",
     "@effect/platform-node": "4.1.1",
     "@effect/vitest": "4.1.1",
+    "@repo/cli": "workspace:*",
     "@repo/cloud": "workspace:*",
     "@repo/eliza-harness": "workspace:*",
     "@tailwindcss/vite": "catalog:",

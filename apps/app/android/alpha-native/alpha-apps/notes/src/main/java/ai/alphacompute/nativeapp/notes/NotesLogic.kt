@@ -456,7 +456,19 @@ class NotesStore(
     }
 
     fun updateSearch(query: String) {
-        _uiState.update { it.copy(searchQuery = query) }
+        replaceSearch(query)
+    }
+
+    internal fun replaceSearchOnScreen(before: NotesUiState, query: String): NotesUiState? =
+        replaceSearch(query, before)
+
+    private fun replaceSearch(query: String, expected: NotesUiState? = null): NotesUiState? {
+        while (true) {
+            val before = _uiState.value
+            if (expected != null && before !== expected) return null
+            val after = if (before.searchQuery == query) before else before.copy(searchQuery = query)
+            if (_uiState.compareAndSet(before, after)) return after
+        }
     }
 
     fun toggleLayoutMode() {

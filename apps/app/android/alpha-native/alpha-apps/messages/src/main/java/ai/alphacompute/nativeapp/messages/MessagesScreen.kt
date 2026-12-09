@@ -7,7 +7,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Rect
 import android.net.Uri
+import android.view.View
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -75,10 +77,12 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -86,6 +90,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -118,6 +123,7 @@ internal fun MessagesScreen(
     if (activeThread == null) {
         ConversationListScreen(
             uiState = uiState,
+            mounts = mounts,
             onSearchChange = onSearchChange,
             onSearchPillPlaced = onSearchPillPlaced,
             onOpenThread = onOpenThread,
@@ -128,6 +134,7 @@ internal fun MessagesScreen(
     } else {
         ConversationThreadScreen(
             thread = activeThread,
+            readVisit = uiState.readConversationVisit,
             composerText = uiState.composerText,
             attachmentVisit = uiState.attachmentVisit,
             mounts = mounts,
@@ -160,6 +167,7 @@ internal fun MessagesScreen(
 @Composable
 private fun ConversationListScreen(
     uiState: MessagesUiState,
+    mounts: MessagesScreenMounts,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
     onOpenThread: (String) -> Unit,
@@ -167,6 +175,19 @@ private fun ConversationListScreen(
     onNewChatClick: () -> Unit,
     onRequestPermissions: () -> Unit,
 ) {
+    val view = LocalView.current
+    val layout = remember(view) { MessageListLayout(view) }
+    fun report() {
+        if (layout.attached) mounts.list(DrawnMessageList(layout.mount, uiState.searchQuery))
+    }
+    DisposableEffect(layout, mounts) {
+        layout.attached = true
+        onDispose {
+            layout.attached = false
+            mounts.retireList(layout.mount)
+        }
+    }
+    SideEffect { report() }
     val visibleThreads = remember(uiState.threads, uiState.searchQuery) {
         MessagesOrganizer.filterThreads(uiState.threads, uiState.searchQuery)
     }
@@ -182,7 +203,11 @@ private fun ConversationListScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp)
+                    .onGloballyPositioned {
+                        layout.content.coordinates = it
+                        report()
+                    },
             ) {
                 MaterialPillSearchBar(
                     query = uiState.searchQuery,
@@ -197,7 +222,12 @@ private fun ConversationListScreen(
                 onClick = onNewChatClick,
                 containerColor = MaterialTheme.colorScheme.primaryContainer,
                 contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier.navigationBarsPadding()
+                    .semantics { contentDescription = MESSAGES_START_CHAT_LABEL }
+                    .onGloballyPositioned {
+                        layout.startChat.coordinates = it
+                        report()
+                    },
                 icon = {
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Chat,
@@ -211,7 +241,8 @@ private fun ConversationListScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .onGloballyPositioned { layout.viewport = it },
             contentPadding = PaddingValues(bottom = 96.dp),
         ) {
             if (!uiState.permissions.readSms && uiState.searchQuery.isBlank()) {
@@ -306,10 +337,21 @@ private fun ConversationListScreen(
                 }
             }
 
-            itemsIndexed(visibleThreads, key = { _, thread -> thread.id }) { _, thread ->
+            itemsIndexed(visibleThreads, key = { _, thread -> thread.id }) { index, thread ->
+                val row = remember(layout, thread, index) { MessageRowLayout(layout, thread, index + 1) }
+                DisposableEffect(row, mounts) {
+                    onDispose {
+                        row.coordinates = null
+                        mounts.row(row.mount, false)
+                    }
+                }
                 ConversationRow(
                     thread = thread,
                     onClick = { onOpenThread(thread.id) },
+                    modifier = Modifier.onGloballyPositioned {
+                        row.coordinates = it
+                        if (thread.canOpenReadConversation()) mounts.row(row.mount, true)
+                    },
                 )
             }
         }
@@ -320,10 +362,11 @@ private fun ConversationListScreen(
 private fun ConversationRow(
     thread: MessageThread,
     onClick: () -> Unit,
+    modifier: Modifier,
 ) {
     val isUnread = thread.unreadCount > 0
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
@@ -415,6 +458,7 @@ private fun ConversationRow(
 @Composable
 private fun ConversationThreadScreen(
     thread: MessageThread,
+    readVisit: ReadConversationVisit?,
     composerText: String,
     attachmentVisit: MessageAttachmentVisit?,
     mounts: MessagesScreenMounts,
@@ -432,7 +476,24 @@ private fun ConversationThreadScreen(
     onRequestPermissions: () -> Unit,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val listState = rememberLazyListState()
+    val readLayout = remember(readVisit, view, listState) {
+        readVisit?.let { ReadThreadLayout(it, view) { listState.layoutInfo.visibleItemsInfo.isNotEmpty() } }
+    }
+    fun reportReadThread() {
+        if (readLayout != null && readLayout.attached) mounts.readThread(DrawnReadThread(readLayout.mount))
+    }
+    if (readLayout != null) {
+        DisposableEffect(readLayout, mounts) {
+            readLayout.attached = true
+            onDispose {
+                readLayout.attached = false
+                mounts.retireReadThread(readLayout.mount)
+            }
+        }
+        SideEffect { reportReadThread() }
+    }
     LaunchedEffect(thread.messages.size) {
         if (thread.messages.isNotEmpty()) {
             listState.animateScrollToItem(thread.messages.lastIndex)
@@ -449,7 +510,13 @@ private fun ConversationThreadScreen(
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 ),
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = if (readLayout == null) Modifier else Modifier.onGloballyPositioned {
+                            readLayout.back.coordinates = it
+                            reportReadThread()
+                        },
+                    ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                             contentDescription = MESSAGES_BACK_LABEL,
@@ -597,8 +664,10 @@ private fun ConversationThreadScreen(
                 }
                 MessageComposerBar(
                     value = composerText,
+                    thread = thread,
+                    readVisit = readVisit,
+                    mounts = mounts,
                     attachModifier = Modifier.onGloballyPositioned { mounts.composer(thread.id, it.fullyVisible()) },
-                    transport = thread.transport,
                     canDraftReply = composerText.isBlank() && MessagesReplyDraftCodec.canDraftForThread(thread),
                     isDraftingReply = isDraftingReply,
                     onValueChange = onComposerChange,
@@ -613,7 +682,11 @@ private fun ConversationThreadScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
+                .padding(innerPadding)
+                .then(if (readLayout == null) Modifier else Modifier.onGloballyPositioned {
+                    readLayout.body.coordinates = it
+                    reportReadThread()
+                }),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         ) {
             itemsIndexed(thread.messages, key = { _, msg -> msg.id }) { index, msg ->
@@ -819,8 +892,10 @@ private fun MessageBubbleItem(
 @Composable
 private fun MessageComposerBar(
     value: String,
+    thread: MessageThread,
+    readVisit: ReadConversationVisit?,
+    mounts: MessagesScreenMounts,
     attachModifier: Modifier,
-    transport: MessageTransportKind,
     canDraftReply: Boolean = false,
     isDraftingReply: Boolean = false,
     onValueChange: (String) -> Unit,
@@ -828,6 +903,23 @@ private fun MessageComposerBar(
     onRequestReplyDraft: () -> Unit = {},
     onSend: () -> Unit,
 ) {
+    val transport = thread.transport
+    val view = LocalView.current
+    val currentValue by rememberUpdatedState(value)
+    val layout = remember(thread.id, transport, readVisit, view) {
+        MessageReplyLayout(thread.id, transport, readVisit, view) { currentValue }
+    }
+    fun reportReply() {
+        if (layout.attached) mounts.reply(DrawnMessageReply(layout.mount))
+    }
+    DisposableEffect(layout, mounts) {
+        layout.attached = true
+        onDispose {
+            layout.attached = false
+            mounts.retireReply(layout.mount)
+        }
+    }
+    SideEffect { reportReply() }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
@@ -876,7 +968,10 @@ private fun MessageComposerBar(
                         if (value.isEmpty()) {
                             Text(
                                 text = transport.composerLabel,
-                                modifier = Modifier.clearAndSetSemantics {},
+                                modifier = Modifier.clearAndSetSemantics {}.onGloballyPositioned {
+                                    layout.placeholder = it
+                                    reportReply()
+                                },
                                 style = MaterialTheme.typography.bodyLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -886,6 +981,10 @@ private fun MessageComposerBar(
                         BasicTextField(
                             value = value,
                             onValueChange = onValueChange,
+                            onTextLayout = {
+                                layout.laidOutText = it.layoutInput.text.text
+                                reportReply()
+                            },
                             maxLines = 4,
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -895,7 +994,12 @@ private fun MessageComposerBar(
                             keyboardActions = KeyboardActions(
                                 onSend = { if (value.isNotBlank()) onSend() },
                             ),
-                            modifier = Modifier.fillMaxWidth().semantics { contentDescription = transport.composerLabel },
+                            modifier = Modifier.fillMaxWidth()
+                                .onGloballyPositioned {
+                                    layout.field = it
+                                    reportReply()
+                                }
+                                .semantics { contentDescription = transport.composerLabel },
                         )
                     }
 
@@ -952,38 +1056,47 @@ private fun NewChatDialog(
     onDismiss: () -> Unit,
     onCreate: (name: String, phone: String, initialMessage: String) -> Unit,
 ) {
-    var messageVisible by remember(draft.visit) { mutableStateOf(false) }
-    DisposableEffect(draft.visit) {
-        onDispose { mounts.newChat(draft, false) }
+    val layouts = remember(draft.visit) { mutableMapOf<View, NewChatLayout>() }
+    fun layoutOf(view: View) = layouts.getOrPut(view) { NewChatLayout(draft.visit, view) }
+    fun report(layout: NewChatLayout) {
+        if (layout.attached) mounts.newChat(layout.drawn(draft))
     }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("New conversation") },
+        title = {
+            val view = LocalView.current
+            val layout = layoutOf(view)
+            DisposableEffect(layout, mounts) {
+                layout.attached = true
+                onDispose {
+                    layout.attached = false
+                    layouts.remove(view, layout)
+                    mounts.retireNewChat(layout.mount)
+                }
+            }
+            SideEffect { report(layout) }
+            Text("New conversation", modifier = Modifier.onGloballyPositioned {
+                layout.title.coordinates = it
+                report(layout)
+            })
+        },
         text = {
+            val layout = layoutOf(LocalView.current)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = draft.recipient,
-                    onValueChange = { onDraftChange(NewChatField.RECIPIENT, it) },
-                    label = { Text(MESSAGES_RECIPIENT_LABEL) },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = draft.phoneNumber,
-                    onValueChange = { onDraftChange(NewChatField.PHONE_NUMBER, it) },
-                    label = { Text(MESSAGES_PHONE_NUMBER_LABEL) },
-                    singleLine = true,
-                )
-                OutlinedTextField(
-                    value = draft.message,
-                    onValueChange = { onDraftChange(NewChatField.MESSAGE, it) },
-                    label = { Text(MESSAGES_OPTIONAL_MESSAGE_LABEL) },
-                    modifier = Modifier.onGloballyPositioned {
-                        messageVisible = it.fullyVisible()
-                        if (!messageVisible) mounts.newChat(draft, false)
-                    },
-                    maxLines = 3,
-                )
-                SideEffect { mounts.newChat(draft, messageVisible) }
+                for (field in NewChatField.entries) {
+                    val multiline = field == NewChatField.MESSAGE
+                    OutlinedTextField(
+                        value = draft.value(field),
+                        onValueChange = { onDraftChange(field, it) },
+                        label = { Text(field.label) },
+                        singleLine = !multiline,
+                        maxLines = if (multiline) 3 else 1,
+                        modifier = Modifier.onGloballyPositioned {
+                            layout.fields.getValue(field).coordinates = it
+                            report(layout)
+                        },
+                    )
+                }
             }
         },
         confirmButton = {
@@ -995,9 +1108,95 @@ private fun NewChatDialog(
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) {
+            val layout = layoutOf(LocalView.current)
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.onGloballyPositioned {
+                    layout.cancel.coordinates = it
+                    report(layout)
+                },
+            ) {
                 Text(MESSAGES_CANCEL_NEW_CHAT_LABEL)
             }
         },
     )
+}
+
+private class MessageListLayout(private val view: View) {
+    var attached = false
+    var viewport: LayoutCoordinates? = null
+    val content = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
+    val startChat = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
+    val mount = MountedMessageList(content.mount, startChat.mount)
+
+    fun showsRow(row: LayoutCoordinates): Boolean {
+        if (!attached || !view.isAttachedToWindow || !view.isShown || !row.fullyVisible()) return false
+        val bounds = row.boundsInWindow()
+        val window = viewport?.takeIf { it.isAttached }?.boundsInWindow() ?: return false
+        val button = startChat.coordinates?.takeIf { it.isAttached }?.boundsInWindow()
+        return bounds.left >= window.left - 1 && bounds.top >= window.top - 1 &&
+            bounds.right <= window.right + 1 && bounds.bottom <= window.bottom + 1 &&
+            (button == null || !button.overlaps(bounds))
+    }
+}
+
+private class MessageRowLayout(list: MessageListLayout, thread: MessageThread, position: Int) {
+    var coordinates: LayoutCoordinates? = null
+    val mount = MountedMessageRow(list.mount, thread, position) { coordinates?.let(list::showsRow) == true }
+}
+
+private class ReadThreadLayout(visit: ReadConversationVisit, view: View, hasDrawnMessages: () -> Boolean) {
+    var attached = false
+    val back = MessageControlLayout(view, LayoutCoordinates::fullyVisible) { attached }
+    val body = MessageControlLayout(view, { !it.boundsInWindow().isEmpty && hasDrawnMessages() }) { attached }
+    val mount = MountedReadThread(visit, back.mount, body.mount)
+}
+
+private class MessageReplyLayout(
+    threadId: String,
+    transport: MessageTransportKind,
+    visit: ReadConversationVisit?,
+    view: View,
+    currentValue: () -> String,
+) {
+    var attached = false
+    var field: LayoutCoordinates? = null
+    var placeholder: LayoutCoordinates? = null
+    var laidOutText: String? = null
+    val mount = MountedMessageReply(threadId, transport, visit) {
+        laidOutText?.takeIf { text ->
+            attached && view.isAttachedToWindow && view.isShown && text == currentValue() &&
+                field?.fullyVisible() == true && (text.isNotEmpty() || placeholder?.fullyVisible() == true)
+        }
+    }
+}
+
+private class NewChatLayout(visit: NewChatVisit, private val view: View) {
+    var attached = false
+    val title = control()
+    val fields = NewChatField.entries.associateWith { control() }
+    val cancel = control()
+    val mount = MountedNewChat(visit, title.mount)
+
+    private fun control() = MessageControlLayout(view, { it.fullyVisibleIn(view) }) { attached }
+
+    fun drawn(draft: NewChatDraft) = DrawnNewChat(mount, draft, fields.mapValues { it.value.mount }, cancel.mount)
+}
+
+private class MessageControlLayout(view: View, visible: (LayoutCoordinates) -> Boolean, attached: () -> Boolean) {
+    var coordinates: LayoutCoordinates? = null
+    val mount = MountedMessageControl {
+        attached() && view.isAttachedToWindow && view.isShown && coordinates?.let(visible) == true
+    }
+}
+
+private fun LayoutCoordinates.fullyVisibleIn(view: View): Boolean {
+    if (!fullyVisible()) return false
+    val window = Rect()
+    view.getWindowVisibleDisplayFrame(window)
+    if (window.isEmpty) return false
+    val start = localToScreen(Offset.Zero)
+    val end = localToScreen(Offset(size.width.toFloat(), size.height.toFloat()))
+    return start.x >= window.left - 1 && start.y >= window.top - 1 &&
+        end.x <= window.right + 1 && end.y <= window.bottom + 1
 }

@@ -7,9 +7,12 @@ import os from "node:os";
 import path from "node:path";
 import { capabilitiesHeader, defineRoutes, type ScreenControl } from "@elizaos/agent";
 import { deviceOwner, deviceTurnPort, turnNotes } from "@elizaos/agent-host";
-import { runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory } from "@elizaos/core";
+import {
+  attestDeliveryAudienceFromCanonicalRoom, beginTrustedDeliveryAudienceTurn, ChannelType, OWNER_EXCLUSIVE_DISCLOSURE_GATE,
+  runWithTrajectoryContext, SecretSwapSession, stringToUuid, validateToolArgs, type AgentRuntime, type Memory,
+} from "@elizaos/core";
 import { Effect } from "effect";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { pageQueries } from "../gen/agent.ts";
 import {
   AlphaAppsStore, AlphaControlCoordinator, AlphaMemoryGraphCoordinator, CONTROL_ACTION_NAME, MAX_LEASE_OPS,
@@ -1140,6 +1143,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
   // spec/app/control/index.md, "Story: Enforce formal safety guarantees over external app control"
   // spec/agent/index.md, "Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts"
   it("validates all twelve closed control operations and rejects unsafe inputs", () => {
+    const fill = { type: "ui_set_text", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "url_bar", text: "alpha phone" };
     const validOps = [
       { type: "app_launch_package", packageName: "org.mozilla.firefox" },
       { type: "app_open_url", url: "https://example.org/docs", packageName: "org.mozilla.firefox" },
@@ -1147,7 +1151,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       { type: "ui_capture_screen", maxWidth: 720, quality: 70 },
       { type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "n1" },
       { type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", x: 120, y: 240, longClick: true },
-      { type: "ui_set_text", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "url_bar", text: "alpha phone", submit: true },
+      fill,
       { type: "ui_scroll", snapshotId: 1, expectedPackage: "org.mozilla.firefox", direction: "down", distanceRatio: 0.6 },
       { type: "ui_key_event", snapshotId: 1, expectedPackage: "org.mozilla.firefox", keyCode: "ENTER" },
       { type: "ui_gesture", snapshotId: 1, expectedPackage: "org.mozilla.firefox", kind: "swipe", startX: 200, startY: 800, endX: 200, endY: 300, durationMs: 250 },
@@ -1158,8 +1162,12 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     for (const op of validOps) {
       expect(parseControlOp(op)).toBeDefined();
     }
+    expect(parseControlOp({ ...fill, submit: false })).toEqual({ ...fill, submit: false });
+    expect(parseControlOp({ ...fill, submit: true })).toBeUndefined();
     expect(parseControlOp({ type: "app_open_url", url: "http://insecure.example.org" })).toBeUndefined();
     expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox" })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", nodeId: "n1", x: 120, y: 240 })).toBeUndefined();
+    expect(parseControlOp({ type: "ui_click", snapshotId: 1, expectedPackage: "org.mozilla.firefox", x: 120 })).toBeUndefined();
     expect(parseControlOp({ type: "ui_key_event", snapshotId: 1, expectedPackage: "org.mozilla.firefox", keyCode: "POWER" })).toBeUndefined();
     expect(parseControlOp({ type: "ui_gesture", snapshotId: 1, expectedPackage: "org.mozilla.firefox", kind: "swipe", startX: 10, startY: 10, durationMs: 200 })).toBeUndefined();
     expect(parseControlOp({ type: "unknown_op" })).toBeUndefined();
@@ -1198,14 +1206,48 @@ describe("Bounded external app control in the Alpha product plugin", () => {
 
   // spec/app/control/index.md, "The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation"
   // spec/app/control/index.md, "The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay"
+  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for"
   it("drives a Firefox control lease end-to-end and enforces stale-snapshot, protected-screen, budget, and kill-switch rules", async () => {
     const clock = 10_000;
+    const heldClock = vi.spyOn(Date, "now").mockReturnValue(clock);
+    onTestFinished(() => { heldClock.mockRestore(); });
     const coordinator = new AlphaControlCoordinator();
     const { plugin } = createAlphaAppsPlugin({ control: coordinator, controlWaitTimeoutMs: 0 });
     const routes = plugin.routes!;
     const action = actionOf(plugin, CONTROL_ACTION_NAME);
     const provider = plugin.providers!.find((entry) => entry.name === "alpha_device_control")!;
     const { runtime } = makeFakeRuntime();
+    const firefox = "org.mozilla.firefox";
+    const chrome = "com.android.chrome";
+    const agentId = stringToUuid("Phone Use fixture resident");
+    const ownerId = stringToUuid("Phone Use fixture owner");
+    const roomId = stringToUuid("Phone Use fixture private chat");
+    const ownerRuntime: Pick<AgentRuntimeLike, "agentId" | "getSetting" | "getRoom" | "getParticipantsForRoom"> = {
+      agentId,
+      getSetting: (key) => (key === "ELIZA_ADMIN_ENTITY_ID" ? ownerId : null),
+      getParticipantsForRoom: (id) => Promise.resolve(id === roomId ? [agentId, ownerId] : []),
+      getRoom: (id) => Promise.resolve(id === roomId ? { id: roomId, source: "device", type: ChannelType.DM } : null),
+    };
+    Object.assign(runtime, ownerRuntime);
+    const share = (packageName: string) => ({ overlayContext: { packageName } });
+    const screenMessage = (metadata?: Memory["content"]["metadata"]): Memory => ({
+      agentId, entityId: ownerId, roomId, content: { text: "Use the screen", ...(metadata === undefined ? {} : { metadata }) },
+    });
+    const ownerTurn = async (metadata?: Memory["content"]["metadata"]) => {
+      const message = screenMessage(metadata);
+      await attestDeliveryAudienceFromCanonicalRoom(runtime, message);
+      onTestFinished(beginTrustedDeliveryAudienceTurn(runtime, message));
+      return message;
+    };
+    const sharedFirefox = await ownerTurn(share(firefox));
+    const sharedChrome = await ownerTurn(share(chrome));
+    const rawScreenDetails = /https:\/\/example\.org|private\.example\.org|n_link|More information|n_pass|secret-password|n_field|Project name|browser\.openOwnedTab|snapshotId=|10,200,300,260/u;
+    const expectWithheld = async (message: Memory) => {
+      const { text } = await provider.get(runtime, message, emptyState);
+      expect(text).not.toMatch(rawScreenDetails);
+      return text;
+    };
+    expect(provider.disclosureGate).toEqual(OWNER_EXCLUSIVE_DISCLOSURE_GATE);
 
     const disconnectedContext = await provider.get(runtime, emptyMessage("context"), emptyState);
     expect(disconnectedContext.text).toBe("");
@@ -1267,28 +1309,47 @@ describe("Bounded external app control in the Alpha product plugin", () => {
       requestedOp: "app_open_url",
     });
 
-    const firefoxObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
-      body: {
-        tier: "TierPrivileged",
-        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.screenshot.v1", "ui.inject.v1"],
-        packageName: "org.mozilla.firefox",
-        activityName: "org.mozilla.fenix.HomeActivity",
-        webUri: "https://example.org",
-        protection: "ScreenClear",
-        windowCount: 1,
-        nodes: [
-          { nodeId: "n_link", role: "Link", text: "More information", bounds: { left: 10, top: 200, right: 300, bottom: 260 }, clickable: true, editable: false, scrollable: false, sensitive: false },
-          { nodeId: "n_pass", role: "EditText", text: "secret-password", bounds: { left: 10, top: 300, right: 300, bottom: 360 }, clickable: true, editable: true, scrollable: false, sensitive: true },
-        ],
-      },
+    const firefoxScreen = {
+      tier: "TierPrivileged",
+      capabilities: ["ui.observe.v1", "ui.act.v1", "ui.screenshot.v1", "ui.inject.v1"],
+      packageName: firefox,
+      activityName: "org.mozilla.fenix.HomeActivity",
+      webUri: "https://example.org",
+      protection: "ScreenClear",
+      windowCount: 1,
+      nodes: [
+        { nodeId: "n_link", role: "Link", text: "More information", bounds: { left: 10, top: 200, right: 300, bottom: 260 }, clickable: true, editable: false, scrollable: false, sensitive: false },
+        { nodeId: "n_pass", role: "EditText", text: "secret-password", bounds: { left: 10, top: 300, right: 300, bottom: 360 }, clickable: true, editable: true, scrollable: false, sensitive: true },
+        { nodeId: "n_field", role: "EditText", hintText: "Project name", bounds: { left: 10, top: 400, right: 300, bottom: 460 }, clickable: true, editable: true, scrollable: false, sensitive: false },
+        { nodeId: "n_text", role: "Text", text: "Reference", bounds: { left: 10, top: 470, right: 300, bottom: 510 }, clickable: false, editable: false, scrollable: false, sensitive: false },
+      ],
+    };
+    for (const packageName of [firefox, chrome]) {
+      coordinator.registerDiscoveredFunctions(packageName, [{ packageName, functionId: "browser.openOwnedTab", parameters: [] }]);
+    }
+    const chromeObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
+      body: { ...firefoxScreen, packageName: chrome, activityName: "com.google.android.apps.chrome.Main" },
     });
+    expect(chromeObs).toMatchObject({ body: { lease: { packageName: firefox, status: "LeaseActive" } } });
+    expect(await expectWithheld(sharedChrome)).toContain(`package=${chrome}`);
+    expect(await expectWithheld(sharedFirefox)).not.toContain(firefox);
+
+    const firefoxObs = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
     const snapId = firefoxObs.body.snapshotId as number;
     expect(snapId).toBeGreaterThan(1);
 
-    const context = await provider.get(runtime, emptyMessage("context"), emptyState);
+    const context = await provider.get(runtime, sharedFirefox, emptyState);
     expect(context.text).toContain("https://example.org");
     expect(context.text).toContain("n_link");
-    expect(context.text).not.toContain("secret-password");
+    expect(context.text).toContain("Project name");
+    expect(context.text).toContain(`snapshotId=${snapId}`);
+    expect(context.text).toContain("browser.openOwnedTab");
+    expect(context.text).not.toMatch(/n_pass|secret-password/u);
+    for (const unshared of [emptyMessage("context"), await ownerTurn(), screenMessage(share(firefox)),
+      await ownerTurn({ ...share(firefox), observation: { view: "browser", revision: 1, sensitive: true } })]) {
+      expect(await expectWithheld(unshared)).not.toContain(firefox);
+    }
+    expect(turnNotes.get(action)?.(runtime, sharedFirefox)).not.toMatch(rawScreenDetails);
 
     const staleClick = await action.handler(runtime, emptyMessage("Stale click"), emptyState, {
       parameters: { op: { type: "ui_click", snapshotId: snapId - 1, expectedPackage: "org.mozilla.firefox", nodeId: "n_link" } },
@@ -1302,17 +1363,35 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(sensitiveClick?.success).toBe(false);
     expect((sensitiveClick?.data as { code: string }).code).toBe("SENSITIVE_VIEW");
 
-    const liveClick = await action.handler(runtime, emptyMessage("Click link"), emptyState, {
-      parameters: { op: { type: "ui_click", snapshotId: snapId, expectedPackage: "org.mozilla.firefox", nodeId: "n_link" } },
-    });
+    const namedPress = { type: "ui_click", snapshotId: snapId, expectedPackage: firefox, nodeId: "n_link" };
+    for (const [op, code] of [
+      [{ ...namedPress, nodeId: "n_missing" }, "NAMED_PRESS_TARGET_NOT_OBSERVED"],
+      [{ ...namedPress, nodeId: "n_text" }, "NAMED_PRESS_TARGET_NOT_OBSERVED"],
+      [{ ...namedPress, displayId: 42 }, "NAMED_PRESS_REQUIRES_FOREGROUND"],
+    ] as const) {
+      const refused = await action.handler(runtime, emptyMessage("Press a control"), emptyState, { parameters: { op } });
+      expect(refused).toMatchObject({ success: false, data: { code } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha/control/state")).body.lease).toMatchObject({ usedOps: 1 });
+    const liveClick = await action.handler(runtime, emptyMessage("Click link"), emptyState, { parameters: { op: { ...namedPress, displayId: 0 } } });
     expect(liveClick?.success).toBe(true);
     const next2 = await callRoute(routes, "GET", "/api/alpha-control/next");
     const op2 = next2.body.op as { opId: number };
+    const postPress = { opId: op2.opId, outcome: "done", postSnapshotId: snapId + 1 };
+    expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: { ...postPress, pressAccepted: true } }))
+      .toMatchObject({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    expect(await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen }))
+      .toMatchObject({ status: 200, body: { snapshotId: postPress.postSnapshotId } });
+    for (const incomplete of [postPress, { ...postPress, pressAccepted: "true" }, { ...postPress, pressAccepted: true, postSnapshotId: snapId }]) {
+      expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: incomplete }))
+        .toMatchObject({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toMatchObject({ opId: op2.opId });
     const receipt2 = await callRoute(routes, "POST", "/api/alpha-control/receipt", {
-      body: { opId: op2.opId, outcome: "done", postSnapshotId: snapId + 1 },
+      body: { ...postPress, pressAccepted: true, result: { label: "Private legacy press result" } },
     });
-    expect(receipt2.status).toBe(200);
-    expect((receipt2.body.receipt as { postSnapshotId?: number }).postSnapshotId).toBe(snapId + 1);
+    expect(receipt2).toMatchObject({ status: 200, body: { receipt: { ...postPress, pressAccepted: true } } });
+    expect(receipt2.body.receipt).not.toHaveProperty("result");
 
     const privateObs = await callRoute(routes, "POST", "/api/alpha-control/observe", {
       body: {
@@ -1329,34 +1408,27 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     const privSnap = privateObs.body.snapshotId as number;
     const afterPrivateState = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(afterPrivateState.body.leaseRequest).toBeNull();
+    expect(await expectWithheld(sharedFirefox)).not.toContain(firefox);
     const privateClick = await action.handler(runtime, emptyMessage("Private click"), emptyState, {
       parameters: { op: { type: "ui_click", snapshotId: privSnap, expectedPackage: "org.mozilla.firefox", nodeId: "priv" } },
     });
     expect(privateClick?.success).toBe(false);
     expect((privateClick?.data as { code: string }).code).toBe("PROTECTED_SCREEN");
 
-    const clearAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", {
-      body: {
-        tier: "TierPrivileged",
-        capabilities: ["ui.observe.v1", "ui.act.v1", "ui.inject.v1"],
-        packageName: "org.mozilla.firefox",
-        activityName: "org.mozilla.fenix.HomeActivity",
-        protection: "ScreenClear",
-        windowCount: 1,
-        nodes: [],
-      },
-    });
+    const clearAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
     const clearSnap = clearAgain.body.snapshotId as number;
     const keyEvent = await action.handler(runtime, emptyMessage("Press Enter"), emptyState, {
       parameters: { op: { type: "ui_key_event", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", keyCode: "ENTER" } },
     });
     expect(keyEvent?.success).toBe(true);
+    expect(await expectWithheld(sharedFirefox)).toContain(`package=${firefox}`);
 
     const stopped = await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
     expect(stopped.status).toBe(200);
     expect(stopped.body.killed).toBe(true);
     expect(stopped.body.pending).toBeNull();
     expect((stopped.body.lease as { status: string }).status).toBe("LeaseRevoked");
+    expect(await expectWithheld(sharedFirefox)).toContain(`package=${firefox}`);
 
     const afterStop = await action.handler(runtime, emptyMessage("Click after stop"), emptyState, {
       parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
@@ -1371,19 +1443,220 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(expiredCheck.killed).toBe(true);
 
     const requestAt = expiredCheck.leaseRequest!.requestedAt;
-    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 2, durationMs: 60_000 };
+    const request = { packageName: "org.mozilla.firefox", requestedAt: requestAt, maxOps: 6, durationMs: 60_000 };
     const staleApproval = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: requestAt - 1 } });
     expect(staleApproval).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
     const changedApp = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, packageName: "com.android.chrome" } });
     expect(changedApp).toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
-    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request });
-    expect(approvedAgain.status).toBe(200);
+
+    const scrollUp = await action.handler(runtime, emptyMessage("Scroll up instead"), emptyState, {
+      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: request.packageName, direction: "up" } },
+    });
+    const replacement = coordinator.snapshot(clock).leaseRequest;
+    expect(scrollUp?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: request.packageName, requestedOp: "ui_scroll" } });
+    if (replacement === null) throw new Error("The resident did not retain the replacement lease request");
+    expect(replacement.requestedAt).toBeGreaterThan(requestAt);
+    expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: request }))
+      .toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+
+    const stopAgain = await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
+    expect(stopAgain.body.leaseRequest).toBeNull();
+    const pressEnter = await action.handler(runtime, emptyMessage("Press Enter instead"), emptyState, {
+      parameters: { op: { type: "ui_key_event", snapshotId: clearSnap, expectedPackage: request.packageName, keyCode: "ENTER" } },
+    });
+    expect(pressEnter?.data).toMatchObject({ code: "LEASE_REQUIRED", leaseRequest: { packageName: request.packageName, requestedOp: "ui_key_event" } });
+    const current = coordinator.snapshot(clock).leaseRequest;
+    if (current === null) throw new Error("The resident did not retain the new lease request after Stop");
+    expect(current.requestedAt).toBeGreaterThan(replacement.requestedAt);
+    for (const requestedAt of [requestAt, replacement.requestedAt]) {
+      expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt } }))
+        .toMatchObject({ status: 409, body: { error: "LEASE_REQUEST_CHANGED" } });
+    }
+
+    const approvedAgain = await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...request, requestedAt: current.requestedAt } });
+    expect(approvedAgain).toMatchObject({ status: 200, body: { lease: {
+      packageName: request.packageName, status: "LeaseActive", maxOps: 6, expiresAtMs: clock + 60_000,
+    } } });
+    const fill = { type: "ui_set_text", snapshotId: clearSnap, expectedPackage: firefox, nodeId: "n_field", text: "Private fixture field value" };
+    const combined = await action.handler(runtime, emptyMessage("Fill Project name and submit"), emptyState, {
+      parameters: { op: { ...fill, submit: true } },
+    });
+    expect(combined).toMatchObject({ success: false, data: { code: "INVALID_OPERATION" } });
+    expect(combined?.text).toContain("separate actions");
+    for (const [nodeId, code] of [["n_missing", "TEXT_FIELD_NOT_OBSERVED"], ["n_link", "TEXT_FIELD_NOT_OBSERVED"], ["n_pass", "SENSITIVE_VIEW"]]) {
+      const rejected = await action.handler(runtime, emptyMessage("Fill another control"), emptyState, {
+        parameters: { op: { ...fill, nodeId } },
+      });
+      expect(rejected).toMatchObject({ success: false, data: { code } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toBeNull();
+
+    const filling = await action.handler(runtime, emptyMessage("Fill Project name"), emptyState, {
+      parameters: { op: { ...fill, submit: false } },
+    });
+    expect(filling).toMatchObject({ success: true, data: { status: "queued" } });
+    const pendingFill = (await callRoute(routes, "GET", "/api/alpha-control/next")).body.op as { opId: number };
+    expect(pendingFill).toMatchObject({ boundSnapId: clearSnap, expectedPackage: firefox, op: { ...fill, submit: false } });
+    const afterFill = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: {
+      tier: firefoxScreen.tier, capabilities: firefoxScreen.capabilities, packageName: firefox,
+      activityName: firefoxScreen.activityName, protection: "ScreenClear", windowCount: 1, nodes: [],
+    } });
+    const filledSnap = afterFill.body.snapshotId as number;
+    expect(filledSnap).toBeGreaterThan(clearSnap);
+    const fillReceipt = { opId: pendingFill.opId, outcome: "done", postSnapshotId: filledSnap };
+    for (const incomplete of [fillReceipt, { ...fillReceipt, textVerified: false }, { ...fillReceipt, textVerified: "true" },
+      { ...fillReceipt, textVerified: true, postSnapshotId: clearSnap }, { ...fillReceipt, textVerified: true, postSnapshotId: filledSnap + 1 }]) {
+      expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: incomplete }))
+        .toMatchObject({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    }
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toMatchObject({ opId: pendingFill.opId, boundSnapId: clearSnap });
+    const confirmed = await callRoute(routes, "POST", "/api/alpha-control/receipt", {
+      body: { ...fillReceipt, textVerified: true, result: { text: fill.text } },
+    });
+    expect(confirmed).toMatchObject({ status: 200, body: { receipt: { ...fillReceipt, textVerified: true } } });
+    expect(confirmed.body.receipt).not.toHaveProperty("result");
+    expect(JSON.stringify(confirmed.body.receipt)).not.toContain(fill.text);
+    const withoutTree = await action.handler(runtime, emptyMessage("Refill Project name from the post-fill snapshot"), emptyState, {
+      parameters: { op: { ...fill, snapshotId: filledSnap } },
+    });
+    expect(withoutTree).toMatchObject({ success: false, data: { code: "TEXT_FIELD_NOT_OBSERVED" } });
+
+    const editAgain = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
+    const editSnap = editAgain.body.snapshotId as number;
+    const laterFill = await action.handler(runtime, emptyMessage("Replace Project name"), emptyState, {
+      parameters: { op: { ...fill, snapshotId: editSnap, text: "Another fixture field value" } },
+    });
+    expect(laterFill).toMatchObject({ success: true, data: { status: "queued" } });
+    const pendingLater = (await callRoute(routes, "GET", "/api/alpha-control/next")).body.op as { opId: number };
+    const refusedFill = { opId: pendingLater.opId, outcome: "refused", refusalCode: "TEXT_FILL_UNCONFIRMED" };
+    expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: refusedFill }))
+      .toMatchObject({ status: 200, body: { receipt: refusedFill } });
+    expect((await callRoute(routes, "GET", "/api/alpha/control/state")).body.needsReconcile).toBe(true);
+    const tooSoon = await action.handler(runtime, emptyMessage("Retry filling Project name"), emptyState, {
+      parameters: { op: { ...fill, snapshotId: editSnap } },
+    });
+    expect(tooSoon).toMatchObject({ success: false, data: { code: "RECONCILIATION_REQUIRED" } });
+    const reconciled = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
+    const reconciledSnap = reconciled.body.snapshotId as number;
+    expect((await callRoute(routes, "GET", "/api/alpha/control/state")).body.needsReconcile).toBe(false);
+
+    const leaseOptions = { packageName: firefox, maxOps: 6, durationMs: 60_000 };
+    expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...leaseOptions, mode: "ModeVirtualDisplay", displayId: 42 } }))
+      .toMatchObject({ status: 200, body: { lease: { mode: "ModeVirtualDisplay", displayId: 42 } } });
+    const fillOnVirtual = await action.handler(runtime, emptyMessage("Fill Project name on the virtual display"), emptyState, {
+      parameters: { op: { ...fill, snapshotId: reconciledSnap } },
+    });
+    expect(fillOnVirtual).toMatchObject({ success: false, data: { code: "TEXT_FILL_REQUIRES_FOREGROUND" } });
+    const pressOnVirtual = await action.handler(runtime, emptyMessage("Press the link on the virtual display"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(pressOnVirtual).toMatchObject({ success: false, data: { code: "NAMED_PRESS_REQUIRES_FOREGROUND" } });
+    expect((await callRoute(routes, "GET", "/api/alpha-control/next")).body.op).toBeNull();
+    expect((await callRoute(routes, "POST", "/api/alpha/control/lease", { body: leaseOptions })).status).toBe(200);
+
+    const uncertainty = await action.handler(runtime, emptyMessage("Press the observed link again"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(uncertainty).toMatchObject({ success: true, data: { status: "queued" } });
+    const pendingPress = (await callRoute(routes, "GET", "/api/alpha-control/next")).body.op as { opId: number };
+    const refusedPress = { opId: pendingPress.opId, outcome: "refused", refusalCode: "NAMED_PRESS_UNCONFIRMED" };
+    expect(await callRoute(routes, "POST", "/api/alpha-control/receipt", { body: refusedPress }))
+      .toMatchObject({ status: 200, body: { receipt: refusedPress } });
+    const prematureRetry = await action.handler(runtime, emptyMessage("Try pressing again"), emptyState, {
+      parameters: { op: { ...namedPress, snapshotId: reconciledSnap } },
+    });
+    expect(prematureRetry).toMatchObject({ success: false, data: { code: "RECONCILIATION_REQUIRED" } });
+    const afterUncertainPress = await callRoute(routes, "POST", "/api/alpha-control/observe", { body: firefoxScreen });
+    const postUncertaintySnapshot = afterUncertainPress.body.snapshotId;
+    if (typeof postUncertaintySnapshot !== "number") throw new Error("Android did not receive a new snapshot");
     const scrollAgain = await action.handler(runtime, emptyMessage("Scroll after approving again"), emptyState, {
-      parameters: { op: { type: "ui_scroll", snapshotId: clearSnap, expectedPackage: "org.mozilla.firefox", direction: "down" } },
+      parameters: { op: { type: "ui_scroll", snapshotId: postUncertaintySnapshot, expectedPackage: firefox, direction: "down" } },
     });
     expect(scrollAgain?.success).toBe(true);
     const stateRoute = await callRoute(routes, "GET", "/api/alpha/control/state");
     expect(stateRoute.status).toBe(200);
+
+    const named = (body: object) => callRoute(routes, "POST", "/api/alpha-control/named", { body });
+    const observe = (body: object) => callRoute(routes, "POST", "/api/alpha-control/observe", { body });
+    const pending = () => callRoute(routes, "GET", "/api/alpha-control/next");
+    const settle = (body: object) => callRoute(routes, "POST", "/api/alpha-control/receipt", { body });
+    const fillProbe = { phase: "probe", kind: "fill", packageName: firefox, label: "Project name" };
+    const pressProbe = { phase: "probe", kind: "press", packageName: firefox, label: "More information" };
+    const exactText = "  Owned synthetic project  ";
+    await callRoute(routes, "POST", "/api/alpha/control/stop", { body: { reason: "owner_stop" } });
+    const namedScreen = await observe(firefoxScreen);
+    const beforeApprovalAct = { ...fillProbe, phase: "act", nodeId: "n_field", snapshotId: namedScreen.body.snapshotId, leaseId: 1, text: exactText };
+    expect(await named(fillProbe)).toEqual({ status: 400, body: { status: "refused", code: "INVALID_OPERATION" } });
+    expect(await named({ ...fillProbe, snapshotId: namedScreen.body.snapshotId, text: exactText })).toEqual({ status: 400, body: { status: "refused", code: "INVALID_OPERATION" } });
+    expect(await named(beforeApprovalAct)).toEqual({ status: 409, body: { status: "refused", code: "KILL_SWITCH_ACTIVE" } });
+    const anyNumber: unknown = expect.any(Number);
+    const ask = await named({ ...fillProbe, snapshotId: namedScreen.body.snapshotId });
+    expect(ask).toEqual({ status: 200, body: { status: "approval-required", request: {
+      packageName: firefox, requestedOp: "ui_set_text", requestedAt: anyNumber,
+    } } });
+    const consent = coordinator.snapshot(clock).leaseRequest;
+    if (consent === null) throw new Error("Native Ask Alpha did not request a Phone Use lease");
+    expect((await pending()).body.op).toBeNull();
+    expect(await callRoute(routes, "POST", "/api/alpha/control/lease", { body: { ...leaseOptions, requestedAt: consent.requestedAt } }))
+      .toMatchObject({ status: 200, body: { lease: { status: "LeaseActive", usedOps: 0 } } });
+    const namedLease = coordinator.snapshot(clock).lease;
+    expect(await named({ ...beforeApprovalAct, leaseId: namedLease.leaseId })).toEqual({
+      status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" },
+    });
+    expect((await pending()).body.op).toBeNull();
+
+    const ambiguousScreen = await observe({ ...firefoxScreen, nodes: [...firefoxScreen.nodes, {
+      nodeId: "n_other_link", role: "Button", contentDescription: "More information", clickable: true,
+      bounds: { left: 40, top: 510, right: 300, bottom: 570 },
+    }] });
+    expect(await named({ ...pressProbe, snapshotId: ambiguousScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    const protectedScreen = await observe({ ...firefoxScreen, protection: "PrivateTab" });
+    expect(await named({ ...fillProbe, snapshotId: protectedScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "PROTECTED_SCREEN" } });
+    const previousScreen = await observe(firefoxScreen);
+    const previous = await named({ ...fillProbe, snapshotId: previousScreen.body.snapshotId });
+    expect(previous.body).toEqual({ status: "ready", snapshotId: anyNumber, leaseId: namedLease.leaseId, nodeId: "n_field" });
+    const currentScreen = await observe(firefoxScreen);
+    const fillAct = { ...fillProbe, phase: "act", nodeId: "n_field", snapshotId: currentScreen.body.snapshotId, leaseId: namedLease.leaseId, text: exactText };
+    expect(await named({ ...fillAct, snapshotId: previous.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "STALE_SNAPSHOT" } });
+    expect(await named({ ...fillProbe, snapshotId: previousScreen.body.snapshotId })).toEqual({ status: 409, body: { status: "refused", code: "STALE_SNAPSHOT" } });
+    expect(await named({ ...fillProbe, snapshotId: fillAct.snapshotId })).toEqual({ status: 200, body: { status: "ready", snapshotId: fillAct.snapshotId, leaseId: fillAct.leaseId, nodeId: "n_field" } });
+    expect(await named({ ...fillAct, leaseId: fillAct.leaseId + 1 })).toEqual({ status: 409, body: { status: "refused", code: "STALE_LEASE" } });
+    expect(await named({ ...fillAct, nodeId: "n_link" })).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    expect((await pending()).body.op).toBeNull();
+
+    const fillResult = named(fillAct);
+    const nativeFill = (await pending()).body.op as { opId: number };
+    expect(nativeFill).toMatchObject({ opId: anyNumber, leaseId: fillAct.leaseId, boundSnapId: fillAct.snapshotId, op: {
+      type: "ui_set_text", expectedPackage: firefox, nodeId: "n_field", text: exactText,
+    } });
+    const shownFill = await callRoute(routes, "GET", "/api/alpha/control/state");
+    expect(shownFill.body.pending).toMatchObject({ opId: nativeFill.opId, op: { type: "ui_set_text", nodeId: "n_field" } });
+    expect(shownFill.body.pending).not.toHaveProperty("op.text");
+    const filledScreen = await observe({ ...firefoxScreen, nodes: [] });
+    const namedFillReceipt = { opId: nativeFill.opId, outcome: "done", postSnapshotId: filledScreen.body.snapshotId };
+    expect(await settle(namedFillReceipt)).toEqual({ status: 409, body: { error: "READBACK_REQUIRED" } });
+    expect(await settle({ ...namedFillReceipt, textVerified: true, result: { text: exactText } })).toMatchObject({ status: 200 });
+    expect(await fillResult).toEqual({ status: 200, body: { status: "done", textVerified: true, postSnapshotId: filledScreen.body.snapshotId } });
+
+    const pressScreen = await observe(firefoxScreen);
+    const pressAct = { ...pressProbe, phase: "act", nodeId: "n_link", snapshotId: pressScreen.body.snapshotId, leaseId: namedLease.leaseId };
+    expect(await named({ ...pressProbe, snapshotId: pressAct.snapshotId })).toEqual({ status: 200, body: { status: "ready", snapshotId: pressAct.snapshotId, leaseId: pressAct.leaseId, nodeId: "n_link" } });
+    const refusedPressResult = named(pressAct);
+    const refusedNativePress = (await pending()).body.op as { opId: number };
+    expect(await settle({ opId: refusedNativePress.opId, outcome: "refused", refusalCode: "NODE_CLICK_FAILED" })).toMatchObject({ status: 200 });
+    expect(await refusedPressResult).toEqual({ status: 200, body: { status: "refused", code: "NODE_CLICK_FAILED" } });
+    expect(await named(pressAct)).toEqual({ status: 409, body: { status: "refused", code: "NAMED_TARGET_UNAVAILABLE" } });
+    expect((await pending()).body.op).toBeNull();
+
+    await named({ ...pressProbe, snapshotId: pressAct.snapshotId });
+    const pressResult = named(pressAct);
+    const nativePress = (await pending()).body.op as { opId: number };
+    expect(nativePress).toMatchObject({ opId: anyNumber, leaseId: pressAct.leaseId, boundSnapId: pressAct.snapshotId, op: {
+      type: "ui_click", expectedPackage: firefox, nodeId: "n_link",
+    } });
+    const pressedScreen = await observe(firefoxScreen);
+    expect(await settle({ opId: nativePress.opId, outcome: "done", postSnapshotId: pressedScreen.body.snapshotId, pressAccepted: true })).toMatchObject({ status: 200 });
+    expect(await pressResult).toEqual({ status: 200, body: { status: "done", pressAccepted: true, postSnapshotId: pressedScreen.body.snapshotId } });
   });
 });
 

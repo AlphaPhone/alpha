@@ -1049,14 +1049,18 @@ function InboxReady({
   const mustChoose = state.accounts.status === "Loaded" && account === 0 && state.connected.length > 0;
   const rows = draftsFolder ? [...shelved, ...letters.map(row)] : letters.map(row);
   const notice = asksSignIn && rows.length === 0 ? undefined : noticeOf(state);
+  const loadingList = state.list.status === "Loading" && !state.further;
+  const describeSignedOut = standaloneInbox && kind === "signedOut" && !searching && !readerOpen && !covered
+    && account === 0 && accounts.length === 0 && rows.length === 0 && !loadingList;
   const describeSavedList = listVisit !== undefined && !readerOpen && !covered && changes.state?.review.showing === false
     && state.saved && state.accounts.status === "Failed" && state.failure === "Fine" && !readable(state) && rows.length > 0;
+  const listLayer = searching ? undefined : describeSignedOut ? "inbox-signed-out" : failedListVisit === undefined ? "inbox-list" : "inbox-list-unreachable";
   return (
     <>
       <div className="flex h-full min-h-0 min-w-0">
-        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer={searching ? undefined : failedListVisit === undefined ? "inbox-list" : "inbox-list-unreachable"} data-alpha-thin-ready={listVisit}
+        <div ref={listPaneRef} data-alpha-subview="inbox-list" data-alpha-thin-layer={listLayer} data-alpha-thin-ready={listVisit}
           data-inbox-search-visit={searchVisit}
-          data-alpha-thin-describe={describeSavedList ? "" : undefined} tabIndex={-1} inert={covered}
+          data-alpha-thin-describe={describeSignedOut || describeSavedList ? "" : undefined} tabIndex={-1} inert={covered}
           onFocusCapture={() => { lastPaneRef.current = "list"; }}
           className={covered ? "hidden" : split ? "h-full w-[clamp(300px,36%,400px)] shrink-0 border-r border-border" : "min-h-0 min-w-0 flex-1"}>
         <InboxListScreen
@@ -1116,7 +1120,7 @@ function InboxReady({
           aside={!draftsFolder && !can({ type: "chooseFolder", folder: "DraftsFolder" })
             ? shelved.flatMap(({ id, onOpen }) => onOpen ? [{ id, onOpen }] : []) : undefined}
           rows={rows}
-          loading={state.list.status === "Loading" && !state.further}
+          loading={loadingList}
           onLoadMore={can(nextPage) ? requestNextPage : undefined}
           thinLoadMore={pagingVisit === undefined ? undefined : bindNextPage}
           loadingMore={state.list.status === "Loading" && state.further}
