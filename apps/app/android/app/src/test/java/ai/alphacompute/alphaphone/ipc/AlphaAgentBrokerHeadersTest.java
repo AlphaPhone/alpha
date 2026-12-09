@@ -4,10 +4,14 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.eliza.os.agent.ChannelPolicy;
 import ai.eliza.os.agent.ChannelPolicy.CallerKind;
 import ai.eliza.os.agent.ChannelPolicy.Step;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.Map;
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.RobolectricTestRunner;
@@ -116,5 +120,149 @@ public final class AlphaAgentBrokerHeadersTest {
         assertTrue(AlphaAgentBrokerService.parseHeaders("   ").isEmpty());
         assertTrue(AlphaAgentBrokerService.parseHeaders("{}").isEmpty());
         assertTrue(AlphaAgentBrokerService.parseHeaders("{not-json").isEmpty());
+    }
+
+    @Test
+    public void alignClientIdHeaderReplacesCallerClientIdWithHeadlessViewClientId() {
+        String raw = "{"
+            + "\"X-ElizaOS-Client-Id\":\"alpha-overlay\","
+            + "\"X-Eliza-Device-Model\":\"Pixel 10a\","
+            + "\"x-eliza-device-key\":\"" + VALID_ENROLLMENT_KEY + "\""
+            + "}";
+        Map<String, Object> parsed = AlphaAgentBrokerService.parseHeaders(raw);
+
+        Map<String, Object> aligned = AlphaAgentBrokerService.alignClientIdHeader(
+            parsed,
+            "alpha-headless-turn-1"
+        );
+
+        assertEquals("alpha-overlay", parsed.get("x-elizaos-client-id"));
+        assertEquals(3, aligned.size());
+        assertEquals("alpha-headless-turn-1", aligned.get("x-elizaos-client-id"));
+        assertEquals("Pixel 10a", aligned.get("x-eliza-device-model"));
+        assertEquals(VALID_ENROLLMENT_KEY, aligned.get("x-eliza-device-key"));
+
+        ChannelPolicy policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(
+            CallerKind.RENDERER,
+            "[{\"method\":\"POST\",\"path\":\"/api/conversations/{id}/messages/stream\",\"stream\":true}]"
+        ));
+        assertTrue(policy.open(1L, "token-1").allowed());
+        Step step = policy.ask(
+            CallerKind.RENDERER,
+            "ipc-ai.alphacompute.os.overlay-200",
+            "call-stream-1",
+            "POST",
+            "/api/conversations/conv-1/messages/stream",
+            true,
+            "{\"text\":\"Open Slack\"}".getBytes(StandardCharsets.UTF_8),
+            ChannelPolicy.headers(aligned)
+        );
+        assertTrue(step.allowed());
+        assertEquals(1, step.out().size());
+        assertTrue(step.out().get(0) instanceof ChannelPolicy.Accepted);
+    }
+
+    @Test
+    public void alignClientIdHeaderMatchesEnrichedTurnBodyVoiceUiClientId() throws Exception {
+        byte[] rawBody = "{\"text\":\"Open Slack\"}".getBytes(StandardCharsets.UTF_8);
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched =
+            AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+                "POST",
+                "/api/conversations/conv-1/messages/stream",
+                rawBody,
+                "alpha-headless-e2e-1",
+                List.of("slack", "notes"),
+                "America/Los_Angeles"
+            );
+        Map<String, Object> callerHeaders = AlphaAgentBrokerService.parseHeaders(
+            "{\"x-elizaos-client-id\":\"alpha-overlay\",\"X-Eliza-Device-Model\":\"Pixel 10a\"}"
+        );
+
+        Map<String, Object> aligned = AlphaAgentBrokerService.alignClientIdHeader(
+            callerHeaders,
+            enriched.clientId()
+        );
+
+        JSONObject bodyJson = new JSONObject(new String(enriched.body(), StandardCharsets.UTF_8));
+        JSONObject metadata = bodyJson.getJSONObject("metadata");
+        String bodyUiClientId = metadata.getJSONObject("voiceUi").getString("uiClientId");
+        assertEquals("alpha-headless-e2e-1", enriched.clientId());
+        assertEquals(bodyUiClientId, aligned.get("x-elizaos-client-id"));
+        assertEquals(metadata.getString("viewClientId"), aligned.get("x-elizaos-client-id"));
+        assertEquals("Pixel 10a", aligned.get("x-eliza-device-model"));
+    }
+
+    @Test
+    public void alignClientIdHeaderAddsClientIdWhenCallerOmittedHeader() {
+        Map<String, Object> emptyParsed = AlphaAgentBrokerService.parseHeaders("{}");
+        Map<String, Object> alignedEmpty = AlphaAgentBrokerService.alignClientIdHeader(
+            emptyParsed,
+            "alpha-headless-turn-2"
+        );
+        assertTrue(emptyParsed.isEmpty());
+        assertEquals(1, alignedEmpty.size());
+        assertEquals("alpha-headless-turn-2", alignedEmpty.get("x-elizaos-client-id"));
+
+        Map<String, Object> deviceOnly = AlphaAgentBrokerService.parseHeaders(
+            "{\"X-Eliza-Device-Model\":\"Pixel 10a\"}"
+        );
+        Map<String, Object> alignedDevice = AlphaAgentBrokerService.alignClientIdHeader(
+            deviceOnly,
+            "alpha-headless-turn-2b"
+        );
+        assertEquals(2, alignedDevice.size());
+        assertEquals("Pixel 10a", alignedDevice.get("x-eliza-device-model"));
+        assertEquals("alpha-headless-turn-2b", alignedDevice.get("x-elizaos-client-id"));
+    }
+
+    @Test
+    public void alignClientIdHeaderPreservesHeadersWhenHeadlessClientIdAbsentOrInvalid() {
+        Map<String, Object> parsed = AlphaAgentBrokerService.parseHeaders(
+            "{\"x-elizaos-client-id\":\"alpha-overlay\",\"x-eliza-device-region\":\"us-west\"}"
+        );
+
+        Map<String, Object> withNull = AlphaAgentBrokerService.alignClientIdHeader(parsed, null);
+        Map<String, Object> withEmpty = AlphaAgentBrokerService.alignClientIdHeader(parsed, "");
+        Map<String, Object> withBlank = AlphaAgentBrokerService.alignClientIdHeader(parsed, "   ");
+        Map<String, Object> withInvalid = AlphaAgentBrokerService.alignClientIdHeader(parsed, "bad\r\nid");
+
+        assertEquals(parsed, withNull);
+        assertEquals(parsed, withEmpty);
+        assertEquals(parsed, withBlank);
+        assertEquals(parsed, withInvalid);
+        assertEquals("alpha-overlay", withNull.get("x-elizaos-client-id"));
+
+        Map<String, Object> withoutClientId = AlphaAgentBrokerService.parseHeaders(
+            "{\"x-eliza-device-region\":\"us-west\"}"
+        );
+        Map<String, Object> untouched = AlphaAgentBrokerService.alignClientIdHeader(withoutClientId, null);
+        assertEquals(1, untouched.size());
+        assertFalse(untouched.containsKey("x-elizaos-client-id"));
+    }
+
+    @Test
+    public void alignClientIdHeaderReplacesMixedCaseKeyAndHandlesNullMap() {
+        Map<String, Object> mixed = Map.of(
+            "X-ElizaOS-Client-Id", "alpha-overlay",
+            "x-eliza-device-region", "us-west"
+        );
+        Map<String, Object> aligned = AlphaAgentBrokerService.alignClientIdHeader(
+            mixed,
+            " alpha-headless-turn-3 "
+        );
+
+        assertEquals(2, aligned.size());
+        assertFalse(aligned.containsKey("X-ElizaOS-Client-Id"));
+        assertEquals("alpha-headless-turn-3", aligned.get("x-elizaos-client-id"));
+        assertEquals("us-west", aligned.get("x-eliza-device-region"));
+
+        Map<String, Object> fromNull = AlphaAgentBrokerService.alignClientIdHeader(
+            null,
+            "alpha-headless-turn-4"
+        );
+        assertEquals(1, fromNull.size());
+        assertEquals("alpha-headless-turn-4", fromNull.get("x-elizaos-client-id"));
+        assertTrue(AlphaAgentBrokerService.alignClientIdHeader(null, null).isEmpty());
     }
 }
