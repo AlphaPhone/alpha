@@ -513,7 +513,7 @@ function renderReplyFailureAndDraftCard(A) {
  * Voice TalkControls (100% parity with apps/app/src/voice/TalkControls.tsx):
  * - ZERO visible status words (screen-reader only!)
  * - 18px spinner while phase === "starting", otherwise VoiceWaveform bars
- * - Speaker mute/unmute, Mic mute/unmute, Alpha-blue Stop square icon
+ * - Speaker mute/unmute, Mic mute/unmute, outline Stop (pure cancel), primary Send (arrowUp while Starting/Listening/Transcribing)
  */
 function renderVoiceWaveform(V) {
   if (V.phase === "starting") {
@@ -532,46 +532,69 @@ function renderVoiceWaveform(V) {
 
 function renderTalkControls(S, compact = false) {
   const V = S.voice;
-  const srStatus = V.phase === "starting"
-    ? "Starting voice"
-    : V.phase === "speaking"
-      ? "Alpha is speaking"
-      : V.phase === "processing"
-        ? "Thinking"
-        : V.micMuted
-          ? "Microphone muted"
-          : "Listening";
+  const connecting = V.phase === "starting";
+  const showSend = connecting || V.phase === "listening" || V.phase === "transcribing";
+  const canSend = V.phase === "listening" && !V.micMuted;
+  const canMute = !connecting && V.phase !== "stopping";
+  const srStatus = connecting
+    ? "Connecting to voice"
+    : V.phase === "transcribing"
+      ? "Transcribing"
+      : V.phase === "speaking"
+        ? "Speaking"
+        : V.phase === "processing"
+          ? "Thinking"
+          : V.micMuted
+            ? "Microphone muted"
+            : "Listening";
+
+  const micLabel = connecting
+    ? "Microphone status unconfirmed"
+    : V.micMuted
+      ? "Unmute microphone"
+      : "Mute microphone";
+
+  const speakerBtn = (id) => `<button type="button" class="icon-btn${compact ? "" : " secondary"}" data-act="voice-toggle-speaker" aria-label="${V.speakerMuted ? "Unmute speaker" : "Mute speaker"}" aria-pressed="${V.speakerMuted}"${connecting ? " disabled" : ""} data-proto-id="${id}">
+        ${ui.icon(V.speakerMuted ? "volumeX" : "volume")}
+      </button>`;
+
+  const micBtn = (id) => `<button type="button" class="icon-btn${compact ? "" : " secondary"}" data-act="voice-toggle-mic" aria-label="${micLabel}" aria-pressed="${connecting ? "mixed" : V.micMuted}"${!canMute ? " disabled" : ""} data-proto-id="${id}">
+        ${ui.icon(V.micMuted ? "micOff" : "mic")}
+      </button>`;
+
+  const stopBtn = (id) => `<button type="button" class="icon-btn outline voice-stop-btn" data-act="voice-stop" aria-label="Stop voice conversation" data-proto-id="${id}">
+        ${P.voiceStopIcon("ico")}
+      </button>`;
+
+  const sendBtn = (id) => showSend
+    ? `<button type="button" class="icon-btn primary voice-send-btn" data-act="voice-send" aria-label="Send voice message"${!canSend ? " disabled" : ""} data-proto-id="${id}">
+        ${ui.icon("arrowUp")}
+      </button>`
+    : "";
 
   if (compact) {
-    return `<div class="voice-bar-pill" role="region" aria-label="Voice session" data-proto-id="voice-compact-bar">
-      <span class="sr-only" aria-live="polite">${esc(srStatus)}</span>
-      <button type="button" class="voice-wave-hit" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="voice-compact-expand">
+    return `<div class="voice-bar-pill" role="region" aria-label="Voice conversation" data-alpha-pill-voice="" data-proto-id="voice-compact-bar">
+      <span class="sr-only" role="status" aria-live="polite">${esc(srStatus)}</span>
+      <button type="button" class="voice-wave-hit" data-act="asst-open-sheet" aria-label="Open conversation" data-proto-id="voice-compact-expand">
         ${renderVoiceWaveform(V)}
       </button>
-      <button type="button" class="icon-btn" data-act="voice-toggle-mic" aria-label="${V.micMuted ? "Unmute microphone" : "Mute microphone"}" aria-pressed="${V.micMuted}" data-proto-id="voice-compact-mic">
-        ${ui.icon(V.micMuted ? "micOff" : "mic")}
-      </button>
-      <button type="button" class="icon-btn primary voice-stop-btn" data-act="voice-stop" aria-label="Stop voice" data-proto-id="voice-compact-stop">
-        ${P.voiceStopIcon("ico")}
-      </button>
+      ${speakerBtn("voice-compact-speaker")}
+      ${micBtn("voice-compact-mic")}
+      ${stopBtn("voice-compact-stop")}
+      ${sendBtn("asst-voice-pill-send")}
     </div>`;
   }
 
-  return `<div class="talk-controls" role="region" aria-label="Voice controls" data-proto-id="voice-talk-controls">
-    <span class="sr-only" aria-live="polite">${esc(srStatus)}</span>
+  return `<div class="talk-controls" role="region" aria-label="Voice conversation" data-proto-id="voice-talk-controls">
+    <span class="sr-only" role="status" aria-label="Voice conversation status" aria-live="polite">${esc(srStatus)}</span>
     <button type="button" class="voice-wave-slot" data-act="voice-simulate-turn" aria-label="Voice activity" data-proto-id="voice-wave-slot">
       ${renderVoiceWaveform(V)}
     </button>
     <div class="talk-controls-actions">
-      <button type="button" class="icon-btn secondary" data-act="voice-toggle-speaker" aria-label="${V.speakerMuted ? "Unmute speaker" : "Mute speaker"}" aria-pressed="${V.speakerMuted}" data-proto-id="voice-speaker-btn">
-        ${ui.icon(V.speakerMuted ? "volumeX" : "volume")}
-      </button>
-      <button type="button" class="icon-btn secondary" data-act="voice-toggle-mic" aria-label="${V.micMuted ? "Unmute microphone" : "Mute microphone"}" aria-pressed="${V.micMuted}" data-proto-id="voice-mic-btn">
-        ${ui.icon(V.micMuted ? "micOff" : "mic")}
-      </button>
-      <button type="button" class="icon-btn primary voice-stop-btn" data-act="voice-stop" aria-label="Stop voice" data-proto-id="voice-stop-btn">
-        ${P.voiceStopIcon("ico")}
-      </button>
+      ${speakerBtn("voice-speaker-btn")}
+      ${micBtn("voice-mic-btn")}
+      ${stopBtn("voice-stop-btn")}
+      ${sendBtn("asst-voice-send")}
     </div>
   </div>`;
 }
@@ -1674,6 +1697,18 @@ P.registerDomain("assistant", {
       S.voice.phase = "idle";
       S.voice.interimUser = "";
       S.voice.interimAlpha = "";
+      S.voice.phaseTicks = 0;
+    },
+    "voice-send": (S) => {
+      const V = S.voice;
+      if (!V.active || V.phase !== "listening" || V.micMuted) return false;
+      const conv = activeConv(S);
+      const utterance = (V.interimUser || "").trim() || "What is next on my schedule today?";
+      conv.messages.push({ id: `m-v-${Date.now()}`, role: "user", text: utterance, time: "Now" });
+      V.interimUser = "";
+      V.interimAlpha = "";
+      V.phase = "processing";
+      V.phaseTicks = 0;
     },
     "voice-toggle-mic": (S) => {
       S.voice.micMuted = !S.voice.micMuted;
@@ -1685,15 +1720,17 @@ P.registerDomain("assistant", {
       const V = S.voice;
       if (!V.active) return false;
       const conv = activeConv(S);
-      if (V.phase === "starting" || V.phase === "listening") {
+      if (V.phase === "starting" || (V.phase === "listening" && !V.interimUser)) {
         V.phase = "listening";
         V.interimUser = "What is next on my schedule today?";
-      } else if (V.interimUser) {
+      } else if (V.phase === "listening" && V.interimUser) {
         conv.messages.push({ id: `m-v-${Date.now()}`, role: "user", text: V.interimUser, time: "Now" });
         V.interimUser = "";
         V.phase = "processing";
+        V.phaseTicks = 0;
       } else if (V.phase === "processing") {
         V.phase = "speaking";
+        V.phaseTicks = 0;
         V.interimAlpha = "Your **Design review with Maya** starts at 10:30 AM. Want me to join 5 minutes early?";
       } else if (V.phase === "speaking") {
         if (V.interimAlpha) {
@@ -1829,6 +1866,13 @@ P.registerDomain("assistant", {
       if (S.voice.phase === "starting" && S.voice.waveTick >= 2) {
         S.voice.phase = "listening";
         S.voice.interimUser = "What's next on my calendar today?";
+      } else if (S.voice.phase === "processing") {
+        S.voice.phaseTicks = (S.voice.phaseTicks || 0) + 1;
+        if (S.voice.phaseTicks >= 2) {
+          S.voice.phase = "speaking";
+          S.voice.phaseTicks = 0;
+          S.voice.interimAlpha = "Your **Design review with Maya** starts at 10:30 AM. Want me to join 5 minutes early?";
+        }
       }
       dirty = true;
     }

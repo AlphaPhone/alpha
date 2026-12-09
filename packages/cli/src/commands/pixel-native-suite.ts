@@ -621,6 +621,17 @@ function applyHeadlessCoreToStage(stagedDir: string, headlessCoreApk: string, he
     writeFileSync(productMk, filtered.endsWith("\n") ? filtered : `${filtered}\n`);
   }
 
+  const telephonyDefaultsDir = path.join(stagedDir, "brand/image-features/telephony-defaults");
+  if (existsSync(telephonyDefaultsDir)) rmSync(telephonyDefaultsDir, { recursive: true, force: true });
+  const imageFeaturesMk = path.join(stagedDir, "brand/image-features/product.mk");
+  if (existsSync(imageFeaturesMk)) {
+    const filtered = readFileSync(imageFeaturesMk, "utf8")
+      .split(/\r?\n/)
+      .filter((line) => !line.includes("alpha_telephony_defaults_dir"))
+      .join("\n");
+    writeFileSync(imageFeaturesMk, filtered.endsWith("\n") ? filtered : `${filtered}\n`);
+  }
+
   const provisioningConfig = path.join(stagedDir, "provisioning/overlay/frameworks/base/core/res/res/values/config.xml");
   if (existsSync(provisioningConfig)) {
     const markerPath = path.join(stagedDir, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml");
@@ -759,6 +770,8 @@ function writeRolesOverlay(suiteOut: string): void {
     "<resources>",
     '    <string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>',
     '    <string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>',
+    '    <string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>',
+    '    <string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>',
     "</resources>",
     "",
   ].join("\n"));

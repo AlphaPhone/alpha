@@ -165,22 +165,37 @@ MAIN/HOME/DEFAULT activity. Launcher3 then holds Home, and the core keeps
 the assistant, dialer, SMS, Autofill, notification and Do Not Disturb
 access, the power-save exemption and the image feature, written and checked
 as for any launcher, and the suite manifest leaves Home out of the core's
-default roles. A headless core staged without `--with-launcher3` is
-refused, so no image is left without a Home app.
+default roles. When the native UI suite is staged alongside a headless core,
+`AlphaNextRolesOverlay` names Alpha's native Phone (`ai.alphacompute.native.phone`)
+and Messages (`ai.alphacompute.native.messages`) apps as Android's default
+dialer and SMS apps instead of the headless core, the core keeps its legacy
+telephony components disabled, and the core holds the assistant, Autofill,
+notification and Do Not Disturb access, the power-save exemption and the image
+feature. A headless core staged without `--with-launcher3` is refused, so no
+image is left without a Home app.
 
 ```quint
 type CoreShape = HomeCore | HeadlessCore
 
-pure def coreAccess(core: CoreShape): List[Access] =
-  if (core == HeadlessCore) launcherAccess.select(a => a != HomeHeld) else launcherAccess
+pure def coreAccess(core: CoreShape, nativeSuite: bool): List[Access] =
+  if (core == HeadlessCore and nativeSuite)
+    launcherAccess.select(a => a != HomeHeld and a != DialerHeld and a != SmsHeld)
+  else if (core == HeadlessCore)
+    launcherAccess.select(a => a != HomeHeld)
+  else
+    launcherAccess
 
 pure def coreAdmitted(core: CoreShape, withLauncher3: bool): bool = core == HomeCore or withLauncher3
 
-pure def lawAnAdmittedImageHasAHomeApp(core: CoreShape, withLauncher3: bool): bool =
-  coreAdmitted(core, withLauncher3) implies (coreAccess(core).includes(HomeHeld) or withLauncher3)
+pure def lawAnAdmittedImageHasAHomeApp(core: CoreShape, withLauncher3: bool, nativeSuite: bool): bool =
+  coreAdmitted(core, withLauncher3) implies (coreAccess(core, nativeSuite).includes(HomeHeld) or withLauncher3)
 
 pure def lawAHeadlessCoreKeepsEveryAccessButHome(access: Access): bool =
-  coreAccess(HeadlessCore).includes(access) iff (launcherAccess.includes(access) and access != HomeHeld)
+  coreAccess(HeadlessCore, false).includes(access) iff (launcherAccess.includes(access) and access != HomeHeld)
+
+pure def lawANativeSuiteHeadlessCoreHandsDialerAndSmsToNativeApps(access: Access): bool =
+  coreAccess(HeadlessCore, true).includes(access)
+    iff (launcherAccess.includes(access) and access != HomeHeld and access != DialerHeld and access != SmsHeld)
 ```
 
 ### Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core

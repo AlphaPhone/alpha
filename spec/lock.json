@@ -12270,14 +12270,14 @@
         "fbe4389b1678"
       ],
       "Story: Keep the phone and messages on Alpha's phone / A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused": [
-        "d1444e89e328",
-        "fa8482ebd0e6",
+        "23a6078a678b",
+        "294e7480506e",
         "df48d0c1f9a3"
       ],
       "Story: Keep the phone and messages on Alpha's phone / Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core": [
         "2e6503603011",
         "7f77bd323cb4",
-        "970840db3f99"
+        "22361a9d2332"
       ],
       "## Story: Let a handed-over phone update its launcher on its own": [
         "4debed8a00a9"
