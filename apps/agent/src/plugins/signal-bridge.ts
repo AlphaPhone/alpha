@@ -9,7 +9,6 @@ import {
   type SignalChatQuery,
   type SignalUserApi,
   SignalWireError,
-  computeSafetyNumber60,
   troubleOf,
 } from "@elizaos/plugin-signal";
 import { Effect } from "effect";
@@ -21,8 +20,6 @@ type SignalMessage = SignalMessagePage["messages"][number];
 type SignalAttachmentMime = Parameters<SignalUserApi["uploadAttachment"]>[0];
 type SignalAttachment = NonNullable<SignalMessage["attachments"]>[number];
 type SignalDevice = Awaited<ReturnType<SignalUserApi["listDevices"]>>[number];
-type SignalSafetyNumber = Awaited<ReturnType<SignalUserApi["safetyNumber"]>>;
-type SignalDisappearingTimer = Parameters<SignalUserApi["setDisappearing"]>[1];
 type RouteReply = Awaited<ReturnType<LocalRoute["handler"]>>;
 
 interface AlphaAndroidBridgeStatus {
@@ -46,10 +43,8 @@ interface AlphaAndroidSignalApi extends SignalUserApi {
   probeBridgeStatus(signal?: AbortSignal): Promise<AlphaAndroidBridgeStatus>;
   beginAdoptExisting(): void;
   endAdoptExisting(): void;
-  withUploadMime<T>(rawMime: string, run: () => Promise<T> | T): Promise<T>;
+  withUploadMime<T>(rawMime: string, base64: string, fileName: string | undefined, run: () => Promise<T> | T): Promise<T>;
 }
-
-const CAPTIONLESS_MEDIA_SENTINEL = "\u2060";
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_BRIDGE_RESPONSE_BYTES = 8 * 1024 * 1024;
@@ -85,25 +80,15 @@ interface StagedAttachment {
   readonly createdAt: number;
 }
 
-interface LocalChatMeta {
-  pinned: boolean;
-  muted: boolean;
-  archived: boolean;
-  blocked: boolean;
-  disappearingSeconds: SignalDisappearingTimer;
-}
-
 interface BridgeState {
   readonly wireToBridgeChatId: Map<string, string>;
   readonly bridgeMsgIdToNum: Map<string, number>;
   readonly numToBridgeMsgId: Map<number, string>;
   readonly stagedAttachments: Map<string, StagedAttachment>;
   readonly sentByKey: Map<string, SignalMessage>;
-  readonly localChatMeta: Map<string, LocalChatMeta>;
-  readonly safetyNumbers: Map<string, SignalSafetyNumber>;
   readonly cachedChats: Map<string, SignalChat>;
   readonly listeners: Set<(update: SignalAccountUpdate) => void>;
-  readonly pendingUploadMimes: Array<{ readonly token: symbol; readonly mime: string }>;
+  readonly uploadMimes: Map<string, string>;
   activeProfile: SignalAuthResult["profile"] | undefined;
   lastProvisioningUuid: string | undefined;
   adoptExistingDepth: number;
@@ -117,7 +102,6 @@ interface BridgeContext {
   readonly toWireChatId: (rawChatId: string, chatType?: string) => string;
   readonly toBridgeChatId: (wireChatId: string) => string;
   readonly toNumericMessageId: (rawId: unknown) => number;
-  readonly getMeta: (chatId: string) => LocalChatMeta;
   readonly mapMessage: (raw: Record<string, unknown>, fallbackWireChatId?: string) => SignalMessage;
   readonly mapChat: (raw: Record<string, unknown>) => SignalChat;
   readonly buildAuthResultFromStatus: (status: AlphaAndroidBridgeStatus, requestedDeviceName?: string) => SignalAuthResult;
@@ -178,6 +162,10 @@ function normalizeWireMime(raw: string | undefined): SignalAttachmentMime {
 
 function isWireMime(raw: string): raw is SignalAttachmentMime {
   return WIRE_MIME_SET.has(raw);
+}
+
+function uploadKey(base64: string, fileName: string | undefined): string {
+  return createHash("sha256").update(fileName ?? "").update("\0").update(base64).digest("hex");
 }
 
 function unsupportedOnAndroidBridge(operation: string): never {
@@ -355,11 +343,9 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
     numToBridgeMsgId: new Map(),
     stagedAttachments: new Map(),
     sentByKey: new Map(),
-    localChatMeta: new Map(),
-    safetyNumbers: new Map(),
     cachedChats: new Map(),
     listeners: new Set(),
-    pendingUploadMimes: [],
+    uploadMimes: new Map(),
     activeProfile: undefined,
     lastProvisioningUuid: undefined,
     adoptExistingDepth: 0,
@@ -432,14 +418,6 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
     return fallback;
   }
 
-  function getMeta(chatId: string): LocalChatMeta {
-    const existing = state.localChatMeta.get(chatId);
-    if (existing !== undefined) return existing;
-    const initial: LocalChatMeta = { pinned: false, muted: false, archived: false, blocked: false, disappearingSeconds: 0 };
-    state.localChatMeta.set(chatId, initial);
-    return initial;
-  }
-
   function mapMessage(raw: Record<string, unknown>, fallbackWireChatId?: string): SignalMessage {
     const rawChat = readStr(raw, "chat") ?? readStr(raw, "chatId");
     const chat = rawChat !== undefined ? toWireChatId(rawChat) : (fallbackWireChatId ?? "note:self");
@@ -479,7 +457,6 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
     const aci = readStr(raw, "aci");
     const title = readStr(raw, "title") ?? phone ?? rawId;
     const unread = Math.max(0, Math.trunc(readNum(raw, "unread") ?? readNum(raw, "unreadCount") ?? 0));
-    const meta = getMeta(chat);
     const lastMessageText = readRawStr(raw, "lastMessage");
     const lastMessageAt = Math.max(0, Math.trunc(readNum(raw, "lastMessageAt") ?? 0));
     const lastMessageObj = typeof raw.lastMessage === "object" && raw.lastMessage !== null && !Array.isArray(raw.lastMessage)
@@ -503,13 +480,13 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
       ...(phone === undefined ? {} : { phone }),
       ...(aci === undefined ? {} : { aci }),
       unread,
-      pinned: meta.pinned,
-      muted: meta.muted,
-      archived: meta.archived,
-      blocked: meta.blocked,
+      pinned: false,
+      muted: false,
+      archived: false,
+      blocked: false,
       requestState: "Accepted",
-      safetyState: state.safetyNumbers.get(chat)?.state ?? "Unverified",
-      disappearingSeconds: meta.disappearingSeconds,
+      safetyState: "Unverified",
+      disappearingSeconds: 0,
       isMember: true,
       isAdmin: false,
       adminOnly: false,
@@ -553,13 +530,7 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
 
   function emit(update: SignalAccountUpdate): void {
     state.point += 1;
-    for (const listener of state.listeners) {
-      try {
-        listener(update);
-      } catch {
-        continue;
-      }
-    }
+    for (const listener of state.listeners) listener(update);
   }
 
   function pruneStagedAttachments(now: number): void {
@@ -585,7 +556,6 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
     toWireChatId,
     toBridgeChatId,
     toNumericMessageId,
-    getMeta,
     mapMessage,
     mapChat,
     buildAuthResultFromStatus,
@@ -619,14 +589,13 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
     endAdoptExisting() {
       state.adoptExistingDepth = Math.max(0, state.adoptExistingDepth - 1);
     },
-    async withUploadMime<T>(rawMime: string, run: () => Promise<T> | T): Promise<T> {
-      const token = Symbol("upload-mime");
-      state.pendingUploadMimes.push({ token, mime: rawMime });
+    async withUploadMime<T>(rawMime: string, base64: string, fileName: string | undefined, run: () => Promise<T> | T): Promise<T> {
+      const key = uploadKey(base64, fileName);
+      state.uploadMimes.set(key, rawMime);
       try {
         return await run();
       } finally {
-        const idx = state.pendingUploadMimes.findIndex((entry) => entry.token === token);
-        if (idx >= 0) state.pendingUploadMimes.splice(idx, 1);
+        if (state.uploadMimes.get(key) === rawMime) state.uploadMimes.delete(key);
       }
     },
     registerStart: () => Promise.reject(new SignalWireError(501, "NOT_SUPPORTED_ON_ANDROID_BRIDGE", "Primary phone registration is not supported on the Android linked-device bridge.")),
@@ -696,8 +665,8 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
     },
 
     async signOut() {
+      await bridgeJson("POST", "/disconnect", { wipe: true });
       resetLocalState();
-      await bridgeJson("POST", "/disconnect", { wipe: true }).catch(() => undefined);
     },
 
     forget() {
@@ -722,7 +691,7 @@ function chatBridgeMethods(ctx: BridgeContext): Pick<
   | "history" | "search" | "createGroup" | "updateGroup" | "addGroupMembers" | "removeGroupMember" | "leaveGroup"
   | "safetyNumber" | "verifySafetyNumber" | "catchUp" | "listen"
 > {
-  const { state, bridgeJson, toWireChatId, toBridgeChatId, getMeta, mapMessage, mapChat, emit } = ctx;
+  const { state, bridgeJson, toWireChatId, toBridgeChatId, mapMessage, mapChat } = ctx;
 
   return {
     async chats(query, signal) {
@@ -751,20 +720,19 @@ function chatBridgeMethods(ctx: BridgeContext): Pick<
       const existing = state.cachedChats.get(wireId);
       if (existing !== undefined) return Promise.resolve(existing);
       const isGroup = wireId.startsWith("group:");
-      const meta = getMeta(wireId);
       const created: SignalChat = {
         chat: wireId,
         title: title?.trim() || recipient,
         kind: isGroup ? "GroupV2" : wireId === "note:self" ? "NoteToSelf" : "DirectChat",
         ...(recipient.startsWith("+") ? { phone: recipient } : {}),
         unread: 0,
-        pinned: meta.pinned,
-        muted: meta.muted,
-        archived: meta.archived,
-        blocked: meta.blocked,
+        pinned: false,
+        muted: false,
+        archived: false,
+        blocked: false,
         requestState: "Accepted",
         safetyState: "Unverified",
-        disappearingSeconds: meta.disappearingSeconds,
+        disappearingSeconds: 0,
         isMember: true,
         isAdmin: false,
         adminOnly: false,
@@ -773,38 +741,11 @@ function chatBridgeMethods(ctx: BridgeContext): Pick<
       return Promise.resolve(created);
     },
 
-    pinChat(chatId, pinned) {
-      getMeta(chatId).pinned = pinned;
-      const existing = state.cachedChats.get(chatId);
-      if (existing !== undefined) state.cachedChats.set(chatId, { ...existing, pinned });
-      return Promise.resolve();
-    },
-
-    muteChat(chatId, muted) {
-      getMeta(chatId).muted = muted;
-      const existing = state.cachedChats.get(chatId);
-      if (existing !== undefined) state.cachedChats.set(chatId, { ...existing, muted });
-      return Promise.resolve();
-    },
-
-    archiveChat(chatId, archived) {
-      getMeta(chatId).archived = archived;
-      const existing = state.cachedChats.get(chatId);
-      if (existing !== undefined) state.cachedChats.set(chatId, { ...existing, archived });
-      return Promise.resolve();
-    },
-
-    respondRequest(chatId, decision) {
-      if (decision === "block") getMeta(chatId).blocked = true;
-      return Promise.resolve();
-    },
-
-    setDisappearing(chatId, seconds) {
-      getMeta(chatId).disappearingSeconds = seconds;
-      const existing = state.cachedChats.get(chatId);
-      if (existing !== undefined) state.cachedChats.set(chatId, { ...existing, disappearingSeconds: seconds });
-      return Promise.resolve();
-    },
+    pinChat: () => unsupportedOnAndroidBridge("Pinning chats"),
+    muteChat: () => unsupportedOnAndroidBridge("Muting chats"),
+    archiveChat: () => unsupportedOnAndroidBridge("Archiving chats"),
+    respondRequest: () => unsupportedOnAndroidBridge("Answering message requests"),
+    setDisappearing: () => unsupportedOnAndroidBridge("Disappearing message timers"),
 
     async history(chatId, cursor, limit, signal) {
       const bridgeChatId = toBridgeChatId(chatId);
@@ -877,24 +818,8 @@ function chatBridgeMethods(ctx: BridgeContext): Pick<
     removeGroupMember: () => unsupportedOnAndroidBridge("Removing group members"),
     leaveGroup: () => unsupportedOnAndroidBridge("Leaving groups"),
 
-    safetyNumber(chatId) {
-      const existing = state.safetyNumbers.get(chatId);
-      if (existing !== undefined) return Promise.resolve(existing);
-      const computed = computeSafetyNumber60(state.activeProfile?.aci ?? "aci:self", chatId);
-      const entry: SignalSafetyNumber = { chat: chatId, digits60: computed.digits60, fingerprint: computed.fingerprint, state: "Unverified" };
-      state.safetyNumbers.set(chatId, entry);
-      return Promise.resolve(entry);
-    },
-
-    verifySafetyNumber(chatId) {
-      const computed = computeSafetyNumber60(state.activeProfile?.aci ?? "aci:self", chatId);
-      const verified: SignalSafetyNumber = { chat: chatId, digits60: computed.digits60, fingerprint: computed.fingerprint, state: "Verified", verifiedAt: Date.now() };
-      state.safetyNumbers.set(chatId, verified);
-      const existing = state.cachedChats.get(chatId);
-      if (existing !== undefined) state.cachedChats.set(chatId, { ...existing, safetyState: "Verified" });
-      emit({ kind: "safety", chat: chatId, state: "Verified" });
-      return Promise.resolve(verified);
-    },
+    safetyNumber: () => unsupportedOnAndroidBridge("Safety numbers"),
+    verifySafetyNumber: () => unsupportedOnAndroidBridge("Verifying safety numbers"),
 
     catchUp() {
       return Promise.resolve({ point: state.point });
@@ -917,8 +842,7 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
 
   return {
     uploadAttachment(mime, base64, fileName) {
-      const requestedMime = state.pendingUploadMimes.shift()?.mime;
-      const rawMime = requestedMime !== undefined && requestedMime.trim() !== "" ? requestedMime.trim() : mime;
+      const rawMime = state.uploadMimes.get(uploadKey(base64, fileName)) ?? mime;
       const decoded = Buffer.from(base64, "base64");
       if (decoded.length === 0) {
         return Promise.reject(new SignalWireError(400, "INVALID_ATTACHMENT", "Attachment payload must not be empty."));
@@ -974,7 +898,6 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
         }
       }
       const bridgeChatId = toBridgeChatId(chatId);
-      const outgoingText = text === CAPTIONLESS_MEDIA_SENTINEL ? "" : text;
       let res: Record<string, unknown>;
       if (attachmentIds.length > 0) {
         const resolved = attachmentIds.map((attId) => {
@@ -989,7 +912,7 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
           "/send-media",
           {
             chatId: bridgeChatId,
-            text: outgoingText,
+            text: text,
             attachments: resolved.map((item) => ({
               contentType: item.bridgeContentType,
               ...(item.fileName === undefined ? {} : { fileName: item.fileName }),
@@ -1000,7 +923,7 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
         );
         for (const attId of attachmentIds) state.stagedAttachments.delete(attId);
       } else {
-        res = await bridgeJson("POST", "/send", { chatId: bridgeChatId, text: outgoingText }, signal);
+        res = await bridgeJson("POST", "/send", { chatId: bridgeChatId, text: text }, signal);
       }
       const rawMessage = asRecord(res.message);
       const message = Object.keys(rawMessage).length > 0
@@ -1012,7 +935,7 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
               senderId: state.activeProfile?.aci ?? "self",
               senderName: "You",
               direction: "outbound",
-              text: outgoingText,
+              text: text,
               timestamp: Date.now(),
               read: true,
             },
@@ -1032,15 +955,11 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
       return message;
     },
 
-    async reply(chatId, replyTo, text, key, signal, observeReceipt) {
-      const sent = await this.send(chatId, text, key, [], signal, observeReceipt);
-      return { ...sent, replyTo };
-    },
-
+    reply: () => unsupportedOnAndroidBridge("Quoted replies"),
     react: () => unsupportedOnAndroidBridge("Message reactions"),
     edit: () => unsupportedOnAndroidBridge("Editing sent messages"),
     remove: () => unsupportedOnAndroidBridge("Deleting messages"),
-    markRead: (_chatId, upTo) => Promise.resolve({ unread: 0, readUpTo: upTo }),
+    markRead: () => unsupportedOnAndroidBridge("Read receipts"),
     sendTyping: () => Promise.resolve(),
   };
 }
@@ -1096,8 +1015,8 @@ function settingString(context: ModuleContext, key: string): string {
  * Hosted Signal module wrapper used by Alpha's agent entry.
  * When `ALPHA_SIGNAL_BRIDGE_URL` and `ALPHA_SIGNAL_BRIDGE_TOKEN` are present in the launch environment,
  * replaces the upstream partial loopback stub with `createAlphaAndroidSignalApi` and keeps the
- * `@elizaos/plugin-signal` state machine synchronized with `AlphaSignalBridge`'s real `libsignal` status,
- * caption-less media sends, and arbitrary file attachment MIME types.
+ * `@elizaos/plugin-signal` state machine synchronized with `AlphaSignalBridge`'s real `libsignal` status
+ * and arbitrary file attachment MIME types.
  * @public
  */
 export function withAlphaSignalAndroidBridge(
@@ -1106,7 +1025,7 @@ export function withAlphaSignalAndroidBridge(
 ): ModuleFactory<never> {
   return (context: ModuleContext) => {
     const bridgeUrl = settingString(context, "ALPHA_SIGNAL_BRIDGE_URL");
-    const bridgeToken = context.launch.environment?.ALPHA_SIGNAL_BRIDGE_TOKEN?.trim() ?? "";
+    const bridgeToken = settingString(context, "ALPHA_SIGNAL_BRIDGE_TOKEN");
     if (bridgeUrl === "" || bridgeToken === "") {
       return defaultModule(context);
     }
@@ -1123,7 +1042,6 @@ export function withAlphaSignalAndroidBridge(
       const originalLinkStart = routeByKey.get("POST /api/signal/account/link/start");
       const originalLinkConfirm = routeByKey.get("POST /api/signal/account/link/confirm");
       const originalSignOut = routeByKey.get("POST /api/signal/account/sign-out");
-      const originalSend = routeByKey.get("POST /api/signal/account/send");
       const originalUpload = routeByKey.get("POST /api/signal/account/attachments");
 
       let signedOutExplicitly = false;
@@ -1197,21 +1115,12 @@ export function withAlphaSignalAndroidBridge(
           return {
             ...route,
             handler: async (input) => {
-              signedOutExplicitly = true;
-              return route.handler(input);
-            },
-          };
-        }
-        if (route === originalSend) {
-          return {
-            ...route,
-            handler: (input) => {
-              const rec = asRecord(input.body);
-              const text = readRawStr(rec, "text");
-              const attachmentIds = Array.isArray(rec.attachmentIds) ? rec.attachmentIds : [];
-              if ((text === undefined || text.trim() === "") && attachmentIds.length > 0) {
-                return route.handler({ ...input, body: { ...rec, text: CAPTIONLESS_MEDIA_SENTINEL } });
+              const failed = await api.signOut().then(() => undefined, (cause: unknown) => cause ?? "failed");
+              if (failed !== undefined) {
+                const code = failed instanceof SignalWireError ? failed.code : "BRIDGE_UNREACHABLE";
+                return { status: 502, body: { error: { code, message: `Signal operation failed (${code}).` } } };
               }
+              signedOutExplicitly = true;
               return route.handler(input);
             },
           };
@@ -1223,7 +1132,7 @@ export function withAlphaSignalAndroidBridge(
               const rec = asRecord(input.body);
               const rawMime = readStr(rec, "mime");
               if (rawMime !== undefined && !isWireMime(rawMime)) {
-                return api.withUploadMime(rawMime, () =>
+                return api.withUploadMime(rawMime, readRawStr(rec, "base64") ?? "", readStr(rec, "fileName"), () =>
                   route.handler({ ...input, body: { ...rec, mime: normalizeWireMime(rawMime) } }),
                 );
               }

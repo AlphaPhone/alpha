@@ -2,6 +2,19 @@
   "version": 1,
   "entries": [
     {
+      "service": "alpha-signal-bridge",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "ALPHA_SIGNAL_BRIDGE_URL",
+      "docsUrl": "https://github.com/AlphaPhone/alpha/blob/develop/apps/app/android/app/src/main/java/ai/alphacompute/alphaphone/signal/AlphaSignalBridge.java",
+      "files": [
+        "apps/agent/test/fakes/alpha-signal-bridge.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "73051ca9a86e3fe31e5ce639f211d00eb06642fbccbf2e3a67cb743ec3ada8a9",
+      "notes": "Loopback fake of the launcher's AlphaSignalBridge (GET /status, POST /link/start, GET /chats, GET /chats/:id/messages, GET /search, POST /send, POST /send-media, GET /attachments/:id, POST /disconnect with a scripted wipe failure), enforcing its Bearer token and Origin refusal, for withAlphaSignalAndroidBridge journeys. Unverified: the real bridge runs only inside the Android launcher, so parity is checked by its JVM tests rather than a live capture."
+    },
+    {
       "service": "anthropic",
       "kind": "llm",
       "provider": "vibestack-custom",

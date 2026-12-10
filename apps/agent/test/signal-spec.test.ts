@@ -39,6 +39,8 @@ describe("agent Signal spec contract", () => {
     expect(entry).toContain("SIGNAL_SERVICE_URL");
     expect(entry).toContain("ALPHA_SIGNAL_BRIDGE_URL");
     expect(entry).toContain("ALPHA_SIGNAL_BRIDGE_TOKEN");
+    expect(entry).toContain("withAlphaSignalAndroidBridge");
+    expect(entry).toContain("signalAccountModuleWith");
 
     expect(corePlugins).toContain("@elizaos/plugin-signal");
     expect(hostedPlugins).toContain("@elizaos/plugin-signal");
