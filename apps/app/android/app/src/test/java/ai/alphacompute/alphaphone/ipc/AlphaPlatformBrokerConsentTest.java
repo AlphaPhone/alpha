@@ -11,6 +11,7 @@ import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
+import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -251,7 +252,12 @@ public final class AlphaPlatformBrokerConsentTest {
             rawTurn
         );
         JSONObject enrichedJson = new JSONObject(new String(enriched.body(), StandardCharsets.UTF_8));
-        assertTrue(enrichedJson.getJSONObject("metadata").getBoolean("askBeforeActing"));
+        if (BuildConfig.ALPHA_CORE_HEADLESS) {
+            assertTrue(enrichedJson.getJSONObject("metadata").getBoolean("askBeforeActing"));
+        } else {
+            assertNull(enriched.clientId());
+            assertArrayEquals(rawTurn, enriched.body());
+        }
 
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_PREFERENCES, "{\"askFirst\":false,\"images\":true,\"shares\":[]}"));
         assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
