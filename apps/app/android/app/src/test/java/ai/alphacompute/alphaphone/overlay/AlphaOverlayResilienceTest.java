@@ -86,4 +86,27 @@ public final class AlphaOverlayResilienceTest {
             AlphaOverlayChatClient.classifyErrorMessage(AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR);
         assertEquals(AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI, noProvider.action());
     }
+
+    @Test
+    public void acknowledgmentCueDoesNotBlockTransientRetryUntilToolOrOutputOccurs() {
+        AlphaOverlayChatClient.StreamedReply reply = new AlphaOverlayChatClient.StreamedReply("Open Camera");
+        assertFalse(reply.hasActivityOrOutput());
+
+        reply.acknowledged = true;
+        reply.progressLabel = "Opening Camera.";
+        assertFalse(reply.hasActivityOrOutput());
+
+        AlphaOverlayChatClient.StreamedReply withTool = new AlphaOverlayChatClient.StreamedReply("Open Camera");
+        withTool.acknowledged = true;
+        withTool.ranTool = true;
+        assertTrue(withTool.hasActivityOrOutput());
+
+        AlphaOverlayChatClient.StreamedReply withStep = new AlphaOverlayChatClient.StreamedReply("Open Camera");
+        withStep.stepCount = 1;
+        assertTrue(withStep.hasActivityOrOutput());
+
+        AlphaOverlayChatClient.StreamedReply withWords = new AlphaOverlayChatClient.StreamedReply("Open Camera");
+        withWords.words.append("Opened");
+        assertTrue(withWords.hasActivityOrOutput());
+    }
 }
