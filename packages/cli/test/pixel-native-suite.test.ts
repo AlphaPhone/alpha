@@ -285,10 +285,24 @@ describe("pixel-native-suite", () => {
     expect(stagedSecureCamera).not.toContain(">ai.alphacompute.camera<");
 
     const rolesConfig = readFileSync(path.join(stagedDir, "alpha-next-suite/roles/res/values/config.xml"), "utf8");
-    expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
-    expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
-    expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
-    expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
+    for (const [roleKey, rolePkg] of [
+      ["config_defaultBrowser", "ai.alphacompute.native.browser"],
+      ["config_defaultNotes", "ai.alphacompute.native.notes"],
+      ["config_defaultDialer", "ai.alphacompute.native.phone"],
+      ["config_defaultSms", "ai.alphacompute.native.messages"],
+      ["config_systemGallery", "ai.alphacompute.native.photos"],
+    ] as const) {
+      expect(rolesConfig).toContain(`<string name="${roleKey}" translatable="false">${rolePkg}</string>`);
+    }
+    expect(rolesConfig).toContain('<bool name="config_enableDefaultNotes">true</bool>');
+    const stagedQs = readFileSync(
+      path.join(stagedDir, "alpha-next-suite/branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-quick-settings.xml"),
+      "utf8",
+    );
+    expect(stagedQs).toContain("custom(ai.alphacompute.os.overlay/.AlphaQuickSettingsTileService)");
+    expect(stagedQs).not.toContain(",cast,");
+    expect(stagedQs).not.toContain(",wallet,");
+    expect(stagedQs).not.toContain(",controls,");
 
     const layout = readFileSync(path.join(stagedDir, "alpha-next-suite/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     expect(layout).toContain("ai.alphacompute.native.assistant");
@@ -325,6 +339,7 @@ describe("pixel-native-suite", () => {
     const suiteManifest = JSON.parse(readFileSync(result.suiteManifestFile, "utf8")) as {
       readonly launcherNoBouncePatch: string;
       readonly launcherHotseatPatch: string;
+      readonly launcherHiddenHandlePatch: string;
       readonly nativeAppOpsPatch: string;
       readonly cameraGesturePackage: string;
       readonly platformModules: readonly string[];
@@ -338,6 +353,7 @@ describe("pixel-native-suite", () => {
     };
     expect(suiteManifest.launcherNoBouncePatch).toBe("skipped");
     expect(suiteManifest.launcherHotseatPatch).toBe("skipped");
+    expect(suiteManifest.launcherHiddenHandlePatch).toBe("skipped");
     expect(suiteManifest.nativeAppOpsPatch).toBe("skipped");
     expect(suiteManifest.cameraGesturePackage).toBe(NATIVE_CAMERA_PACKAGE);
     expect(suiteManifest.platformModules).toEqual([...PIXEL_NATIVE_PLATFORM_MODULES]);

@@ -68,6 +68,7 @@ export interface PixelNativeSuiteStageResult {
   readonly screenshotActionPatch: "applied" | "already-applied" | "skipped";
   readonly launcherNoBouncePatch: "applied" | "already-applied" | "skipped";
   readonly launcherHotseatPatch: "applied" | "already-applied" | "skipped";
+  readonly launcherHiddenHandlePatch: "applied" | "already-applied" | "skipped";
   readonly nativeAppOpsPatch: "applied" | "already-applied" | "skipped";
   readonly wallpaperSha256: string;
   readonly suiteManifestFile: string;
@@ -86,6 +87,7 @@ const CORE_PACKAGE = "ai.alphacompute.alphaphone";
 const SCREENSHOT_ACTION_MANIFEST = "apps/app/aosp/branding/screenshot-action/manifest.json";
 const LAUNCHER_NO_BOUNCE_MANIFEST = "apps/app/aosp/launcher3/patches/disable-discovery-bounce/manifest.json";
 const LAUNCHER_HOTSEAT_MANIFEST = "apps/app/aosp/launcher3/patches/partner-hotseat-columns/manifest.json";
+const LAUNCHER_HIDDEN_HANDLE_MANIFEST = "apps/app/aosp/branding/hidden-navigation-handle/manifest.json";
 const NATIVE_APPOPS_MANIFEST = "apps/app/aosp/native-suite/patches/native-appops/manifest.json";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SHA256_RE = /^[0-9a-f]{64}$/;
@@ -770,8 +772,10 @@ function writeRolesOverlay(suiteOut: string): void {
     "<resources>",
     '    <string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>',
     '    <string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>',
+    '    <bool name="config_enableDefaultNotes">true</bool>',
     '    <string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>',
     '    <string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>',
+    '    <string name="config_systemGallery" translatable="false">ai.alphacompute.native.photos</string>',
     "</resources>",
     "",
   ].join("\n"));
@@ -1013,6 +1017,9 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   const launcherHotseatPatch = options.aospRoot === undefined
     ? "skipped"
     : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_HOTSEAT_MANIFEST);
+  const launcherHiddenHandlePatch = options.aospRoot === undefined
+    ? "skipped"
+    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_HIDDEN_HANDLE_MANIFEST);
   const nativeAppOpsPatch = options.aospRoot === undefined
     ? "skipped"
     : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, NATIVE_APPOPS_MANIFEST);
@@ -1088,6 +1095,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     screenshotActionPatch,
     launcherNoBouncePatch,
     launcherHotseatPatch,
+    launcherHiddenHandlePatch,
     nativeAppOpsPatch,
     wallpaper: {
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
@@ -1125,6 +1133,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     screenshotActionPatch,
     launcherNoBouncePatch,
     launcherHotseatPatch,
+    launcherHiddenHandlePatch,
     nativeAppOpsPatch,
     wallpaperSha256: wallpaper.sha256,
     suiteManifestFile: manifestFile,
