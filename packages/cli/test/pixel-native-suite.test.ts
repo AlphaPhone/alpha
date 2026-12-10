@@ -246,6 +246,8 @@ describe("pixel-native-suite", () => {
     expect(result.launcherNoBouncePatch).toBe("skipped");
     expect(result.launcherHotseatPatch).toBe("skipped");
     expect(result.nativeAppOpsPatch).toBe("skipped");
+    expect(result.provisionOobePatch).toBe("skipped");
+    expect(result.provisionPrivappPatch).toBe("skipped");
     expect([...result.skippedThinIds].sort()).toEqual([...replacedThinIds].sort());
     expect(existsSync(path.join(stagedDir, "provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
     expect(readFileSync(path.join(stagedDir, "product.mk"), "utf8")).not.toContain("launcher-home.xml");
@@ -274,6 +276,8 @@ describe("pixel-native-suite", () => {
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/heliboard/heliboard.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/seedvault/seedvault.mk)");
     expect(suiteMk).not.toContain("overlay/config/config.xml");
     expect(existsSync(path.join(stagedDir, "alpha-next-suite/overlay-config/config.xml"))).toBe(false);
     for (const platformModule of PIXEL_NATIVE_PLATFORM_MODULES) {
@@ -341,6 +345,8 @@ describe("pixel-native-suite", () => {
       readonly launcherHotseatPatch: string;
       readonly launcherHiddenHandlePatch: string;
       readonly nativeAppOpsPatch: string;
+      readonly provisionOobePatch: string;
+      readonly provisionPrivappPatch: string;
       readonly cameraGesturePackage: string;
       readonly platformModules: readonly string[];
       readonly wallpaper: {
@@ -355,6 +361,8 @@ describe("pixel-native-suite", () => {
     expect(suiteManifest.launcherHotseatPatch).toBe("skipped");
     expect(suiteManifest.launcherHiddenHandlePatch).toBe("skipped");
     expect(suiteManifest.nativeAppOpsPatch).toBe("skipped");
+    expect(suiteManifest.provisionOobePatch).toBe("skipped");
+    expect(suiteManifest.provisionPrivappPatch).toBe("skipped");
     expect(suiteManifest.cameraGesturePackage).toBe(NATIVE_CAMERA_PACKAGE);
     expect(suiteManifest.platformModules).toEqual([...PIXEL_NATIVE_PLATFORM_MODULES]);
     expect(suiteManifest.wallpaper).toMatchObject({
@@ -389,6 +397,19 @@ describe("pixel-native-suite", () => {
     expect(checkPlatformModule("control-bridge", controlBridge, signerSha256).problems).toEqual(["control-bridge manifest must not request INTERNET"]);
     expect(checkPlatformModule("sandboxed-play", sandboxedPlay, signerSha256).problems)
       .toEqual([`sandboxed-play must not contain binary artifact ${path.join(sandboxedPlay, "GmsCore.apk")}`]);
+
+    const heliboard = path.join(root, "heliboard");
+    const seedvault = path.join(root, "seedvault");
+    cpSync(path.join(repoRoot, "apps/app/aosp/heliboard"), heliboard, { recursive: true });
+    cpSync(path.join(repoRoot, "apps/app/aosp/seedvault"), seedvault, { recursive: true });
+    expect(checkPlatformModule("heliboard", heliboard, signerSha256).problems).toEqual([]);
+    expect(checkPlatformModule("seedvault", seedvault, signerSha256).problems).toEqual([]);
+    writeFileSync(path.join(heliboard, "HeliBoard.apk"), "");
+    expect(checkPlatformModule("heliboard", heliboard, signerSha256).problems)
+      .toEqual([`heliboard must not contain binary artifact ${path.join(heliboard, "HeliBoard.apk")}`]);
+    writeFileSync(path.join(seedvault, "Seedvault.apk"), "");
+    expect(checkPlatformModule("seedvault", seedvault, signerSha256).problems)
+      .toEqual([`seedvault must not contain binary artifact ${path.join(seedvault, "Seedvault.apk")}`]);
   });
 
   it("curates the 5-column Launcher3 hotseat, pre-placed native widgets, top-down page 0 layout, disabled discovery bounce, and Ink Dark framework defaults", () => {
@@ -621,6 +642,36 @@ describe("pixel-native-suite", () => {
     ]);
     expect(createHash("sha256").update(readFileSync(path.join(nativeAppOpsDir, nativeAppOpsManifest.patch))).digest("hex"))
       .toBe(nativeAppOpsManifest.patchSha256);
+
+    const provisionOobeDir = path.join(repoRoot, "apps/app/aosp/native-suite/patches/provision-oobe");
+    const provisionOobeManifest = JSON.parse(readFileSync(path.join(provisionOobeDir, "manifest.json"), "utf8")) as {
+      readonly project: string;
+      readonly patch: string;
+      readonly patchSha256: string;
+      readonly files: readonly { readonly path: string }[];
+    };
+    expect(provisionOobeManifest.project).toBe("packages/apps/Provision");
+    expect(provisionOobeManifest.files.map((row) => row.path)).toEqual([
+      "AndroidManifest.xml",
+      "src/com/android/provision/AlphaProvisionOobePolicy.java",
+      "src/com/android/provision/DefaultActivity.java",
+    ]);
+    expect(createHash("sha256").update(readFileSync(path.join(provisionOobeDir, provisionOobeManifest.patch))).digest("hex"))
+      .toBe(provisionOobeManifest.patchSha256);
+
+    const provisionPrivappDir = path.join(repoRoot, "apps/app/aosp/native-suite/patches/provision-privapp");
+    const provisionPrivappManifest = JSON.parse(readFileSync(path.join(provisionPrivappDir, "manifest.json"), "utf8")) as {
+      readonly project: string;
+      readonly patch: string;
+      readonly patchSha256: string;
+      readonly files: readonly { readonly path: string }[];
+    };
+    expect(provisionPrivappManifest.project).toBe("frameworks/base");
+    expect(provisionPrivappManifest.files.map((row) => row.path)).toEqual([
+      "data/etc/com.android.provision.xml",
+    ]);
+    expect(createHash("sha256").update(readFileSync(path.join(provisionPrivappDir, provisionPrivappManifest.patch))).digest("hex"))
+      .toBe(provisionPrivappManifest.patchSha256);
 
     const root = makeTemp("alpha-patch-apply-");
     const fakeRepo = path.join(root, "repo");

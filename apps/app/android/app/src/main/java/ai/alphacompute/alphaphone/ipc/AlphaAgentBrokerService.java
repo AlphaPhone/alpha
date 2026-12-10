@@ -184,6 +184,12 @@ public final class AlphaAgentBrokerService extends Service {
 
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
     private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
+    private volatile Runnable ensureAgentStarted = () -> {
+        Context appCtx = getApplicationContext();
+        if (appCtx != null) {
+            ai.alphacompute.alphaphone.overlay.AlphaVoiceInteractionService.ensureResidentAgentStarted(appCtx);
+        }
+    };
     private volatile MapsNavigationRelayOpener mapsRelayOpener;
     private volatile boolean destroyed;
     private final Map<String, AutoCloseable> statusObservers = new ConcurrentHashMap<>();
@@ -466,6 +472,10 @@ public final class AlphaAgentBrokerService extends Service {
         this.channelSupplier = supplier != null ? supplier : AgentService::channel;
     }
 
+    void setEnsureAgentStartedForTest(Runnable starter) {
+        this.ensureAgentStarted = starter;
+    }
+
     void setMapsRelayOpenerForTest(MapsNavigationRelayOpener opener) {
         this.mapsRelayOpener = opener;
     }
@@ -501,6 +511,15 @@ public final class AlphaAgentBrokerService extends Service {
 
     private AgentChannel agentChannel() {
         return channelSupplier.get();
+    }
+
+    private void triggerAgentStartQuietly() {
+        Runnable starter = ensureAgentStarted;
+        if (starter == null) return;
+        try {
+            starter.run();
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(
@@ -547,6 +566,9 @@ public final class AlphaAgentBrokerService extends Service {
         String headlessViewClientId = enriched.clientId();
         Map<String, Object> requestHeaders = alignClientIdHeader(parseHeaders(headersJson), headlessViewClientId);
         AgentChannel channel = agentChannel();
+        if (channel.policy().servingEpoch() == 0L) {
+            triggerAgentStartQuietly();
+        }
         AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, method, path, requestHeaders);
         boolean relayOwnedByHandle = false;
         try {
@@ -594,6 +616,9 @@ public final class AlphaAgentBrokerService extends Service {
                 }
             });
             if (refused != null) {
+                if (refused == FailCode.NOT_READY) {
+                    triggerAgentStartQuietly();
+                }
                 releaseCall(owner, callId);
                 notifyRequestError(cb, callId, failCodeName(refused), refused.name());
             }
@@ -633,6 +658,9 @@ public final class AlphaAgentBrokerService extends Service {
             ? null
             : new AlphaHeadlessViewOpenHandler.SseViewScanner(headlessViewClientId);
         AgentChannel channel = agentChannel();
+        if (channel.policy().servingEpoch() == 0L) {
+            triggerAgentStartQuietly();
+        }
         AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, method, path, requestHeaders);
         boolean relayOwnedByHandle = false;
         try {
@@ -695,6 +723,9 @@ public final class AlphaAgentBrokerService extends Service {
                 }
             });
             if (refused != null) {
+                if (refused == FailCode.NOT_READY) {
+                    triggerAgentStartQuietly();
+                }
                 releaseCall(owner, callId);
                 notifyStreamEnd(cb, callId, "failed", failCodeName(refused));
             }

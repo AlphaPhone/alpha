@@ -1854,6 +1854,10 @@ sys.exit(2)
 
     const script = renderGcpBootstrapScript(planPayload.data.plan);
     expect(script).toContain("fetch-gmscompat.py");
+    expect(script).toContain("fetch-heliboard.py");
+    expect(script).toContain("fetch-seedvault.py");
+    expect(script).toContain("--with-heliboard");
+    expect(script).toContain("--with-seedvault");
     expect(script).toContain("suite stage");
     expect(script).toContain("alpha_stallion_phone-cp2a-userdebug");
     expect(script).toContain("sudo shutdown -h now");

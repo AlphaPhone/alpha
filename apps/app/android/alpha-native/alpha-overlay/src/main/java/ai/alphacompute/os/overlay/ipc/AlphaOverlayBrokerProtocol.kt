@@ -66,6 +66,8 @@ object AlphaOverlayBrokerProtocol {
         "Alpha Cloud balance is empty. Add credits or add an API key in Alpha Settings."
     const val PROVIDER_ISSUE_MESSAGE: String =
         "The AI provider could not reply right now. Try again in a moment."
+    const val OFFLINE_NETWORK_MESSAGE: String =
+        "No internet connection. Connect to Wi-Fi or mobile data and try again."
     const val MISSING_CAPABILITY_MESSAGE: String =
         "The current AI engine does not support this request. Check your AI engine in Alpha Settings."
 
@@ -453,9 +455,16 @@ object AlphaOverlayBrokerProtocol {
         val detailLower = rawDetail.lowercase(Locale.ROOT)
 
         return when {
+            isOfflineErrorText(detailLower) || isOfflineErrorText(code) ->
+                OFFLINE_NETWORK_MESSAGE
             failureKind == "insufficient_credits" ||
+                failureKind == "insufficient_quota" ||
+                failureKind == "billing_hard_limit_reached" ||
                 planAction == "funding" ||
                 cloudCode == "insufficient_credits" ||
+                detailLower.contains("insufficient_quota") ||
+                detailLower.contains("billing_hard_limit_reached") ||
+                detailLower.contains("exceeded your current quota") ||
                 httpStatus == 402 ->
                 INSUFFICIENT_CREDITS_MESSAGE
             failureKind == "rate_limited" || failureKind == "limit_reached" || httpStatus == 429 ->
@@ -470,12 +479,16 @@ object AlphaOverlayBrokerProtocol {
                 "credential_invalid",
                 "no_provider",
                 "unauthenticated",
+                "authentication_error",
                 "missing_api_key",
+                "invalid_api_key",
                 "model_unavailable",
             ) ||
                 planAction == "sign-in" ||
                 httpStatus == 401 ||
+                httpStatus == 403 ||
                 detailLower.contains("api key") ||
+                detailLower.contains("authentication_error") ||
                 detailLower.contains("no provider") ||
                 detailLower.contains("libelizainference") ||
                 detailLower.contains("unauthenticated") ||
@@ -491,13 +504,42 @@ object AlphaOverlayBrokerProtocol {
                 EMPTY_RESPONSE_MESSAGE
             httpStatus == 502 || httpStatus == 504 ->
                 PROVIDER_ISSUE_MESSAGE
-            rawDetail.isNotEmpty() && !RAW_ERROR_TOKEN_REGEX.matches(rawDetail) ->
+            rawDetail.isNotEmpty() &&
+                !RAW_ERROR_TOKEN_REGEX.matches(rawDetail) &&
+                !looksLikeRawTechnicalError(rawDetail) ->
                 rawDetail
             httpStatus == 503 ->
                 "Alpha Core is starting up. Try again in a moment."
             else ->
                 "Alpha Core returned HTTP $httpStatus."
         }
+    }
+
+    private fun isOfflineErrorText(lower: String): Boolean {
+        if (lower.isEmpty()) return false
+        return lower.contains("no internet") ||
+            lower.contains("network is unreachable") ||
+            lower.contains("enetunreach") ||
+            lower.contains("ehostunreach") ||
+            lower.contains("no route to host") ||
+            lower.contains("enotfound") ||
+            lower.contains("eai_again") ||
+            lower.contains("unknownhostexception") ||
+            lower.contains("unable to resolve host") ||
+            lower.contains("dns lookup failed") ||
+            lower.contains("device is offline") ||
+            lower == "offline"
+    }
+
+    private fun looksLikeRawTechnicalError(raw: String): Boolean {
+        val trimmed = raw.trim()
+        return trimmed.startsWith("{") ||
+            trimmed.startsWith("[") ||
+            trimmed.contains("\n\tat ") ||
+            trimmed.contains("Exception:") ||
+            trimmed.contains("TypeError:") ||
+            trimmed.startsWith("Error:") ||
+            trimmed.startsWith("FetchError:")
     }
 
     /**
