@@ -996,7 +996,7 @@ public final class AlphaFloatingOverlayController implements
         AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
         mainHandler.post(() -> {
             if (visit != null && !visit.open()) return;
-                clearPendingExpand();
+            clearPendingExpand();
             endAssist();
             coreAssistVisit = visit;
             keyguardHidden = isDeviceLocked();
@@ -1201,7 +1201,6 @@ public final class AlphaFloatingOverlayController implements
     void unstowDockForTest() {
         unstowDock();
     }
-
 
     void startInPlaceDockVoiceForTest() {
         startInPlaceDockVoice();

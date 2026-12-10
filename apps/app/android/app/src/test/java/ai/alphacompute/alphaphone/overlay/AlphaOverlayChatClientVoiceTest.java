@@ -1595,7 +1595,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
-    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"
+    // spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
     @Test
     public void floatingOverlayStowsOverSignedCommsAppBarsWithoutAccessibility() throws Exception {
         assertFalse(AlphaFloatingOverlayController.shouldHideAmbientPill(

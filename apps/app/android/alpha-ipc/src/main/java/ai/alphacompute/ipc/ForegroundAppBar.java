@@ -11,7 +11,7 @@ import android.os.RemoteException;
 import android.os.SystemClock;
 import android.view.Display;
 
-// spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises"
+// spec/app/shell/index.md, "On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises"
 /** Reports the activity's bottom bar ownership to signed Core from Android lifecycle callbacks. */
 public final class ForegroundAppBar {
     private final Activity activity;
