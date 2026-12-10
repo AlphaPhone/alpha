@@ -390,6 +390,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
 
     private volatile SpeechDispatch speechDispatchOverride;
+    private volatile Boolean bridgeCaptureAvailableForTest;
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
     private final Supplier<byte[]> screenJpeg;
     private volatile BooleanSupplier askBeforeActingSupplier;
@@ -1198,6 +1199,54 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         pendingForkContext = forkContextSummary == null ? "" : truncate(forkContextSummary.trim(), 2400);
     }
 
+    void setBridgeCaptureAvailableForTest(Boolean override) {
+        this.bridgeCaptureAvailableForTest = override;
+    }
+
+    boolean canCaptureDisplayViaBridge() {
+        Boolean override = bridgeCaptureAvailableForTest;
+        if (override != null) return override;
+        if (bridgeClient.isConnected() && bridgeClient.supportsCaptureDisplay()) {
+            return true;
+        }
+        return AlphaControlBridgeClient.isVerifiedPlatformBridgeInstalled(appContext.getPackageManager());
+    }
+
+    boolean isActiveContextSensitive() {
+        String raw = AlphaContextRegistryService.currentActiveContextJson();
+        if (raw == null || raw.isBlank()) return false;
+        try {
+            JSONObject root = new JSONObject(raw);
+            if (root.optBoolean("sensitive", false)) return true;
+            JSONObject snapshot = root.optJSONObject("snapshot");
+            if (snapshot != null && snapshot.optBoolean("sensitive", false)) return true;
+            String route = root.optString("route", "").trim();
+            if ("/browser/private".equals(route)) return true;
+        } catch (JSONException ignored) {
+        }
+        return false;
+    }
+
+    boolean isScreenProtectedOrBlocked(ScreenSnapshot screen) {
+        if (screen != null && (screen.protectedScreen || screen.blockedTarget)) {
+            return true;
+        }
+        return isActiveContextSensitive();
+    }
+
+    boolean canCaptureScreenshotNow(ScreenSnapshot screen, boolean seeScreenEnabled, int pendingCount) {
+        if (!seeScreenEnabled || pendingCount >= AlphaOverlayAttachments.MAX_ATTACHMENTS) {
+            return false;
+        }
+        if (isScreenProtectedOrBlocked(screen)) {
+            return false;
+        }
+        if (screen != null && screen.canShare()) {
+            return true;
+        }
+        return canCaptureDisplayViaBridge();
+    }
+
     /** Captures a bounded JPEG screenshot attachment of the underlying non-sensitive screen off the UI thread. */
     void captureScreenshotAttachment(ScreenSnapshot screen, Consumer<AlphaOverlayAttachments.AttachmentItem> callback) {
         if (callback == null) return;
@@ -1209,6 +1258,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AlphaOverlayAttachments.AttachmentItem item = null;
             try {
                 byte[] jpeg = captureScreenJpegForPrompt(screen);
+                if ((jpeg == null || jpeg.length == 0)
+                    && screenObservation.get() == null
+                    && !isScreenProtectedOrBlocked(screen)
+                    && canCaptureDisplayViaBridge()) {
+                    jpeg = screenJpeg.get();
+                }
                 if (jpeg != null && jpeg.length > 0 && jpeg.length <= MAX_SCREEN_JPEG_BYTES) {
                     item = AlphaOverlayAttachments.fromJpegBytes(jpeg, "screenshot.jpg");
                 }
@@ -2814,17 +2869,26 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         && ((failedStatus >= 400 && isRetryableHttpFailure(failedStatus, effectiveErrorBody))
                             || (failedStatus < 400 && isRetryableBufferedFailure(effectiveErrorBody)));
                     if (retryableTransient && terminalReported.compareAndSet(false, true)) {
+                        logTurnFailure("http-transient-retry", failedStatus, parseJsonObject(effectiveErrorBody), null);
                         done.complete(StreamTurnResult.TRANSIENT_RETRY);
                         return;
                     }
                     if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
-                        TurnError bufferedFailure = finalText.isEmpty() ? extractTurnErrorFromJson(effectiveErrorBody) : null;
+                        JSONObject parsedError = finalText.isEmpty() ? parseJsonObject(effectiveErrorBody) : null;
+                        TurnError bufferedFailure = hasFailureFields(parsedError) ? classifyTurnFailure(parsedError) : null;
                         if (failedStatus >= 400 && finalText.isEmpty()) {
-                            notifyAssistantError(classifyHttpStatusError(failedStatus, effectiveErrorBody));
+                            TurnError httpError = classifyHttpStatusError(failedStatus, effectiveErrorBody);
+                            logTurnFailure("http", failedStatus, parsedError, httpError);
+                            notifyAssistantError(httpError);
                         } else if (bufferedFailure != null) {
+                            logTurnFailure("buffered", failedStatus, parsedError, bufferedFailure);
                             notifyAssistantError(bufferedFailure);
                         } else if (!ended && finalText.isEmpty()) {
-                            notifyAssistantError(outcome != null && outcome.code() == FailCode.RESTARTED ? AGENT_STARTING_UP : TURN_FAILED);
+                            String closedMessage = outcome != null && outcome.code() == FailCode.RESTARTED
+                                ? AGENT_STARTING_UP
+                                : TURN_FAILED;
+                            logTurnFailure("stream-eof", failedStatus, null, classifyErrorMessage(closedMessage));
+                            notifyAssistantError(closedMessage);
                         } else {
                             if (speakReply && !finalText.isEmpty()) speakTurnReply(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
@@ -3018,10 +3082,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 && deferredTransientRetry != null
                 && !reply.hasActivityOrOutput()
                 && isRetryableTransientFailure(obj)) {
+                logTurnFailure("sse-transient-retry", 200, obj, null);
                 deferredTransientRetry.set(true);
                 return true;
             }
-            notifyAssistantError(classifyTurnFailure(obj));
+            TurnError classified = classifyTurnFailure(obj);
+            logTurnFailure("sse-" + type, 200, obj, classified);
+            notifyAssistantError(classified);
             return true;
         }
         if (obj.optBoolean("provisional", false)) return false;
@@ -3523,6 +3590,55 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || !parsed.optString("code", "").isBlank()
             || parsed.has("error")
             || "error".equals(parsed.optString("type", ""));
+    }
+
+    static String formatTurnFailureLogSummary(String source, int httpStatus, JSONObject obj, TurnError classified) {
+        String safeSource = source == null || source.isBlank() ? "unknown" : source.trim();
+        String failureKind = obj == null ? "" : obj.optString("failureKind", "").trim();
+        JSONObject nestedError = obj == null ? null : obj.optJSONObject("error");
+        String code = obj == null ? "" : firstNonBlank(
+            obj.optString("code", ""),
+            nestedError != null ? nestedError.optString("code", "") : "",
+            nestedError == null ? obj.optString("error", "") : ""
+        ).trim();
+        String cloudCode = obj == null ? "" : obj.optString("cloudCode", "").trim();
+        String planAction = obj == null ? "" : obj.optString("planAction", "").trim();
+        String rawDetail = obj == null ? "" : firstNonBlank(
+            obj.optString("message", ""),
+            nestedError != null ? nestedError.optString("message", "") : ""
+        );
+        String detail = redactErrorForLog(rawDetail);
+        StringBuilder sb = new StringBuilder("Overlay turn failure source=").append(safeSource);
+        if (httpStatus > 0) sb.append(" http=").append(httpStatus);
+        if (!failureKind.isEmpty()) sb.append(" failureKind=").append(redactTokenLike(failureKind));
+        if (!code.isEmpty()) sb.append(" code=").append(redactTokenLike(code));
+        if (!cloudCode.isEmpty()) sb.append(" cloudCode=").append(redactTokenLike(cloudCode));
+        if (!planAction.isEmpty()) sb.append(" planAction=").append(redactTokenLike(planAction));
+        if (classified != null) sb.append(" action=").append(classified.action());
+        if (!detail.isEmpty()) sb.append(" detail=").append(detail);
+        return sb.toString();
+    }
+
+    static String redactErrorForLog(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String cleaned = raw.replace('\r', ' ').replace('\n', ' ').trim();
+        cleaned = cleaned.replaceAll("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+", "$1[REDACTED]");
+        cleaned = cleaned.replaceAll("(?i)((?:api[_-]?key|token|secret|authorization|cookie|password)\\s*[:=]\\s*)[^\\s,;\"']+", "$1[REDACTED]");
+        cleaned = cleaned.replaceAll("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[REDACTED_EMAIL]");
+        cleaned = cleaned.replaceAll("\\b(?:sk|pk|eyJ)[A-Za-z0-9._-]{12,}\\b", "[REDACTED_TOKEN]");
+        return truncate(cleaned, 120);
+    }
+
+    private static String redactTokenLike(String value) {
+        if (value == null || value.isBlank()) return "";
+        return truncate(value.replaceAll("[^A-Za-z0-9._:-]", "_"), 48);
+    }
+
+    private static void logTurnFailure(String source, int httpStatus, JSONObject obj, TurnError classified) {
+        try {
+            Log.w(TAG, formatTurnFailureLogSummary(source, httpStatus, obj, classified));
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private static String extractFailureMessageFromJson(byte[] replyBody) {
