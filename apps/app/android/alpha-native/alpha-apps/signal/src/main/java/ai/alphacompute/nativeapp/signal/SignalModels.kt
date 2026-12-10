@@ -37,6 +37,7 @@ data class SignalStatus(
     val lastSyncAt: Long? = null,
     val error: String? = null,
     val backend: String? = null,
+    val authStage: String? = null,
 ) {
     val isLinked: Boolean
         get() = connected && state == SignalConnectionState.CONNECTED
@@ -63,7 +64,7 @@ data class SignalChat(
     val unreadCount: Int = 0,
 ) {
     val isGroup: Boolean
-        get() = type.equals("group", ignoreCase = true)
+        get() = type.equals("group", ignoreCase = true) || type.equals("GroupV2", ignoreCase = true)
 }
 
 data class SignalAttachment(
@@ -187,7 +188,21 @@ data class SignalSendProposal(
     val chatTitle: String,
     val text: String,
     val createdAt: Long,
-)
+    val opKind: String = "SendMessage",
+) {
+    val displayActionHeading: String
+        get() = when (opKind) {
+            "ReplyMessage" -> "Agent Signal reply waiting for approval"
+            "ReactMessage" -> "Agent Signal reaction waiting for approval"
+            "EditMessage" -> "Agent Signal edit waiting for approval"
+            "DeleteMessage" -> "Agent Signal delete waiting for approval"
+            "ManageChat" -> "Agent Signal chat update waiting for approval"
+            "ManageGroup" -> "Agent Signal group update waiting for approval"
+            "VerifySafetyNumber" -> "Agent Signal safety verification waiting for approval"
+            "ManageDevices" -> "Agent Signal device change waiting for approval"
+            else -> "Agent Signal proposal waiting for approval"
+        }
+}
 
 data class ParsedSignalIntent(
     val chatQuery: String? = null,

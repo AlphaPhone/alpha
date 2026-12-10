@@ -672,4 +672,74 @@ public final class AlphaHeadlessReviewCoordinatorTest {
             client.close();
         }
     }
+
+    @Test
+    public void parseSignalProposalSupportsPluginSignalWireSchemaAndNonTextOps() throws Exception {
+        JSONObject pluginSend = new JSONObject()
+            .put("id", 88L)
+            .put("opKind", "SendMessage")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 0)
+            .put("text", "Arriving at 6pm")
+            .put("revision", 2)
+            .put("createdAt", 1764750200000L);
+
+        AlphaHeadlessReviewCoordinator.SignalProposalItem sendItem =
+            AlphaHeadlessReviewCoordinator.parseSignalProposal(pluginSend);
+        assertNotNull(sendItem);
+        assertEquals("signal:88", sendItem.reviewId());
+        assertEquals("Signal message to Jordan", sendItem.title());
+        assertEquals("Arriving at 6pm", sendItem.detail());
+
+        JSONObject pluginDelete = new JSONObject()
+            .put("id", 89L)
+            .put("opKind", "DeleteMessage")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("targetMsg", 501)
+            .put("text", "")
+            .put("revision", 1);
+
+        AlphaHeadlessReviewCoordinator.SignalProposalItem deleteItem =
+            AlphaHeadlessReviewCoordinator.parseSignalProposal(pluginDelete);
+        assertNotNull(deleteItem);
+        assertEquals("signal:89", deleteItem.reviewId());
+        assertEquals("Delete Signal message in Jordan", deleteItem.title());
+        assertTrue(deleteItem.detail().contains("#501"));
+
+        JSONObject emptySend = new JSONObject()
+            .put("id", 90L)
+            .put("opKind", "SendMessage")
+            .put("chat", "aci:jordan")
+            .put("title", "Jordan")
+            .put("text", "")
+            .put("revision", 1);
+        assertNull(AlphaHeadlessReviewCoordinator.parseSignalProposal(emptySend));
+
+        FakeRpc rpc = new FakeRpc();
+        rpc.onGet(
+            AlphaHeadlessReviewCoordinator.ROUTE_SIGNAL_PROPOSALS,
+            200,
+            new JSONObject().put("pending", pluginDelete).toString()
+        );
+        AlphaHeadlessReviewCoordinator coordinator = new AlphaHeadlessReviewCoordinator(
+            true, null, null, directExecutor()
+        );
+        RecordingPresenter presenter = new RecordingPresenter();
+
+        int count = coordinator.pollAndReviewPending(rpc, presenter, Set.of(), FIXED_NOW);
+        assertEquals(1, count);
+        assertEquals("signal:89", presenter.shown.get(0).reviewId());
+        assertEquals("Delete Signal message in Jordan", presenter.shown.get(0).title());
+        presenter.shown.get(0).choose().accept(true);
+
+        List<RpcCall> posts = rpc.calls.stream().filter(c -> "POST".equals(c.method())).toList();
+        assertEquals(1, posts.size());
+        assertEquals("/api/signal/account/proposals/approve", posts.get(0).path());
+        JSONObject approvedBody = new JSONObject(posts.get(0).body());
+        assertEquals(89L, approvedBody.getLong("id"));
+        assertEquals(1, approvedBody.getInt("revision"));
+        coordinator.close();
+    }
 }

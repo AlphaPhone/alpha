@@ -648,7 +648,11 @@ public final class AlphaHeadlessReviewCoordinator {
                         proposal.detail(),
                         approved -> resolveSignalProposalAsync(rpc, proposal, approved, revKey)
                     );
-                    if (registerAndPresent(entry, "Send", "Decline", presenter)) {
+                    String approveLabel = proposal.title().startsWith("Signal message")
+                        || proposal.title().startsWith("Signal reply")
+                        ? "Send"
+                        : "Approve";
+                    if (registerAndPresent(entry, approveLabel, "Decline", presenter)) {
                         presented++;
                     }
                 }
@@ -729,19 +733,57 @@ public final class AlphaHeadlessReviewCoordinator {
         return new TelegramProposalItem(id, revision, reviewId, title, text);
     }
 
-    /** Parses a pending Signal send proposal from {@code GET /api/signal/account/proposals}. */
+    /** Parses a pending Signal proposal from {@code GET /api/signal/account/proposals}. */
     public static SignalProposalItem parseSignalProposal(JSONObject pending) {
         if (pending == null || !pending.has("id") || !pending.has("revision")) return null;
         long id = pending.optLong("id", -1L);
         int revision = pending.optInt("revision", -1);
-        String chatId = pending.optString("chatId", "").trim();
+        String chatId = firstNonBlank(pending.optString("chat", ""), pending.optString("chatId", ""));
+        String opKind = pending.optString("opKind", "").trim();
+        long targetMsg = pending.optLong("targetMsg", 0L);
         String text = cleanMultiLine(pending.optString("text", ""), MAX_DETAIL_CHARS);
-        if (id < 0L || revision < 0 || chatId.isEmpty() || text.isEmpty()) return null;
-        String destination = firstNonBlank(pending.optString("chatTitle", ""), chatId);
+        if (id < 0L || revision < 0 || chatId.isEmpty()) return null;
+        String destination = firstNonBlank(pending.optString("title", ""), pending.optString("chatTitle", ""), chatId);
+        if (text.isEmpty()) {
+            if (opKind.isEmpty()
+                || "SendMessage".equals(opKind)
+                || "ReplyMessage".equals(opKind)
+                || "EditMessage".equals(opKind)) {
+                return null;
+            }
+            text = describeNonTextSignalProposal(opKind, destination, targetMsg);
+        }
         String reviewId = makeReviewId("signal", String.valueOf(id));
         if (reviewId == null) return null;
-        String title = cleanSingleLine("Signal message to " + destination, MAX_TITLE_CHARS);
+        String title = cleanSingleLine(formatSignalProposalTitle(opKind, destination), MAX_TITLE_CHARS);
         return new SignalProposalItem(id, revision, reviewId, title, text);
+    }
+
+    private static String formatSignalProposalTitle(String opKind, String destination) {
+        return switch (opKind) {
+            case "ReplyMessage" -> "Signal reply to " + destination;
+            case "ReactMessage" -> "Signal reaction in " + destination;
+            case "EditMessage" -> "Edit Signal message in " + destination;
+            case "DeleteMessage" -> "Delete Signal message in " + destination;
+            case "ManageChat" -> "Signal chat update: " + destination;
+            case "ManageGroup" -> "Signal group update: " + destination;
+            case "VerifySafetyNumber" -> "Verify Signal safety number: " + destination;
+            case "ManageDevices" -> "Manage Signal devices";
+            default -> "Signal message to " + destination;
+        };
+    }
+
+    private static String describeNonTextSignalProposal(String opKind, String destination, long targetMsg) {
+        String msgSuffix = targetMsg > 0L ? " #" + targetMsg : "";
+        return switch (opKind) {
+            case "ReactMessage" -> "React to message" + msgSuffix + " in " + destination;
+            case "DeleteMessage" -> "Delete message" + msgSuffix + " in " + destination;
+            case "ManageChat" -> "Update chat settings for " + destination;
+            case "ManageGroup" -> "Update group settings for " + destination;
+            case "VerifySafetyNumber" -> "Verify safety number for " + destination;
+            case "ManageDevices" -> "Manage linked Signal devices";
+            default -> "Signal " + opKind + " for " + destination;
+        };
     }
 
     /** True when an approval record touches Wallet or transfer operations and must stay tap-only in Wallet. */
