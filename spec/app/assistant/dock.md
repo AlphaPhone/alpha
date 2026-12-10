@@ -61,6 +61,10 @@ at rest, the bar or the pill, dragged down and let go is stowed as the
 small white pill where it is, with no entrance: as v119 left the bar or
 pill in place after any drag (45f6bed30
 chat-overlay-motion-adapter.ts:637-646), it does not drop and rise again.
+Core's floating bar over the standalone apps, swiped down at rest, stows
+likewise to a small white pill, 64 by 20 points, with no controls; a tap or
+a swipe up on it brings back Core's bar where it was and never opens the
+sheet.
 A tap or a drag on the
 page outside an open sheet lowers Ask Alpha when it ends; outside the bar
 being typed in, it only leaves the field, which rests the bar once.
@@ -71,7 +75,8 @@ The zones are 120 points deep, or a third of the travel when that is less.
 An open sheet flicked up fills the screen and flicked down goes to the bar;
 otherwise it fills the screen near the top, goes to the bar near the floor,
 and between the zones keeps the height it was left at. Pulled down from the
-bar or typing, it stays on the bar detent and is stowed as the white pill.
+bar or typing, it stays on the bar detent and is stowed as the white pill,
+or over the standalone apps as Core's white pill.
 Pulled up from them, it fills the screen near the top and otherwise opens a
 sheet: at its fitted height when flicked or let go near the floor, and at
 the height it was left at otherwise. Height 0 is its fitted height.
@@ -153,7 +158,11 @@ or let go near the floor, and then rests on Ask Alpha's resting form first,
 not the white pill; swiping down at rest, on the bar, on the pill or while
 typing, keeps the bar detent and stows Ask Alpha as the small white pill
 everywhere, including on Home and the Browser, so an app that keeps its
-own controls at the foot of the screen can use them. The owner decided
+own controls at the foot of the screen can use them. Core's floating bar
+over the standalone apps stows the same way to its own small white pill,
+which has no controls: the lift or click that would tap one of the bar's
+controls, and a swipe up, only bring back the bar and ask the shell
+nothing, so the stowed pill never opens the sheet. The owner decided
 this on 2026-12-09, departing from v119's `!home` rule, under which Home's
 bar was never dismissed (old-line Alpha 45f6bed30,
 chat-overlay-motion-adapter.ts:337-339, :866-869).
@@ -161,6 +170,26 @@ chat-overlay-motion-adapter.ts:337-339, :866-869).
 ```quint
 pure def lawPulledDownAtRestStaysOnTheBar(start: S::Detent, flick: bool, height: int, floor: int, full: int): bool =
   not(isOpen(start)) implies landing(start, Down, flick, height, floor, full).detent == S::Bar
+
+type CoreRest = CoreBar | CoreStowed
+
+type CoreMoved = { rest: CoreRest, out: List[Effect] }
+
+pure def coreSwipedDown(start: S::Detent, rest: CoreRest): CoreRest = if (isOpen(start)) CoreBar else CoreStowed
+
+pure def coreTouched(rest: CoreRest, out: List[Effect]): CoreMoved =
+  if (rest == CoreStowed) { rest: CoreBar, out: List() } else { rest: rest, out: out }
+
+pure def lawCoreSwipedDownAtRestStows(start: S::Detent, rest: CoreRest): bool =
+  not(isOpen(start)) implies coreSwipedDown(start, rest) == CoreStowed
+
+pure def lawTheStowedPillOnlyBringsBackTheBar(d: Dock, now: int): bool =
+  coreTouched(CoreStowed, lift(d, now).out) == { rest: CoreBar, out: List() }
+    and coreTouched(CoreStowed, click(d, now).out) == { rest: CoreBar, out: List() }
+    and coreTouched(CoreStowed, tapped(S::Bar)) == { rest: CoreBar, out: List() }
+
+pure def lawCoresBarTapsAsTheDockDoes(d: Dock, now: int): bool =
+  coreTouched(CoreBar, lift(d, now).out).out == lift(d, now).out
 ```
 
 ### A sheet keeps the height it was left at only between the two zones
@@ -307,6 +336,9 @@ pure def lawADragUpBringsAStowedPillBack(d: Dock, flick: bool, height: int, floo
 
 ### A press that did not move taps its control once
 
+On Core's stowed pill the tap asks nothing and only brings back the bar
+("Pulled down from the bar or from typing, Ask Alpha rests on the bar").
+
 ```quint
 pure def canLift(d: Dock, now: int): bool = d.gesture == Pressed and now >= d.at
 
@@ -331,6 +363,8 @@ pure def fieldLift(d: Dock, now: int): Dock =
 ```
 
 ### A click of a control taps it, unless it is the late click of a gesture just ended
+
+On Core's stowed pill a click that fires likewise only brings back the bar.
 
 ```quint
 pure def canClick(d: Dock, now: int): bool = d.gesture == Idle and now >= d.at

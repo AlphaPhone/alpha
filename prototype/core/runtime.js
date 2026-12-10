@@ -83,6 +83,7 @@ const TEXT_SIZES = [
 
 const PAGES = [
   ["index.html", "Home"],
+  ["signal.html", "Signal"],
   ["assistant.html", "Ask Alpha"],
   ["inbox.html", "Inbox"],
   ["approvals.html", "Approvals"],
@@ -131,6 +132,15 @@ const ROUTE_MAP = {
   telegram: { view: "Telegram" },
   slack: { view: "Slack" },
   signal: { view: "Signal" },
+  "signal-onboarding": { view: "Signal", signalStage: "onboarding" },
+  "signal-register": { view: "Signal", signalStage: "register" },
+  "signal-link": { view: "Signal", signalStage: "link-secondary" },
+  "signal-migrate": { view: "Signal", signalStage: "migrate" },
+  "signal-chats": { view: "Signal", signalStage: "authenticated", signalChat: null },
+  "signal-thread": { view: "Signal", signalStage: "authenticated", signalChat: "sig-maya" },
+  "signal-devices": { view: "Signal", signalStage: "authenticated", signalSheet: "linked-devices" },
+  "signal-settings": { view: "Signal", signalStage: "authenticated", signalSheet: "settings" },
+  "signal-alpha": { view: "Signal", signalStage: "authenticated", signalAlpha: true },
   calendar: { view: "Calendar" },
   clock: { view: "Clock" },
   reminders: { view: "Reminders" },
@@ -207,6 +217,7 @@ function drawsAppBack(view, isDetail = false) {
 function askAlphaDrawn(S) {
   if (!S) return true;
   if (S.startupFailure || S.startupSignInOpen || S.startupAccessOpen || S.updateHolding) return false;
+  if (S.assistantDetent === "Bar" && S.view === "Signal") return false;
   return true;
 }
 
@@ -683,9 +694,9 @@ function bootPrototype(config = {}) {
     }
     S.drawerOpen = Boolean(match.drawerOpen);
     if (match.detent) S.assistantDetent = match.detent;
-    if (match.settingsPage) {
+    if (match.settingsPage || match.signalStage) {
       for (const d of domains) {
-        if (typeof d.onNavigate === "function") d.onNavigate(S, match.view, { settingsPage: match.settingsPage }, ctx);
+        if (typeof d.onNavigate === "function") d.onNavigate(S, match.view, match, ctx);
       }
     }
     if (match.scenario) applyScenario(match.scenario);
@@ -829,6 +840,7 @@ function bootPrototype(config = {}) {
         <select id="proto-text-select" class="proto-select" data-change="jump-text-size" data-proto-id="proto-text-select" aria-label="Text size">
           ${TEXT_SIZES.map((t) => `<option value="${esc(t.label)}"${S.textSize === t.label ? " selected" : ""}>Text: ${esc(t.label)}</option>`).join("")}
         </select>
+        ${renderSlot("toolbar/extra", S, ctx)}
         <span class="proto-bar-spacer"></span>
         <button type="button" class="proto-pill${S.shadeOpen ? " active" : ""}" data-act="shade-toggle" data-proto-id="proto-shade-toggle" aria-label="Toggle notification shade">
           ${ui.icon("bell", "ico-sm")} Shade

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
-import { type Adb, adbFor, ALPHA_PACKAGE, isSerial, readySerials, versionCode } from "./device-adb.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, pickSerial, versionCode } from "./device-adb.ts";
 import { list, record, text } from "./device-data.ts";
 import { type DeviceCaseResult, runDeviceCase } from "./device-run.ts";
 import { type PhoneSettings, readSettings, restoreSettings, type SideEffect, sideEffectsOf } from "./device-settings.ts";
@@ -75,10 +75,9 @@ function line(result: DeviceCaseResult): string {
 
 /** Says the chosen matrix cases to Ask Alpha on the real phone, one after another, and never approves a card. */
 export async function runQaDevice(flags: FlagValues<typeof deviceFlags>, ctx: CliContext): Promise<CommandResult<DeviceQaReport>> {
-  const ready = await readySerials();
-  const serial = flags.serial ?? (ready.length === 1 ? ready[0] : undefined);
-  if (serial === undefined || !isSerial(serial)) return { ok: false, exitCode: 2, message: `Pass --serial: adb lists ${ready.length === 0 ? "no ready device" : ready.join(", ")}.` };
-  if (!ready.includes(serial)) return { ok: false, message: `adb does not list ${serial} as a ready device.` };
+  const phoneFound = await pickSerial(flags.serial);
+  if ("refused" in phoneFound) return { ok: false, ...(phoneFound.usage ? { exitCode: 2 } : {}), message: phoneFound.refused };
+  const { serial } = phoneFound;
   const timeoutMs = Number(flags.timeout ?? "120") * 1000;
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
   const matrixDir = matrixDirectory(ctx.rootDir, ctx.cwd, flags.matrix);

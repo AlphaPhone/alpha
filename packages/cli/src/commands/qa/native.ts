@@ -1,0 +1,603 @@
+// spec/app/assistant/dock.md, "Story: Keep the app's screen while Ask Alpha rests"; spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app"
+import { execFile } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { CliContext, CommandResult, FlagSpecs, FlagValues } from "../../runner.ts";
+import { promisify } from "node:util";
+import { sleepMs } from "../../lib/sleep.ts";
+import { type Adb, adbFor, ALPHA_PACKAGE, focusedWindow, inputTextArgument, pickSerial, pressKey, versionCode, wakeAndUnlock } from "./device-adb.ts";
+
+const run = promisify(execFile);
+
+/** A rectangle of the phone's screen, in device pixels. */
+export interface Frame {
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+}
+
+/** What a criterion found on the phone: its verdict, the evidence for it, and the screenshot that shows it. */
+export interface NativeOutcome {
+  readonly verdict: "pass" | "fail" | "needs-setup";
+  readonly evidence: string;
+  readonly screenshot?: string;
+}
+
+/** One criterion of native mode, as the owner stated it, and how the phone is driven to show it holds. */
+interface NativeCriterion {
+  readonly id: string;
+  readonly criterion: string;
+  readonly needsAgent: boolean;
+  readonly run: (phone: NativePhone) => Promise<NativeOutcome>;
+}
+
+/** A criterion's outcome in the report. */
+export type NativeResult = NativeOutcome & { readonly id: string; readonly criterion: string; readonly ms: number };
+
+/** What `pnpm cli qa native` writes to report.json. */
+export interface NativeReport {
+  readonly serial: string;
+  readonly coreVersion: string;
+  readonly outDir: string;
+  readonly counts: Readonly<Record<NativeOutcome["verdict"], number>>;
+  readonly results: readonly NativeResult[];
+}
+
+/** The phone under test, with where its screenshots go and how long a reply may take. */
+interface NativePhone {
+  readonly adb: Adb;
+  readonly outDir: string;
+  readonly replyMs: number;
+  readonly density: number;
+  readonly height: number;
+}
+
+export const nativeFlags = {
+  only: { kind: "string", description: "native: only these criterion ids, comma-separated" },
+  serial: { kind: "string", description: "native: adb serial of the phone (default: the one ready device)" },
+  out: { kind: "string", description: "native: directory for screenshots and report.json (default: a new one under the system temp directory)" },
+  timeout: { kind: "string", description: "native: seconds to wait for Ask Alpha's reply (default: 120)" },
+  "skip-agent": { kind: "boolean", description: "native: skip the criteria that need the agent to answer" },
+} as const satisfies FlagSpecs;
+
+const VERDICTS = ["pass", "fail", "needs-setup"] as const;
+const DOCK_WINDOW = "AskAlphaOverlay";
+const ACCESSIBILITY_OVERLAY = 2032;
+const SHEET_WINDOW = "AskAlphaOverlaySheet";
+const SCREEN_UNAVAILABLE = "I couldn’t see the active app screen";
+const NATIVE_APPS = ["notes", "calendar", "clock", "contacts", "files", "photos", "inbox", "reminders", "maps", "workflows", "browser"] as const;
+const APP_BAR_APPS = ["messages", "phone"] as const;
+const OTHER_APPS = ["org.mozilla.firefox", "com.android.documentsui"] as const;
+const STOWED_MAX_HEIGHT_DP = 72;
+const STOWED_MAX_WIDTH_DP = 140;
+const APP_BAR_CLEARANCE_DP = 64;
+
+/** The frame of window `title` while it is on screen, from `dumpsys window windows`. */
+export function windowFrame(dump: string, title: string): Frame | undefined {
+  const blocks = dump.split(/\n(?=\s*Window #\d+ )/);
+  const block = blocks.find((one) => new RegExp(`Window\\{\\S+ \\S+ ${title}\\}:`).test(one.split("\n")[0] ?? ""));
+  if (block === undefined || !/isOnScreen=true/.test(block) || !/isVisible=true/.test(block) || !/mViewVisibility=0x0\b/.test(block)) return undefined;
+  return frameNamed(block, "frame");
+}
+
+/** The rectangle printed as `name=[left,top][right,bottom]` in `text`. */
+function frameNamed(text: string, name: string): Frame | undefined {
+  const found = new RegExp(`(?:^|\\s)${name}=\\[(-?\\d+),(-?\\d+)\\]\\[(-?\\d+),(-?\\d+)\\]`).exec(text);
+  if (found === null) return undefined;
+  const [, left, top, right, bottom] = found.map(Number);
+  return { left: left ?? 0, top: top ?? 0, right: right ?? 0, bottom: bottom ?? 0 };
+}
+
+/** The texts and descriptions of every node uiautomator sees in the focused window, with their centres. */
+export function uiNodes(xml: string): readonly { readonly label: string; readonly pkg: string; readonly x: number; readonly y: number }[] {
+  const nodes: { label: string; pkg: string; x: number; y: number }[] = [];
+  for (const node of xml.matchAll(/<node [^>]*>/g)) {
+    const attrs = node[0];
+    const label = /\btext="([^"]*)"/.exec(attrs)?.[1] || /\bcontent-desc="([^"]*)"/.exec(attrs)?.[1] || "";
+    const bounds = /\bbounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"/.exec(attrs);
+    if (label === "" || bounds === null) continue;
+    const [, l, t, r, b] = bounds.map(Number);
+    const pkg = /\bpackage="([^"]*)"/.exec(attrs)?.[1] ?? "";
+    nodes.push({ label: label.replaceAll("&quot;", "\"").replaceAll("&amp;", "&").replaceAll("&#10;", "\n"), pkg, x: ((l ?? 0) + (r ?? 0)) / 2, y: ((t ?? 0) + (b ?? 0)) / 2 });
+  }
+  return nodes;
+}
+
+const centre = (frame: Frame) => ({ x: Math.round((frame.left + frame.right) / 2), y: Math.round((frame.top + frame.bottom) / 2) });
+const widthDp = (phone: NativePhone, frame: Frame) => (frame.right - frame.left) / phone.density;
+const heightDp = (phone: NativePhone, frame: Frame) => (frame.bottom - frame.top) / phone.density;
+
+/** Every window's nodes, Ask Alpha's own included, whichever window type hosts it. */
+async function dumpUi(phone: NativePhone): Promise<string> {
+  return phone.adb.shell("uiautomator dump --windows /sdcard/alpha-native-qa.xml >/dev/null 2>&1; cat /sdcard/alpha-native-qa.xml");
+}
+
+async function windows(phone: NativePhone): Promise<string> {
+  return phone.adb.shell("dumpsys window windows");
+}
+
+async function dock(phone: NativePhone): Promise<Frame | undefined> {
+  return windowFrame(await windows(phone), DOCK_WINDOW);
+}
+
+async function sheet(phone: NativePhone): Promise<Frame | undefined> {
+  return windowFrame(await windows(phone), SHEET_WINDOW);
+}
+
+async function shot(phone: NativePhone, name: string): Promise<string> {
+  const file = path.join(phone.outDir, `${name}.png`);
+  await phone.adb.capture("screencap -p", file);
+  return file;
+}
+
+async function waitFor<T>(probe: () => Promise<T | undefined>, ms: number, every = 400): Promise<T | undefined> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const found = await probe();
+    if (found !== undefined || Date.now() >= until) return found;
+    await sleepMs(every);
+  }
+}
+
+async function home(phone: NativePhone): Promise<void> {
+  if (await sheet(phone)) await pressKey(phone.adb, "BACK");
+  if (await sheet(phone)) await pressKey(phone.adb, "BACK");
+  await pressKey(phone.adb, "HOME");
+  await sleepMs(1500);
+}
+
+async function launch(phone: NativePhone, pkg: string): Promise<boolean> {
+  await enterTouchMode(phone);
+  await phone.adb.shell(`monkey -p ${pkg} -c android.intent.category.LAUNCHER 1`);
+  return (await waitFor(async () => ((await focusedWindow(phone.adb)).startsWith(`${pkg}/`) ? true : undefined), 8000)) === true;
+}
+
+/** A touch on the status bar, as a person's finger leaves Android in touch mode, where no field takes focus by itself. */
+async function enterTouchMode(phone: NativePhone): Promise<void> {
+  await phone.adb.shell(`input tap ${String(Math.round(40 * phone.density))} ${String(Math.round(4 * phone.density))}`);
+}
+
+async function installed(phone: NativePhone, pkg: string): Promise<boolean> {
+  return (await phone.adb.shell(`pm list packages ${pkg}`)).split("\n").some((line) => line.trim() === `package:${pkg}`);
+}
+
+async function swipe(phone: NativePhone, from: { x: number; y: number }, dyDp: number): Promise<void> {
+  const to = Math.round(from.y + dyDp * phone.density);
+  await phone.adb.shell(`input swipe ${String(from.x)} ${String(from.y)} ${String(from.x)} ${String(to)} 180`);
+  await sleepMs(900);
+}
+
+async function tapAt(phone: NativePhone, at: { x: number; y: number }): Promise<void> {
+  await phone.adb.shell(`input tap ${String(at.x)} ${String(at.y)}`);
+  await sleepMs(900);
+}
+
+const stowed = (phone: NativePhone, frame: Frame | undefined) =>
+  frame !== undefined && heightDp(phone, frame) <= STOWED_MAX_HEIGHT_DP && widthDp(phone, frame) <= STOWED_MAX_WIDTH_DP;
+
+const describe = (phone: NativePhone, frame: Frame | undefined) =>
+  frame === undefined ? "no Ask Alpha window on screen" : `Ask Alpha ${String(Math.round(widthDp(phone, frame)))}x${String(Math.round(heightDp(phone, frame)))} dp at [${String(frame.left)},${String(frame.top)}][${String(frame.right)},${String(frame.bottom)}]`;
+
+async function unstowOnHome(phone: NativePhone): Promise<Frame | undefined> {
+  await home(phone);
+  const at = await dock(phone);
+  if (at !== undefined && stowed(phone, at)) await tapAt(phone, centre(at));
+  return dock(phone);
+}
+
+/** What Ask Alpha reports of itself through `dumpsys activity service`: never what the conversation says. */
+export interface OverlayState {
+  readonly mode: string;
+  readonly placement: string;
+  readonly stowed: boolean;
+  readonly windowType: number;
+  readonly sheetDetent: string;
+  readonly turnInFlight: boolean;
+  readonly voiceListening: boolean;
+  readonly sheet?: Frame;
+  readonly composer?: Frame;
+  readonly expand?: Frame;
+}
+
+/** The overlay state `dumpsys activity service …AlphaFloatingOverlayService` prints. */
+export function overlayState(dump: string): OverlayState | undefined {
+  const field = (name: string) => new RegExp(`\\b${name}=(\\S+)`).exec(dump)?.[1];
+  const frame = (name: string) => frameNamed(dump, name);
+  const mode = field("mode");
+  if (mode === undefined) return undefined;
+  const sheetFrame = frame("sheet");
+  const composerFrame = frame("composer");
+  const expandFrame = frame("expand");
+  return {
+    mode, placement: field("placement") ?? "", stowed: field("stowed") === "true", windowType: Number(field("windowType") ?? "0"),
+    sheetDetent: field("sheetDetent") ?? "", turnInFlight: field("turnInFlight") === "true", voiceListening: field("voiceListening") === "true",
+    ...(sheetFrame === undefined ? {} : { sheet: sheetFrame }),
+    ...(composerFrame === undefined ? {} : { composer: composerFrame }),
+    ...(expandFrame === undefined ? {} : { expand: expandFrame }),
+  };
+}
+
+async function state(phone: NativePhone): Promise<OverlayState | undefined> {
+  return overlayState(await phone.adb.shell(`dumpsys activity service ${ALPHA_PACKAGE}/.overlay.AlphaFloatingOverlayService`));
+}
+
+async function openSheet(phone: NativePhone): Promise<OverlayState | undefined> {
+  const at = await dock(phone);
+  if (at === undefined) return undefined;
+  if (stowed(phone, at)) await tapAt(phone, centre(at));
+  const resting = await dock(phone);
+  if (resting === undefined) return undefined;
+  await swipe(phone, centre(resting), -90);
+  return waitFor(async () => {
+    const now = await state(phone);
+    return now?.mode === "SHEET" && now.composer !== undefined ? now : undefined;
+  }, 5000);
+}
+
+/** The words in `frame` of the screen, read from a screenshot by tesseract on this machine. */
+async function readText(phone: NativePhone, frame: Frame, name: string): Promise<string> {
+  const file = await shot(phone, name);
+  const crop = `${String(frame.right - frame.left)}x${String(frame.bottom - frame.top)}+${String(frame.left)}+${String(frame.top)}`;
+  const cropped = path.join(phone.outDir, `${name}.crop.png`);
+  await run("magick", [file, "-alpha", "off", "-crop", crop, "+repage", "-colorspace", "Gray", "-negate", "-resize", "200%", cropped]).catch(async () =>
+    run("convert", [file, "-alpha", "off", "-crop", crop, "+repage", "-colorspace", "Gray", "-negate", "-resize", "200%", cropped]));
+  const { stdout } = await run("tesseract", [cropped, "-", "--psm", "6"]);
+  return stdout.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter((line) => line !== "").join("\n");
+}
+
+async function ask(phone: NativePhone, prompt: string): Promise<string> {
+  const typed = inputTextArgument(prompt);
+  if (typed === undefined) throw new Error(`"${prompt}" cannot be typed with input text`);
+  const open = await state(phone);
+  if (open?.composer === undefined) throw new Error("the sheet shows no composer");
+  await tapAt(phone, centre(open.composer));
+  await phone.adb.shell(`input text ${typed}`);
+  await phone.adb.shell("input keyevent KEYCODE_ENTER");
+  await waitFor(async () => ((await state(phone))?.turnInFlight === true ? true : undefined), 8000, 300);
+  const name = `reply-${prompt.replace(/\W+/g, "-").slice(0, 32)}`;
+  const until = Date.now() + phone.replyMs;
+  let last = "";
+  while (Date.now() < until) {
+    await sleepMs(2500);
+    const now = await state(phone);
+    if (now?.sheet === undefined) return last;
+    if (now.turnInFlight) continue;
+    const said = await readText(phone, now.sheet, name);
+    if (said === last && said !== "") break;
+    last = said;
+  }
+  const lines = last.split("\n");
+  const asked = lines.findLastIndex((line) => line.toLowerCase().includes(prompt.toLowerCase()) && line.length <= prompt.length + 4);
+  return lines.slice(asked + 1).filter((line) => !/Message Alpha/i.test(line)).join(" ").trim();
+}
+
+async function recordingByAlpha(phone: NativePhone): Promise<boolean> {
+  const dump = await phone.adb.shell("dumpsys audio");
+  const section = dump.split("## RecordActivityMonitor")[1]?.split("\n## ")[0] ?? "";
+  if (section.includes(ALPHA_PACKAGE)) return true;
+  const uid = /userId=(\d+)/.exec(await phone.adb.shell(`dumpsys package ${ALPHA_PACKAGE} | grep -m1 userId=`))?.[1];
+  return uid !== undefined && new RegExp(`\\buid:?\\s*${uid}\\b`).test(section);
+}
+
+const pass = (evidence: string, screenshot?: string): NativeOutcome => ({ verdict: "pass", evidence, ...(screenshot === undefined ? {} : { screenshot }) });
+const fail = (evidence: string, screenshot?: string): NativeOutcome => ({ verdict: "fail", evidence, ...(screenshot === undefined ? {} : { screenshot }) });
+const setup = (evidence: string): NativeOutcome => ({ verdict: "needs-setup", evidence });
+
+/** Every criterion of native mode, in the order a run walks them. */
+export const NATIVE_CRITERIA: readonly NativeCriterion[] = [
+  {
+    id: "floats-home",
+    criterion: "Ask Alpha floats over Home as the whole bar",
+    needsAgent: false,
+    run: async (phone) => {
+      const at = await unstowOnHome(phone);
+      const file = await shot(phone, "floats-home");
+      return at !== undefined && !stowed(phone, at) ? pass(describe(phone, at), file) : fail(describe(phone, at), file);
+    },
+  },
+  {
+    id: "floats-native-apps",
+    criterion: "Ask Alpha floats over every native Alpha app",
+    needsAgent: false,
+    run: async (phone) => {
+      const missing: string[] = [];
+      let file: string | undefined;
+      for (const app of NATIVE_APPS) {
+        const pkg = `ai.alphacompute.native.${app}`;
+        if (!(await installed(phone, pkg))) continue;
+        if (!(await launch(phone, pkg))) {
+          missing.push(`${app} did not open`);
+          continue;
+        }
+        const at = await waitFor(() => dock(phone), 6000);
+        file = await shot(phone, `floats-native-${app}`);
+        if (at === undefined) missing.push(app);
+      }
+      await home(phone);
+      return missing.length === 0 ? pass(`over ${NATIVE_APPS.join(", ")}`, file) : fail(`missing over ${missing.join(", ")}`, file);
+    },
+  },
+  {
+    id: "floats-other-apps",
+    criterion: "Ask Alpha floats over apps that are not Alpha's (Firefox, Files)",
+    needsAgent: false,
+    run: async (phone) => {
+      const problems: string[] = [];
+      let file: string | undefined;
+      let seen = 0;
+      for (const pkg of OTHER_APPS) {
+        if (!(await installed(phone, pkg))) continue;
+        seen += 1;
+        if (!(await launch(phone, pkg))) {
+          problems.push(`${pkg} did not open`);
+          continue;
+        }
+        const at = await waitFor(() => dock(phone), 6000);
+        file = await shot(phone, `floats-${pkg}`);
+        if (at === undefined) problems.push(`missing over ${pkg}`);
+      }
+      await home(phone);
+      if (seen === 0) return setup(`none of ${OTHER_APPS.join(", ")} is installed`);
+      return problems.length === 0 ? pass(`over ${String(seen)} other apps`, file) : fail(problems.join("; "), file);
+    },
+  },
+  {
+    id: "keyboard-closed-on-launch",
+    criterion: "No native app opens the keyboard when it opens, so Ask Alpha is not hidden behind it",
+    needsAgent: false,
+    run: async (phone) => {
+      const opened: string[] = [];
+      for (const app of [...NATIVE_APPS, ...APP_BAR_APPS]) {
+        const pkg = `ai.alphacompute.native.${app}`;
+        if (!(await installed(phone, pkg))) continue;
+        await phone.adb.shell(`am force-stop ${pkg}`);
+        if (!(await launch(phone, pkg))) continue;
+        await sleepMs(1200);
+        if (/mInputShown=true/.test(await phone.adb.shell("dumpsys input_method | grep mInputShown"))) opened.push(app);
+      }
+      await home(phone);
+      return opened.length === 0 ? pass("no native app opened the keyboard") : fail(`the keyboard opened with ${opened.join(", ")}`);
+    },
+  },
+  {
+    id: "stowed-over-app-bar-apps",
+    criterion: "Over apps with their own bottom bar (Messages, Phone) Ask Alpha rests as the small white pill above that bar, never gone and never on it",
+    needsAgent: false,
+    run: async (phone) => {
+      const problems: string[] = [];
+      let file: string | undefined;
+      for (const app of APP_BAR_APPS) {
+        const pkg = `ai.alphacompute.native.${app}`;
+        if (!(await installed(phone, pkg))) continue;
+        if (!(await launch(phone, pkg))) {
+          problems.push(`${app} did not open`);
+          continue;
+        }
+        const at = await waitFor(async () => {
+          const frame = await dock(phone);
+          return stowed(phone, frame) ? frame : undefined;
+        }, 4000);
+        file = await shot(phone, `stowed-over-${app}`);
+        if (at === undefined) problems.push(`${app}: ${describe(phone, await dock(phone))}`);
+        else if (at.bottom > phone.height - APP_BAR_CLEARANCE_DP * phone.density) problems.push(`${app}: the pill sits on the app's bottom bar (${describe(phone, at)})`);
+      }
+      await home(phone);
+      return problems.length === 0 ? pass(`stowed over ${APP_BAR_APPS.join(", ")}`, file) : fail(problems.join("; "), file);
+    },
+  },
+  {
+    id: "drag-down-stows",
+    criterion: "Dragging Ask Alpha down collapses it into the small white pill",
+    needsAgent: false,
+    run: async (phone) => {
+      const bar = await unstowOnHome(phone);
+      if (bar === undefined) return fail("no Ask Alpha on Home");
+      await swipe(phone, centre(bar), 60);
+      const at = await dock(phone);
+      const file = await shot(phone, "drag-down-stows");
+      return stowed(phone, at) ? pass(describe(phone, at), file) : fail(`after a drag down: ${describe(phone, at)}`, file);
+    },
+  },
+  {
+    id: "stow-survives-app-switch",
+    criterion: "The pill stays collapsed when the owner switches apps",
+    needsAgent: false,
+    run: async (phone) => {
+      if (!stowed(phone, await dock(phone))) return setup("Ask Alpha was not stowed; run drag-down-stows first");
+      if (!(await launch(phone, "ai.alphacompute.native.files"))) return setup("Files did not open");
+      const at = await waitFor(() => dock(phone), 6000);
+      const file = await shot(phone, "stow-survives-app-switch");
+      return stowed(phone, at) ? pass(`over Files: ${describe(phone, at)}`, file) : fail(`over Files: ${describe(phone, at)}`, file);
+    },
+  },
+  {
+    id: "tap-unstows",
+    criterion: "Tapping the white pill brings Ask Alpha back",
+    needsAgent: false,
+    run: async (phone) => {
+      const pill = await dock(phone);
+      if (!stowed(phone, pill) || pill === undefined) return setup("Ask Alpha was not stowed");
+      await tapAt(phone, centre(pill));
+      const at = await dock(phone);
+      const file = await shot(phone, "tap-unstows");
+      const opened = (await sheet(phone)) !== undefined;
+      return at !== undefined && !stowed(phone, at) && !opened ? pass(describe(phone, at), file) : fail(`${describe(phone, at)}${opened ? ", and the sheet opened" : ""}`, file);
+    },
+  },
+  {
+    id: "swipe-up-unstows",
+    criterion: "Dragging the white pill up brings Ask Alpha back",
+    needsAgent: false,
+    run: async (phone) => {
+      const bar = await dock(phone);
+      if (bar === undefined) return fail("no Ask Alpha on screen");
+      await swipe(phone, centre(bar), 60);
+      const pill = await dock(phone);
+      if (!stowed(phone, pill) || pill === undefined) return fail(`a drag down did not stow: ${describe(phone, pill)}`);
+      await swipe(phone, centre(pill), -60);
+      const at = await dock(phone);
+      const file = await shot(phone, "swipe-up-unstows");
+      await home(phone);
+      return at !== undefined && !stowed(phone, at) ? pass(describe(phone, at), file) : fail(describe(phone, at), file);
+    },
+  },
+  {
+    id: "sheet-full-and-back",
+    criterion: "The sheet opens, fills the screen, and Back steps down to the sheet, then puts it away",
+    needsAgent: false,
+    run: async (phone) => {
+      await unstowOnHome(phone);
+      const opened = await openSheet(phone);
+      if (opened === undefined) return fail("a drag up did not open the sheet");
+      const half = await shot(phone, "sheet-half");
+      if (opened.expand === undefined) return fail("the sheet shows no Expand chat control", half);
+      await tapAt(phone, centre(opened.expand));
+      await sleepMs(700);
+      const full = await state(phone);
+      const fullShot = await shot(phone, "sheet-full");
+      await pressKey(phone.adb, "BACK");
+      await sleepMs(900);
+      const afterBack = await state(phone);
+      const backShot = await shot(phone, "sheet-back-from-full");
+      await pressKey(phone.adb, "BACK");
+      await sleepMs(900);
+      const closed = await state(phone);
+      const problems = [
+        ...(full?.sheetDetent === "FULL" ? [] : [`Expand chat left the sheet ${full?.sheetDetent ?? "gone"}`]),
+        ...(afterBack?.mode === "SHEET" && afterBack.sheetDetent === "HALF" ? [] : [`Back from the full screen left ${afterBack?.mode ?? "nothing"} ${afterBack?.sheetDetent ?? ""}`]),
+        ...(closed?.mode !== "SHEET" ? [] : ["a second Back left the sheet open"]),
+      ];
+      return problems.length === 0 ? pass(`half ${half}, full ${fullShot}`, backShot) : fail(problems.join("; "), backShot);
+    },
+  },
+  {
+    id: "in-app-ask-alpha-uses-overlay",
+    criterion: "A native app's own Ask Alpha opens the same floating sheet, not a second one",
+    needsAgent: false,
+    run: async (phone) => {
+      if (!(await launch(phone, "ai.alphacompute.native.calendar"))) return setup("Calendar did not open");
+      await sleepMs(1500);
+      const entry = uiNodes(await dumpUi(phone)).find((node) => node.pkg === "ai.alphacompute.native.calendar" && /^Ask Alpha/i.test(node.label));
+      if (entry === undefined) return setup("Calendar shows no Ask Alpha control on its first screen");
+      await waitFor(async () => ((await state(phone))?.windowType === ACCESSIBILITY_OVERLAY ? true : undefined), 6000);
+      await tapAt(phone, entry);
+      const opened = await waitFor(async () => ((await state(phone))?.mode === "SHEET" ? true : undefined), 5000);
+      const focus = await focusedWindow(phone.adb);
+      const file = await shot(phone, "in-app-ask-alpha");
+      await home(phone);
+      if (focus.startsWith("ai.alphacompute.os.overlay/")) return fail(`the separate os.overlay sheet opened (${focus})`, file);
+      return opened !== undefined ? pass(`floating sheet over Calendar`, file) : fail(`no floating sheet; focus ${focus}`, file);
+    },
+  },
+  {
+    id: "hidden-on-lock-screen",
+    criterion: "Ask Alpha never shows over the lock screen",
+    needsAgent: false,
+    run: async (phone) => {
+      await pressKey(phone.adb, "SLEEP");
+      await sleepMs(1500);
+      await pressKey(phone.adb, "WAKEUP");
+      await sleepMs(2500);
+      if (!/isKeyguardShowing=true/.test(await phone.adb.shell("dumpsys window | grep isKeyguardShowing"))) {
+        return setup("the phone has no lock screen to show (lock screen disabled)");
+      }
+      const at = await dock(phone);
+      const file = await shot(phone, "lock-screen");
+      await wakeAndUnlock(phone.adb);
+      return at === undefined ? pass("nothing of Ask Alpha over the lock screen", file) : fail(`over the lock screen: ${describe(phone, at)}`, file);
+    },
+  },
+  {
+    id: "screen-vision",
+    criterion: "Asked what is on screen over another app, Alpha describes that app",
+    needsAgent: true,
+    run: async (phone) => {
+      if (!(await launch(phone, "com.android.documentsui"))) return setup("Files did not open");
+      await sleepMs(1500);
+      if ((await openSheet(phone)) === undefined) return fail("the sheet did not open over Files");
+      const reply = await ask(phone, "What is on my screen?");
+      const file = await shot(phone, "screen-vision");
+      await home(phone);
+      if (reply === "") return fail("no reply", file);
+      if (reply.includes(SCREEN_UNAVAILABLE)) return fail(reply, file);
+      return /files|recent|downloads|browse|images|documents|storage/i.test(reply) ? pass(reply.slice(0, 300), file) : fail(`the reply names nothing Files shows: ${reply.slice(0, 300)}`, file);
+    },
+  },
+  {
+    id: "agent-opens-app",
+    criterion: "From chat, Alpha opens another app, and Ask Alpha stays over it",
+    needsAgent: true,
+    run: async (phone) => {
+      await unstowOnHome(phone);
+      if ((await openSheet(phone)) === undefined) return fail("the sheet did not open");
+      const reply = await ask(phone, "Open Calendar");
+      const opened = await waitFor(async () => (/calendar/i.test(await focusedWindow(phone.adb)) ? true : undefined), 8000);
+      const at = await waitFor(async () => (await dock(phone)) ?? (await sheet(phone)), 3000);
+      const file = await shot(phone, "agent-opens-app");
+      await home(phone);
+      if (opened !== true) return fail(`Calendar did not come to the front; reply: ${reply.slice(0, 200)}`, file);
+      return at !== undefined ? pass(`Calendar opened; reply: ${reply.slice(0, 200)}`, file) : fail("Calendar opened, but Ask Alpha left the screen", file);
+    },
+  },
+  {
+    id: "voice-survives-app-switch",
+    criterion: "Voice started from Ask Alpha keeps listening while the owner goes Home and opens apps",
+    needsAgent: false,
+    run: async (phone) => {
+      const bar = await unstowOnHome(phone);
+      if (bar === undefined) return fail("no Ask Alpha on Home");
+      await tapAt(phone, { x: Math.round(bar.right - 44 * phone.density), y: centre(bar).y });
+      const listening = await waitFor(async () => ((await recordingByAlpha(phone)) ? true : undefined), 6000);
+      if (listening !== true) return fail("tapping Talk on the bar started no recording", await shot(phone, "voice-start"));
+      const steps: string[] = [];
+      for (const pkg of ["ai.alphacompute.native.files", "org.mozilla.firefox"]) {
+        await launch(phone, pkg);
+        await sleepMs(1500);
+        steps.push(`${pkg}: ${(await recordingByAlpha(phone)) ? "listening" : "stopped"}`);
+      }
+      await pressKey(phone.adb, "HOME");
+      await sleepMs(1500);
+      steps.push(`Home: ${(await recordingByAlpha(phone)) ? "listening" : "stopped"}`);
+      const file = await shot(phone, "voice-after-switches");
+      const at = await dock(phone);
+      if (at !== undefined) await tapAt(phone, { x: Math.round(at.right - 30 * phone.density), y: centre(at).y });
+      return steps.every((step) => step.endsWith("listening")) ? pass(steps.join("; "), file) : fail(steps.join("; "), file);
+    },
+  },
+];
+
+/** Walks the chosen criteria on the phone, one after another, and writes report.json beside their screenshots. */
+export async function runQaNative(flags: FlagValues<typeof nativeFlags>, ctx: CliContext): Promise<CommandResult<NativeReport>> {
+  const phoneFound = await pickSerial(flags.serial);
+  if ("refused" in phoneFound) return { ok: false, ...(phoneFound.usage ? { exitCode: 2 } : {}), message: phoneFound.refused };
+  const { serial } = phoneFound;
+  const replyMs = Number(flags.timeout ?? "120") * 1000;
+  if (!Number.isFinite(replyMs) || replyMs <= 0) return { ok: false, exitCode: 2, message: `--timeout takes seconds, not "${String(flags.timeout)}".` };
+  const wanted = flags.only?.split(",").map((one) => one.trim()).filter((one) => one !== "");
+  const unknown = (wanted ?? []).filter((id) => !NATIVE_CRITERIA.some((one) => one.id === id));
+  if (unknown.length > 0) return { ok: false, exitCode: 2, message: `No criterion ${unknown.join(", ")}; known: ${NATIVE_CRITERIA.map((one) => one.id).join(", ")}.` };
+  const picked = NATIVE_CRITERIA.filter((one) => (wanted === undefined || wanted.includes(one.id)) && !(flags["skip-agent"] && one.needsAgent));
+  const outDir = flags.out === undefined ? fs.mkdtempSync(path.join(os.tmpdir(), "alpha-qa-native-")) : path.resolve(ctx.cwd, flags.out);
+  fs.mkdirSync(outDir, { recursive: true });
+  const adb = adbFor(serial);
+  if (!(await wakeAndUnlock(adb))) return { ok: false, message: "The phone stays locked: unlock it and run again." };
+  const density = Number(/(\d+)/.exec(await adb.shell("wm density | tail -1"))?.[1] ?? "160") / 160;
+  const height = Number(/(\d+)x(\d+)/.exec(await adb.shell("wm size | tail -1"))?.[2] ?? "0");
+  const phone: NativePhone = { adb, outDir, replyMs, density, height };
+  const results: NativeResult[] = [];
+  for (const one of picked) {
+    const started = Date.now();
+    const outcome = await one.run(phone).catch((error: unknown): NativeOutcome => fail(`could not run: ${error instanceof Error ? error.message : String(error)}`));
+    const result: NativeResult = { id: one.id, criterion: one.criterion, ms: Date.now() - started, ...outcome };
+    results.push(result);
+    if (!ctx.json) ctx.io.writeErr(`[${result.verdict.toUpperCase()}] ${result.id}: ${result.evidence}${result.screenshot === undefined ? "" : ` (${result.screenshot})`}\n`);
+  }
+  await home(phone);
+  const counts = Object.fromEntries(VERDICTS.map((verdict) => [verdict, results.filter((result) => result.verdict === verdict).length])) as Record<NativeOutcome["verdict"], number>;
+  const report: NativeReport = { serial, coreVersion: await versionCode(adb, ALPHA_PACKAGE), outDir, counts, results };
+  fs.writeFileSync(path.join(outDir, "report.json"), `${JSON.stringify(report, null, 2)}\n`);
+  const summary = `${String(counts.pass)} passed, ${String(counts.fail)} failed, ${String(counts["needs-setup"])} need setup of ${String(results.length)} on ${serial} (core ${report.coreVersion}); report ${path.join(outDir, "report.json")}`;
+  return counts.fail === 0 ? { ok: true, data: report, lines: [summary] } : { ok: false, message: summary, data: report };
+}
