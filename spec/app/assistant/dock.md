@@ -373,7 +373,9 @@ short this way after it began from the bar or the pill leaves the dock in
 place. Voice is not one of these: it lets go only a drag, and a press still
 taps. Opening another app leaves a stowed Ask Alpha stowed, so the app's
 own controls at the foot of the screen stay clear until the owner brings
-it back.
+it back. It leaves one the owner's tap showed shown too, until the next
+drag or the sheet is put away, so a later visit to Phone, Messages or
+Contacts rests on the compact pill rather than the white one.
 
 ```quint
 pure def canShift(d: Dock, now: int): bool = now >= d.at

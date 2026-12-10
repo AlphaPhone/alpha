@@ -150,7 +150,7 @@ These apps draw one bar that addresses the person on screen or Alpha, so
 Ask Alpha's bar is not drawn over them: Ask Alpha rests there as the small
 white pill the owner can stow it to anywhere ([Dock](../assistant/dock.md)),
 floating over the app below its bar, so it is always within reach; a tap
-on it or a drag up opens the sheet over the app. On Home and every other
+on it shows the compact pill, and a drag up opens the sheet over the app. On Home and every other
 app Ask Alpha's bar or pill is drawn unless the owner stowed it.
 
 The signed standalone Phone, Messages and Contacts apps also keep their
