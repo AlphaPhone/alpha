@@ -1457,6 +1457,25 @@ class NativeSuitePlanTest(unittest.TestCase):
 
         self.assertEqual(policy_pairs, expected_pairs)
 
+    def test_provision_oobe_and_privapp_patch_manifests(self):
+        oobe_dir = ROOT / "patches" / "provision-oobe"
+        oobe_manifest = json.loads((oobe_dir / "manifest.json").read_text())
+        self.assertEqual(oobe_manifest["schema"], 1)
+        self.assertEqual(oobe_manifest["project"], "packages/apps/Provision")
+        self.assertEqual(
+            hashlib.sha256((oobe_dir / oobe_manifest["patch"]).read_bytes()).hexdigest(),
+            oobe_manifest["patchSha256"],
+        )
+
+        privapp_dir = ROOT / "patches" / "provision-privapp"
+        privapp_manifest = json.loads((privapp_dir / "manifest.json").read_text())
+        self.assertEqual(privapp_manifest["schema"], 1)
+        self.assertEqual(privapp_manifest["project"], "frameworks/base")
+        privapp_bytes = (privapp_dir / privapp_manifest["patch"]).read_bytes()
+        self.assertEqual(hashlib.sha256(privapp_bytes).hexdigest(), privapp_manifest["patchSha256"])
+        self.assertNotIn(b"com.google.android", privapp_bytes)
+        self.assertNotIn(b"com.android.vending", privapp_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,6 +69,8 @@ export interface PixelNativeSuiteStageResult {
   readonly launcherNoBouncePatch: "applied" | "already-applied" | "skipped";
   readonly launcherHotseatPatch: "applied" | "already-applied" | "skipped";
   readonly nativeAppOpsPatch: "applied" | "already-applied" | "skipped";
+  readonly provisionOobePatch: "applied" | "already-applied" | "skipped";
+  readonly provisionPrivappPatch: "applied" | "already-applied" | "skipped";
   readonly wallpaperSha256: string;
   readonly suiteManifestFile: string;
   readonly suiteManifestSha256: string;
@@ -87,6 +89,8 @@ const SCREENSHOT_ACTION_MANIFEST = "apps/app/aosp/branding/screenshot-action/man
 const LAUNCHER_NO_BOUNCE_MANIFEST = "apps/app/aosp/launcher3/patches/disable-discovery-bounce/manifest.json";
 const LAUNCHER_HOTSEAT_MANIFEST = "apps/app/aosp/launcher3/patches/partner-hotseat-columns/manifest.json";
 const NATIVE_APPOPS_MANIFEST = "apps/app/aosp/native-suite/patches/native-appops/manifest.json";
+const PROVISION_OOBE_MANIFEST = "apps/app/aosp/native-suite/patches/provision-oobe/manifest.json";
+const PROVISION_PRIVAPP_MANIFEST = "apps/app/aosp/native-suite/patches/provision-privapp/manifest.json";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SAFE_APK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk$/;
@@ -1016,6 +1020,12 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   const nativeAppOpsPatch = options.aospRoot === undefined
     ? "skipped"
     : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, NATIVE_APPOPS_MANIFEST);
+  const provisionOobePatch = options.aospRoot === undefined
+    ? "skipped"
+    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, PROVISION_OOBE_MANIFEST);
+  const provisionPrivappPatch = options.aospRoot === undefined
+    ? "skipped"
+    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, PROVISION_PRIVAPP_MANIFEST);
 
   const headlessCoreSha256 = digests.get(HEADLESS_CORE_APK_NAME);
   if (headlessCoreSha256 === undefined) throw new Error("Verified Headless Core digest missing");
@@ -1089,6 +1099,8 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     launcherNoBouncePatch,
     launcherHotseatPatch,
     nativeAppOpsPatch,
+    provisionOobePatch,
+    provisionPrivappPatch,
     wallpaper: {
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
@@ -1126,6 +1138,8 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     launcherNoBouncePatch,
     launcherHotseatPatch,
     nativeAppOpsPatch,
+    provisionOobePatch,
+    provisionPrivappPatch,
     wallpaperSha256: wallpaper.sha256,
     suiteManifestFile: manifestFile,
     suiteManifestSha256: sha256File(manifestFile),

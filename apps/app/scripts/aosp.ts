@@ -1565,7 +1565,13 @@ function validateNativeSuiteModule(enabled: boolean): ModuleCheck {
   const blueprint = `${SUITE_NATIVE_DIR}/Android.bp`;
   const privappFile = `${SUITE_NATIVE_DIR}/privapp-permissions-alpha-native-suite.xml`;
   const defaultPermsFile = `${SUITE_NATIVE_DIR}/default-permissions-alpha-native-suite.xml`;
-  const { present, problems } = checkModuleFiles("native-suite", [blueprint, makefile, privappFile, defaultPermsFile], enabled);
+  const provisionOobeManifest = `${SUITE_NATIVE_DIR}/patches/provision-oobe/manifest.json`;
+  const provisionPrivappManifest = `${SUITE_NATIVE_DIR}/patches/provision-privapp/manifest.json`;
+  const { present, problems } = checkModuleFiles(
+    "native-suite",
+    [blueprint, makefile, privappFile, defaultPermsFile, provisionOobeManifest, provisionPrivappManifest],
+    enabled,
+  );
   if (enabled) {
     for (const file of walkFiles(place(SUITE_NATIVE_DIR))) {
       if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => file.toLowerCase().endsWith(suffix))) {
@@ -1608,6 +1614,27 @@ function validateNativeSuiteModule(enabled: boolean): ModuleCheck {
       for (const choice of ownersChoices) {
         if (defaultPerms.includes(choice)) {
           problems.push(`native-suite default-permissions must not grant owner choice ${choice}`);
+        }
+      }
+      for (const [label, manifestRel, expectedProject] of [
+        ["provision-oobe", provisionOobeManifest, "packages/apps/Provision"],
+        ["provision-privapp", provisionPrivappManifest, "frameworks/base"],
+      ] as const) {
+        const parsed = JSON.parse(readFileSync(place(manifestRel), "utf8")) as unknown;
+        if (!isRecord(parsed) || parsed.project !== expectedProject || typeof parsed.patch !== "string" || typeof parsed.patchSha256 !== "string") {
+          problems.push(`native-suite ${label} manifest has invalid schema or project`);
+          continue;
+        }
+        const patchFile = join(dirname(place(manifestRel)), parsed.patch);
+        if (!existsSync(patchFile) || sha256File(patchFile) !== parsed.patchSha256) {
+          problems.push(`native-suite ${label} patch digest mismatch`);
+          continue;
+        }
+        if (label === "provision-privapp") {
+          const patchText = readFileSync(patchFile, "utf8");
+          if (patchText.includes("com.google.android") || patchText.includes("com.android.vending")) {
+            problems.push("native-suite provision-privapp must never grant privileges to Google packages");
+          }
         }
       }
     }
