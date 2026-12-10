@@ -271,7 +271,7 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "b5b1186c36dd",
+        "fdf3953c9e62",
         "d8183bc3e375",
         "5c5599d3bc0d"
       ],
@@ -320,52 +320,52 @@
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
         "e9b4c2868127",
-        "874228603524"
+        "c1d7e8f4a1da"
       ],
       "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin": [
         "7c2c69d7a621",
-        "eeaf29300808",
-        "88173c85c590"
+        "0db06e4d8922",
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
         "ff98bb9d4aff",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
         "759c8226595b",
         "156996ac25e9",
-        "cbf7f53581cf"
+        "52a607529efc"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "ded78383e1ab",
         "bcd1b83a0537",
-        "538cf995a31f"
+        "010dca89e53a"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "a4e8338818bc"
+        "8ad0662a737b"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
-        "484e9c1a508f",
-        "fd74962ed0f6",
-        "88173c85c590"
+        "b5c51c14bbe7",
+        "7772dfc0daf5",
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",
@@ -25683,7 +25683,7 @@
         "0b500869e0f6"
       ],
       "Story: Deploy an environment without reading a secret into the repository / Reading the secrets generates each missing internal secret once, except in a frozen rollout, and they are complete only when every one is there and fits its environment": [
-        "f4362562d0c2",
+        "16079a010a7c",
         "e56a761b2233",
         "0b500869e0f6"
       ],
@@ -25794,7 +25794,7 @@
         "08db638f58b8"
       ],
       "## Story: Tell whether a deployed environment is ready": [
-        "2d17203f2d0b"
+        "05ffb5d096c2"
       ],
       "Story: Tell whether a deployed environment is ready / Alpha's own cloud is ready only when each public gate passes: the provisioning smoke reads, then the entitlement keys, Alpha's sign-in configuration, the plans and the sign-in return page on the App Link host": [
         "5b084e723fc5",

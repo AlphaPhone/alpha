@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftTurn
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.UrlQueryCodec
+import java.util.Base64
 
 sealed interface SignalApiResult<out T> {
     data class Ok<T>(val value: T) : SignalApiResult<T>
@@ -162,6 +163,59 @@ class SignalApiClient(
         }
     }
 
+    suspend fun sendMediaMessage(
+        chatId: String,
+        text: String,
+        attachments: List<PendingSignalAttachment>,
+    ): SignalApiResult<SignalMessage> {
+        val body = JsonWriter.obj {
+            put("chat", chatId)
+            put("text", text)
+            putArray("attachments") {
+                for (item in attachments) {
+                    addObject {
+                        put("contentType", item.contentType)
+                        put("fileName", item.fileName)
+                        put("dataBase64", Base64.getEncoder().encodeToString(item.bytes))
+                        if (item.width > 0) put("width", item.width)
+                        if (item.height > 0) put("height", item.height)
+                    }
+                }
+            }
+        }
+        return when (val res = agent.post("$ROOT/send-media", body, timeoutMs = MEDIA_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return SignalApiResult.Error("Malformed Signal media send response.")
+                val message = json.objectOrNull("message")?.let(::parseMessage)
+                    ?: return SignalApiResult.Error("Signal media send response missing message receipt.")
+                SignalApiResult.Ok(message)
+            }
+            is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun getAttachment(attachmentId: String): SignalApiResult<SignalAttachmentPayload> {
+        val path = UrlQueryCodec.buildPathWithQuery(
+            "$ROOT/media",
+            listOf("id" to attachmentId.trim()),
+        )
+        return when (val res = agent.get(path, timeoutMs = MEDIA_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return SignalApiResult.Error("Malformed Signal media response.")
+                val attachment = json.objectOrNull("attachment")?.let(::parseAttachment)
+                    ?: return SignalApiResult.Error("Signal media response missing attachment metadata.")
+                val dataBase64 = json.nonBlankStringOrNull("dataBase64")
+                    ?: return SignalApiResult.Error("Signal media response missing attachment bytes.")
+                val bytes = runCatching { Base64.getDecoder().decode(dataBase64) }.getOrNull()
+                    ?: return SignalApiResult.Error("Signal media response contained invalid Base64.")
+                SignalApiResult.Ok(SignalAttachmentPayload(attachment, bytes))
+            }
+            is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
+        }
+    }
+
     suspend fun setFrontChat(chatId: String): SignalApiResult<Unit> {
         val body = JsonWriter.obj { put("chat", chatId) }
         return when (val res = agent.post("$ROOT/front", body)) {
@@ -224,6 +278,7 @@ class SignalApiClient(
         const val ROOT = "/api/signal/account"
         const val DEFAULT_DEVICE_NAME = "Alpha Phone"
         const val LINK_START_TIMEOUT_MS = 20_000L
+        const val MEDIA_TIMEOUT_MS = 30_000L
 
         internal fun parseStatus(json: JsonObject): SignalStatus {
             val state = SignalConnectionState.fromWire(json.stringOrNull("state"))
@@ -261,11 +316,28 @@ class SignalApiClient(
             )
         }
 
+        internal fun parseAttachment(json: JsonObject): SignalAttachment? {
+            val id = json.nonBlankStringOrNull("id") ?: return null
+            val contentType = json.nonBlankStringOrNull("contentType") ?: "application/octet-stream"
+            return SignalAttachment(
+                id = id,
+                contentType = contentType,
+                fileName = json.nonBlankStringOrNull("fileName"),
+                sizeBytes = (json.intOrNull("size") ?: 0).coerceAtLeast(0),
+                width = (json.intOrNull("width") ?: 0).coerceAtLeast(0),
+                height = (json.intOrNull("height") ?: 0).coerceAtLeast(0),
+                caption = json.nonBlankStringOrNull("caption"),
+                cdnNumber = (json.intOrNull("cdnNumber") ?: 0).coerceAtLeast(0),
+                cached = json.boolOrNull("cached") ?: false,
+            )
+        }
+
         internal fun parseMessage(json: JsonObject): SignalMessage? {
             val id = json.nonBlankStringOrNull("id") ?: return null
             val chatId = json.nonBlankStringOrNull("chatId") ?: return null
             val senderId = json.stringOrNull("senderId").orEmpty()
             val text = json.stringOrNull("text").orEmpty()
+            val attachments = json.arrayOrNull("attachments")?.objects()?.mapNotNull(::parseAttachment).orEmpty()
             return SignalMessage(
                 id = id,
                 chatId = chatId,
@@ -275,6 +347,7 @@ class SignalApiClient(
                 text = text,
                 timestamp = json.longOrNull("timestamp") ?: 0L,
                 read = json.boolOrNull("read") ?: false,
+                attachments = attachments,
             )
         }
 

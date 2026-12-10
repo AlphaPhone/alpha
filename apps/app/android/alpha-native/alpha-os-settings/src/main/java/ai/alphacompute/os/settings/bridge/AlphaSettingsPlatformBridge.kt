@@ -41,7 +41,8 @@ data class SettingsBrokerReply(
     val isUnauthorized: Boolean
         get() = status == 401 ||
             errorCode == "credential-invalid" ||
-            errorCode == "unauthenticated"
+            errorCode == "unauthenticated" ||
+            errorCode == "sign-in-required"
 }
 
 data class CorePluginReply(
@@ -358,7 +359,7 @@ class AndroidSettingsPlatformBridge(
                 )
             }
         }
-        val bodyBytes = bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+        val bodyBytes = encodeOptionalCloudBody(bodyJson)
         val packed = runCatching {
             PfdStreams.pack(bodyBytes, AlphaIpcContract.MAX_PFD_BODY_BYTES)
         }.getOrNull()
@@ -566,6 +567,9 @@ class AndroidSettingsPlatformBridge(
     }
 
     companion object {
+        internal fun encodeOptionalCloudBody(bodyJson: String?): ByteArray? =
+            bodyJson?.takeIf { it.isNotEmpty() }?.toByteArray(StandardCharsets.UTF_8)
+
         fun parseCorePluginEnvelope(raw: String?): CorePluginReply {
             val obj = SettingsJson.parseObject(raw)
                 ?: return CorePluginReply(

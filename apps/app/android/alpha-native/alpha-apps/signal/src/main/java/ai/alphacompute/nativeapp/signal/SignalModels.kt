@@ -66,6 +66,73 @@ data class SignalChat(
         get() = type.equals("group", ignoreCase = true)
 }
 
+data class SignalAttachment(
+    val id: String,
+    val contentType: String,
+    val fileName: String? = null,
+    val sizeBytes: Int = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    val caption: String? = null,
+    val cdnNumber: Int = 0,
+    val cached: Boolean = false,
+) {
+    val isImage: Boolean
+        get() = contentType.startsWith("image/", ignoreCase = true)
+
+    val displayName: String
+        get() = fileName?.takeIf { it.isNotBlank() } ?: if (isImage) "Photo" else "Attachment"
+}
+
+data class PendingSignalAttachment(
+    val localId: String,
+    val contentType: String,
+    val fileName: String,
+    val bytes: ByteArray,
+    val width: Int = 0,
+    val height: Int = 0,
+) {
+    val sizeBytes: Int
+        get() = bytes.size
+
+    val isImage: Boolean
+        get() = contentType.startsWith("image/", ignoreCase = true)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is PendingSignalAttachment) return false
+        return localId == other.localId &&
+            contentType == other.contentType &&
+            fileName == other.fileName &&
+            width == other.width &&
+            height == other.height &&
+            bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int {
+        var result = localId.hashCode()
+        result = 31 * result + contentType.hashCode()
+        result = 31 * result + fileName.hashCode()
+        result = 31 * result + width
+        result = 31 * result + height
+        result = 31 * result + bytes.contentHashCode()
+        return result
+    }
+}
+
+data class SignalAttachmentPayload(
+    val attachment: SignalAttachment,
+    val bytes: ByteArray,
+) {
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is SignalAttachmentPayload) return false
+        return attachment == other.attachment && bytes.contentEquals(other.bytes)
+    }
+
+    override fun hashCode(): Int = 31 * attachment.hashCode() + bytes.contentHashCode()
+}
+
 data class SignalMessage(
     val id: String,
     val chatId: String,
@@ -75,9 +142,32 @@ data class SignalMessage(
     val text: String,
     val timestamp: Long,
     val read: Boolean,
+    val attachments: List<SignalAttachment> = emptyList(),
 ) {
     val isOutbound: Boolean
         get() = direction.equals("outbound", ignoreCase = true)
+
+    val previewLabel: String
+        get() {
+            if (text.isNotBlank()) return text
+            val first = attachments.firstOrNull() ?: return ""
+            return when {
+                first.isImage -> if (attachments.size > 1) "[Photos]" else "[Photo]"
+                !first.fileName.isNullOrBlank() -> "[File: ${first.fileName}]"
+                else -> "[File]"
+            }
+        }
+}
+
+fun formatSignalAttachmentSize(sizeBytes: Int): String {
+    if (sizeBytes <= 0) return ""
+    val kb = 1024.0
+    val mb = 1024.0 * 1024.0
+    return when {
+        sizeBytes < 1024 -> "$sizeBytes B"
+        sizeBytes < 1024 * 1024 -> String.format(Locale.US, "%.0f KB", sizeBytes / kb)
+        else -> String.format(Locale.US, "%.1f MB", sizeBytes / mb)
+    }
 }
 
 data class SignalSearchResult(
