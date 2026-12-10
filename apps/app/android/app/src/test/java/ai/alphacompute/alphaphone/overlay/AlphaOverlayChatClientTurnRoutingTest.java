@@ -15,6 +15,7 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -545,10 +546,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     .put("failureKind", "timeout")
                     + "\n\n",
                 null
-            ),
-            new StreamResponse(502, "<html>502 Bad Gateway</html>", null),
-            new StreamResponse(503, null, null),
-            new StreamResponse(504, null, null)
+            )
         );
 
         for (int i = 0; i < transientFirstResponses.size(); i++) {
@@ -589,8 +587,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
-    @Test
-    public void streamRestartBeforeOutputRetriesOnceSilentlyAfterChannelReopens() throws Exception {
+    private void assertAgentRestartBeforeOutputIsNotRetried() throws Exception {
         ChannelPolicy policy = new ChannelPolicy();
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
@@ -661,9 +658,9 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             CountDownLatch latch = listener.resetLatch();
             client.sendPrompt("Check calendar", null, false, false, null, null);
             assertTrue(latch.await(5, TimeUnit.SECONDS));
-            assertEquals(2, streamAttempts.get());
-            assertEquals(List.of("Recovered after stream restart."), listener.replies);
-            assertTrue(listener.errors.isEmpty());
+            assertEquals(1, streamAttempts.get());
+            assertTrue(listener.replies.isEmpty());
+            assertEquals(1, listener.errors.size());
         }
     }
 
@@ -704,7 +701,12 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
     }
 
     @Test
-    public void partialOutputToolActivityOrExplicitTransientFalseNeverAutoRetry() throws Exception {
+    public void nonTransientOrExplicitNonTransientOrMutatedResponsesNeverAutoRetry() throws Exception {
+        List<StreamResponse> gatewayResponses = List.of(
+            new StreamResponse(502, "<html>502 Bad Gateway</html>", null),
+            new StreamResponse(503, null, null),
+            new StreamResponse(504, null, null)
+        );
         List<String> unsafeStreams = List.of(
             "data: " + new JSONObject().put("type", "token").put("text", "Halfway ") + "\n\n"
                 + "data: " + new JSONObject().put("type", "error").put("code", "ECONNRESET") + "\n\n",
@@ -729,8 +731,13 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 .put("actionResults", new JSONArray().put(new JSONObject().put("action", "SET_ALARM"))) + "\n\n"
         );
 
-        for (int i = 0; i < unsafeStreams.size(); i++) {
-            String sse = unsafeStreams.get(i);
+        List<StreamResponse> responses = new ArrayList<>(gatewayResponses);
+        for (String sse : unsafeStreams) {
+            responses.add(new StreamResponse(200, sse, null));
+        }
+
+        for (int i = 0; i < responses.size(); i++) {
+            StreamResponse response = responses.get(i);
             AtomicInteger createCount = new AtomicInteger();
             List<String> streamPaths = new CopyOnWriteArrayList<>();
             AtomicInteger attempts = new AtomicInteger();
@@ -739,7 +746,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 streamPaths,
                 (reqPath, promptText) -> {
                     attempts.incrementAndGet();
-                    return new StreamResponse(200, sse, null);
+                    return response;
                 }
             );
             assertTrue(channel.open(1L, "unsafe-" + i, Path.of("/tmp/unsafe-" + i + ".sock")));
@@ -754,6 +761,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 assertEquals("case " + i, 1, listener.errors.size());
             }
         }
+        assertAgentRestartBeforeOutputIsNotRetried();
     }
 
     @Test
@@ -837,7 +845,11 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             (reqPath, promptText) -> {
                 attempts.incrementAndGet();
                 firstAttemptFinished.countDown();
-                return new StreamResponse(502, null, null);
+                return new StreamResponse(
+                    200,
+                    "data: " + new JSONObject().put("type", "error").put("code", "ECONNRESET") + "\n\n",
+                    null
+                );
             }
         );
         assertTrue(channel.open(1L, "cancel-backoff", Path.of("/tmp/cancel-backoff.sock")));

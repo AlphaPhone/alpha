@@ -78,7 +78,10 @@ public final class AlphaOverlayErrorUxTest {
             int call = streamCalls.incrementAndGet();
             if (call <= 2) {
                 failedAttemptDone.countDown();
-                return new TurnResponse(502, null);
+                return new TurnResponse(
+                    200,
+                    "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "provider_issue").put("planAction", "retry") + "\n\n"
+                );
             }
             retryAttemptDone.countDown();
             return new TurnResponse(

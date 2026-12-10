@@ -1457,7 +1457,7 @@ class OverlayStateTest {
     }
 
     @Test
-    fun chatFailureFormatting_surfacesActionableNoAiEngineMessage() {
+    fun chatFailureFormatting_mapsFailureKindsAndStatusesToTheirMessages() {
         assertEquals(
             AlphaOverlayBrokerProtocol.PROVIDER_ISSUE_MESSAGE,
             AlphaOverlayBrokerProtocol.formatChatFailureMessage(

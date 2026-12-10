@@ -2727,9 +2727,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         && !reply.hasActivityOrOutput()
                         && finalText.isEmpty()
                         && ((failedStatus >= 400 && isRetryableHttpFailure(failedStatus, effectiveErrorBody))
-                            || (failedStatus < 400 && isRetryableBufferedFailure(effectiveErrorBody))
-                            || (!ended && outcome != null && outcome.kind() == OutcomeKind.FAILED
-                                && outcome.code() == FailCode.RESTARTED));
+                            || (failedStatus < 400 && isRetryableBufferedFailure(effectiveErrorBody)));
                     if (retryableTransient && terminalReported.compareAndSet(false, true)) {
                         done.complete(StreamTurnResult.TRANSIENT_RETRY);
                         return;
@@ -3476,7 +3474,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
             }
         }
-        return status == 502 || status == 503 || status == 504;
+        return false;
     }
 
     private static boolean isExplicitlyNonTransient(JSONObject obj) {
