@@ -1727,11 +1727,11 @@ public final class AlphaHeadlessDeviceActionClientTest {
                     .put("timeZone", "America/Los_Angeles"))
         );
         assertEquals(
-            AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
             client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calCalls, calProp), 1L, failIfReviewed)
                 .get(0).get(5, TimeUnit.SECONDS)
         );
-        assertEquals(0, reviewCount.get());
+        assertEquals(1, reviewCount.get());
 
         List<RecordedRpc> smsBodyCalls = new ArrayList<>();
         JSONObject smsBodyProp = proposalJson(
@@ -1751,7 +1751,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(smsBodyCalls, smsBodyProp), 1L, failIfReviewed)
                 .get(0).get(5, TimeUnit.SECONDS)
         );
-        assertEquals(1, reviewCount.get());
+        assertEquals(2, reviewCount.get());
 
         List<RecordedRpc> deleteCalls = new ArrayList<>();
         JSONObject deleteProp = proposalJson(
@@ -1767,7 +1767,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(deleteCalls, deleteProp), 1L, failIfReviewed)
                 .get(0).get(5, TimeUnit.SECONDS)
         );
-        assertEquals(2, reviewCount.get());
+        assertEquals(3, reviewCount.get());
 
         List<RecordedRpc> workflowCalls = new ArrayList<>();
         JSONObject workflowProp = proposalJson(
@@ -1784,7 +1784,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(workflowCalls, workflowProp), 1L, failIfReviewed)
                 .get(0).get(5, TimeUnit.SECONDS)
         );
-        assertEquals(3, reviewCount.get());
+        assertEquals(4, reviewCount.get());
 
         askFirst.set(true);
         List<RecordedRpc> navAskCalls = new ArrayList<>();
@@ -1801,7 +1801,7 @@ public final class AlphaHeadlessDeviceActionClientTest {
             client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(navAskCalls, navAskProp), 1L, failIfReviewed)
                 .get(0).get(5, TimeUnit.SECONDS)
         );
-        assertEquals(4, reviewCount.get());
+        assertEquals(5, reviewCount.get());
     }
 
     @Test public void pollAndReviewPendingProposalsOrdersDescResultsOldestToNewestWithTrackedIds() throws Exception {

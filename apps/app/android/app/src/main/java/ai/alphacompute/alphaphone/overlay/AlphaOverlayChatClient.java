@@ -2060,7 +2060,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return new JSONObject().put("text", text).put("metadata", metaCopy);
     }
 
-    static boolean queryAskBeforeActingEnabled(Context context) {
+    /** Reads the owner's Ask-before-Alpha-acts preference from Core's shared choices store; an unreadable document asks first. */
+    public static boolean queryAskBeforeActingEnabled(Context context) {
         String document = AlphaPreferencesProvider.readForCore(context, AlphaIpcContract.KEY_PREFERENCES);
         if (document == null) return false;
         try {

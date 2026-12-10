@@ -1533,8 +1533,6 @@ public final class AlphaHeadlessDeviceActionClient {
             || op instanceof BrowserSearchOperation
             || op instanceof OpenViewOperation
             || op instanceof PhoneKeypadOperation
-            || op instanceof CalendarCreateLocalOperation
-            || op instanceof ContactCreateOperation
             || op instanceof ContactShowOperation) {
             return true;
         }

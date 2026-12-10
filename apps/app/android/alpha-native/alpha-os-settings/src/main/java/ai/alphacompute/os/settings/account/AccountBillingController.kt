@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.account
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaGoogleConnect
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
@@ -1074,7 +1075,7 @@ class AccountBillingController(
     fun connectGoogleAccount() {
         launchAction("connect-google") {
             val returnState = idempotencyKeyProvider()
-            val redirectUrl = "$GOOGLE_CONNECT_RETURN_BASE?state=$returnState"
+            val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$returnState"
             val body = SettingsJson.obj(
                 "capabilities" to SettingsJson.stringArray(DEFAULT_GOOGLE_CAPABILITIES),
                 "redirectUrl" to SettingsJson.quote(redirectUrl),
@@ -1293,7 +1294,6 @@ class AccountBillingController(
         const val PATH_AUTH_ME = "/api/auth/me"
         const val PATH_AGENT_STATUS = "/api/status"
         const val PATH_USER = "/api/v1/user"
-        const val GOOGLE_CONNECT_RETURN_BASE = "https://cloud.alphaphone.dev/alphaphone/connect/return"
         private const val AGENT_REHANDSHAKE_ATTEMPTS = 3
         const val PATH_BILLING_LIMITS = "/api/v1/billing/limits"
         const val PATH_SUBSCRIPTION_PLANS = "/api/v1/subscriptions/plans"

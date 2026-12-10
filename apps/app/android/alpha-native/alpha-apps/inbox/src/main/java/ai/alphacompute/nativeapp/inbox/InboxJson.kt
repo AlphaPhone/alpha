@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.inbox
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaGoogleConnect
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import java.util.UUID
 
@@ -240,8 +241,6 @@ object InboxJsonCodec {
         )
     }
 
-    const val GOOGLE_CONNECT_RETURN_BASE = "https://cloud.alphaphone.dev/alphaphone/connect/return"
-
     val DEFAULT_GOOGLE_CAPABILITIES: List<String> = listOf(
         "google.basic_identity",
         "google.calendar.read",
@@ -255,7 +254,7 @@ object InboxJsonCodec {
 
     fun encodeConnectInitiateBody(returnState: String = UUID.randomUUID().toString()): String {
         val safeState = returnState.trim().ifEmpty { UUID.randomUUID().toString() }
-        val redirectUrl = "$GOOGLE_CONNECT_RETURN_BASE?state=$safeState"
+        val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$safeState"
         val capsJson = DEFAULT_GOOGLE_CAPABILITIES.joinToString(",") { "\"$it\"" }
         return """{"capabilities":[$capsJson],"redirectUrl":"${BinderJsonCodec.escape(redirectUrl)}"}"""
     }

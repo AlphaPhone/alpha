@@ -364,6 +364,8 @@ class AlphaAgentTransportTest {
         assertTrue(AlphaShareChoices.askBeforeActing("""{"askFirst":true,"images":false,"shares":[]}"""))
         assertTrue(AlphaShareChoices.askBeforeActing("""{"images":true}"""))
         assertTrue(AlphaShareChoices.askBeforeActing("not json"))
+        assertTrue(AlphaShareChoices.askBeforeActing("""{"askFirst":false,"""))
+        assertTrue(AlphaShareChoices.askBeforeActing("""{"shares":[}"askFirst":false}"""))
 
         val onConv = BinderJsonCodec.buildConversationMessageBody(
             prompt = "Delete alarm",

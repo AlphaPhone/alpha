@@ -2,9 +2,9 @@ package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessLocationProvider;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
-import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
+import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
@@ -705,17 +705,6 @@ public final class AlphaHeadlessViewOpenHandler {
         return List.copyOf(views);
     }
 
-    /** Reads the owner's Ask-before-Alpha-acts preference from Core's shared choices store (fail-closed on unreadable JSON). */
-    public static boolean queryAskBeforeActingEnabled(Context context) {
-        String document = AlphaPreferencesProvider.readForCore(context, AlphaIpcContract.KEY_PREFERENCES);
-        if (document == null) return false;
-        try {
-            return !Boolean.FALSE.equals(new JSONObject(document).opt("askFirst"));
-        } catch (JSONException unreadable) {
-            return true;
-        }
-    }
-
     /** Enriches an in-process Headless Core turn payload with view delivery, timezone, local day, and fail-closed location. */
     public static boolean enrichTurnPayload(Context context, JSONObject payload, String clientId) {
         if (context == null || payload == null || !BuildConfig.ALPHA_CORE_HEADLESS) return false;
@@ -729,7 +718,7 @@ public final class AlphaHeadlessViewOpenHandler {
         AlphaHeadlessLocationProvider.LocationFix locationFix =
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
-        boolean askBeforeActing = queryAskBeforeActingEnabled(appContext);
+        boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
         boolean enriched = enrichTurnPayload(
             payload,
             clientId,
@@ -932,7 +921,7 @@ public final class AlphaHeadlessViewOpenHandler {
         AlphaHeadlessLocationProvider.LocationFix locationFix =
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
-        boolean askBeforeActing = queryAskBeforeActingEnabled(appContext);
+        boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
         EnrichedTurnBody enriched = enrichTurnBodyBytes(
             method,
             path,
