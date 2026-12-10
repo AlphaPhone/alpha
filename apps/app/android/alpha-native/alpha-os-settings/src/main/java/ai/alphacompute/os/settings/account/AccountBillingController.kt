@@ -231,25 +231,23 @@ class AccountBillingController(
 
     fun onActivityResumed() {
         val current = _state.value
-        val billingPending = awaitingBillingReturn
-        if (billingPending) {
-            handleBillingReturned(null)
-        }
-        if (current.awaitingGoogleReturn || current.awaitingSignInReturn) {
-            val triggerRehandshake = current.awaitingSignInReturn
+        val signInPending = current.awaitingGoogleReturn || current.awaitingSignInReturn
+        val triggerRehandshake = current.awaitingSignInReturn
+        if (signInPending) {
             _state.update {
                 it.copy(
                     awaitingGoogleReturn = false,
                     awaitingSignInReturn = false,
                 )
             }
-            if (!billingPending) {
-                refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
-            }
+        }
+        when {
+            awaitingBillingReturn -> handleBillingReturned(null, triggerAgentRehandshake = triggerRehandshake)
+            signInPending -> refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
         }
     }
 
-    private fun handleBillingReturned(eventPayload: String?) {
+    private fun handleBillingReturned(eventPayload: String?, triggerAgentRehandshake: Boolean = false) {
         awaitingBillingReturn = false
         val payloadSession = SettingsJson.parseObject(eventPayload)
             ?.str("session")
@@ -279,7 +277,7 @@ class AccountBillingController(
                     }
                 }
             }
-            refresh(force = true)
+            refresh(force = true, triggerAgentRehandshake = triggerAgentRehandshake)
         }
     }
 

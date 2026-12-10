@@ -131,7 +131,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
         autoLaunched = intent?.getBooleanExtra(AlphaOobeContract.EXTRA_AUTO_LAUNCH, false) == true
         resumedFromBrowserReturn = intent?.getBooleanExtra(AlphaOobeContract.EXTRA_RESUME_RETURN, false) == true
         if (savedInstanceState == null) {
-            viewModel.resetOobeToWelcomePreview()
+            if (!resumedFromBrowserReturn) {
+                viewModel.resetOobeToWelcomePreview()
+            }
             viewModel.refreshAccountBilling()
             viewModel.refreshLocalAiStatus()
         }
@@ -255,7 +257,6 @@ class AlphaWelcomeActivity : ComponentActivity() {
         viewModel.refreshOobePermissions()
         viewModel.refreshOobeDeviceBasics()
         viewModel.onSettingsResumed()
-        viewModel.refreshAccountBilling()
     }
 }
 

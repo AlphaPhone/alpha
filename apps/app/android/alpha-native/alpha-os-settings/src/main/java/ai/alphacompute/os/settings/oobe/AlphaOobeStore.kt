@@ -27,6 +27,7 @@ object AlphaOobeContract {
     const val KEY_OOBE_COMPLETED_AT_MS = "alpha_oobe_completed_at_ms"
     const val KEY_DEVICE_CONFIGURED = "alpha_device_configured"
     const val KEY_PREFERRED_ENGINE = "alpha_oobe_preferred_engine"
+    const val KEY_ACTIVE_STEP = "alpha_oobe_active_step"
     const val PROVIDER_AUTHORITY = "ai.alphacompute.os.settings.oobe"
     const val PATH_STATUS = "/status"
     const val STATUS_URI = "content://ai.alphacompute.os.settings.oobe/status"
@@ -41,6 +42,8 @@ interface OobePreferences {
     fun isDeviceConfiguredFlag(): Boolean
     fun setDeviceConfiguredFlag(configured: Boolean)
     fun preferredEngineId(): String?
+    fun activeStepName(): String?
+    fun setActiveStepName(stepName: String)
 }
 
 class AndroidOobePreferences(context: Context) : OobePreferences {
@@ -72,6 +75,13 @@ class AndroidOobePreferences(context: Context) : OobePreferences {
 
     override fun preferredEngineId(): String? =
         prefs.getString(AlphaOobeContract.KEY_PREFERRED_ENGINE, null)
+
+    override fun activeStepName(): String? =
+        prefs.getString(AlphaOobeContract.KEY_ACTIVE_STEP, null)
+
+    override fun setActiveStepName(stepName: String) {
+        prefs.edit().putString(AlphaOobeContract.KEY_ACTIVE_STEP, stepName).apply()
+    }
 }
 
 interface OobeSystemAdapter {
