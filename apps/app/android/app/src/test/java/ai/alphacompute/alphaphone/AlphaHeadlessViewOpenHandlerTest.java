@@ -494,7 +494,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-08",
             fix,
-            false
+            false,
+            null
         ));
 
         JSONObject meta = payload.getJSONObject("metadata");
@@ -527,7 +528,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-08",
             fix,
-            true
+            true,
+            null
         ));
         JSONObject sensitiveMeta = sensitivePayload.getJSONObject("metadata");
         assertEquals("America/Los_Angeles", sensitiveMeta.getString("timezone"));
@@ -544,7 +546,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/New_York",
             "2026-12-08",
             null,
-            false
+            false,
+            null
         ));
         JSONObject noFixMeta = noFixPayload.getJSONObject("metadata");
         assertEquals("America/New_York", noFixMeta.getString("timezone"));
@@ -565,7 +568,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-08",
             fix,
-            false
+            false,
+            null
         );
         JSONObject preservedObs = existingObsPayload.getJSONObject("metadata").getJSONObject("observation");
         assertEquals("notes", preservedObs.getString("view"));
@@ -761,7 +765,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-09",
             null,
-            false
+            false,
+            null
         );
 
         JSONObject meta = payload.getJSONObject("metadata");
@@ -1318,6 +1323,16 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             )
         );
         assertEquals(
+            "home",
+            AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
+                new JSONObject().put("overlayContext", new JSONObject().put("packageName", "ai.alphacompute.alphaphone")),
+                "{\"packageName\":\"ai.alphacompute.native.notes\",\"view\":\"notes\"}",
+                "ai.alphacompute.native.notes",
+                policy,
+                "ai.alphacompute.alphaphone"
+            )
+        );
+        assertEquals(
             "clock",
             AlphaHeadlessViewOpenHandler.resolveForegroundObservationView(
                 null,
@@ -1363,7 +1378,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-09",
             null,
-            false
+            false,
+            null
         ));
         assertEquals("notes", notesTurn.getJSONObject("metadata").getJSONObject("observation").getString("view"));
 
@@ -1391,7 +1407,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-09",
             null,
-            false
+            false,
+            null
         ));
         JSONObject externalObs = externalTurn.getJSONObject("metadata").getJSONObject("observation");
         assertEquals("external", externalObs.getString("view"));
@@ -1408,7 +1425,8 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             "America/Los_Angeles",
             "2026-12-09",
             null,
-            false
+            false,
+            null
         ));
         assertEquals("home", launcherTurn.getJSONObject("metadata").getJSONObject("observation").getString("view"));
 

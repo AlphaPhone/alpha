@@ -212,7 +212,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
                 Map.of("x-eliza-device-id", "agent-1"),
                 (method, path, body) -> AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
                     method, path, body, clientId, List.of("home", "notes", "browser"),
-                    "America/Los_Angeles", "2026-12-09", null, false)
+                    "America/Los_Angeles", "2026-12-09", null, false, null)
             );
 
         assertEquals(clientId, prepared.viewClientId());
@@ -238,7 +238,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
                 "{}".getBytes(StandardCharsets.UTF_8),
                 Map.of(),
                 (method, path, body) -> AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
-                    method, path, body, clientId, List.of("home"), "UTC", "2026-12-09", null, false)
+                    method, path, body, clientId, List.of("home"), "UTC", "2026-12-09", null, false, null)
             );
         assertNull(nonChat.viewClientId());
         assertEquals("{}", new String(nonChat.body(), StandardCharsets.UTF_8));

@@ -744,19 +744,6 @@ public final class AlphaHeadlessViewOpenHandler {
         return enrichTurnPayload(payload, clientId, uiViews, timeZoneId, null, null, false, null);
     }
 
-    /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, and fail-closed location context. */
-    public static boolean enrichTurnPayload(
-        JSONObject payload,
-        String clientId,
-        List<String> uiViews,
-        String timeZoneId,
-        String localDay,
-        AlphaHeadlessLocationProvider.LocationFix locationFix,
-        boolean sensitive
-    ) {
-        return enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, null);
-    }
-
     /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, location, and active foreground view. */
     public static boolean enrichTurnPayload(
         JSONObject payload,
@@ -811,17 +798,6 @@ public final class AlphaHeadlessViewOpenHandler {
         } catch (JSONException invalid) {
             return false;
         }
-    }
-
-    /** Attaches timezone, local day, and fail-closed location to {@code metadata} and {@code metadata.observation}. */
-    public static boolean attachLocationAndTimeMetadata(
-        JSONObject metadata,
-        String timeZoneId,
-        String localDay,
-        AlphaHeadlessLocationProvider.LocationFix locationFix,
-        boolean sensitive
-    ) {
-        return attachLocationAndTimeMetadata(metadata, timeZoneId, localDay, locationFix, sensitive, null);
     }
 
     /** Attaches timezone, local day, fail-closed location, and active foreground view to {@code metadata} and {@code metadata.observation}. */
@@ -951,32 +927,6 @@ public final class AlphaHeadlessViewOpenHandler {
         return enrichTurnBodyBytes(method, path, body, clientId, uiViews, timeZoneId, null, null, false, null);
     }
 
-    /** Pure overload enriching JSON turn bytes with view delivery, timezone, day, and fail-closed location context. */
-    public static EnrichedTurnBody enrichTurnBodyBytes(
-        String method,
-        String path,
-        byte[] body,
-        String clientId,
-        List<String> uiViews,
-        String timeZoneId,
-        String localDay,
-        AlphaHeadlessLocationProvider.LocationFix locationFix,
-        boolean sensitive
-    ) {
-        return enrichTurnBodyBytes(
-            method,
-            path,
-            body,
-            clientId,
-            uiViews,
-            timeZoneId,
-            localDay,
-            locationFix,
-            sensitive,
-            null
-        );
-    }
-
     /** Pure overload enriching JSON turn bytes with view delivery, timezone, day, location, and active foreground view. */
     public static EnrichedTurnBody enrichTurnBodyBytes(
         String method,
@@ -1058,10 +1008,10 @@ public final class AlphaHeadlessViewOpenHandler {
         if (metadata != null) {
             JSONObject overlayContext = metadata.optJSONObject("overlayContext");
             if (overlayContext != null) {
-                overlayPackage = nonOverlayPackageOrNull(overlayContext.optString("packageName", ""));
+                overlayPackage = foregroundPackageOrNull(overlayContext.optString("packageName", ""), defaultHomePackage);
             }
         }
-        String a11yPackage = nonOverlayPackageOrNull(accessibilityForegroundPackage);
+        String a11yPackage = foregroundPackageOrNull(accessibilityForegroundPackage, defaultHomePackage);
 
         String ctxPackage = null;
         String ctxView = null;
@@ -1100,11 +1050,11 @@ public final class AlphaHeadlessViewOpenHandler {
         AlphaSuitePolicy policy,
         String defaultHomePackage
     ) {
-        String pkg = nonOverlayPackageOrNull(packageName);
-        if (pkg == null) return null;
-        if (isLauncherPackage(pkg, defaultHomePackage)) {
+        if (isLauncherPackage(packageName, defaultHomePackage)) {
             return OBSERVATION_VIEW_HOME;
         }
+        String pkg = nonOverlayPackageOrNull(packageName);
+        if (pkg == null) return null;
         String direct = PACKAGE_TO_OBSERVATION_VIEW.get(pkg);
         if (direct != null) {
             return direct;
@@ -1136,6 +1086,12 @@ public final class AlphaHeadlessViewOpenHandler {
             return true;
         }
         return KNOWN_LAUNCHER_PACKAGES.contains(pkg);
+    }
+
+    private static String foregroundPackageOrNull(String packageName, String defaultHomePackage) {
+        return isLauncherPackage(packageName, defaultHomePackage)
+            ? packageName.trim()
+            : nonOverlayPackageOrNull(packageName);
     }
 
     private static String nonOverlayPackageOrNull(String packageName) {
