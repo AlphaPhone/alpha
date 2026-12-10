@@ -25,6 +25,8 @@ import android.util.Log;
 public final class AlphaFloatingOverlayService extends Service {
     public static final String ACTION_HANDOFF_VOICE = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE";
     public static final String EXTRA_HANDOFF_SOURCE = "handoff_source";
+    public static final String EXTRA_HANDOFF_CONVERSATION = "handoff_conversation";
+    public static final String EXTRA_HANDOFF_HEARD = "handoff_heard";
 
     private static final String TAG = "AlphaFloatingOverlaySvc";
     private static final String CHANNEL_ID = "alpha-floating-overlay";
@@ -33,6 +35,7 @@ public final class AlphaFloatingOverlayService extends Service {
     private static volatile AlphaFloatingOverlayService activeInstance;
     private static volatile boolean voiceMicActive;
     private static volatile boolean voicePlaybackActive;
+    private static volatile boolean microphoneRefused;
 
     private Handler mainHandler;
     private int activeForegroundTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
@@ -155,7 +158,11 @@ public final class AlphaFloatingOverlayService extends Service {
         controller.attachFallbackService(this);
         if (intent != null && ACTION_HANDOFF_VOICE.equals(intent.getAction())) {
             String source = intent.getStringExtra(EXTRA_HANDOFF_SOURCE);
-            controller.continueVoiceFromHandoff(source == null || source.isBlank() ? "native-handoff" : source);
+            controller.continueVoiceFromHandoff(
+                source == null || source.isBlank() ? "native-handoff" : source,
+                intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION),
+                intent.getStringExtra(EXTRA_HANDOFF_HEARD)
+            );
         }
         return START_STICKY;
     }
@@ -188,28 +195,37 @@ public final class AlphaFloatingOverlayService extends Service {
         }
         boolean hasRecordAudio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         int types = resolveForegroundServiceTypes(hasRecordAudio, voiceMicActive, voicePlaybackActive);
+        boolean listening = (types & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0;
         String contentText = voiceMicActive
-            ? "Listening across apps"
+            ? (listening || !microphoneRefused ? "Listening across apps" : "Open Ask Alpha to keep listening")
             : (voicePlaybackActive ? "Speaking across apps" : "Ready on screen");
-        Notification notification = new Notification.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.notification_icon)
-            .setContentTitle("Ask Alpha")
-            .setContentText(contentText)
-            .setOngoing(true)
-            .build();
+        Notification notification = notification(contentText);
         if (Build.VERSION.SDK_INT >= 34) {
             try {
                 startForeground(NOTIFICATION_ID, notification, types);
                 activeForegroundTypes = types;
+                if (listening || !voiceMicActive) microphoneRefused = false;
             } catch (SecurityException refused) {
                 int fallbackTypes = resolveForegroundServiceTypes(false, false, voicePlaybackActive);
-                startForeground(NOTIFICATION_ID, notification, fallbackTypes);
-                activeForegroundTypes = fallbackTypes;
                 Log.w(TAG, "Microphone FGS promotion unavailable: " + refused.getMessage());
+                boolean firstRefusal = !microphoneRefused;
+                microphoneRefused = true;
+                startForeground(NOTIFICATION_ID, notification("Open Ask Alpha to keep listening"), fallbackTypes);
+                activeForegroundTypes = fallbackTypes;
+                if (firstRefusal) AlphaFloatingOverlayController.shared(this).onMicrophoneKeepRefused();
             }
         } else {
             startForeground(NOTIFICATION_ID, notification);
             activeForegroundTypes = types;
         }
+    }
+
+    private Notification notification(String contentText) {
+        return new Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.notification_icon)
+            .setContentTitle("Ask Alpha")
+            .setContentText(contentText)
+            .setOngoing(true)
+            .build();
     }
 }

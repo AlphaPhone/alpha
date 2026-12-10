@@ -1230,12 +1230,14 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test
-    public void sheetCollapseRetiresBothActiveRecordingAndPendingRecognition() throws JSONException {
+    public void sheetCollapseKeepsTheOwnersRecordingAndOnlyClosingAbandonsIt() throws JSONException {
         List<String> calls = new ArrayList<>();
         List<Consumer<JSONObject>> recordingStarts = new ArrayList<>();
         List<Consumer<JSONObject>> recognized = new ArrayList<>();
         List<String> recordingIds = new ArrayList<>();
+        List<String> carried = new ArrayList<>();
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
             calls.add(plugin + "." + method);
@@ -1252,15 +1254,17 @@ public final class AlphaOverlayChatClientVoiceTest {
 
         try {
             client.toggleVoiceInput(listener.transcripts::add);
+            recordingStarts.get(0).accept(new JSONObject().put("recordingId", "talk-capture"));
             client.onSheetCollapsed(true);
+            client.carrySheetVoiceCapture(carried::add);
+            assertEquals(List.of("AlphaVoiceCloud.startRecording"), calls);
+            assertTrue(client.isVoiceActivityActive());
+            assertTrue(listener.listeningStates.get(listener.listeningStates.size() - 1));
 
-            assertEquals(
-                List.of("AlphaVoiceCloud.startRecording", "AlphaVoiceCloud.cancelRecording"),
-                calls
-            );
+            client.toggleAmbientVoiceInput(transcript -> { throw new AssertionError(transcript); });
+            recognized.get(0).accept(new JSONObject().put("text", "kept after the sheet closed"));
+            assertEquals(List.of("kept after the sheet closed"), carried);
             assertTrue(listener.transcripts.isEmpty());
-            assertFalse(listener.listeningStates.get(listener.listeningStates.size() - 1));
-            assertEquals("", listener.statusTexts.get(listener.statusTexts.size() - 1));
 
             client.toggleVoiceInput(listener.transcripts::add);
             recordingStarts.get(1).accept(new JSONObject().put("recordingId", "old-capture"));
@@ -1271,17 +1275,42 @@ public final class AlphaOverlayChatClientVoiceTest {
             client.toggleVoiceInput(listener.transcripts::add);
             recordingStarts.get(2).accept(new JSONObject().put("recordingId", "current-capture"));
             recordingStarts.get(0).accept(new JSONObject().put("recordingId", "late-start"));
-            recognized.get(0).accept(new JSONObject().put("text", "late transcript"));
+            recognized.get(1).accept(new JSONObject().put("text", "late transcript"));
             assertTrue(listener.transcripts.isEmpty());
             assertEquals("Listening...", listener.statusTexts.get(listener.statusTexts.size() - 1));
             client.toggleVoiceInput(listener.transcripts::add);
-            assertEquals(List.of("old-capture", "current-capture"), recordingIds);
+            assertEquals(List.of("talk-capture", "old-capture", "current-capture"), recordingIds);
 
-            recognized.get(1).accept(new JSONObject().put("text", "current transcript"));
-            recognized.get(1).accept(new JSONObject().put("text", "duplicate transcript"));
+            recognized.get(2).accept(new JSONObject().put("text", "current transcript"));
+            recognized.get(2).accept(new JSONObject().put("text", "duplicate transcript"));
             assertEquals(List.of("current transcript"), listener.transcripts);
         } finally {
             client.close();
+        }
+    }
+
+    @Test
+    public void aSpokenTurnStillThinkingKeepsVoiceThroughACollapseUntilItSettles() throws Exception {
+        AgentChannel unopened = new AgentChannel(new ChannelPolicy(), new AgentSocketClient(path -> {
+            throw new IOException("agent not running");
+        }, System::nanoTime));
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> true)) {
+            client.configureAgentForTest(() -> unopened, () -> {}, ready -> () -> {}, 300L, 20L);
+            client.sendPrompt("Open Signal and tell me when it is ready", null, false, true, null, null);
+            assertTrue(client.isVoiceActivityActive());
+            client.onSheetCollapsed(true);
+            assertTrue(client.isVoiceActivityActive());
+            assertTrue(listener.assistantSettled.await(5, TimeUnit.SECONDS));
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+            while (client.isVoiceActivityActive() && System.nanoTime() < deadline) Thread.yield();
+            assertFalse(client.isVoiceActivityActive());
+
+            client.sendPrompt("Open Signal", null, false, true, null, null);
+            client.stopActiveVoiceSession();
+            assertFalse(client.isVoiceActivityActive());
+            client.sendPrompt("Type this quietly", null, false, false, null, null);
+            assertFalse(client.isVoiceActivityActive());
         }
     }
 
@@ -1406,7 +1435,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         try {
             client.toggleAmbientVoiceInput(listener.transcripts::add);
             assertTrue(client.isVoiceActivityActive());
-            client.retireSheetVoiceCapture();
+            client.carrySheetVoiceCapture(transcript -> { throw new AssertionError(transcript); });
             client.onSheetCollapsed(true);
             assertEquals(List.of("AlphaVoiceCloud.startRecording"), calls);
             assertTrue(client.isVoiceActivityActive());
@@ -1456,7 +1485,21 @@ public final class AlphaOverlayChatClientVoiceTest {
         })) {
             client.speakText("Opening Signal now.");
             assertEquals(List.of("cloud-reply-1"), played);
+            assertEquals(List.of(true), listener.playbackStates);
+            assertTrue(client.isVoiceActivityActive());
+            client.onSheetCollapsed(true);
+            assertEquals(List.of(true), listener.playbackStates);
+
+            client.handleSpeechEvent("playbackStopped", new JSONObject().put("playbackId", "an-earlier-reply"), 0L);
+            assertTrue(client.isVoiceActivityActive());
+            client.handleSpeechEvent("playbackEnded", new JSONObject().put("playbackId", "cloud-reply-1"), 0L);
             assertEquals(List.of(true, false), listener.playbackStates);
+            assertFalse(client.isVoiceActivityActive());
+
+            client.speakText("Opening Signal again.");
+            assertTrue(client.isVoiceActivityActive());
+            client.handleSpeechEvent("playbackStopped", new JSONObject().put("requestId", "host-without-playback-id"), 0L);
+            assertEquals(List.of(true, false, true, false), listener.playbackStates);
             assertFalse(client.isVoiceActivityActive());
         }
     }
