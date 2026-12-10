@@ -2314,7 +2314,11 @@ public final class AlphaFloatingOverlayController implements
     }
 
     static Intent buildSettingsIntent(Context context, AlphaOverlayChatClient.ErrorAction action) {
-        String route = action == AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT ? "account" : "hub";
+        String route = switch (action) {
+            case OPEN_SETTINGS_ACCOUNT -> "account";
+            case OPEN_SETTINGS_AI -> "provider-keys";
+            case NONE -> "hub";
+        };
         Intent targeted = new Intent(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
             .setPackage(NATIVE_SETTINGS_PACKAGE)
             .putExtra(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE, route)

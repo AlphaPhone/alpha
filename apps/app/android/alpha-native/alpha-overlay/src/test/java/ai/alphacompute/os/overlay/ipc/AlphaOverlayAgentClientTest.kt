@@ -255,7 +255,7 @@ class AlphaOverlayAgentClientTest {
                     onResponse(
                         AlphaOverlayAgentClient.BinderHttpResponse(
                             status = 200,
-                            bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}""",
+                            bodyUtf8 = """{"text":"","failureKind":"no_provider"}""",
                         ),
                     )
                 }
@@ -290,14 +290,11 @@ class AlphaOverlayAgentClientTest {
                 status = 200,
                 bodyUtf8 = """{"text":"","failureKind":"timeout"}""",
             ),
-            AlphaOverlayAgentClient.BinderHttpResponse(status = 502, bodyUtf8 = "<html>Bad Gateway</html>"),
-            AlphaOverlayAgentClient.BinderHttpResponse(status = 503, bodyUtf8 = "{}"),
-            AlphaOverlayAgentClient.BinderHttpResponse(status = 504, bodyUtf8 = "{}"),
             AlphaOverlayAgentClient.BinderHttpResponse(
-                status = 500,
+                status = 503,
                 bodyUtf8 = "",
-                errorCode = "RESTARTED",
-                errorMessage = "RESTARTED",
+                errorCode = "NOT_READY",
+                errorMessage = "NOT_READY",
             ),
         )
 
@@ -362,7 +359,7 @@ class AlphaOverlayAgentClientTest {
                     )
                 } else {
                     messageAttempts.incrementAndGet()
-                    onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 502, bodyUtf8 = ""))
+                    onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 200, bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}"""))
                 }
                 true
             },
@@ -426,7 +423,27 @@ class AlphaOverlayAgentClientTest {
                     200,
                     """{"text":"","failureKind":"provider_issue","planAction":"retry","transient":false}""",
                 ),
-                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_AI,
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(502, "<html>Bad Gateway</html>"),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(503, "{}"),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(504, ""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(500, "", errorCode = "BROKEN", errorMessage = "BROKEN"),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(500, "", errorCode = "RESTARTED", errorMessage = "RESTARTED"),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
             ),
             NonRetryCase(
                 AlphaOverlayAgentClient.BinderHttpResponse(
@@ -497,7 +514,7 @@ class AlphaOverlayAgentClientTest {
                     )
                 } else {
                     messageAttempts.incrementAndGet()
-                    onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 502, bodyUtf8 = ""))
+                    onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 200, bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}"""))
                     firstAttemptDone.countDown()
                 }
                 true

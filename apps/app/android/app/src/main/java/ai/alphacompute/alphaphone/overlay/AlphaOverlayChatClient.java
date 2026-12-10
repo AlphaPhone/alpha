@@ -2729,7 +2729,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         && ((failedStatus >= 400 && isRetryableHttpFailure(failedStatus, effectiveErrorBody))
                             || (failedStatus < 400 && isRetryableBufferedFailure(effectiveErrorBody))
                             || (!ended && outcome != null && outcome.kind() == OutcomeKind.FAILED
-                                && (outcome.code() == FailCode.RESTARTED || outcome.code() == FailCode.BROKEN)));
+                                && outcome.code() == FailCode.RESTARTED));
                     if (retryableTransient && terminalReported.compareAndSet(false, true)) {
                         done.complete(StreamTurnResult.TRANSIENT_RETRY);
                         return;

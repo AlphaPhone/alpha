@@ -438,7 +438,7 @@ class AlphaOverlayAgentClient internal constructor(
         }
         if (shouldRetryTransientChat(response)) {
             awaitTransientRetryBackoff()
-            if (response.errorCode.equals("RESTARTED", ignoreCase = true) || cachedConversationId == null) {
+            if (cachedConversationId == null) {
                 convId = resolveConversationId(minOf(timeoutMs, DEFAULT_TIMEOUT_MS), forceRefresh = true) ?: convId
             }
             val transientFrame = AlphaOverlayBrokerProtocol.buildConversationMessageRequest(

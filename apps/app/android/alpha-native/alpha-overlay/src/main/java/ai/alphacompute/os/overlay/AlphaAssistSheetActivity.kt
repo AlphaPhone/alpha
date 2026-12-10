@@ -980,10 +980,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         const val CORE_OVERLAY_SERVICE: String = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
 
         internal fun resolveSettingsRoute(action: AlphaOverlayBrokerProtocol.ChatFailureAction): String =
-            if (action == AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT) {
-                "account"
-            } else {
-                "hub"
+            when (action) {
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT -> "account"
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_AI -> "provider-keys"
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE -> "hub"
             }
 
         internal fun buildSettingsIntent(

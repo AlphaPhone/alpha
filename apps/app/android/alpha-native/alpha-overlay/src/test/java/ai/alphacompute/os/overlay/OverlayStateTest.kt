@@ -1459,7 +1459,7 @@ class OverlayStateTest {
     @Test
     fun chatFailureFormatting_surfacesActionableNoAiEngineMessage() {
         assertEquals(
-            AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
+            AlphaOverlayBrokerProtocol.PROVIDER_ISSUE_MESSAGE,
             AlphaOverlayBrokerProtocol.formatChatFailureMessage(
                 200,
                 """{"text":"","failureKind":"provider_issue","planAction":"retry"}""",
@@ -1733,7 +1733,7 @@ class OverlayStateTest {
             AlphaAssistSheetActivity.resolveSettingsRoute(AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT),
         )
         assertEquals(
-            "hub",
+            "provider-keys",
             AlphaAssistSheetActivity.resolveSettingsRoute(AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_AI),
         )
         assertNotNull(

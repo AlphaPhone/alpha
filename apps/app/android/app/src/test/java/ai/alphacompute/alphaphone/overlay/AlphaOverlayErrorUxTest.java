@@ -246,7 +246,7 @@ public final class AlphaOverlayErrorUxTest {
             app,
             AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI
         );
-        assertEquals("hub", aiIntent.getStringExtra(AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE));
+        assertEquals("provider-keys", aiIntent.getStringExtra(AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE));
     }
 
     private record TurnResponse(int status, String sseBody) {}

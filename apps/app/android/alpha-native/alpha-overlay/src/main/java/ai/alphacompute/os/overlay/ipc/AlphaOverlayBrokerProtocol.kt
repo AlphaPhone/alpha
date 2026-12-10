@@ -460,7 +460,6 @@ object AlphaOverlayBrokerProtocol {
                 "Request was canceled."
             failureKind in setOf(
                 "credential_invalid",
-                "provider_issue",
                 "no_provider",
                 "unauthenticated",
                 "missing_api_key",
@@ -470,13 +469,15 @@ object AlphaOverlayBrokerProtocol {
                 httpStatus == 401 ||
                 detailLower.contains("api key") ||
                 detailLower.contains("no provider") ||
-                detailLower.contains("provider_issue") ||
                 detailLower.contains("libelizainference") ||
                 detailLower.contains("unauthenticated") ||
                 detailLower.contains("not configured") ||
                 detailLower.contains("sign in") ->
                 NO_AI_ENGINE_MESSAGE
-            isTransientTransportCode(code) || isTransientTransportText(rawDetail) ->
+            failureKind == "provider_issue" ||
+                code == "provider_issue" ||
+                isTransientTransportCode(code) ||
+                isTransientTransportText(rawDetail) ->
                 PROVIDER_ISSUE_MESSAGE
             httpStatus in 200..299 ->
                 EMPTY_RESPONSE_MESSAGE
@@ -492,7 +493,9 @@ object AlphaOverlayBrokerProtocol {
     }
 
     /**
-     * Classifies whether a failed chat response is strictly safe for a single silent retry.
+     * Classifies whether a failed chat response is strictly safe for a single silent retry: the broker
+     * refused it before the agent saw it (`NOT_READY`), or the agent itself answered with a transient
+     * failure body. A bare gateway status or a lost/restarted call may follow actions the agent ran.
      * Never retries when partial output, tool receipts, actionResults, explicit `transient: false`,
      * or non-transient auth/billing/rate-limit/abort errors are present.
      */
@@ -504,7 +507,7 @@ object AlphaOverlayBrokerProtocol {
     ): Boolean {
         val brokerCode = errorCode.orEmpty().trim().uppercase(Locale.ROOT)
         if (brokerCode.isNotEmpty()) {
-            return brokerCode in setOf("RESTARTED", "BROKEN", "NOT_READY", "NOTREADY")
+            return brokerCode == "NOT_READY" || brokerCode == "NOTREADY"
         }
         if (httpStatus in setOf(400, 401, 402, 403, 404, 405, 409, 413, 422, 429)) {
             return false
@@ -600,7 +603,7 @@ object AlphaOverlayBrokerProtocol {
             }
             if (isTransientTransportCode(code) || isTransientTransportText(rawDetail)) return true
         }
-        return httpStatus == 502 || httpStatus == 503 || httpStatus == 504
+        return false
     }
 
     /** Maps a settled chat error to an optional Settings recovery destination. */
