@@ -5,71 +5,29 @@
     android:layout_height="match_parent"
     android:background="@drawable/alpha_day_widget_bg"
     android:orientation="vertical"
-    android:paddingStart="18dp"
-    android:paddingTop="15dp"
-    android:paddingEnd="18dp"
-    android:paddingBottom="14dp">
+    android:paddingStart="22dp"
+    android:paddingTop="18dp"
+    android:paddingEnd="22dp"
+    android:paddingBottom="18dp">
 
-    <LinearLayout
+    <TextClock
+        android:id="@+id/alpha_clock_date"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:gravity="center_vertical"
-        android:orientation="horizontal">
-
-        <FrameLayout
-            android:id="@+id/alpha_clock_icon_plate"
-            android:layout_width="32dp"
-            android:layout_height="32dp"
-            android:background="@drawable/alpha_widget_icon_plate_dark">
-
-            <ImageView
-                android:id="@+id/alpha_clock_widget_icon"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
-                android:layout_gravity="center"
-                android:contentDescription="@null"
-                android:src="@drawable/alpha_widget_clock" />
-        </FrameLayout>
-
-        <TextView
-            android:id="@+id/alpha_clock_eyebrow"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:fontFamily="sans-serif-medium"
-            android:maxLines="1"
-            android:text="@string/alpha_clock_widget_eyebrow"
-            android:textColor="@color/alpha_widget_fg"
-            android:textSize="13.5sp" />
-
-        <TextClock
-            android:id="@+id/alpha_clock_date"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:background="@drawable/alpha_widget_chip_dark"
-            android:fontFamily="sans-serif-medium"
-            android:format12Hour="EEE, MMM d"
-            android:format24Hour="EEE, MMM d"
-            android:maxLines="1"
-            android:paddingStart="9dp"
-            android:paddingTop="4dp"
-            android:paddingEnd="9dp"
-            android:paddingBottom="4dp"
-            android:textColor="@color/alpha_widget_muted"
-            android:textSize="11.5sp" />
-    </LinearLayout>
+        android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
+        android:format12Hour="EEEE, MMM d"
+        android:format24Hour="EEEE, MMM d"
+        android:maxLines="1"
+        android:textColor="@color/alpha_widget_muted"
+        android:textSize="13.5sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
         android:layout_weight="1"
         android:gravity="center_vertical"
-        android:orientation="vertical"
-        android:paddingTop="4dp"
-        android:paddingBottom="4dp">
+        android:orientation="vertical">
 
         <TextClock
             android:id="@+id/alpha_clock_time"
@@ -81,50 +39,20 @@
             android:format12Hour="h:mm a"
             android:format24Hour="HH:mm"
             android:includeFontPadding="false"
-            android:letterSpacing="-0.025"
+            android:letterSpacing="-0.03"
             android:maxLines="1"
             android:textColor="@color/alpha_widget_fg"
-            android:textSize="40sp" />
+            android:textSize="44sp" />
     </LinearLayout>
 
-    <LinearLayout
-        android:id="@+id/alpha_clock_status_chip"
+    <TextView
+        android:id="@+id/alpha_clock_status"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="@drawable/alpha_widget_chip_dark"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingStart="12dp"
-        android:paddingTop="7dp"
-        android:paddingEnd="10dp"
-        android:paddingBottom="7dp">
-
-        <ImageView
-            android:id="@+id/alpha_clock_status_dot"
-            android:layout_width="6dp"
-            android:layout_height="6dp"
-            android:contentDescription="@null"
-            android:src="@drawable/alpha_widget_dot" />
-
-        <TextView
-            android:id="@+id/alpha_clock_status"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_marginStart="8dp"
-            android:layout_weight="1"
-            android:ellipsize="end"
-            android:fontFamily="sans-serif-medium"
-            android:maxLines="1"
-            android:text="@string/alpha_clock_widget_default_status"
-            android:textColor="@color/alpha_widget_muted"
-            android:textSize="12.5sp" />
-
-        <ImageView
-            android:id="@+id/alpha_clock_footer_chevron"
-            android:layout_width="13dp"
-            android:layout_height="13dp"
-            android:layout_marginStart="6dp"
-            android:contentDescription="@null"
-            android:src="@drawable/alpha_widget_chevron" />
-    </LinearLayout>
+        android:ellipsize="end"
+        android:fontFamily="sans-serif-medium"
+        android:maxLines="1"
+        android:text="@string/alpha_clock_widget_default_status"
+        android:textColor="@color/alpha_widget_muted"
+        android:textSize="13.5sp" />
 </LinearLayout>

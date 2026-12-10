@@ -75,51 +75,37 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_mail_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
         views.setInt(R.id.alpha_mail_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
-        views.setInt(R.id.alpha_mail_status, "setBackgroundResource", palette.chipBackgroundRes());
-        views.setInt(R.id.alpha_mail_widget_icon, "setColorFilter", palette.accentColor());
-        views.setImageViewResource(R.id.alpha_mail_divider, palette.dividerDrawableRes());
-        views.setInt(R.id.alpha_mail_footer_chevron, "setColorFilter", palette.mutedColor());
+        views.setInt(R.id.alpha_mail_widget_icon, "setColorFilter", palette.iconTintColor());
         views.setTextColor(R.id.alpha_mail_eyebrow, palette.foregroundColor());
         views.setTextColor(R.id.alpha_mail_status, palette.mutedColor());
         views.setTextColor(R.id.alpha_mail_subject, palette.foregroundColor());
         views.setTextColor(R.id.alpha_mail_sender, palette.mutedColor());
-        views.setTextColor(R.id.alpha_mail_footer_label, palette.mutedColor());
 
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         int unreadCount = cache.getInt(KEY_UNREAD_COUNT, 0);
-        views.setInt(
-            R.id.alpha_mail_footer_dot,
-            "setColorFilter",
-            unreadCount > 0 ? palette.accentColor() : palette.mutedColor()
-        );
-        views.setTextViewText(
-            R.id.alpha_mail_status,
-            AlphaWidgetTheme.readOrDefault(
-                cache,
-                KEY_STATUS,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_status, "Ready")
-            )
-        );
+        String status = cache.getString(KEY_STATUS, null);
+        if (status != null && !status.isBlank()) {
+            views.setTextViewText(R.id.alpha_mail_status, status);
+            views.setViewVisibility(R.id.alpha_mail_status, View.VISIBLE);
+        } else {
+            views.setViewVisibility(R.id.alpha_mail_status, View.GONE);
+        }
+
         views.setTextViewText(
             R.id.alpha_mail_subject,
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_SUBJECT,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_subject, "Connect your inbox")
+                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_subject, "Inbox clear")
             )
         );
-        views.setTextViewText(
-            R.id.alpha_mail_sender,
-            AlphaWidgetTheme.readOrDefault(
-                cache,
-                KEY_SENDER,
-                AlphaWidgetTheme.stringOrFallback(
-                    context,
-                    R.string.alpha_mail_widget_default_sender,
-                    "Sign in or link Google to preview unread mail"
-                )
-            )
-        );
+        String sender = cache.getString(KEY_SENDER, null);
+        if (sender != null && !sender.isBlank()) {
+            views.setTextViewText(R.id.alpha_mail_sender, sender);
+            views.setViewVisibility(R.id.alpha_mail_sender, View.VISIBLE);
+        } else {
+            views.setViewVisibility(R.id.alpha_mail_sender, View.GONE);
+        }
 
         String badge = AlphaWidgetTheme.formatUnreadBadge(unreadCount);
         if (badge.isEmpty()) {

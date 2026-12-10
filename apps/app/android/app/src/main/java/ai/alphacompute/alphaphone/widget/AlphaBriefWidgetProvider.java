@@ -7,9 +7,10 @@ import android.appwidget.AppWidgetProvider;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.view.View;
 import android.widget.RemoteViews;
 
-/** Native Alpha Brief widget summarizing the daily brief, notes, and reminders. */
+/** Native Alpha Brief widget summarizing the latest daily brief. */
 public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_REFRESH = "ai.alphacompute.alphaphone.widget.BRIEF_REFRESH";
     public static final String ACTION_OPEN_BRIEF = "ai.alphacompute.alphaphone.widget.BRIEF_OPEN";
@@ -66,46 +67,36 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_brief_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
         views.setInt(R.id.alpha_brief_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
-        views.setInt(R.id.alpha_brief_status, "setBackgroundResource", palette.chipBackgroundRes());
-        views.setInt(R.id.alpha_brief_widget_icon, "setColorFilter", palette.accentColor());
-        views.setImageViewResource(R.id.alpha_brief_divider, palette.dividerDrawableRes());
-        views.setInt(R.id.alpha_brief_footer_dot, "setColorFilter", palette.accentColor());
-        views.setInt(R.id.alpha_brief_footer_chevron, "setColorFilter", palette.mutedColor());
+        views.setInt(R.id.alpha_brief_widget_icon, "setColorFilter", palette.iconTintColor());
         views.setTextColor(R.id.alpha_brief_eyebrow, palette.foregroundColor());
         views.setTextColor(R.id.alpha_brief_status, palette.mutedColor());
         views.setTextColor(R.id.alpha_brief_summary, palette.foregroundColor());
         views.setTextColor(R.id.alpha_brief_detail, palette.mutedColor());
-        views.setTextColor(R.id.alpha_brief_footer_label, palette.mutedColor());
 
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
-        views.setTextViewText(
-            R.id.alpha_brief_status,
-            AlphaWidgetTheme.readOrDefault(
-                cache,
-                KEY_STATUS,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_brief_widget_default_status, "Notes & Reminders")
-            )
-        );
+        String status = cache.getString(KEY_STATUS, null);
+        if (status != null && !status.isBlank()) {
+            views.setTextViewText(R.id.alpha_brief_status, status);
+            views.setViewVisibility(R.id.alpha_brief_status, View.VISIBLE);
+        } else {
+            views.setViewVisibility(R.id.alpha_brief_status, View.GONE);
+        }
+
         views.setTextViewText(
             R.id.alpha_brief_summary,
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_SUMMARY,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_brief_widget_default_summary, "Your daily brief")
+                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_brief_widget_default_summary, "No brief yet")
             )
         );
-        views.setTextViewText(
-            R.id.alpha_brief_detail,
-            AlphaWidgetTheme.readOrDefault(
-                cache,
-                KEY_DETAIL,
-                AlphaWidgetTheme.stringOrFallback(
-                    context,
-                    R.string.alpha_brief_widget_default_detail,
-                    "Pinned notes, reminders, and morning summaries"
-                )
-            )
-        );
+        String detail = cache.getString(KEY_DETAIL, null);
+        if (detail != null && !detail.isBlank()) {
+            views.setTextViewText(R.id.alpha_brief_detail, detail);
+            views.setViewVisibility(R.id.alpha_brief_detail, View.VISIBLE);
+        } else {
+            views.setViewVisibility(R.id.alpha_brief_detail, View.GONE);
+        }
 
         AlphaWidgetTheme.LaunchTarget nativeTarget = AlphaWidgetTheme.resolveBriefTarget(
             pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)

@@ -35,8 +35,15 @@ public final class AlphaWidgetThemeTest {
         assertEquals(R.drawable.alpha_day_widget_bg_ink_dark, inkDark.dayBackgroundRes());
         assertEquals(R.drawable.alpha_search_widget_bg_ink_dark, inkDark.searchBackgroundRes());
         assertEquals(0xFFFFFFFF, inkDark.foregroundColor());
-        assertEquals(0xFF8F8F8F, inkDark.mutedColor());
-        assertEquals(0xFF8A93FF, inkDark.accentColor());
+        assertEquals(0xFF9A9A9A, inkDark.mutedColor());
+        assertEquals(0xFFFFFFFF, inkDark.accentColor());
+        assertTrue(inkDark.isAlphaDefaultPalette());
+        assertEquals(R.drawable.alpha_widget_tile_alpha, inkDark.dayTileBackgroundRes());
+        assertEquals(0xFFFFFFFF, inkDark.dayTilePrimaryColor());
+        assertEquals(0xCCFFFFFF, inkDark.dayTileSecondaryColor());
+        assertEquals(R.drawable.alpha_widget_mark_plate_alpha, inkDark.searchMarkBackgroundRes());
+        assertEquals(0xFFFFFFFF, inkDark.searchMarkTintColor());
+        assertEquals(0xFFFFFFFF, inkDark.iconTintColor());
 
         AlphaWidgetTheme.WidgetPalette crispLight = AlphaWidgetTheme.resolvePalette("crisp-light", true);
         assertEquals("crisp-light", crispLight.id());
@@ -96,33 +103,31 @@ public final class AlphaWidgetThemeTest {
         AlphaWidgetTheme.WidgetPalette dynamicDark = AlphaWidgetTheme.resolvePalette("material-you", true);
         assertFalse(dynamicDark.isCuratedPack());
         assertTrue(dynamicDark.isDark());
+        assertTrue(dynamicDark.isAlphaDefaultPalette());
         assertEquals(R.drawable.alpha_day_widget_bg, dynamicDark.dayBackgroundRes());
         assertEquals(R.drawable.alpha_search_widget_bg, dynamicDark.searchBackgroundRes());
         assertEquals(0xFFFFFFFF, dynamicDark.foregroundColor());
-        assertEquals(0xFF8F8F8F, dynamicDark.mutedColor());
-        assertEquals(0xFF8A93FF, dynamicDark.accentColor());
+        assertEquals(0xFF9A9A9A, dynamicDark.mutedColor());
+        assertEquals(0xFFFFFFFF, dynamicDark.accentColor());
 
         AlphaWidgetTheme.WidgetPalette dynamicLight = AlphaWidgetTheme.resolvePalette(null, false);
         assertFalse(dynamicLight.isCuratedPack());
         assertFalse(dynamicLight.isDark());
+        assertTrue(dynamicLight.isAlphaDefaultPalette());
         assertEquals(R.drawable.alpha_day_widget_bg, dynamicLight.dayBackgroundRes());
         assertEquals(R.drawable.alpha_search_widget_bg, dynamicLight.searchBackgroundRes());
         assertEquals(dynamicDark, AlphaWidgetTheme.resolvePalette("unknown-theme", true));
 
-        assertEquals(R.drawable.alpha_widget_chip_dark, inkDark.chipBackgroundRes());
-        assertEquals(R.drawable.alpha_widget_tile_dark, inkDark.tileBackgroundRes());
         assertEquals(R.drawable.alpha_widget_icon_plate_dark, inkDark.iconPlateBackgroundRes());
-        assertEquals(R.drawable.alpha_widget_divider_dark, inkDark.dividerDrawableRes());
-
-        assertEquals(R.drawable.alpha_widget_chip_light, crispLight.chipBackgroundRes());
-        assertEquals(R.drawable.alpha_widget_tile_light, crispLight.tileBackgroundRes());
         assertEquals(R.drawable.alpha_widget_icon_plate_light, crispLight.iconPlateBackgroundRes());
-        assertEquals(R.drawable.alpha_widget_divider_light, crispLight.dividerDrawableRes());
-
-        assertEquals(R.drawable.alpha_widget_chip_dark, tokyoNight.chipBackgroundRes());
-        assertEquals(R.drawable.alpha_widget_chip_dark, gruvbox.chipBackgroundRes());
-        assertEquals(R.drawable.alpha_widget_chip_dark, catppuccin.chipBackgroundRes());
-        assertEquals(R.drawable.alpha_widget_chip_dark, everforest.chipBackgroundRes());
+        assertEquals(R.drawable.alpha_widget_tile_alpha, crispLight.dayTileBackgroundRes());
+        assertEquals(0xFF000000, crispLight.iconTintColor());
+        assertFalse(tokyoNight.isAlphaDefaultPalette());
+        assertEquals(R.drawable.alpha_widget_tile_dark, tokyoNight.dayTileBackgroundRes());
+        assertEquals(tokyoNight.accentColor(), tokyoNight.iconTintColor());
+        assertEquals(gruvbox.accentColor(), gruvbox.dayTileSecondaryColor());
+        assertEquals(catppuccin.accentColor(), catppuccin.searchMarkTintColor());
+        assertEquals(everforest.accentColor(), everforest.iconTintColor());
     }
 
     @Test

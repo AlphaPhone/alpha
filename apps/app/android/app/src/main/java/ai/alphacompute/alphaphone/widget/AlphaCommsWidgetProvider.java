@@ -75,51 +75,37 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_comms_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
         views.setInt(R.id.alpha_comms_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
-        views.setInt(R.id.alpha_comms_status, "setBackgroundResource", palette.chipBackgroundRes());
-        views.setInt(R.id.alpha_comms_widget_icon, "setColorFilter", palette.accentColor());
-        views.setImageViewResource(R.id.alpha_comms_divider, palette.dividerDrawableRes());
-        views.setInt(R.id.alpha_comms_footer_chevron, "setColorFilter", palette.mutedColor());
+        views.setInt(R.id.alpha_comms_widget_icon, "setColorFilter", palette.iconTintColor());
         views.setTextColor(R.id.alpha_comms_eyebrow, palette.foregroundColor());
         views.setTextColor(R.id.alpha_comms_status, palette.mutedColor());
         views.setTextColor(R.id.alpha_comms_headline, palette.foregroundColor());
         views.setTextColor(R.id.alpha_comms_detail, palette.mutedColor());
-        views.setTextColor(R.id.alpha_comms_footer_label, palette.mutedColor());
 
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         int unreadCount = cache.getInt(KEY_UNREAD_COUNT, 0);
-        views.setInt(
-            R.id.alpha_comms_footer_dot,
-            "setColorFilter",
-            unreadCount > 0 ? palette.accentColor() : palette.mutedColor()
-        );
-        views.setTextViewText(
-            R.id.alpha_comms_status,
-            AlphaWidgetTheme.readOrDefault(
-                cache,
-                KEY_STATUS,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_default_status, "Ready")
-            )
-        );
+        String status = cache.getString(KEY_STATUS, null);
+        if (status != null && !status.isBlank()) {
+            views.setTextViewText(R.id.alpha_comms_status, status);
+            views.setViewVisibility(R.id.alpha_comms_status, View.VISIBLE);
+        } else {
+            views.setViewVisibility(R.id.alpha_comms_status, View.GONE);
+        }
+
         views.setTextViewText(
             R.id.alpha_comms_headline,
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_HEADLINE,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_default_headline, "All caught up")
+                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_default_headline, "No new messages")
             )
         );
-        views.setTextViewText(
-            R.id.alpha_comms_detail,
-            AlphaWidgetTheme.readOrDefault(
-                cache,
-                KEY_DETAIL,
-                AlphaWidgetTheme.stringOrFallback(
-                    context,
-                    R.string.alpha_comms_widget_default_detail,
-                    "Messages, Calls, Telegram, Slack, Signal"
-                )
-            )
-        );
+        String detail = cache.getString(KEY_DETAIL, null);
+        if (detail != null && !detail.isBlank()) {
+            views.setTextViewText(R.id.alpha_comms_detail, detail);
+            views.setViewVisibility(R.id.alpha_comms_detail, View.VISIBLE);
+        } else {
+            views.setViewVisibility(R.id.alpha_comms_detail, View.GONE);
+        }
 
         String badge = AlphaWidgetTheme.formatUnreadBadge(unreadCount);
         if (badge.isEmpty()) {
