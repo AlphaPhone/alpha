@@ -220,13 +220,24 @@ public final class AlphaPlatformBrokerService extends Service {
                 && !isUpdateControlAllowed(callingPkg)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "App update controls are restricted to Alpha Settings");
             }
+            if (("ElizaDirectLlm".equals(pluginName) || "ElizaDirectVoice".equals(pluginName))
+                && !isDirectConfigControlAllowed(callingPkg)) {
+                return pluginErrorEnvelope("UNAUTHORIZED", "Direct provider key controls are restricted to Alpha Settings");
+            }
             if ("AlphaVoiceCloud".equals(pluginName) && "transcribeSavedNote".equals(method)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "A saved note must supply its owned audio window");
             }
             if ("AlphaVoiceCloud".equals(pluginName) || "ElizaCloudSpeech".equals(pluginName)) {
                 return invokeSpeechPluginSync(pluginName, method, argsJson);
             }
-            return AlphaCorePluginDispatch.invokeSyncJson(AlphaPlatformBrokerService.this, policy, pluginName, method, argsJson);
+            return AlphaCorePluginDispatch.invokeSyncJson(
+                AlphaPlatformBrokerService.this,
+                policy,
+                callingPkg,
+                pluginName,
+                method,
+                argsJson
+            );
         }
 
         @Override public String transcribeSavedNoteWindow(String request, ParcelFileDescriptor audio, int bytes, IAlphaSavedNoteVisit visit) {
@@ -317,6 +328,10 @@ public final class AlphaPlatformBrokerService extends Service {
         return AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPkg)
             || "ai.alphacompute.settings".equals(callingPkg)
             || AlphaIpcContract.CORE_PACKAGE.equals(callingPkg);
+    }
+
+    public static boolean isDirectConfigControlAllowed(String callingPkg) {
+        return isUpdateControlAllowed(callingPkg);
     }
 
     String buildDiagnosticsFactsJson() {

@@ -114,6 +114,7 @@ private val MutedText = ComposeColor(0xFF8F8F8F)
 class AlphaWelcomeActivity : ComponentActivity() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private var autoLaunched by mutableStateOf(false)
+    private var resumedFromBrowserReturn by mutableStateOf(false)
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -128,8 +129,11 @@ class AlphaWelcomeActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         autoLaunched = intent?.getBooleanExtra(AlphaOobeContract.EXTRA_AUTO_LAUNCH, false) == true
+        resumedFromBrowserReturn = intent?.getBooleanExtra(AlphaOobeContract.EXTRA_RESUME_RETURN, false) == true
         if (savedInstanceState == null) {
-            viewModel.resetOobeToWelcomePreview()
+            if (!resumedFromBrowserReturn) {
+                viewModel.resetOobeToWelcomePreview()
+            }
             viewModel.refreshAccountBilling()
             viewModel.refreshLocalAiStatus()
         }
@@ -142,6 +146,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
 
             LaunchedEffect(
                 autoLaunched,
+                resumedFromBrowserReturn,
                 accountState.loaded,
                 accountState.isSignedIn,
                 osState.localAi.loaded,
@@ -151,7 +156,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 val alreadyConfigured = accountState.isSignedIn ||
                     osState.localAi.installedCount > 0 ||
                     providerKeysState.hasSavedLlmKey
-                if (autoLaunched && alreadyConfigured && oobeState.step == OobeStep.WELCOME) {
+                if (autoLaunched && !resumedFromBrowserReturn && alreadyConfigured && oobeState.step == OobeStep.WELCOME) {
                     viewModel.markAlreadyConfiguredAndSuppressFirstBoot()
                     finish()
                 }
@@ -241,7 +246,8 @@ class AlphaWelcomeActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         autoLaunched = intent.getBooleanExtra(AlphaOobeContract.EXTRA_AUTO_LAUNCH, false)
-        if (!autoLaunched) {
+        resumedFromBrowserReturn = intent.getBooleanExtra(AlphaOobeContract.EXTRA_RESUME_RETURN, false)
+        if (!autoLaunched && !resumedFromBrowserReturn) {
             viewModel.resetOobeToWelcomePreview()
         }
     }
@@ -250,7 +256,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshOobePermissions()
         viewModel.refreshOobeDeviceBasics()
-        viewModel.refreshAccountBilling()
+        viewModel.onSettingsResumed()
     }
 }
 
@@ -866,15 +872,33 @@ private fun SignInStepContent(
                                     }
                                 }
                             } else {
+                                val awaitingSecondFactor = accountState.emailSignIn.awaitingSecondFactor
+                                val promptText = if (awaitingSecondFactor) {
+                                    if (accountState.emailSignIn.secondFactorMethod == "sms") {
+                                        "Enter the SMS second-factor code sent to your phone."
+                                    } else {
+                                        "Enter your authenticator second-factor code."
+                                    }
+                                } else {
+                                    "Enter the verification code sent to ${accountState.emailSignIn.email}."
+                                }
                                 Text(
-                                    text = "Enter the verification code sent to ${accountState.emailSignIn.email}.",
+                                    text = promptText,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MutedText,
                                 )
                                 OutlinedTextField(
                                     value = otpCodeInput,
                                     onValueChange = { otpCodeInput = it },
-                                    label = { Text("6-digit verification code") },
+                                    label = {
+                                        Text(
+                                            if (awaitingSecondFactor) {
+                                                "Second-factor code"
+                                            } else {
+                                                "6-digit verification code"
+                                            },
+                                        )
+                                    },
                                     singleLine = true,
                                     enabled = !busy,
                                     modifier = Modifier.fillMaxWidth(),
@@ -898,7 +922,7 @@ private fun SignInStepContent(
                                         enabled = !busy && otpCodeInput.isNotBlank(),
                                         modifier = Modifier.weight(1f),
                                     ) {
-                                        Text("Verify code")
+                                        Text(if (awaitingSecondFactor) "Confirm second factor" else "Verify code")
                                     }
                                 }
                             }

@@ -125,6 +125,8 @@ public final class AlphaReturnRoutingTest {
         );
         assertEquals(AlphaBillingReturnActivity.ACTION_WELCOME_SETUP, oobeIntent.getAction());
         assertEquals(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, oobeIntent.getPackage());
+        assertTrue(oobeIntent.getBooleanExtra(AlphaBillingReturnActivity.EXTRA_AUTO_LAUNCH, false));
+        assertTrue(oobeIntent.getBooleanExtra(AlphaBillingReturnActivity.EXTRA_RESUME_RETURN, false));
         assertTrue((oobeIntent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) != 0);
         assertTrue((oobeIntent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0);
         assertTrue((oobeIntent.getFlags() & Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) != 0);
@@ -146,6 +148,7 @@ public final class AlphaReturnRoutingTest {
         installSignedPackage(AlphaIpcContract.CORE_PACKAGE, coreSig);
         installSignedPackage(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, foreignSig);
         final boolean[] completed = {false};
+        final boolean[] configured = {false};
         ShadowContentResolver.registerProviderInternal("ai.alphacompute.os.settings.oobe", new ContentProvider() {
             @Override public boolean onCreate() {
                 return true;
@@ -159,8 +162,7 @@ public final class AlphaReturnRoutingTest {
                 String sortOrder
             ) {
                 MatrixCursor cursor = new MatrixCursor(new String[] {"oobe_completed", "configured"});
-                int flag = completed[0] ? 1 : 0;
-                cursor.addRow(new Object[] {flag, flag});
+                cursor.addRow(new Object[] {completed[0] ? 1 : 0, configured[0] ? 1 : 0});
                 return cursor;
             }
 
@@ -186,12 +188,17 @@ public final class AlphaReturnRoutingTest {
         installSignedPackage(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, coreSig);
         assertTrue(AlphaBillingReturnActivity.isNativeOobeIncomplete(app));
 
+        configured[0] = true;
+        assertTrue(AlphaBillingReturnActivity.isNativeOobeIncomplete(app));
+
         AlphaCoreSignInHost host = new AlphaCoreSignInHost(app);
         host.restoreCallerPackage(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE);
         Intent startedOobe = Shadows.shadowOf(app).getNextStartedActivity();
         assertNotNull(startedOobe);
         assertEquals(AlphaBillingReturnActivity.ACTION_WELCOME_SETUP, startedOobe.getAction());
         assertEquals(AlphaBillingReturnActivity.NATIVE_SETTINGS_PACKAGE, startedOobe.getPackage());
+        assertTrue(startedOobe.getBooleanExtra(AlphaBillingReturnActivity.EXTRA_AUTO_LAUNCH, false));
+        assertTrue(startedOobe.getBooleanExtra(AlphaBillingReturnActivity.EXTRA_RESUME_RETURN, false));
 
         completed[0] = true;
         assertFalse(AlphaBillingReturnActivity.isNativeOobeIncomplete(app));

@@ -63,6 +63,9 @@ public final class AlphaAgentService extends AgentService {
   private static final String LLM_MODE_ENV = "ALPHA_LLM_MODE";
   private static final String VOICE_MODE_ENV = "ALPHA_VOICE_MODE";
   private static final String LOCAL_MODEL_ENV = "ALPHA_LOCAL_MODEL";
+  private static final String DIRECT_VOICE_PROVIDER_ENV = "ALPHA_DIRECT_VOICE_PROVIDER";
+  private static final String DIRECT_VOICE_MODEL_ENV = "ALPHA_DIRECT_VOICE_MODEL_ID";
+  private static final String DIRECT_VOICE_ID_ENV = "ALPHA_DIRECT_VOICE_VOICE_ID";
   private static final String LOCAL_LLM_MODE_PATH = "/api/alpha/local-llm/mode";
   private static final Object CONSENT_LOCK = new Object();
   private static final Object AI_MODE_LOCK = new Object();
@@ -111,6 +114,16 @@ public final class AlphaAgentService extends AgentService {
     return "local".equals(resolvedLlmMode(context));
   }
 
+  /** True when the owner selected Direct-Key (BYOK) LLM mode in shared preferences or model state. */
+  public static boolean isOwnKeyLlmMode(Context context) {
+    return "own-key".equals(resolvedLlmMode(context));
+  }
+
+  /** True when an enabled, validated Direct-Key (BYOK) LLM configuration is stored in AlphaCore. */
+  public static boolean hasDirectLlmConfig(Context context) {
+    return AlphaDirectConfigStore.loadActiveLlm(context) != null;
+  }
+
   /** True when the owner selected on-device Local Voice mode ({@code alpha.voiceMode}, falling back to legacy {@code alpha.aiMode}). */
   public static boolean isLocalVoiceMode(Context context) {
     if (context == null) return false;
@@ -147,11 +160,15 @@ public final class AlphaAgentService extends AgentService {
   }
 
   /**
-   * True when the zero-cloud {@link AlphaLocalAgentRunner} should supervise Node 26 (on-device LLM
-   * selected without Cloud credentials). When signed in, {@link AgentService} stays resident and
-   * hot-switches LLM routing per turn with zero restart.
+   * True when {@link AlphaLocalAgentRunner} should supervise Node 26: either Direct-Key (BYOK)
+   * mode with a saved provider key (works both signed out and signed in via stdin credential frame)
+   * or on-device Local LLM mode without Cloud credentials. When signed in on Cloud or Local mode,
+   * {@link AgentService} stays resident and hot-switches LLM routing per turn with zero restart.
    */
   public static boolean shouldUseLocalRunner(Context context) {
+    if (isOwnKeyLlmMode(context) && hasDirectLlmConfig(context)) {
+      return true;
+    }
     return isLocalLlmMode(context) && !hasCloudCredentials(context);
   }
 
@@ -300,6 +317,7 @@ public final class AlphaAgentService extends AgentService {
     RuntimeUpdatePause.beforeStart();
     AlphaLegacyAgentArchive.prepareLaunch(this, launchAccount(), variables);
     configureLocalLlm(this, variables);
+    injectDirectVoiceMetadata(this, variables);
     AlphaSignalBridge.injectEnvironment(this, variables);
     AlphaContactsBridge.injectEnvironment(this, variables);
     String speechName = ensureSpeechHost(this);
@@ -314,19 +332,58 @@ public final class AlphaAgentService extends AgentService {
     AlphaControlRuntimeBridge.attach(appContext);
     Map<String, String> variables = new LinkedHashMap<>();
     configureLocalLlm(appContext, variables);
+    AlphaDirectConfigStore.LlmConfig directLlm = isOwnKeyLlmMode(appContext)
+      ? AlphaDirectConfigStore.loadActiveLlm(appContext)
+      : null;
+    AlphaDirectConfigStore.VoiceConfig directVoice = AlphaDirectConfigStore.loadActiveVoice(appContext);
+    Map<String, String> secretEnv = new LinkedHashMap<>();
+    injectDirectVoiceEnvironment(directVoice, variables, secretEnv);
     AlphaSignalBridge.injectEnvironment(appContext, variables);
     AlphaContactsBridge.injectEnvironment(appContext, variables);
-    variables.put(AI_MODE_ENV, "local");
-    variables.put(LLM_MODE_ENV, "local");
+    String launchMode = directLlm != null ? "own-key" : "local";
+    variables.put(AI_MODE_ENV, launchMode);
+    variables.put(LLM_MODE_ENV, launchMode);
     String speechName = ensureSpeechHost(appContext);
     if (speechName != null) {
       variables.put(SPEECH_SOCKET, speechName);
     }
+    long voiceUpdatedAtMs = directVoice != null ? directVoice.updatedAtMs() : 0L;
     AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(appContext);
     if (restart) {
-      runner.restart(variables, kept(appContext));
+      runner.restart(variables, kept(appContext), directLlm, secretEnv, voiceUpdatedAtMs);
     } else {
-      runner.start(variables, kept(appContext));
+      runner.start(variables, kept(appContext), directLlm, secretEnv, voiceUpdatedAtMs);
+    }
+  }
+
+  private static void injectDirectVoiceMetadata(Context context, Map<String, String> variables) {
+    AlphaDirectConfigStore.VoiceConfig directVoice = AlphaDirectConfigStore.loadActiveVoice(context);
+    if (directVoice == null) return;
+    variables.put(DIRECT_VOICE_PROVIDER_ENV, directVoice.provider());
+    if (!directVoice.modelId().isEmpty()) {
+      variables.put(DIRECT_VOICE_MODEL_ENV, directVoice.modelId());
+    }
+    if (!directVoice.voiceId().isEmpty()) {
+      variables.put(DIRECT_VOICE_ID_ENV, directVoice.voiceId());
+    }
+  }
+
+  static void injectDirectVoiceEnvironment(
+    AlphaDirectConfigStore.VoiceConfig directVoice,
+    Map<String, String> variables,
+    Map<String, String> secretEnv
+  ) {
+    if (directVoice == null || !directVoice.isUsable()) return;
+    variables.put(DIRECT_VOICE_PROVIDER_ENV, directVoice.provider());
+    if (!directVoice.modelId().isEmpty()) {
+      variables.put(DIRECT_VOICE_MODEL_ENV, directVoice.modelId());
+    }
+    if (!directVoice.voiceId().isEmpty()) {
+      variables.put(DIRECT_VOICE_ID_ENV, directVoice.voiceId());
+    }
+    String keyEnvName = directVoice.providerEnvKeyName();
+    if (keyEnvName != null && !directVoice.apiKey().isEmpty()) {
+      secretEnv.put(keyEnvName, directVoice.apiKey());
     }
   }
 
@@ -386,9 +443,17 @@ public final class AlphaAgentService extends AgentService {
   }
 
   /**
+   * Synchronizes the resident agent supervisor whenever Direct-Key (BYOK) LLM or voice configuration
+   * changes inside {@link AlphaDirectConfigStore}.
+   */
+  public static void onDirectConfigChanged(Context context) {
+    onAiPreferenceChanged(context);
+  }
+
+  /**
    * Synchronizes {@code AlphaLocalModelManager} and hot-notifies a running resident agent when
-   * {@code alpha.llmMode}, {@code alpha.aiMode}, or {@code alpha.localModel} changes, restarting
-   * only when transitioning between signed-out local supervision and Cloud supervision.
+   * {@code alpha.llmMode}, {@code alpha.aiMode}, {@code alpha.localModel}, or BYOK config changes,
+   * restarting when transitioning between local/BYOK/Cloud supervision or rotating BYOK credentials.
    */
   public static void onAiPreferenceChanged(Context context) {
     if (context == null) return;
@@ -421,10 +486,20 @@ public final class AlphaAgentService extends AgentService {
       AlphaLocalAgentRunner localRunner = AlphaLocalAgentRunner.shared(appContext);
       if (shouldUseLocalRunner(appContext)) {
         cancelPendingStartModeSyncLocked();
-        if (localRunner.isRunning()) {
+        AlphaDirectConfigStore.LlmConfig activeDirectLlm = isOwnKeyLlmMode(appContext)
+          ? AlphaDirectConfigStore.loadActiveLlm(appContext)
+          : null;
+        AlphaDirectConfigStore.VoiceConfig activeDirectVoice = AlphaDirectConfigStore.loadActiveVoice(appContext);
+        String desiredLaunchMode = activeDirectLlm != null ? "own-key" : "local";
+        long desiredDirectVersion = activeDirectLlm != null ? activeDirectLlm.version() : 0L;
+        long desiredVoiceUpdatedAtMs = activeDirectVoice != null ? activeDirectVoice.updatedAtMs() : 0L;
+        boolean launchConfigChanged = !desiredLaunchMode.equals(localRunner.activeLaunchMode())
+          || desiredDirectVersion != localRunner.activeDirectLlmVersion()
+          || desiredVoiceUpdatedAtMs != localRunner.activeDirectVoiceUpdatedAtMs();
+        if (localRunner.isRunning() && !launchConfigChanged) {
           notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
         } else {
-          launchLocalRunner(appContext, false);
+          launchLocalRunner(appContext, localRunner.isActive());
         }
         AgentService.stop(appContext);
         return;
