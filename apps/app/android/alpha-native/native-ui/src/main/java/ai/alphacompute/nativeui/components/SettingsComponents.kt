@@ -111,18 +111,18 @@ fun AndroidSettingsScaffold(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(start = 20.dp, end = 12.dp, top = 10.dp, bottom = 6.dp)
+                    .padding(start = 20.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
                     .heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Light,
-                        fontSize = 32.sp,
-                        lineHeight = 36.sp,
-                        letterSpacing = (-0.3).sp,
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 20.sp,
+                        lineHeight = 26.sp,
+                        letterSpacing = (-0.2).sp,
                     ),
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
@@ -136,7 +136,7 @@ fun AndroidSettingsScaffold(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(start = 6.dp, end = 12.dp, top = 6.dp, bottom = 4.dp)
+                    .padding(start = 6.dp, end = 12.dp, top = 4.dp, bottom = 4.dp)
                     .heightIn(min = 48.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -149,11 +149,11 @@ fun AndroidSettingsScaffold(
                 }
                 Text(
                     text = title,
-                    style = MaterialTheme.typography.headlineMedium.copy(
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Light,
-                        fontSize = 24.sp,
-                        lineHeight = 28.sp,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 18.sp,
+                        lineHeight = 24.sp,
                         letterSpacing = (-0.2).sp,
                     ),
                     color = MaterialTheme.colorScheme.onSurface,

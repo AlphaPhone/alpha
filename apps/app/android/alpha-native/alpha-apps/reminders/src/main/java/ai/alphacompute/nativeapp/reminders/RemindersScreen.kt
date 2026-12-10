@@ -94,7 +94,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -107,10 +106,6 @@ import androidx.compose.ui.window.DialogProperties
 import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.delay
-
-private val DentonDisplayFont = FontFamily(
-    Font(R.font.denton, FontWeight.Normal),
-)
 
 private val DockClearanceBottom = 112.dp
 
@@ -406,23 +401,53 @@ fun RemindersScreen(
             .statusBarsPadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            RemindersTopHeader(
-                title = activeTitle,
-                drilledIn = drilledIn && !searching,
-                palette = palette,
-                sortKey = uiState.sortKey,
-                sortAscending = uiState.sortAscending,
-                showCompleted = uiState.showCompleted,
-                priorityFilter = uiState.priorityFilter,
-                canClearCompleted = uiState.navView == ReminderNavView.Smart(ReminderSmartView.COMPLETED) &&
-                    uiState.smartCounts.completed > 0,
-                onBack = onNavigateToOverview,
-                onSelectSort = onSetSortKey,
-                onToggleShowCompleted = onToggleShowCompleted,
-                onSelectPriorityFilter = onSetPriorityFilter,
-                onClearCompleted = { confirmClearCompleted = true },
-                onNewReminder = onOpenNewEditor,
-            )
+            val showDrilledHeader = drilledIn && !searching
+            if (showDrilledHeader) {
+                RemindersTopHeader(
+                    title = activeTitle,
+                    drilledIn = true,
+                    palette = palette,
+                    sortKey = uiState.sortKey,
+                    sortAscending = uiState.sortAscending,
+                    showCompleted = uiState.showCompleted,
+                    priorityFilter = uiState.priorityFilter,
+                    canClearCompleted = uiState.navView == ReminderNavView.Smart(ReminderSmartView.COMPLETED) &&
+                        uiState.smartCounts.completed > 0,
+                    onBack = onNavigateToOverview,
+                    onSelectSort = onSetSortKey,
+                    onToggleShowCompleted = onToggleShowCompleted,
+                    onSelectPriorityFilter = onSetPriorityFilter,
+                    onClearCompleted = { confirmClearCompleted = true },
+                    onNewReminder = onOpenNewEditor,
+                )
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OgSearchBar(
+                        query = uiState.searchQuery,
+                        placeholder = REMINDERS_SEARCH_LABEL,
+                        palette = palette,
+                        onQueryChange = onSearchChange,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(
+                        onClick = onOpenNewEditor,
+                        modifier = Modifier.size(44.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "New reminder",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(25.dp),
+                        )
+                    }
+                }
+            }
 
             LazyColumn(
                 modifier = Modifier
@@ -436,17 +461,6 @@ fun RemindersScreen(
                 ),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                if (!drilledIn || searching) {
-                    item(key = "search-bar") {
-                        OgSearchBar(
-                            query = uiState.searchQuery,
-                            placeholder = REMINDERS_SEARCH_LABEL,
-                            palette = palette,
-                            onQueryChange = onSearchChange,
-                        )
-                    }
-                }
-
                 when {
                     searching -> {
                         if (searchMatches.isEmpty()) {
@@ -802,7 +816,7 @@ private fun RemindersTopHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .defaultMinSize(minHeight = 56.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .padding(
                 start = if (drilledIn) 6.dp else 20.dp,
                 end = 8.dp,
@@ -829,11 +843,11 @@ private fun RemindersTopHeader(
         Text(
             text = title,
             color = palette.foreground,
-            fontFamily = DentonDisplayFont,
-            fontWeight = FontWeight.Normal,
-            fontSize = if (drilledIn) 26.sp else 32.sp,
-            lineHeight = if (drilledIn) 30.sp else 36.sp,
-            letterSpacing = if (drilledIn) (-0.25).sp else (-0.3).sp,
+            fontFamily = FontFamily.Default,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 19.sp,
+            lineHeight = 24.sp,
+            letterSpacing = (-0.2).sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -981,12 +995,13 @@ private fun OgSearchBar(
     placeholder: String,
     palette: OgRemindersPalette,
     onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .height(48.dp),
-        shape = RoundedCornerShape(24.dp),
+            .height(44.dp),
+        shape = RoundedCornerShape(22.dp),
         color = palette.secondary,
         tonalElevation = 0.dp,
     ) {
@@ -2284,11 +2299,11 @@ private fun EditorTopBar(
         Text(
             text = title,
             color = palette.foreground,
-            fontFamily = DentonDisplayFont,
-            fontWeight = FontWeight.Normal,
-            fontSize = 26.sp,
-            lineHeight = 30.sp,
-            letterSpacing = (-0.25).sp,
+            fontFamily = FontFamily.Default,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 19.sp,
+            lineHeight = 24.sp,
+            letterSpacing = (-0.2).sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
@@ -2562,8 +2577,10 @@ private fun OgListEditorDialog(
                     Text(
                         text = if (initial == null) "New list" else "Edit list",
                         color = palette.foreground,
-                        fontFamily = DentonDisplayFont,
-                        fontSize = 24.sp,
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 19.sp,
+                        letterSpacing = (-0.2).sp,
                     )
                     IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
                         Icon(
@@ -2769,8 +2786,10 @@ private fun OgDeleteListDialog(
                 Text(
                     text = "Delete \"${list.name}\"?",
                     color = palette.foreground,
-                    fontFamily = DentonDisplayFont,
-                    fontSize = 24.sp,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    letterSpacing = (-0.2).sp,
                 )
                 if (itemCount > 0) {
                     Text(
@@ -2863,8 +2882,10 @@ private fun OgConfirmDialog(
                 Text(
                     text = title,
                     color = palette.foreground,
-                    fontFamily = DentonDisplayFont,
-                    fontSize = 24.sp,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    letterSpacing = (-0.2).sp,
                 )
                 Text(
                     text = message,

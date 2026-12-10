@@ -215,21 +215,10 @@ private fun ConversationListScreen(
                         report()
                     },
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    AlphaEditorialTitle(
-                        text = "Messages",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
                 ) {
                     MaterialPillSearchBar(
                         query = uiState.searchQuery,

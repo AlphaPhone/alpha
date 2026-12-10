@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.files
 
+import ai.alphacompute.nativeapp.common.ui.AlphaSearchTriggerPill
+
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
@@ -317,8 +319,10 @@ fun FilesScreen(
                 palette = palette,
                 title = headerTitle,
                 isTopLevel = needsPermissionGate || atHome,
+                showInlineSearchTrigger = atHome && !needsPermissionGate && !uiState.isOpenDocumentMode && !showFilterInput,
                 showTrailingControls = !needsPermissionGate,
                 isTrash = inTrash,
+                onOpenSearch = { filterBarOpen = true },
                 onBack = {
                     if (uiState.canNavigateUp) {
                         onNavigateUp()
@@ -456,8 +460,10 @@ private fun FilesTopHeader(
     palette: FilesPalette,
     title: String,
     isTopLevel: Boolean,
+    showInlineSearchTrigger: Boolean,
     showTrailingControls: Boolean,
     isTrash: Boolean,
+    onOpenSearch: () -> Unit,
     onBack: () -> Unit,
     onRefresh: () -> Unit,
     toolsMenuOpen: Boolean,
@@ -467,18 +473,23 @@ private fun FilesTopHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(top = 4.dp)
-            .defaultMinSize(minHeight = 56.dp)
+            .padding(top = 6.dp, bottom = 4.dp)
+            .defaultMinSize(minHeight = 48.dp)
             .padding(
-                start = if (isTopLevel) 20.dp else 4.dp,
+                start = when {
+                    showInlineSearchTrigger -> 16.dp
+                    isTopLevel -> 20.dp
+                    else -> 4.dp
+                },
                 end = 8.dp,
             ),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (showInlineSearchTrigger) 6.dp else 0.dp),
     ) {
         if (!isTopLevel) {
             IconButton(
                 onClick = onBack,
-                modifier = Modifier.size(48.dp),
+                modifier = Modifier.size(44.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.ChevronLeft,
@@ -489,20 +500,30 @@ private fun FilesTopHeader(
             }
         }
 
-        Text(
-            text = title,
-            color = palette.foreground,
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Light,
-            fontSize = if (isTopLevel) 32.sp else 26.sp,
-            lineHeight = if (isTopLevel) 36.sp else 30.sp,
-            letterSpacing = if (isTopLevel) (-0.32).sp else (-0.26).sp,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(start = if (isTopLevel) 0.dp else 4.dp),
-        )
+        if (showInlineSearchTrigger) {
+            AlphaSearchTriggerPill(
+                placeholder = "Search files",
+                containerColor = palette.iconWell,
+                contentColor = palette.muted,
+                onClick = onOpenSearch,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Text(
+                text = title,
+                color = palette.foreground,
+                fontFamily = FontFamily.Default,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 19.sp,
+                lineHeight = 24.sp,
+                letterSpacing = (-0.2).sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(start = if (isTopLevel) 0.dp else 4.dp),
+            )
+        }
 
         if (showTrailingControls) {
             if (isTrash) {
@@ -1466,10 +1487,11 @@ private fun FileInfoSheetContent(
         Text(
             text = entry.name,
             color = palette.foreground,
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Light,
-            fontSize = 24.sp,
-            lineHeight = 29.sp,
+            fontFamily = FontFamily.Default,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 19.sp,
+            lineHeight = 25.sp,
+            letterSpacing = (-0.2).sp,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
         )
@@ -1754,11 +1776,11 @@ private fun QuickPreviewScreen(
                 Text(
                     text = entry.name,
                     color = palette.foreground,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 28.sp,
-                    lineHeight = 33.sp,
-                    letterSpacing = (-0.28).sp,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 20.sp,
+                    lineHeight = 26.sp,
+                    letterSpacing = (-0.2).sp,
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 val captionParts = buildList {
@@ -1852,10 +1874,10 @@ private fun QuickPreviewScreen(
                                 Text(
                                     text = entry.name,
                                     color = palette.paperForeground,
-                                    fontFamily = FontFamily.Serif,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 20.sp,
-                                    lineHeight = 26.sp,
+                                    fontFamily = FontFamily.Default,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 18.sp,
+                                    lineHeight = 24.sp,
                                     modifier = Modifier.padding(bottom = 14.dp),
                                 )
                                 lines.forEachIndexed { index, line ->
@@ -2029,10 +2051,11 @@ private fun FilesCardDialog(
                 Text(
                     text = title,
                     color = palette.foreground,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 22.sp,
-                    lineHeight = 28.sp,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    lineHeight = 24.sp,
+                    letterSpacing = (-0.2).sp,
                 )
                 if (message != null) {
                     Spacer(modifier = Modifier.height(8.dp))
