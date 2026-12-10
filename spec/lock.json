@@ -315,57 +315,57 @@
         "86d5e945762e"
       ],
       "Story: Run Alpha's agent on the phone / The launch names Home and every Alpha app but Notes and Browser as a view the agent may show, by the id the phone opens it by": [
-        "d700487727bd",
-        "0a794ed1cf91"
+        "72b08f9615e2",
+        "c31ce16596c7"
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
-        "e9b4c2868127",
-        "c1d7e8f4a1da"
+        "5c9cb9396bc2",
+        "a23ec650e7a8"
       ],
       "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin": [
         "7c2c69d7a621",
         "0db06e4d8922",
-        "d4214736ec5f"
+        "eed94b2373a1"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
         "ff98bb9d4aff",
-        "d4214736ec5f"
+        "eed94b2373a1"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "d4214736ec5f"
+        "eed94b2373a1"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "d4214736ec5f"
+        "eed94b2373a1"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "d4214736ec5f"
+        "eed94b2373a1"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
         "759c8226595b",
         "156996ac25e9",
-        "52a607529efc"
+        "88d5c4170d1b"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "ded78383e1ab",
         "bcd1b83a0537",
-        "010dca89e53a"
+        "84324b06e31d"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "8ad0662a737b"
+        "ef77eed7b6b8"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
         "b5c51c14bbe7",
         "7772dfc0daf5",
-        "d4214736ec5f"
+        "eed94b2373a1"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",

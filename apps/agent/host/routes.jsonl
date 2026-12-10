@@ -23,6 +23,7 @@
 { "method": "POST", "path": "/api/client-devices/proposals/{id}/receipt" }
 { "method": "POST", "path": "/api/client-devices/proposals/{id}/read-completion" }
 { "method": "POST", "path": "/api/client-devices/proposals/{id}/reconciliation" }
+{ "method": "POST", "path": "/api/client-devices/maps-navigation", "maxBodyBytes": 8192 }
 { "method": "GET", "path": "/api/approvals" }
 { "method": "POST", "path": "/api/approvals/{id}/resolve" }
 { "method": "GET", "path": "/api/lifeops/calendar/feed" }
