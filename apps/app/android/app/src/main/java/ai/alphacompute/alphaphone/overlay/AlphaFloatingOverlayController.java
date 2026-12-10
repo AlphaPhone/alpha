@@ -589,6 +589,7 @@ public final class AlphaFloatingOverlayController implements
         LinearLayout progressContainer;
         String progressCue = "";
         boolean hasReplyText;
+        boolean isErrorNotice;
         LinearLayout cardsContainer;
         LinearLayout actionsBar;
         TextView readAloudAction;
@@ -602,6 +603,13 @@ public final class AlphaFloatingOverlayController implements
             this.bubble = bubble;
         }
     }
+
+    private record TurnDraft(
+        String prompt,
+        boolean speakReply,
+        String quote,
+        List<AlphaOverlayAttachments.AttachmentItem> attachments
+    ) {}
 
     private FrameLayout sheetScrim;
     private LinearLayout sheetCard;
@@ -652,6 +660,7 @@ public final class AlphaFloatingOverlayController implements
 
     private AlphaShimmerLabelView activeAssistantBubble;
     private MessageEntry activeAssistantEntry;
+    private TurnDraft activeTurnDraft;
     private TextView voiceInterimBubble;
     private final List<MessageEntry> messageEntries = new ArrayList<>();
     private final List<AlphaOverlayAttachments.AttachmentItem> pendingAttachments = new ArrayList<>();
@@ -1097,6 +1106,18 @@ public final class AlphaFloatingOverlayController implements
 
     void cancelChatClientTurnForTest() {
         chatClient.cancelActiveTurn();
+    }
+
+    AlphaOverlayChatClient chatClientForTest() {
+        return chatClient;
+    }
+
+    int activeDangerColorForTest() {
+        return activePalette.danger();
+    }
+
+    int activeSecondaryColorForTest() {
+        return activePalette.secondary();
     }
 
     boolean isSensitiveHidden() {
@@ -2060,6 +2081,7 @@ public final class AlphaFloatingOverlayController implements
             }
             activeAssistantBubble = null;
             activeAssistantEntry = null;
+            activeTurnDraft = null;
             updateComposerActionButton();
             updateSheetComposerMode();
             updatePillAppearance();
@@ -2068,28 +2090,37 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onAssistantError(String message) {
+        onAssistantError(AlphaOverlayChatClient.classifyErrorMessage(message));
+    }
+
+    @Override public void onAssistantError(AlphaOverlayChatClient.TurnError error) {
+        AlphaOverlayChatClient.TurnError safeError =
+            error != null ? error : AlphaOverlayChatClient.classifyErrorMessage(null);
         long epoch = uiTurnEpoch.get();
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
             uiTurnEpoch.incrementAndGet();
             finishCoreScreenReview();
             turnInFlight = false;
+            TurnDraft failedDraft = activeTurnDraft;
+            activeTurnDraft = null;
             clearAssistantProgress(activeAssistantEntry);
-            String safeMessage = message == null ? "" : message;
+            String safeMessage = safeError.message() == null ? "" : safeError.message();
+            MessageEntry errorEntry = activeAssistantEntry;
             if (activeAssistantBubble == null) {
-                appendMessageEntry(false, safeMessage, false, "", List.of());
+                errorEntry = appendMessageEntry(false, safeMessage, false, "", List.of());
             } else {
                 activeAssistantBubble.setShimmerActive(false, false);
                 activeAssistantBubble.setVisibility(View.VISIBLE);
-                activeAssistantBubble.setTextColor(activePalette.danger());
                 activeAssistantBubble.setText(safeMessage);
-                if (activeAssistantEntry != null) {
-                    activeAssistantEntry.text = safeMessage;
-                    if (activeAssistantEntry.cardsContainer != null) {
-                        activeAssistantEntry.cardsContainer.removeAllViews();
-                        activeAssistantEntry.cardsContainer.setVisibility(View.GONE);
-                    }
+                if (errorEntry != null) {
+                    errorEntry.text = safeMessage;
                 }
+            }
+            if (errorEntry != null) {
+                styleAssistantErrorNotice(errorEntry, safeMessage, safeError, failedDraft);
+            } else if (activeAssistantBubble != null) {
+                activeAssistantBubble.setTextColor(activePalette.secondary());
             }
             activeAssistantBubble = null;
             activeAssistantEntry = null;
@@ -2098,6 +2129,147 @@ public final class AlphaFloatingOverlayController implements
             updatePillAppearance();
             scrollToLatestMessage();
         });
+    }
+
+    private void styleAssistantErrorNotice(
+        MessageEntry entry,
+        String safeMessage,
+        AlphaOverlayChatClient.TurnError error,
+        TurnDraft failedDraft
+    ) {
+        entry.isErrorNotice = true;
+        entry.hasReplyText = false;
+        entry.text = safeMessage;
+        entry.bubble.setShimmerActive(false, false);
+        entry.bubble.setVisibility(View.VISIBLE);
+        entry.bubble.setTextColor(activePalette.secondary());
+        entry.bubble.setText(safeMessage);
+        if (entry.cardsContainer == null) return;
+        entry.cardsContainer.removeAllViews();
+        boolean showRetry = error.retryable() && failedDraft != null
+            && (!failedDraft.prompt().isEmpty() || !failedDraft.attachments().isEmpty());
+        boolean showSettings = error.action() != AlphaOverlayChatClient.ErrorAction.NONE;
+        if (!showRetry && !showSettings) {
+            entry.cardsContainer.setVisibility(View.GONE);
+            return;
+        }
+        Context ctx = entry.cardsContainer.getContext();
+        LinearLayout actionsRow = new LinearLayout(ctx);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionsRow.setGravity(Gravity.CENTER_VERTICAL);
+        int pillCount = 0;
+        if (showRetry) {
+            TextView retryPill = buildErrorRecoveryPill(
+                ctx,
+                "Try again",
+                false,
+                () -> retryFailedTurn(failedDraft, entry)
+            );
+            actionsRow.addView(retryPill);
+            pillCount++;
+        }
+        if (showSettings) {
+            TextView settingsPill = buildErrorRecoveryPill(
+                ctx,
+                "Open Settings",
+                true,
+                () -> openAlphaSettings(error.action())
+            );
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (pillCount > 0) lp.setMarginStart(dp(8));
+            actionsRow.addView(settingsPill, lp);
+        }
+        entry.cardsContainer.addView(
+            actionsRow,
+            new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        );
+        entry.cardsContainer.setVisibility(View.VISIBLE);
+    }
+
+    private TextView buildErrorRecoveryPill(
+        Context ctx,
+        String label,
+        boolean primary,
+        Runnable onClick
+    ) {
+        TextView pill = new TextView(ctx);
+        pill.setText(label);
+        pill.setContentDescription(label);
+        pill.setTextColor(primary ? activePalette.onAlphaBlue() : activePalette.ink());
+        pill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        pill.setTypeface(Typeface.DEFAULT_BOLD);
+        pill.setGravity(Gravity.CENTER);
+        pill.setPadding(dp(14), dp(8), dp(14), dp(8));
+        pill.setBackground(primary
+            ? roundedRect(activePalette.alphaBlue(), 0, 0, dp(18))
+            : roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(18)));
+        pill.setClickable(true);
+        pill.setOnClickListener(v -> onClick.run());
+        return pill;
+    }
+
+    private void clearErrorRecoveryPills() {
+        for (MessageEntry entry : messageEntries) {
+            if (!entry.isErrorNotice || entry.cardsContainer == null) continue;
+            entry.cardsContainer.removeAllViews();
+            entry.cardsContainer.setVisibility(View.GONE);
+        }
+    }
+
+    private void retryFailedTurn(TurnDraft failedDraft, MessageEntry failedEntry) {
+        if (failedDraft == null || turnInFlight) return;
+        closeAttachMediaSheet();
+        closeExpandedMessageActions();
+        clearVoiceInterimBubble();
+        if (failedEntry != null && messagesList != null) {
+            messagesList.removeView(failedEntry.container);
+            messageEntries.remove(failedEntry);
+        }
+        boolean appendUserEntry = messageEntries.isEmpty() || !messageEntries.get(messageEntries.size() - 1).user;
+        dispatchTurnSubmission(
+            failedDraft.prompt(),
+            failedDraft.speakReply(),
+            failedDraft.quote(),
+            failedDraft.attachments(),
+            appendUserEntry
+        );
+    }
+
+    static Intent buildSettingsIntent(Context context, AlphaOverlayChatClient.ErrorAction action) {
+        String route = action == AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT ? "account" : "hub";
+        Intent targeted = new Intent(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
+            .setPackage(NATIVE_SETTINGS_PACKAGE)
+            .putExtra(ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE, route)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        if (context != null && context.getPackageManager() != null) {
+            if (context.getPackageManager().resolveActivity(targeted, 0) != null) {
+                return targeted;
+            }
+            Intent launcher = context.getPackageManager().getLaunchIntentForPackage(NATIVE_SETTINGS_PACKAGE);
+            if (launcher != null) {
+                launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                return launcher;
+            }
+        }
+        return new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    private void openAlphaSettings(AlphaOverlayChatClient.ErrorAction action) {
+        Context launchContext = fallbackServiceHost != null ? fallbackServiceHost : appContext;
+        collapseSheet();
+        Intent primary = buildSettingsIntent(launchContext, action);
+        try {
+            launchContext.startActivity(primary);
+            return;
+        } catch (RuntimeException ignored) {
+        }
+        try {
+            launchContext.startActivity(new Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } catch (RuntimeException ignored) {
+        }
     }
 
     @Override public void onScreenReview(String title, String detail, Consumer<Boolean> choose) {
@@ -2975,6 +3147,7 @@ public final class AlphaFloatingOverlayController implements
         sendButton = null;
         activeAssistantBubble = null;
         activeAssistantEntry = null;
+        activeTurnDraft = null;
         voiceInterimBubble = null;
         messageEntries.clear();
         expandedActionsMessageId = "";
@@ -5925,6 +6098,7 @@ public final class AlphaFloatingOverlayController implements
         uiTurnEpoch.incrementAndGet();
         chatClient.cancelActiveTurn();
         turnInFlight = false;
+        activeTurnDraft = null;
         finishCoreScreenReview();
         if (activeAssistantBubble != null) {
             clearAssistantProgress(activeAssistantEntry);
@@ -5975,12 +6149,31 @@ public final class AlphaFloatingOverlayController implements
         if (!editTargetId.isEmpty()) {
             rewindMessagesFromEditTarget(editTargetId);
         }
+        inputField.setText("");
+        dispatchTurnSubmission(text, speakReply, sentQuote, sentAttachments, true);
+    }
+
+    private void dispatchTurnSubmission(
+        String text,
+        boolean speakReply,
+        String sentQuote,
+        List<AlphaOverlayAttachments.AttachmentItem> sentAttachments,
+        boolean appendUserEntry
+    ) {
+        clearErrorRecoveryPills();
         uiTurnEpoch.incrementAndGet();
         clearLeasePrompt();
         pruneAbandonedLocalReviewCards();
         turnInFlight = true;
-        inputField.setText("");
-        appendMessageEntry(true, text, false, sentQuote, sentAttachments);
+        activeTurnDraft = new TurnDraft(
+            text == null ? "" : text,
+            speakReply,
+            sentQuote == null ? "" : sentQuote,
+            sentAttachments == null ? List.of() : List.copyOf(sentAttachments)
+        );
+        if (appendUserEntry) {
+            appendMessageEntry(true, text, false, sentQuote, sentAttachments);
+        }
         activeAssistantEntry = appendMessageEntry(false, "Thinking", true, "", List.of());
         activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
         updateComposerActionButton();
@@ -6663,7 +6856,7 @@ public final class AlphaFloatingOverlayController implements
                     showSoftKeyboard(inputField);
                 }
             }));
-        } else {
+        } else if (!entry.isErrorNotice) {
             LinearLayout readWrap = createMessageActionButton(
                 ctx,
                 "Read aloud",
@@ -6794,6 +6987,7 @@ public final class AlphaFloatingOverlayController implements
         turnInFlight = false;
         activeAssistantBubble = null;
         activeAssistantEntry = null;
+        activeTurnDraft = null;
 
         StringBuilder summary = new StringBuilder();
         for (int i = 0; i <= idx; i++) {

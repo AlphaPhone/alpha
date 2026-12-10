@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 import ai.eliza.os.agent.AgentChannel;
@@ -45,6 +46,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         final List<List<AlphaOverlayChatClient.StepSummary>> progressSteps = new CopyOnWriteArrayList<>();
         final List<String> replies = new CopyOnWriteArrayList<>();
         final List<String> errors = new CopyOnWriteArrayList<>();
+        final List<AlphaOverlayChatClient.TurnError> structuredErrors = new CopyOnWriteArrayList<>();
         final AtomicReference<CountDownLatch> settled = new AtomicReference<>(new CountDownLatch(1));
 
         CountDownLatch resetLatch() {
@@ -70,6 +72,11 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         @Override public void onAssistantError(String message) {
             errors.add(message);
             settled.get().countDown();
+        }
+
+        @Override public void onAssistantError(AlphaOverlayChatClient.TurnError error) {
+            structuredErrors.add(error);
+            onAssistantError(error.message());
         }
 
         @Override public void onVoiceState(boolean listening, String statusText) {}
@@ -496,6 +503,367 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 ),
                 listener.errors
             );
+        }
+    }
+
+    @Test
+    public void transientProviderAndTransportFailuresRetryOnceSilentlyAndSucceed() throws Exception {
+        List<StreamResponse> transientFirstResponses = List.of(
+            new StreamResponse(
+                200,
+                "data: " + new JSONObject()
+                    .put("type", "done")
+                    .put("fullText", "")
+                    .put("failureKind", "provider_issue")
+                    .put("planAction", "retry")
+                    + "\n\n",
+                null
+            ),
+            new StreamResponse(
+                200,
+                "data: " + new JSONObject()
+                    .put("type", "error")
+                    .put("code", "ECONNRESET")
+                    .put("message", "socket hang up")
+                    + "\n\n",
+                null
+            ),
+            new StreamResponse(
+                200,
+                "data: " + new JSONObject()
+                    .put("type", "error")
+                    .put("code", "CloudNetwork")
+                    .put("message", "fetch failed")
+                    + "\n\n",
+                null
+            ),
+            new StreamResponse(
+                200,
+                "data: " + new JSONObject()
+                    .put("type", "done")
+                    .put("fullText", "")
+                    .put("failureKind", "timeout")
+                    + "\n\n",
+                null
+            ),
+            new StreamResponse(502, "<html>502 Bad Gateway</html>", null),
+            new StreamResponse(503, null, null),
+            new StreamResponse(504, null, null)
+        );
+
+        for (int i = 0; i < transientFirstResponses.size(); i++) {
+            StreamResponse firstFailure = transientFirstResponses.get(i);
+            AtomicInteger createCount = new AtomicInteger();
+            List<String> streamPaths = new CopyOnWriteArrayList<>();
+            AtomicInteger attempts = new AtomicInteger();
+            int caseIndex = i;
+            AgentChannel channel = newMultiConversationChannel(
+                createCount,
+                streamPaths,
+                (reqPath, promptText) -> {
+                    if (attempts.incrementAndGet() == 1) {
+                        return firstFailure;
+                    }
+                    return new StreamResponse(
+                        200,
+                        "data: " + new JSONObject().put("type", "done").put("fullText", "Recovered-" + caseIndex) + "\n\n",
+                        null
+                    );
+                }
+            );
+            assertTrue(channel.open(1L, "transient-token-" + i, Path.of("/tmp/transient-" + i + ".sock")));
+            RecordingListener listener = new RecordingListener();
+            try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                client.setTransientRetryBackoffMsForTest(5L);
+                CountDownLatch latch = listener.resetLatch();
+                client.sendPrompt("Check weather " + i, null, false, false, null, null);
+                assertTrue("case " + i, latch.await(5, TimeUnit.SECONDS));
+                assertEquals("case " + i, 2, attempts.get());
+                assertEquals("case " + i, List.of("Recovered-" + i), listener.replies);
+                assertTrue("case " + i, listener.errors.isEmpty());
+                for (String delta : listener.deltas) {
+                    assertFalse("case " + i, delta.contains("Bad Gateway"));
+                }
+            }
+        }
+    }
+
+    @Test
+    public void streamRestartBeforeOutputRetriesOnceSilentlyAfterChannelReopens() throws Exception {
+        ChannelPolicy policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(
+            ChannelPolicy.CallerKind.RENDERER,
+            "[{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-1/messages/stream\",\"stream\":true},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-2/messages/stream\",\"stream\":true}]"
+        ));
+        AtomicInteger createCount = new AtomicInteger();
+        AtomicInteger streamAttempts = new AtomicInteger();
+        AtomicReference<AgentChannel> channelRef = new AtomicReference<>();
+        AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
+            private final ByteArrayOutputStream request = new ByteArrayOutputStream();
+
+            @Override public OutputStream output() {
+                return request;
+            }
+
+            @Override public InputStream input() throws IOException {
+                try {
+                    JSONObject req = new JSONObject(request.toString(StandardCharsets.UTF_8));
+                    String id = req.getString("id");
+                    String reqPath = req.getJSONObject("payload").getString("path");
+                    if ("/api/conversations".equals(reqPath)) {
+                        int num = createCount.incrementAndGet();
+                        String body = "{\"conversation\":{\"id\":\"conv-" + num + "\",\"roomId\":\"room-" + num + "\"}}";
+                        JSONObject result = new JSONObject()
+                            .put("status", 200)
+                            .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
+                        return new ByteArrayInputStream((new JSONObject().put("id", id).put("ok", true).put("result", result) + "\n").getBytes(StandardCharsets.UTF_8));
+                    }
+                    if (streamAttempts.incrementAndGet() == 1) {
+                        AgentChannel ch = channelRef.get();
+                        if (ch != null) ch.retire(1L);
+                        throw new IOException("agent restarted mid-stream");
+                    }
+                    String sse = "data: " + new JSONObject().put("type", "done").put("fullText", "Recovered after stream restart.") + "\n\n";
+                    String frames = new JSONObject().put("id", id).put("stream", "response").put("status", 200) + "\n"
+                        + new JSONObject().put("id", id).put("stream", "chunk")
+                            .put("dataBase64", Base64.getEncoder().encodeToString(sse.getBytes(StandardCharsets.UTF_8))) + "\n"
+                        + new JSONObject().put("id", id).put("stream", "end") + "\n";
+                    return new ByteArrayInputStream(frames.getBytes(StandardCharsets.UTF_8));
+                } catch (JSONException invalid) {
+                    throw new IOException(invalid);
+                }
+            }
+
+            @Override public void close() {}
+        }, System::nanoTime);
+
+        AgentChannel channel = new AgentChannel(policy, socket);
+        channelRef.set(channel);
+        assertTrue(channel.open(1L, "tok-r1", Path.of("/tmp/stream-restart-1.sock")));
+
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(
+                () -> channel,
+                () -> {
+                    if (streamAttempts.get() >= 1 && channel.policy().servingEpoch() == 0L) {
+                        channel.open(2L, "tok-r2", Path.of("/tmp/stream-restart-2.sock"));
+                    }
+                },
+                cb -> () -> {},
+                2_000L,
+                20L
+            );
+            client.setTransientRetryBackoffMsForTest(5L);
+            CountDownLatch latch = listener.resetLatch();
+            client.sendPrompt("Check calendar", null, false, false, null, null);
+            assertTrue(latch.await(5, TimeUnit.SECONDS));
+            assertEquals(2, streamAttempts.get());
+            assertEquals(List.of("Recovered after stream restart."), listener.replies);
+            assertTrue(listener.errors.isEmpty());
+        }
+    }
+
+    @Test
+    public void consecutiveTransientFailuresStopAfterSingleRetryWithCleanMessage() throws Exception {
+        AtomicInteger createCount = new AtomicInteger();
+        List<String> streamPaths = new CopyOnWriteArrayList<>();
+        AtomicInteger attempts = new AtomicInteger();
+        AgentChannel channel = newMultiConversationChannel(
+            createCount,
+            streamPaths,
+            (reqPath, promptText) -> {
+                attempts.incrementAndGet();
+                return new StreamResponse(
+                    200,
+                    "data: " + new JSONObject()
+                        .put("type", "error")
+                        .put("code", "ECONNRESET")
+                        .put("message", "read ECONNRESET")
+                        + "\n\n",
+                    null
+                );
+            }
+        );
+        assertTrue(channel.open(1L, "double-transient", Path.of("/tmp/double-transient.sock")));
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            client.setTransientRetryBackoffMsForTest(5L);
+            CountDownLatch latch = listener.resetLatch();
+            client.sendPrompt("Always reset", null, false, false, null, null);
+            assertTrue(latch.await(5, TimeUnit.SECONDS));
+            assertEquals(2, attempts.get());
+            assertTrue(listener.replies.isEmpty());
+            assertEquals(List.of(AlphaOverlayChatClient.PROVIDER_ISSUE_ERROR), listener.errors);
+            assertEquals(AlphaOverlayChatClient.ErrorAction.NONE, listener.structuredErrors.get(0).action());
+        }
+    }
+
+    @Test
+    public void partialOutputToolActivityOrExplicitTransientFalseNeverAutoRetry() throws Exception {
+        List<String> unsafeStreams = List.of(
+            "data: " + new JSONObject().put("type", "token").put("text", "Halfway ") + "\n\n"
+                + "data: " + new JSONObject().put("type", "error").put("code", "ECONNRESET") + "\n\n",
+            "data: " + new JSONObject().put("type", "steps").put("steps", new JSONArray()
+                .put(new JSONObject().put("name", "CLOCK").put("label", "Using Clock").put("status", "running"))) + "\n\n"
+                + "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "provider_issue").put("planAction", "retry") + "\n\n",
+            "data: " + new JSONObject().put("type", "tool").put("name", "SET_ALARM") + "\n\n"
+                + "data: " + new JSONObject().put("type", "error").put("code", "ECONNRESET") + "\n\n",
+            "data: " + new JSONObject().put("type", "proposal").put("title", "Send email") + "\n\n"
+                + "data: " + new JSONObject().put("type", "error").put("code", "ECONNRESET") + "\n\n",
+            "data: " + new JSONObject()
+                .put("type", "done")
+                .put("fullText", "")
+                .put("failureKind", "provider_issue")
+                .put("planAction", "retry")
+                .put("transient", false) + "\n\n",
+            "data: " + new JSONObject()
+                .put("type", "done")
+                .put("fullText", "")
+                .put("failureKind", "provider_issue")
+                .put("planAction", "retry")
+                .put("actionResults", new JSONArray().put(new JSONObject().put("action", "SET_ALARM"))) + "\n\n"
+        );
+
+        for (int i = 0; i < unsafeStreams.size(); i++) {
+            String sse = unsafeStreams.get(i);
+            AtomicInteger createCount = new AtomicInteger();
+            List<String> streamPaths = new CopyOnWriteArrayList<>();
+            AtomicInteger attempts = new AtomicInteger();
+            AgentChannel channel = newMultiConversationChannel(
+                createCount,
+                streamPaths,
+                (reqPath, promptText) -> {
+                    attempts.incrementAndGet();
+                    return new StreamResponse(200, sse, null);
+                }
+            );
+            assertTrue(channel.open(1L, "unsafe-" + i, Path.of("/tmp/unsafe-" + i + ".sock")));
+            RecordingListener listener = new RecordingListener();
+            try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                client.setTransientRetryBackoffMsForTest(5L);
+                CountDownLatch latch = listener.resetLatch();
+                client.sendPrompt("Run action " + i, null, false, false, null, null);
+                assertTrue("case " + i, latch.await(5, TimeUnit.SECONDS));
+                assertEquals("case " + i, 1, attempts.get());
+                assertEquals("case " + i, 1, listener.errors.size());
+            }
+        }
+    }
+
+    @Test
+    public void nonTransientFailuresNeverAutoRetryAndClassifyRecoveryAction() throws Exception {
+        record ExpectedError(StreamResponse response, String message, AlphaOverlayChatClient.ErrorAction action) {}
+        List<ExpectedError> cases = List.of(
+            new ExpectedError(
+                new StreamResponse(200, "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "credential_invalid").put("planAction", "sign-in") + "\n\n", null),
+                AlphaOverlayChatClient.AUTH_REQUIRED_ERROR,
+                AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT
+            ),
+            new ExpectedError(
+                new StreamResponse(200, "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "insufficient_credits").put("planAction", "funding") + "\n\n", null),
+                AlphaOverlayChatClient.OUT_OF_CREDITS_ERROR,
+                AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_ACCOUNT
+            ),
+            new ExpectedError(
+                new StreamResponse(200, "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "no_provider") + "\n\n", null),
+                AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR,
+                AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI
+            ),
+            new ExpectedError(
+                new StreamResponse(200, "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "missing_capability") + "\n\n", null),
+                AlphaOverlayChatClient.MISSING_CAPABILITY_ERROR,
+                AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI
+            ),
+            new ExpectedError(
+                new StreamResponse(200, "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "rate_limited") + "\n\n", null),
+                AlphaOverlayChatClient.RATE_LIMIT_ERROR,
+                AlphaOverlayChatClient.ErrorAction.NONE
+            ),
+            new ExpectedError(
+                new StreamResponse(200, "data: " + new JSONObject().put("type", "done").put("fullText", "").put("failureKind", "aborted") + "\n\n", null),
+                AlphaOverlayChatClient.TURN_ABORTED_ERROR,
+                AlphaOverlayChatClient.ErrorAction.NONE
+            ),
+            new ExpectedError(
+                new StreamResponse(503, "{\"error\":\"no_provider\"}", null),
+                AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR,
+                AlphaOverlayChatClient.ErrorAction.OPEN_SETTINGS_AI
+            )
+        );
+
+        for (int i = 0; i < cases.size(); i++) {
+            ExpectedError item = cases.get(i);
+            AtomicInteger createCount = new AtomicInteger();
+            List<String> streamPaths = new CopyOnWriteArrayList<>();
+            AtomicInteger attempts = new AtomicInteger();
+            AgentChannel channel = newMultiConversationChannel(
+                createCount,
+                streamPaths,
+                (reqPath, promptText) -> {
+                    attempts.incrementAndGet();
+                    return item.response();
+                }
+            );
+            assertTrue(channel.open(1L, "non-transient-" + i, Path.of("/tmp/non-transient-" + i + ".sock")));
+            RecordingListener listener = new RecordingListener();
+            try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+                client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+                client.setTransientRetryBackoffMsForTest(5L);
+                CountDownLatch latch = listener.resetLatch();
+                client.sendPrompt("Non transient " + i, null, false, false, null, null);
+                assertTrue("case " + i, latch.await(5, TimeUnit.SECONDS));
+                assertEquals("case " + i, 1, attempts.get());
+                assertEquals("case " + i, List.of(item.message()), listener.errors);
+                assertEquals("case " + i, item.action(), listener.structuredErrors.get(0).action());
+            }
+        }
+    }
+
+    @Test
+    public void cancelDuringTransientRetryBackoffStopsImmediatelyWithoutSecondAttempt() throws Exception {
+        AtomicInteger createCount = new AtomicInteger();
+        List<String> streamPaths = new CopyOnWriteArrayList<>();
+        AtomicInteger attempts = new AtomicInteger();
+        CountDownLatch firstAttemptFinished = new CountDownLatch(1);
+        AgentChannel channel = newMultiConversationChannel(
+            createCount,
+            streamPaths,
+            (reqPath, promptText) -> {
+                attempts.incrementAndGet();
+                firstAttemptFinished.countDown();
+                return new StreamResponse(502, null, null);
+            }
+        );
+        assertTrue(channel.open(1L, "cancel-backoff", Path.of("/tmp/cancel-backoff.sock")));
+        RecordingListener listener = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            client.setTransientRetryBackoffMsForTest(5_000L);
+            long startedMs = System.currentTimeMillis();
+            client.sendPrompt("Cancel me", null, false, false, null, null);
+            assertTrue(firstAttemptFinished.await(2, TimeUnit.SECONDS));
+            Thread.sleep(40L);
+            client.cancelActiveTurn();
+            Thread.sleep(60L);
+            long elapsedMs = System.currentTimeMillis() - startedMs;
+            assertTrue(elapsedMs < 2_000L);
+            assertEquals(1, attempts.get());
+            assertTrue(listener.errors.isEmpty());
+            assertTrue(listener.replies.isEmpty());
+        }
+    }
+
+    @Test
+    public void agentStartingUpCopyUsesCleanAsciiWithoutDoubleHyphen() {
+        assertFalse(AlphaOverlayChatClient.AGENT_STARTING_UP.contains("--"));
+        for (int i = 0; i < AlphaOverlayChatClient.AGENT_STARTING_UP.length(); i++) {
+            assertTrue(AlphaOverlayChatClient.AGENT_STARTING_UP.charAt(i) < 128);
         }
     }
 

@@ -1655,4 +1655,92 @@ class OverlayStateTest {
         assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, true, false))
         assertFalse(AlphaAssistSheetActivity.shouldHandoffVoiceOnStop(true, false, true))
     }
+
+    @Test
+    fun assistSheet_errorRecoveryTracksActionClearsOnNextMessageAndRetriesCleanly() = runBlocking {
+        val base = AssistSheetState.defaultState().copy(
+            brokerConnected = true,
+            replyQuoteText = "Earlier note",
+        )
+        val authFailTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ) = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(
+                status = 401,
+                message = AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
+                action = AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            )
+        }
+        val failedAuth = AssistSheetReducer.executeChatTurn(base, authFailTransport, "Set alarm for 7am")
+        val failedTurn = failedAuth.turns.single()
+        assertTrue(failedTurn.isError)
+        assertTrue(failedTurn.showErrorRecovery)
+        assertEquals(AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT, failedTurn.errorAction)
+
+        val prepared = AssistSheetReducer.prepareRetryTurn(failedAuth, failedTurn.id)
+        assertNotNull(prepared)
+        val (restoredState, retryPrompt) = prepared!!
+        assertEquals("Set alarm for 7am", retryPrompt)
+        assertEquals("Earlier note", restoredState.replyQuoteText)
+        assertTrue(restoredState.turns.isEmpty())
+
+        val successTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ) = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success(
+                AlphaOverlayBrokerProtocol.BrokerChatReply("Alarm set for 7:00 AM.", emptyList()),
+            )
+        }
+        val retried = AssistSheetReducer.executeChatTurn(restoredState, successTransport, retryPrompt)
+        assertEquals(1, retried.turns.size)
+        assertFalse(retried.turns.single().isError)
+        assertEquals("Alarm set for 7:00 AM.", retried.turns.single().answer)
+
+        val transientFailTransport = object : OverlayChatTransport {
+            override suspend fun sendChat(
+                prompt: String,
+                activeContext: ActiveAppContext?,
+                sharedAttachments: List<String>,
+                nextSnapId: Int,
+                timeoutMs: Long,
+            ) = AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed(
+                status = 502,
+                message = AlphaOverlayBrokerProtocol.PROVIDER_ISSUE_MESSAGE,
+                action = AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            )
+        }
+        val withFailure = AssistSheetReducer.executeChatTurn(retried, transientFailTransport, "Second question")
+        assertEquals(2, withFailure.turns.size)
+        assertTrue(withFailure.turns.last().showErrorRecovery)
+        assertEquals(AlphaOverlayBrokerProtocol.ChatFailureAction.NONE, withFailure.turns.last().errorAction)
+
+        val afterNextSend = AssistSheetReducer.executeChatTurn(withFailure, successTransport, "Third question")
+        assertEquals(3, afterNextSend.turns.size)
+        assertFalse(afterNextSend.turns[1].showErrorRecovery)
+        assertEquals(AlphaOverlayBrokerProtocol.PROVIDER_ISSUE_MESSAGE, afterNextSend.turns[1].answer)
+        assertFalse(afterNextSend.turns[2].isError)
+
+        assertEquals(
+            "account",
+            AlphaAssistSheetActivity.resolveSettingsRoute(AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT),
+        )
+        assertEquals(
+            "hub",
+            AlphaAssistSheetActivity.resolveSettingsRoute(AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_AI),
+        )
+        assertNotNull(
+            AlphaAssistSheetActivity.buildSettingsIntent(
+                null,
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+        )
+    }
 }

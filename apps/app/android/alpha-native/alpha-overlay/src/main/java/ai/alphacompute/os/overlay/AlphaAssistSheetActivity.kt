@@ -5,6 +5,7 @@ import android.app.KeyguardManager
 import android.app.assist.AssistContent
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.database.ContentObserver
 import android.graphics.Bitmap
@@ -15,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
@@ -278,6 +280,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         if (value.isNotBlank() && !sheetState.isSending) {
                             submitAndPersist(value, SubmissionOrigin.Owner)
                         }
+                    },
+                    onRetryTurn = { turnId ->
+                        retryFailedTurn(turnId)
+                    },
+                    onOpenSettings = { action ->
+                        openAlphaSettings(action)
                     },
                 )
             }
@@ -737,7 +745,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable ->
                     AssistSheetReducer.failSubmission(sheetState, turnId, outcome.reason)
                 is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed ->
-                    AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message)
+                    AssistSheetReducer.failSubmission(sheetState, turnId, outcome.message, outcome.action)
             }
             sheetState = settled
             val persistable = settled.turns.filter { !it.isPending && !it.isError && !it.isLocal }
@@ -747,6 +755,27 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 receiptStore.clear()
             }
         }
+    }
+
+    private fun retryFailedTurn(turnId: Int) {
+        val prepared = AssistSheetReducer.prepareRetryTurn(sheetState, turnId) ?: return
+        val (restoredState, prompt) = prepared
+        sheetState = restoredState
+        submitAndPersist(prompt, SubmissionOrigin.Owner)
+    }
+
+    private fun openAlphaSettings(action: AlphaOverlayBrokerProtocol.ChatFailureAction) {
+        val intent = buildSettingsIntent(this, action)
+        val launched = runCatching {
+            startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+        finish()
     }
 
     private fun applyIncomingIntent(intent: Intent?) {
@@ -945,7 +974,42 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         const val ACTION_HANDOFF_VOICE: String = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE"
         const val EXTRA_HANDOFF_SOURCE: String = "handoff_source"
         const val CORE_PACKAGE: String = "ai.alphacompute.alphaphone"
+        const val SETTINGS_PACKAGE: String = "ai.alphacompute.os.settings"
+        const val ACTION_OPEN_ALPHA_SETTINGS: String = "ai.alphacompute.os.settings.OPEN"
+        const val EXTRA_SETTINGS_ROUTE: String = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val CORE_OVERLAY_SERVICE: String = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+
+        internal fun resolveSettingsRoute(action: AlphaOverlayBrokerProtocol.ChatFailureAction): String =
+            if (action == AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT) {
+                "account"
+            } else {
+                "hub"
+            }
+
+        internal fun buildSettingsIntent(
+            context: Context?,
+            action: AlphaOverlayBrokerProtocol.ChatFailureAction,
+        ): Intent {
+            val route = resolveSettingsRoute(action)
+            val pm = context?.packageManager
+            if (pm != null) {
+                val targeted = Intent(ACTION_OPEN_ALPHA_SETTINGS).apply {
+                    setPackage(SETTINGS_PACKAGE)
+                    putExtra(EXTRA_SETTINGS_ROUTE, route)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                if (pm.resolveActivity(targeted, 0) != null) {
+                    return targeted
+                }
+                pm.getLaunchIntentForPackage(SETTINGS_PACKAGE)?.let { launcher ->
+                    launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    return launcher
+                }
+            }
+            return Intent(Settings.ACTION_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
 
         internal fun shouldHandoffVoiceOnStop(
             isVoiceListening: Boolean,
