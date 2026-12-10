@@ -12,7 +12,10 @@ import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.view.View;
+import android.widget.FrameLayout;
 import android.widget.RemoteViews;
+import android.widget.TextView;
 import java.util.Locale;
 import org.junit.Before;
 import org.junit.Test;
@@ -160,5 +163,55 @@ public final class AlphaWidgetProvidersTest {
         new AlphaMailWidgetProvider().onReceive(app, new Intent(AlphaMailWidgetProvider.ACTION_REFRESH));
         new AlphaClockWidgetProvider().onReceive(app, new Intent(AlphaClockWidgetProvider.ACTION_REFRESH));
         new AlphaBriefWidgetProvider().onReceive(app, new Intent(AlphaBriefWidgetProvider.ACTION_REFRESH));
+    }
+
+    @Test
+    public void allSixRedesignedWidgetsInflateCleanlyThroughRemoteViewsAndBindStructuredFields() {
+        FrameLayout parent = new FrameLayout(app);
+
+        View dayDefault = AlphaDayWidgetProvider.buildViews(app).apply(app, parent);
+        assertNotNull(dayDefault.findViewById(R.id.alpha_day_date_tile));
+        assertNotNull(dayDefault.findViewById(R.id.alpha_day_ask_chip));
+        TextView dayDow = dayDefault.findViewById(R.id.alpha_day_badge_dow);
+        TextView dayNum = dayDefault.findViewById(R.id.alpha_day_badge_num);
+        TextView dayStatus = dayDefault.findViewById(R.id.alpha_day_status_label);
+        TextView daySummary = dayDefault.findViewById(R.id.alpha_day_summary);
+        assertFalse(dayDow.getText().toString().isBlank());
+        assertFalse(dayNum.getText().toString().isBlank());
+        assertEquals("Today", dayStatus.getText().toString());
+        assertEquals("Your day at a glance", daySummary.getText().toString());
+
+        AlphaDayWidgetProvider.updateSummary(app, "Product review", "2:30 PM - 1 reminder");
+        View dayLive = AlphaDayWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals("Live", ((TextView) dayLive.findViewById(R.id.alpha_day_status_label)).getText().toString());
+        assertEquals("Product review", ((TextView) dayLive.findViewById(R.id.alpha_day_summary)).getText().toString());
+        assertEquals("2:30 PM - 1 reminder", ((TextView) dayLive.findViewById(R.id.alpha_day_meta)).getText().toString());
+
+        AlphaCommsWidgetProvider.updateSummary(app, "Nubs", "Meet at 5", 3, "Signal");
+        View commsView = AlphaCommsWidgetProvider.buildViews(app).apply(app, parent);
+        assertNotNull(commsView.findViewById(R.id.alpha_comms_icon_plate));
+        assertEquals("3", ((TextView) commsView.findViewById(R.id.alpha_comms_badge)).getText().toString());
+        assertEquals(View.VISIBLE, commsView.findViewById(R.id.alpha_comms_badge).getVisibility());
+        assertEquals("Nubs", ((TextView) commsView.findViewById(R.id.alpha_comms_headline)).getText().toString());
+
+        AlphaMailWidgetProvider.updateSummary(app, "Release cut ready", "ops@alphacompute.ai", 5, "Synced");
+        View mailView = AlphaMailWidgetProvider.buildViews(app).apply(app, parent);
+        assertNotNull(mailView.findViewById(R.id.alpha_mail_icon_plate));
+        assertEquals("5", ((TextView) mailView.findViewById(R.id.alpha_mail_badge)).getText().toString());
+        assertEquals("Release cut ready", ((TextView) mailView.findViewById(R.id.alpha_mail_subject)).getText().toString());
+
+        AlphaClockWidgetProvider.updateSummary(app, "08:15 left", "Espresso timer");
+        View clockView = AlphaClockWidgetProvider.buildViews(app).apply(app, parent);
+        assertNotNull(clockView.findViewById(R.id.alpha_clock_status_chip));
+        assertEquals("08:15 left - Espresso timer", ((TextView) clockView.findViewById(R.id.alpha_clock_status)).getText().toString());
+
+        AlphaBriefWidgetProvider.updateSummary(app, "2 meetings, 1 reminder", "Review Pixel 10a notes", "Synced");
+        View briefView = AlphaBriefWidgetProvider.buildViews(app).apply(app, parent);
+        assertNotNull(briefView.findViewById(R.id.alpha_brief_icon_plate));
+        assertEquals("2 meetings, 1 reminder", ((TextView) briefView.findViewById(R.id.alpha_brief_summary)).getText().toString());
+
+        View searchView = AlphaSearchWidgetProvider.buildViews(app).apply(app, parent);
+        assertNotNull(searchView.findViewById(R.id.alpha_search_mark_plate));
+        assertNotNull(searchView.findViewById(R.id.alpha_search_widget_mic));
     }
 }

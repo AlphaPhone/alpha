@@ -6,17 +6,25 @@
     android:background="@drawable/alpha_search_widget_bg"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingStart="18dp"
-    android:paddingTop="12dp"
-    android:paddingEnd="14dp"
-    android:paddingBottom="12dp">
+    android:paddingStart="10dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="10dp"
+    android:paddingBottom="8dp">
 
-    <ImageView
-        android:id="@+id/alpha_search_widget_mark"
-        android:layout_width="18dp"
-        android:layout_height="18dp"
-        android:contentDescription="@null"
-        android:src="@drawable/alpha_widget_mark" />
+    <FrameLayout
+        android:id="@+id/alpha_search_mark_plate"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:background="@drawable/alpha_widget_icon_plate_dark">
+
+        <ImageView
+            android:id="@+id/alpha_search_widget_mark"
+            android:layout_width="18dp"
+            android:layout_height="18dp"
+            android:layout_gravity="center"
+            android:contentDescription="@null"
+            android:src="@drawable/alpha_widget_mark" />
+    </FrameLayout>
 
     <TextView
         android:id="@+id/alpha_search_widget_label"
@@ -29,14 +37,15 @@
         android:maxLines="1"
         android:text="@string/alpha_search_widget_prompt"
         android:textColor="@color/alpha_widget_muted"
-        android:textSize="15sp" />
+        android:textSize="15.5sp" />
 
     <ImageButton
         android:id="@+id/alpha_search_widget_mic"
-        android:layout_width="36dp"
-        android:layout_height="36dp"
-        android:background="@android:color/transparent"
+        android:layout_width="38dp"
+        android:layout_height="38dp"
+        android:background="@drawable/alpha_widget_icon_plate_dark"
         android:contentDescription="@string/alpha_search_widget_voice_desc"
-        android:padding="8dp"
+        android:padding="9dp"
+        android:scaleType="centerInside"
         android:src="@drawable/alpha_widget_mic" />
 </LinearLayout>

@@ -754,6 +754,11 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isSensitiveHidden());
             assertTrue(controller.isRootVisible());
 
+            controller.onForegroundWindowChanged("", "", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
             oobeCompleted[0] = true;
             controller.onForegroundWindowChanged("ai.alphacompute.os.settings", "", false, false);
             drainFrame();
@@ -1076,6 +1081,8 @@ public final class AlphaOgOverlayDockTest {
 
             controller.onOverlayEnvironmentChanged(true, false, false);
             drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(160));
+            drainFrame();
             assertTrue(controller.isSystemOverlayHidden());
             assertFalse(controller.isRootVisible());
 
@@ -1087,6 +1094,8 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isRootVisible());
 
             controller.onOverlayEnvironmentChanged(false, true, false);
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(160));
             drainFrame();
             assertTrue(controller.isExternalImeVisible());
             assertFalse(controller.isRootVisible());

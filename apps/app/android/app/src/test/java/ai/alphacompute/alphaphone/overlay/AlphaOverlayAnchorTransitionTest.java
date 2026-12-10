@@ -48,6 +48,8 @@ public final class AlphaOverlayAnchorTransitionTest {
 
     @After public void tearDown() {
         if (controller != null && BuildConfig.ALPHA_CORE_HEADLESS) {
+            controller.onOverlayEnvironmentChanged(false, false, false);
+            advanceMs(200);
             controller.detachFallbackService(app);
             advanceMs(32);
         }
@@ -234,6 +236,108 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertNull(getField(controller, "pillWidthAnimator"));
+    }
+
+    @Test public void canceledTransientEnvHideAvoidsSurfaceTeardownAndClearsPassThrough() {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+        advanceMs(200);
+        layoutDockRoot();
+        advanceMs(16);
+        View root = controller.debugRootView();
+        assertNotNull(root);
+        assertEquals(View.VISIBLE, root.getVisibility());
+
+        controller.onOverlayEnvironmentChanged(true, false, false);
+        advanceMs(16);
+        assertEquals(View.VISIBLE, root.getVisibility());
+        android.view.WindowManager.LayoutParams hidingLp = getField(controller, "layoutParams");
+        assertNotNull(hidingLp);
+        assertTrue((hidingLp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) != 0);
+
+        controller.onOverlayEnvironmentChanged(false, false, false);
+        advanceMs(16);
+        assertEquals(View.VISIBLE, root.getVisibility());
+        assertFalse(controller.isSystemOverlayHidden());
+        android.view.WindowManager.LayoutParams lp = getField(controller, "layoutParams");
+        assertNotNull(lp);
+        assertEquals(0, lp.flags & android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        advanceMs(200);
+        assertEquals(View.VISIBLE, root.getVisibility());
+        assertFalse(controller.isSystemOverlayHidden());
+    }
+
+    @Test public void overviewViewportAndShadeBoundsRejectDiscoveryBounceAndEdgeGestureWindows() {
+        assertFalse(ai.alphacompute.control.AlphaAccessibilityService.isSystemUiShadeBounds(
+            new android.graphics.Rect(0, 0, 48, 2400),
+            1080,
+            2400
+        ));
+        assertTrue(ai.alphacompute.control.AlphaAccessibilityService.isSystemUiShadeBounds(
+            new android.graphics.Rect(0, 0, 1080, 1800),
+            1080,
+            2400
+        ));
+        assertFalse(ai.alphacompute.control.AlphaAccessibilityService.isOverviewMarkerInViewport(
+            "com.android.launcher3:id/overview_panel",
+            new android.graphics.Rect(0, 2380, 1080, 2500),
+            1080,
+            2400
+        ));
+        assertTrue(ai.alphacompute.control.AlphaAccessibilityService.isOverviewMarkerInViewport(
+            "com.android.launcher3:id/overview_panel",
+            new android.graphics.Rect(0, 200, 1080, 2100),
+            1080,
+            2400
+        ));
+        assertTrue(ai.alphacompute.control.AlphaAccessibilityService.isLauncherHomeWorkspaceMarker(
+            "ai.alphacompute.launcher:id/workspace"
+        ));
+        assertTrue(ai.alphacompute.control.AlphaAccessibilityService.isExplicitRecentsActionMarker(
+            "com.android.launcher3:id/action_screenshot",
+            "Screenshot",
+            null
+        ));
+        assertFalse(ai.alphacompute.control.AlphaAccessibilityService.isExplicitRecentsActionMarker(
+            "com.android.launcher3:id/overview_panel",
+            null,
+            null
+        ));
+
+        android.view.accessibility.AccessibilityNodeInfo homeRoot = android.view.accessibility.AccessibilityNodeInfo.obtain();
+        homeRoot.setVisibleToUser(true);
+        homeRoot.setBoundsInScreen(new android.graphics.Rect(0, 0, 1080, 2400));
+        android.view.accessibility.AccessibilityNodeInfo workspace = android.view.accessibility.AccessibilityNodeInfo.obtain();
+        workspace.setVisibleToUser(true);
+        workspace.setViewIdResourceName("ai.alphacompute.launcher:id/workspace");
+        workspace.setBoundsInScreen(new android.graphics.Rect(0, 120, 1080, 2000));
+        android.view.accessibility.AccessibilityNodeInfo bounceOverview = android.view.accessibility.AccessibilityNodeInfo.obtain();
+        bounceOverview.setVisibleToUser(true);
+        bounceOverview.setViewIdResourceName("ai.alphacompute.launcher:id/overview_panel");
+        bounceOverview.setBoundsInScreen(new android.graphics.Rect(0, 1800, 1080, 2300));
+        org.robolectric.Shadows.shadowOf(homeRoot).addChild(workspace);
+        org.robolectric.Shadows.shadowOf(homeRoot).addChild(bounceOverview);
+        assertFalse(ai.alphacompute.control.AlphaAccessibilityService.scanLauncherOverviewActive(
+            homeRoot,
+            96,
+            1080,
+            2400
+        ));
+
+        android.view.accessibility.AccessibilityNodeInfo recentsRoot = android.view.accessibility.AccessibilityNodeInfo.obtain();
+        recentsRoot.setVisibleToUser(true);
+        recentsRoot.setBoundsInScreen(new android.graphics.Rect(0, 0, 1080, 2400));
+        android.view.accessibility.AccessibilityNodeInfo activeOverview = android.view.accessibility.AccessibilityNodeInfo.obtain();
+        activeOverview.setVisibleToUser(true);
+        activeOverview.setViewIdResourceName("ai.alphacompute.launcher:id/overview_panel");
+        activeOverview.setBoundsInScreen(new android.graphics.Rect(0, 200, 1080, 2100));
+        org.robolectric.Shadows.shadowOf(recentsRoot).addChild(activeOverview);
+        assertTrue(ai.alphacompute.control.AlphaAccessibilityService.scanLauncherOverviewActive(
+            recentsRoot,
+            96,
+            1080,
+            2400
+        ));
     }
 
     private void layoutDockRoot() {
