@@ -301,7 +301,8 @@ class AndroidPasswordSystemAdapter(
             val activePkg = componentPackage?.trim()?.takeIf { it.isNotEmpty() } ?: parsedSecurePkg
             return when {
                 activePkg.isEmpty() -> "none" to ""
-                activePkg == appPackage || activePkg == LEGACY_CORE_PACKAGE -> "this-app" to activePkg
+                activePkg == appPackage -> "this-app" to activePkg
+                activePkg == LEGACY_CORE_PACKAGE -> "legacy-core" to activePkg
                 activePkg == AlphaVaultContract.PROTON_PASS_PACKAGE -> "proton" to activePkg
                 else -> "other" to activePkg
             }

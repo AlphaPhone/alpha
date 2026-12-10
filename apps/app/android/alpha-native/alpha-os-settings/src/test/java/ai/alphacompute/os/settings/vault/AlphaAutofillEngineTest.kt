@@ -382,6 +382,15 @@ class AlphaAutofillEngineTest {
             ),
         )
         assertEquals(
+            "legacy-core" to "ai.alphacompute.alphaphone",
+            AndroidPasswordSystemAdapter.resolveAutofillSelection(
+                hasEnabledThisApp = false,
+                componentPackage = null,
+                secureSettingComponent = "ai.alphacompute.alphaphone/ai.eliza.plugins.passwords.ElizaPasswordAutofillService",
+                appPackage = "ai.alphacompute.os.settings",
+            ),
+        )
+        assertEquals(
             "proton" to AlphaVaultContract.PROTON_PASS_PACKAGE,
             AndroidPasswordSystemAdapter.resolveAutofillSelection(
                 hasEnabledThisApp = false,
