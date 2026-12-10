@@ -16,9 +16,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -281,6 +284,302 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
             assertEquals(List.of("Sent to Carson."), listener.replies);
             assertTrue(listener.errors.isEmpty());
         }
+    }
+
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
+    @Test
+    public void servingEpochChangeInvalidatesCachedConversationBeforeStreaming() throws Exception {
+        AtomicInteger createCount = new AtomicInteger();
+        List<String> streamPaths = new CopyOnWriteArrayList<>();
+        AgentChannel channel = newMultiConversationChannel(
+            createCount,
+            streamPaths,
+            (reqPath, promptText) -> new StreamResponse(
+                200,
+                "data: " + new JSONObject().put("type", "done").put("fullText", reqPath + ":" + promptText) + "\n\n",
+                null
+            )
+        );
+        assertTrue(channel.open(1L, "epoch-1-token", Path.of("/tmp/epoch1.sock")));
+        RecordingListener listener = new RecordingListener();
+
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+
+            CountDownLatch first = listener.resetLatch();
+            client.sendPrompt("First turn", null, false, false, null, null);
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch second = listener.resetLatch();
+            client.sendPrompt("Second turn", null, false, false, null, null);
+            assertTrue(second.await(5, TimeUnit.SECONDS));
+            assertEquals(1, createCount.get());
+
+            channel.retire(1L);
+            assertTrue(channel.open(2L, "epoch-2-token", Path.of("/tmp/epoch2.sock")));
+
+            CountDownLatch third = listener.resetLatch();
+            client.sendPrompt("After account switch", null, false, false, null, null);
+            assertTrue(third.await(5, TimeUnit.SECONDS));
+
+            assertEquals(2, createCount.get());
+            assertEquals(
+                List.of(
+                    "/api/conversations/conv-1/messages/stream",
+                    "/api/conversations/conv-1/messages/stream",
+                    "/api/conversations/conv-2/messages/stream"
+                ),
+                streamPaths
+            );
+            assertEquals(
+                List.of(
+                    "/api/conversations/conv-1/messages/stream:First turn",
+                    "/api/conversations/conv-1/messages/stream:Second turn",
+                    "/api/conversations/conv-2/messages/stream:After account switch"
+                ),
+                listener.replies
+            );
+            assertTrue(listener.errors.isEmpty());
+        }
+
+        RecordingListener resumed = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, resumed)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            CountDownLatch next = resumed.resetLatch();
+            client.sendPrompt("Carry on", null, false, false, null, null);
+            assertTrue(next.await(5, TimeUnit.SECONDS));
+            assertEquals(2, createCount.get());
+            assertEquals(List.of("/api/conversations/conv-2/messages/stream:Carry on"), resumed.replies);
+            assertTrue(resumed.errors.isEmpty());
+        }
+    }
+
+    @Test
+    public void http404OnConversationStreamInvalidatesAndSucceedsOnSingleRetry() throws Exception {
+        AtomicInteger createCount = new AtomicInteger();
+        List<String> streamPaths = new CopyOnWriteArrayList<>();
+        AtomicInteger conv1Calls = new AtomicInteger();
+        AgentChannel channel = newMultiConversationChannel(
+            createCount,
+            streamPaths,
+            (reqPath, promptText) -> {
+                if ("/api/conversations/conv-1/messages/stream".equals(reqPath) && conv1Calls.incrementAndGet() >= 2) {
+                    return new StreamResponse(404, "{\"error\":\"Conversation not found\"}", "{\"error\":\"Conversation not found\"}");
+                }
+                return new StreamResponse(
+                    200,
+                    "data: " + new JSONObject().put("type", "done").put("fullText", "Reply via " + reqPath) + "\n\n",
+                    null
+                );
+            }
+        );
+        assertTrue(channel.open(1L, "retry-404-token", Path.of("/tmp/retry404.sock")));
+        RecordingListener listener = new RecordingListener();
+
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+
+            CountDownLatch first = listener.resetLatch();
+            client.sendPrompt("Initial prompt", null, false, false, null, null);
+            assertTrue(first.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch second = listener.resetLatch();
+            client.sendPrompt("Prompt after deleted conversation", null, false, false, null, null);
+            assertTrue(second.await(5, TimeUnit.SECONDS));
+
+            CountDownLatch third = listener.resetLatch();
+            client.sendPrompt("Follow up on new conversation", null, false, false, null, null);
+            assertTrue(third.await(5, TimeUnit.SECONDS));
+
+            assertEquals(2, createCount.get());
+            assertEquals(
+                List.of(
+                    "/api/conversations/conv-1/messages/stream",
+                    "/api/conversations/conv-1/messages/stream",
+                    "/api/conversations/conv-2/messages/stream",
+                    "/api/conversations/conv-2/messages/stream"
+                ),
+                streamPaths
+            );
+            assertEquals(
+                List.of(
+                    "Reply via /api/conversations/conv-1/messages/stream",
+                    "Reply via /api/conversations/conv-2/messages/stream",
+                    "Reply via /api/conversations/conv-2/messages/stream"
+                ),
+                listener.replies
+            );
+            assertTrue(listener.errors.isEmpty());
+            for (String delta : listener.deltas) {
+                assertTrue(!delta.contains("Conversation not found"));
+            }
+        }
+    }
+
+    @Test
+    public void consecutiveHttp404StopsAfterSingleRetryAndSurfacesError() throws Exception {
+        AtomicInteger createCount = new AtomicInteger();
+        List<String> streamPaths = new CopyOnWriteArrayList<>();
+        AgentChannel channel = newMultiConversationChannel(
+            createCount,
+            streamPaths,
+            (reqPath, promptText) -> new StreamResponse(404, null, "{\"error\":\"not_found\"}")
+        );
+        assertTrue(channel.open(1L, "double-404-token", Path.of("/tmp/double404.sock")));
+        RecordingListener listener = new RecordingListener();
+
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+
+            CountDownLatch latch = listener.resetLatch();
+            client.sendPrompt("Always missing conversation", null, false, false, null, null);
+            assertTrue(latch.await(5, TimeUnit.SECONDS));
+
+            assertEquals(2, createCount.get());
+            assertEquals(
+                List.of(
+                    "/api/conversations/conv-1/messages/stream",
+                    "/api/conversations/conv-2/messages/stream"
+                ),
+                streamPaths
+            );
+            assertTrue(listener.replies.isEmpty());
+            assertEquals(List.of("Alpha returned status 404."), listener.errors);
+        }
+    }
+
+    @Test
+    public void non404HttpErrorsDoNotResetConversationOrRetry() throws Exception {
+        AtomicInteger createCount = new AtomicInteger();
+        List<String> streamPaths = new CopyOnWriteArrayList<>();
+        List<Integer> statuses = List.of(200, 401, 402, 429, 500, 200);
+        AtomicInteger turnIndex = new AtomicInteger();
+        AgentChannel channel = newMultiConversationChannel(
+            createCount,
+            streamPaths,
+            (reqPath, promptText) -> {
+                int status = statuses.get(turnIndex.getAndIncrement());
+                if (status == 200) {
+                    return new StreamResponse(
+                        200,
+                        "data: " + new JSONObject().put("type", "done").put("fullText", "OK:" + promptText) + "\n\n",
+                        null
+                    );
+                }
+                return new StreamResponse(status, null, null);
+            }
+        );
+        assertTrue(channel.open(1L, "non-404-token", Path.of("/tmp/non404.sock")));
+        RecordingListener listener = new RecordingListener();
+
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            List<String> prompts = List.of("Warmup", "Auth fail", "Credits fail", "Rate limit", "Server fail", "Recovered");
+            for (String prompt : prompts) {
+                CountDownLatch latch = listener.resetLatch();
+                client.sendPrompt(prompt, null, false, false, null, null);
+                assertTrue(prompt, latch.await(5, TimeUnit.SECONDS));
+            }
+
+            assertEquals(1, createCount.get());
+            assertEquals(6, streamPaths.size());
+            for (String streamPath : streamPaths) {
+                assertEquals("/api/conversations/conv-1/messages/stream", streamPath);
+            }
+            assertEquals(List.of("OK:Warmup", "OK:Recovered"), listener.replies);
+            assertEquals(
+                List.of(
+                    AlphaOverlayChatClient.AUTH_REQUIRED_ERROR,
+                    AlphaOverlayChatClient.OUT_OF_CREDITS_ERROR,
+                    AlphaOverlayChatClient.RATE_LIMIT_ERROR,
+                    "Alpha returned status 500."
+                ),
+                listener.errors
+            );
+        }
+    }
+
+    private record StreamResponse(int status, String chunkBody, String endBody) {}
+
+    @FunctionalInterface
+    private interface MultiStreamHandler {
+        StreamResponse handle(String reqPath, String promptText) throws JSONException;
+    }
+
+    private static AgentChannel newMultiConversationChannel(
+        AtomicInteger createCount,
+        List<String> streamPaths,
+        MultiStreamHandler handler
+    ) throws Exception {
+        ChannelPolicy policy = new ChannelPolicy();
+        assertTrue(policy.loadRouteTable(
+            ChannelPolicy.CallerKind.RENDERER,
+            "[{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"GET\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-1/messages/stream\",\"stream\":true},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-2/messages/stream\",\"stream\":true},"
+                + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-3/messages/stream\",\"stream\":true}]"
+        ));
+        Map<Path, List<JSONObject>> conversationsByAgent = new ConcurrentHashMap<>();
+        AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
+            private final ByteArrayOutputStream request = new ByteArrayOutputStream();
+
+            @Override public OutputStream output() {
+                return request;
+            }
+
+            @Override public InputStream input() throws IOException {
+                try {
+                    JSONObject req = new JSONObject(request.toString(StandardCharsets.UTF_8));
+                    String id = req.getString("id");
+                    JSONObject payload = req.getJSONObject("payload");
+                    String reqPath = payload.getString("path");
+                    if ("/api/conversations".equals(reqPath)) {
+                        List<JSONObject> listed = conversationsByAgent.computeIfAbsent(path, agent -> new CopyOnWriteArrayList<>());
+                        String body;
+                        if ("GET".equals(payload.optString("method"))) {
+                            body = new JSONObject().put("conversations", new JSONArray(listed)).toString();
+                        } else {
+                            int num = createCount.incrementAndGet();
+                            JSONObject created = new JSONObject().put("id", "conv-" + num).put("roomId", "room-" + num);
+                            listed.add(0, created);
+                            body = new JSONObject().put("conversation", created).toString();
+                        }
+                        JSONObject result = new JSONObject()
+                            .put("status", 200)
+                            .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
+                        String frame = new JSONObject().put("id", id).put("ok", true).put("result", result) + "\n";
+                        return new ByteArrayInputStream(frame.getBytes(StandardCharsets.UTF_8));
+                    }
+                    streamPaths.add(reqPath);
+                    String reqBodyJson = new String(
+                        Base64.getDecoder().decode(payload.optString("bodyBase64", "")),
+                        StandardCharsets.UTF_8
+                    );
+                    String promptText = new JSONObject(reqBodyJson).optString("text", "");
+                    StreamResponse resp = handler.handle(reqPath, promptText);
+                    StringBuilder frames = new StringBuilder();
+                    frames.append(new JSONObject().put("id", id).put("stream", "response").put("status", resp.status())).append('\n');
+                    if (resp.chunkBody() != null) {
+                        frames.append(new JSONObject()
+                            .put("id", id)
+                            .put("stream", "chunk")
+                            .put("dataBase64", Base64.getEncoder().encodeToString(resp.chunkBody().getBytes(StandardCharsets.UTF_8)))).append('\n');
+                    }
+                    JSONObject endFrame = new JSONObject().put("id", id).put("stream", "end");
+                    if (resp.endBody() != null) {
+                        endFrame.put("bodyBase64", Base64.getEncoder().encodeToString(resp.endBody().getBytes(StandardCharsets.UTF_8)));
+                    }
+                    frames.append(endFrame).append('\n');
+                    return new ByteArrayInputStream(frames.toString().getBytes(StandardCharsets.UTF_8));
+                } catch (JSONException invalid) {
+                    throw new IOException(invalid);
+                }
+            }
+
+            @Override public void close() {}
+        }, System::nanoTime);
+        return new AgentChannel(policy, socket);
     }
 
     @FunctionalInterface

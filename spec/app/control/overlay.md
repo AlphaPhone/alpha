@@ -7,6 +7,9 @@ change, a Stop or a restarted agent is shown as the agent has it, never
 through a second copy that could disagree with it. From the overlay the
 owner approves or dismisses a lease the agent asked for, and taps Stop.
 
+The asking is the agent's: the app it asked to work in and when it asked,
+never the app that happened to be in front when the owner spoke.
+
 ## Story: Approve and stop Alpha in another app
 
 > As the owner, I want to see when Alpha asks to work in an app and while it
@@ -46,14 +49,15 @@ pure val initial: Overlay = {
 
 pure val shownAsked: Shown = { leased: false, acting: false, app: "", usedOps: 0, maxOps: 0, asked: "f", askedAt: 1 }
 pure val shownAskedAgain: Shown = { leased: false, acting: false, app: "", usedOps: 0, maxOps: 0, asked: "f", askedAt: 2 }
-pure val shownLeased: Shown = { leased: true, acting: false, app: "f", usedOps: 0, maxOps: 6, asked: "", askedAt: 0 }
-pure val shownActing: Shown = { leased: true, acting: true, app: "f", usedOps: 1, maxOps: 6, asked: "", askedAt: 0 }
+pure val shownLeasedAskedOther: Shown = { leased: true, acting: false, app: "f", usedOps: 1, maxOps: 40, asked: "g", askedAt: 2 }
+pure val shownLeased: Shown = { leased: true, acting: false, app: "f", usedOps: 0, maxOps: 40, asked: "", askedAt: 0 }
+pure val shownActing: Shown = { leased: true, acting: true, app: "f", usedOps: 1, maxOps: 40, asked: "", askedAt: 0 }
 
-pure val shownValues = Set(nothingShown, shownAsked, shownAskedAgain, shownLeased, shownActing)
+pure val shownValues = Set(nothingShown, shownAsked, shownAskedAgain, shownLeased, shownActing, shownLeasedAskedOther)
 pure val nowValues = Set(0, 1500, 3000)
 pure val ticketValues = Set(1, 2, 3)
 pure val idValues = Set(1, 2)
-pure val appValues = Set("", "f")
+pure val appValues = Set("", "f", "g")
 pure val askedAtValues = Set(0, 1, 2)
 ```
 
@@ -81,15 +85,25 @@ pure def canFailed(o: Overlay, ticket: int): bool = R::canAnswer(o.control, tick
 pure def failed(o: Overlay, ticket: int): Overlay = { ...o, control: R::answer(o.control, false) }
 ```
 
-### The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them
+### The agent's asking is offered to the owner unless the app it asked for already holds the lease, and an approval that was refused or is unknown while no lease is active, until the owner dismisses them
 
 An asking the agent makes later, after a dismissal or a Stop, is offered
-again. A refused or unknown approval is said with the app it was for, even
+again. Alpha holds one lease at a time, so an asking for another app is
+offered while Alpha works in the first one, and approving it moves the
+lease to the new app. A refused or unknown approval is said with the app it was for, even
 once the agent has withdrawn its asking. When another app asks, the owner sees
 both the earlier outcome and the name of the app they can now approve.
 
 ```quint
-pure def asking(o: Overlay): bool = o.shown.asked != "" and o.shown.askedAt > o.dismissed and not(o.shown.leased)
+pure def asking(o: Overlay): bool =
+  o.shown.asked != "" and o.shown.askedAt > o.dismissed and not(o.shown.leased and o.shown.app == o.shown.asked)
+
+pure def sometimesAnotherAppAsksWhileLeased(o: Overlay): bool = asking(o) and o.shown.leased
+
+pure val eval_witness_sometimesAnotherAppAsksWhileLeased = (
+  ("refresh", 0),
+  ("loaded", 1, shownLeasedAskedOther),
+)
 
 pure def told(o: Overlay): bool =
   (o.grant.outcome == A::Refused or o.grant.outcome == A::Unknown) and not(o.shown.leased)
@@ -100,7 +114,7 @@ pure def dismiss(o: Overlay): Overlay =
   { ...o, dismissed: if (o.shown.askedAt > o.dismissed) o.shown.askedAt else o.dismissed, grant: A::plan(o.grant.id) }
 ```
 
-### Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for
+### Approving asks the agent, once at a time, for a lease of forty steps over five minutes on the app it asked for
 
 Approval names the app and the time of the request the owner saw. A changed
 request cannot use that approval, including one changed before it reaches
@@ -108,8 +122,8 @@ the agent. What was said of an earlier stop is cleared, unless that stop is
 still under way.
 
 ```quint
-pure val approvedOps = 6
-pure val approvedMs = 60000
+pure val approvedOps = 40
+pure val approvedMs = 300000
 
 pure def canApprove(o: Overlay, app: str, askedAt: int): bool =
   asking(o) and not(A::inFlight(o.grant)) and app == o.shown.asked and askedAt == o.shown.askedAt

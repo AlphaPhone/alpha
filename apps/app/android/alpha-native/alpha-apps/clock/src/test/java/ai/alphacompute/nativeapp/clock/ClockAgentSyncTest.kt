@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -537,5 +538,103 @@ class ClockAgentSyncTest {
         assertEquals(listOf(1, 5), putRevs)
         assertEquals("running", remoteStatus)
         assertTrue(store.uiState.value.stopwatch.isRunning)
+    }
+
+    @Test
+    fun remoteDismissAndStaleRemoteAlertsStopRingingAndCancelScheduler() = runTest {
+        val nowMs = 1_765_240_100_000L
+        val staleMs = nowMs - ClockStore.MAX_RINGING_AGE_MS - 60_000L
+        var remotePhase = "ringing"
+        var remoteTimerStatus = "ringing"
+        var remoteRingAtMs = nowMs - 5_000L
+        var includeOneShotStale = false
+        var deleteTimer = false
+        val scheduledAlarms = mutableListOf<AlarmRecord>()
+        val canceledAlarmIds = mutableListOf<String>()
+        val canceledTimerIds = mutableListOf<String>()
+        val scheduler = object : ClockAlertScheduler {
+            override fun canScheduleExactAlarms(): Boolean = true
+            override fun scheduleAlarm(alarm: AlarmRecord) {
+                scheduledAlarms += alarm
+            }
+            override fun cancelAlarm(alarmId: String) {
+                canceledAlarmIds += alarmId
+            }
+            override fun scheduleTimer(timer: TimerRecord) {}
+            override fun cancelTimer(timerId: String) {
+                canceledTimerIds += timerId
+            }
+        }
+        val probe = FakeClockBrokerProbe(connected = true) { frame ->
+            val alarmsJson = buildString {
+                append("""[{"id":"agent-a1","hour":7,"minute":0,"daysMask":62,"label":"Morning","sound":"radar","vibrate":true,"enabled":true,"snoozeMinutes":10,"phase":"$remotePhase","fireAtMs":$remoteRingAtMs,"snoozeUntilMs":null,"missed":false,"revision":2,"updatedAtMs":$remoteRingAtMs}""")
+                if (includeOneShotStale) {
+                    append(',')
+                    append("""{"id":"agent-a2","hour":8,"minute":0,"daysMask":0,"label":"OneShot","sound":"radar","vibrate":true,"enabled":true,"snoozeMinutes":10,"phase":"ringing","fireAtMs":$staleMs,"snoozeUntilMs":null,"missed":false,"revision":2,"updatedAtMs":$staleMs}""")
+                }
+                append("]")
+            }
+            val timersJson = if (deleteTimer) {
+                "[]"
+            } else {
+                """[{"id":"agent-t1","label":"Brew","durationMs":60000,"remainingMs":0,"status":"$remoteTimerStatus","startedAtMs":${remoteRingAtMs - 60_000L},"endAtMs":$remoteRingAtMs,"ringStartedAtMs":$remoteRingAtMs,"revision":2,"updatedAtMs":$remoteRingAtMs}]"""
+            }
+            val delTimersJson = if (deleteTimer) """["agent-t1"]""" else "[]"
+            val body = """{"version":2,"updatedAtMs":$nowMs,"alarms":$alarmsJson,"timers":$timersJson,"world":[],"deletedAlarmIds":[],"deletedTimerIds":$delTimersJson}"""
+            BrokerResponseFrame(frame.callId, 200, body)
+        }
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+            agentClient = ClockAgentClient(probe),
+        )
+
+        assertTrue(store.syncWithAgent())
+        assertEquals("agent-a1", store.uiState.value.ringingAlert?.id)
+        assertFalse(canceledTimerIds.contains("agent-t1"))
+        assertTrue(scheduledAlarms.none { it.id == "agent-a1" })
+
+        remotePhase = "idle"
+        deleteTimer = true
+        scheduledAlarms.clear()
+        canceledAlarmIds.clear()
+        canceledTimerIds.clear()
+        assertTrue(store.syncWithAgent())
+        assertNull(store.uiState.value.ringingAlert)
+        assertTrue(canceledAlarmIds.contains("agent-a1"))
+        assertTrue(canceledTimerIds.contains("agent-t1"))
+        val overdueIdle = store.uiState.value.alarms.first { it.id == "agent-a1" }
+        assertTrue(overdueIdle.enabled)
+        assertTrue(overdueIdle.nextTriggerEpochMs > nowMs)
+        assertEquals(overdueIdle.nextTriggerEpochMs, scheduledAlarms.single { it.id == "agent-a1" }.nextTriggerEpochMs)
+
+        deleteTimer = false
+        includeOneShotStale = true
+        remotePhase = "ringing"
+        remoteTimerStatus = "ringing"
+        remoteRingAtMs = staleMs
+        scheduledAlarms.clear()
+        canceledAlarmIds.clear()
+        canceledTimerIds.clear()
+        assertTrue(store.syncWithAgent())
+        assertNull(store.uiState.value.ringingAlert)
+        assertEquals(TimerStatus.IDLE, store.uiState.value.timers.single().status)
+        assertTrue(canceledTimerIds.contains("agent-t1"))
+
+        val repeatingSettled = store.uiState.value.alarms.first { it.id == "agent-a1" }
+        assertFalse(repeatingSettled.isRinging)
+        assertTrue(repeatingSettled.enabled)
+        assertTrue(repeatingSettled.nextTriggerEpochMs > nowMs)
+        val scheduledRepeating = scheduledAlarms.first { it.id == "agent-a1" }
+        assertTrue(scheduledRepeating.nextTriggerEpochMs > nowMs)
+
+        val oneShotSettled = store.uiState.value.alarms.first { it.id == "agent-a2" }
+        assertFalse(oneShotSettled.isRinging)
+        assertFalse(oneShotSettled.enabled)
+        assertEquals(0L, oneShotSettled.nextTriggerEpochMs)
+        assertTrue(scheduledAlarms.none { it.id == "agent-a2" })
+        assertTrue(canceledAlarmIds.contains("agent-a2"))
     }
 }

@@ -30,6 +30,7 @@ class SignalAppTest {
         val sentMessages = mutableListOf<String>()
         val sentMediaPayloads = mutableListOf<Pair<String, Int>>()
         val attachmentBytes = mutableMapOf<String, Pair<String, ByteArray>>()
+        val uploadedNames = mutableMapOf<String, String>()
         var includeInboundAttachment = false
         var proposalPending = false
         var proposalApproved = false
@@ -138,35 +139,16 @@ class SignalAppTest {
                         """.trimIndent(),
                     )
                 }
-                "/api/signal/account/media" -> {
-                    val rawQuery = frame.path.substringAfter('?', "")
-                    val attId = rawQuery.substringAfter("id=", "").substringBefore('&')
-                    val stored = attachmentBytes[attId]
-                    if (stored == null) {
-                        BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"ATTACHMENT_NOT_FOUND","message":"Missing attachment"}}""")
-                    } else {
-                        val b64 = Base64.getEncoder().encodeToString(stored.second)
-                        BrokerResponseFrame(
-                            frame.callId,
-                            200,
-                            """{"attachment":{"id":"$attId","contentType":"${stored.first}","fileName":"lab.png","size":${stored.second.size},"width":100,"height":80,"caption":null,"cdnNumber":3,"cached":true},"dataBase64":"$b64"}""",
-                        )
-                    }
-                }
-                "/api/signal/account/send-media" -> {
-                    val chat = body?.stringOrNull("chat").orEmpty()
-                    val text = body?.stringOrNull("text").orEmpty()
-                    val atts = body?.arrayOrNull("attachments")?.objects().orEmpty()
-                    sentMediaPayloads.add(chat to atts.size)
-                    val first = atts.firstOrNull()
-                    val mime = first?.stringOrNull("contentType") ?: "application/octet-stream"
-                    val name = first?.stringOrNull("fileName") ?: "file.bin"
-                    val rawBytes = Base64.getDecoder().decode(first?.stringOrNull("dataBase64").orEmpty())
-                    attachmentBytes["att_sent_1"] = mime to rawBytes
+                "/api/signal/account/attachments" -> {
+                    val mime = body?.stringOrNull("mime") ?: "application/octet-stream"
+                    val rawBytes = Base64.getDecoder().decode(body?.stringOrNull("base64").orEmpty())
+                    val attId = "att_sent_${uploadedNames.size + 1}"
+                    attachmentBytes[attId] = mime to rawBytes
+                    uploadedNames[attId] = body?.stringOrNull("fileName") ?: "file.bin"
                     BrokerResponseFrame(
                         frame.callId,
                         200,
-                        """{"sent":true,"message":{"id":"m-media-1","chatId":"$chat","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"$text","timestamp":1764750090000,"read":true,"attachments":[{"id":"att_sent_1","contentType":"$mime","fileName":"$name","size":${rawBytes.size},"width":0,"height":0,"caption":null,"cdnNumber":3,"cached":true}]}}""",
+                        """{"id":"$attId","mime":"$mime","base64":"${Base64.getEncoder().encodeToString(rawBytes)}","fileName":"${uploadedNames[attId]}"}""",
                     )
                 }
                 "/api/signal/account/search" -> BrokerResponseFrame(
@@ -177,12 +159,26 @@ class SignalAppTest {
                 "/api/signal/account/send" -> {
                     val chat = body?.stringOrNull("chat").orEmpty()
                     val text = body?.stringOrNull("text").orEmpty()
-                    sentMessages.add("$chat:$text")
-                    BrokerResponseFrame(
-                        frame.callId,
-                        200,
-                        """{"sent":true,"message":{"id":"m3","chatId":"$chat","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"$text","timestamp":1764750060000,"read":true}}""",
-                    )
+                    val attachmentIds = body?.arrayOrNull("attachmentIds")?.strings().orEmpty()
+                    if (attachmentIds.isEmpty()) {
+                        sentMessages.add("$chat:$text")
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"sent":true,"message":{"id":"m3","chatId":"$chat","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"$text","timestamp":1764750060000,"read":true}}""",
+                        )
+                    } else {
+                        sentMediaPayloads.add(chat to attachmentIds.size)
+                        val attJson = attachmentIds.joinToString(",") { id ->
+                            val (mime, bytes) = attachmentBytes.getValue(id)
+                            """{"id":"$id","contentType":"$mime","fileName":"${uploadedNames[id]}","size":${bytes.size},"width":0,"height":0,"caption":null,"cdnNumber":3,"cached":true}"""
+                        }
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"sent":true,"message":{"id":"m-media-1","chatId":"$chat","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"$text","timestamp":1764750090000,"read":true,"attachments":[$attJson]}}""",
+                        )
+                    }
                 }
                 "/api/signal/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"chat":"${body?.stringOrNull("chat").orEmpty()}"}""")
                 "/api/signal/account/proposals" -> {
@@ -207,7 +203,21 @@ class SignalAppTest {
                     200,
                     if (replyDraft != null) """{"draft":"$replyDraft"}""" else """{"draft":null}""",
                 )
-                else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
+                else -> if (path.startsWith("/api/signal/account/attachments/")) {
+                    val attId = path.removePrefix("/api/signal/account/attachments/")
+                    val stored = attachmentBytes[attId]
+                    if (stored == null) {
+                        BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"ATTACHMENT_NOT_FOUND","message":"Missing attachment"}}""")
+                    } else {
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"id":"$attId","mime":"${stored.first}","base64":"${Base64.getEncoder().encodeToString(stored.second)}","fileName":"lab.png"}""",
+                        )
+                    }
+                } else {
+                    BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
+                }
             }
         }
     }
@@ -537,7 +547,7 @@ class SignalAppTest {
         assertTrue(loaded!!.bytes.contentEquals(sampleInboundBytes))
         assertEquals(
             SignalApiClient.MEDIA_TIMEOUT_MS,
-            probe.recordedTimeouts.single { it.first == "/api/signal/account/media" }.second,
+            probe.recordedTimeouts.single { it.first == "/api/signal/account/attachments/att_photo_1" }.second,
         )
 
         assertFalse(store.loadAttachment("att_missing"))
@@ -568,7 +578,7 @@ class SignalAppTest {
         assertTrue(store.uiState.value.attachmentPayloads["att_sent_1"]!!.bytes.contentEquals(pdfBytes))
         assertEquals(
             SignalApiClient.MEDIA_TIMEOUT_MS,
-            probe.recordedTimeouts.single { it.first == "/api/signal/account/send-media" }.second,
+            probe.recordedTimeouts.single { it.first == "/api/signal/account/attachments" }.second,
         )
 
         val otpAttachmentMsg = SignalMessage(
