@@ -40,10 +40,32 @@ engine for browsing web pages).
   Android System Settings without patching Settings Java UI code.
 - `privapp-permissions-alpha-native-suite.xml` grants strictly least-privilege permissions:
   - `ai.alphacompute.os.settings`: `android.permission.CHANGE_OVERLAY_PACKAGES` (to toggle curated
-    OKLCH RRO theme packs and navigation-mode overlays live).
+    OKLCH RRO theme packs and navigation-mode overlays live) and
+    `android.permission.START_ACTIVITIES_FROM_BACKGROUND`.
   - `ai.alphacompute.os.overlay`: `android.permission.START_ACTIVITIES_FROM_BACKGROUND` (to launch
     target activities cleanly from the system assist overlay).
   - The allowlist is scoped strictly to the Settings and Overlay packages above.
+
+## Default runtime permissions and special AppOps
+
+- `default-permissions-alpha-native-suite.xml` (`AlphaNativeSuiteDefaultPermissions`, installed to
+  `/product/etc/default-permissions/default-permissions-alpha-native-suite.xml`) pre-grants every
+  dangerous runtime permission declared by the pure-native suite packages (including Android 14+
+  `READ_MEDIA_VISUAL_USER_SELECTED` alongside `READ_MEDIA_IMAGES`/`READ_MEDIA_VIDEO`) with
+  `fixed="false"` so every grant remains user-revocable in System Settings. Alpha Core
+  (`ai.alphacompute.alphaphone`) receives its revocable `firstBootGrants` separately via
+  `/product/etc/default-permissions/default-permissions-ai.alphacompute.alphaphone.xml`.
+- `patches/native-appops/` (`alpha-native-appops.patch`, applied idempotently by
+  `stagePixelNativeSuite` on top of `alpha-shared-storage.patch`) extends
+  `DefaultPermissionGrantPolicy` with `AlphaNativeAppOpsPolicy` to apply one-time, user-revocable
+  special AppOps defaults on primary user 0 for unmanaged devices:
+  - `ai.alphacompute.native.files`: `OPSTR_MANAGE_EXTERNAL_STORAGE`
+  - `ai.alphacompute.native.clock`: `OPSTR_SCHEDULE_EXACT_ALARM`, `OPSTR_USE_FULL_SCREEN_INTENT`
+  - `ai.alphacompute.native.reminders`: `OPSTR_SCHEDULE_EXACT_ALARM`, `OPSTR_USE_FULL_SCREEN_INTENT`
+  - `ai.alphacompute.os.settings`: `OPSTR_WRITE_SETTINGS`
+  Each grant checks `mode == MODE_DEFAULT` and records its own `Settings.Secure` one-time marker so
+  explicit owner allow/deny decisions and later revocations are always preserved. `REQUEST_INSTALL_PACKAGES`
+  is never pre-granted (`ownersChoices`).
 
 ## Image staging
 

@@ -14,8 +14,54 @@ NATIVE_GRADLE_ROOT = APP_ROOT / "android" / "alpha-native"
 ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
 TOOLS_NS = "{http://schemas.android.com/tools}"
 TARGET_API_LEVEL = 36
+PROTECTION_MASK_BASE = 0x0f
+PROTECTION_DANGEROUS = 0x01
 PROTECTION_FLAG_PRIVILEGED = 0x10
 PROTECTION_FLAG_APPOP = 0x40
+
+OWNERS_CHOICE_PERMISSIONS = {
+    "android.permission.REQUEST_INSTALL_PACKAGES",
+}
+
+VISUAL_MEDIA_PERMISSIONS = {
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+}
+VISUAL_USER_SELECTED_PERMISSION = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
+
+KNOWN_DANGEROUS_PERMISSIONS = {
+    "android.permission.ACCESS_COARSE_LOCATION",
+    "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.CALL_PHONE",
+    "android.permission.CAMERA",
+    "android.permission.POST_NOTIFICATIONS",
+    "android.permission.READ_CALENDAR",
+    "android.permission.READ_CALL_LOG",
+    "android.permission.READ_CONTACTS",
+    "android.permission.READ_MEDIA_AUDIO",
+    "android.permission.READ_MEDIA_IMAGES",
+    "android.permission.READ_MEDIA_VIDEO",
+    "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+    "android.permission.READ_PHONE_NUMBERS",
+    "android.permission.READ_PHONE_STATE",
+    "android.permission.READ_SMS",
+    "android.permission.RECEIVE_MMS",
+    "android.permission.RECEIVE_SMS",
+    "android.permission.RECEIVE_WAP_PUSH",
+    "android.permission.RECORD_AUDIO",
+    "android.permission.SEND_SMS",
+    "android.permission.WRITE_CALENDAR",
+    "android.permission.WRITE_CONTACTS",
+    "com.android.voicemail.permission.ADD_VOICEMAIL",
+}
+
+KNOWN_SPECIAL_APPOP_PERMISSIONS = {
+    "android.permission.MANAGE_EXTERNAL_STORAGE",
+    "android.permission.SCHEDULE_EXACT_ALARM",
+    "android.permission.SYSTEM_ALERT_WINDOW",
+    "android.permission.USE_FULL_SCREEN_INTENT",
+    "android.permission.WRITE_SETTINGS",
+}
 
 EXPECTED_MODULES = {
     "AlphaOsSettings": {
@@ -566,6 +612,8 @@ class NativeSuitePlanTest(unittest.TestCase):
         self.assertIn('default_applicable_licenses: ["Android-Apache-2.0"]', bp)
         self.assertIn('name: "AlphaNativeSuitePrivappPermissions"', bp)
         self.assertIn('src: "privapp-permissions-alpha-native-suite.xml"', bp)
+        self.assertIn('name: "AlphaNativeSuiteDefaultPermissions"', bp)
+        self.assertIn('src: "default-permissions-alpha-native-suite.xml"', bp)
 
         blocks = parse_app_import_blocks(bp)
         self.assertEqual(len(EXPECTED_MODULES), 21)
@@ -592,7 +640,10 @@ class NativeSuitePlanTest(unittest.TestCase):
 
     def test_makefile_registers_all_native_apks_and_permissions(self):
         mk = (ROOT / "native-suite.mk").read_text()
-        for module_name in list(EXPECTED_MODULES.keys()) + ["AlphaNativeSuitePrivappPermissions"]:
+        for module_name in list(EXPECTED_MODULES.keys()) + [
+            "AlphaNativeSuitePrivappPermissions",
+            "AlphaNativeSuiteDefaultPermissions",
+        ]:
             self.assertIn(module_name, mk, f"native-suite.mk missing {module_name}")
         self.assertIn("PRODUCT_PACKAGES +=", mk)
         self.assertNotIn("AlphaPhone", mk.split(), "native-suite.mk must not collide with /product/priv-app/AlphaPhone")
@@ -1264,6 +1315,147 @@ class NativeSuitePlanTest(unittest.TestCase):
             )
         ]
         self.assertEqual(len(assist_aliases), 1, "AlphaOverlay AlphaAssistEntryAlias drift")
+
+    def test_default_permissions_exact_bidirectional_manifest_parity_and_revocable(self):
+        bp = (ROOT / "Android.bp").read_text()
+        etc_blocks = parse_named_soong_blocks(bp, "prebuilt_etc")
+        self.assertIn("AlphaNativeSuiteDefaultPermissions", etc_blocks)
+        etc_body = etc_blocks["AlphaNativeSuiteDefaultPermissions"]
+        self.assertIn('src: "default-permissions-alpha-native-suite.xml"', etc_body)
+        self.assertIn('sub_dir: "default-permissions"', etc_body)
+        self.assertIn("filename_from_src: true", etc_body)
+        self.assertIn("product_specific: true", etc_body)
+        self.assertNotIn("system_ext_specific: true", etc_body)
+
+        xml_path = ROOT / "default-permissions-alpha-native-suite.xml"
+        text = xml_path.read_text()
+        self.assertNotIn("com.google.android", text)
+        self.assertNotIn("com.android.vending", text)
+        self.assertNotIn("android:sharedUserId", text)
+        self.assertNotIn('fixed="true"', text)
+        for choice in OWNERS_CHOICE_PERMISSIONS:
+            self.assertNotIn(choice, text)
+
+        xml_root = ET.fromstring(text)
+        self.assertEqual(xml_root.tag, "exceptions")
+        granted_by_pkg: dict[str, set[str]] = {}
+        for block in xml_root.findall("exception"):
+            pkg = block.attrib["package"]
+            self.assertNotEqual(pkg, "ai.alphacompute.alphaphone")
+            self.assertNotIn(pkg, granted_by_pkg, f"duplicate default-permissions block for {pkg}")
+            perms: set[str] = set()
+            for node in block.findall("permission"):
+                name = node.attrib["name"]
+                self.assertEqual(node.attrib.get("fixed"), "false", f"{pkg} {name} must be revocable")
+                self.assertNotIn(name, perms, f"duplicate permission {name} in {pkg}")
+                perms.add(name)
+            self.assertTrue(perms, f"{pkg} has empty default-permissions block")
+            granted_by_pkg[pkg] = perms
+
+        settings_gradle = NATIVE_GRADLE_ROOT / "settings.gradle.kts"
+        if not settings_gradle.exists():
+            return
+
+        project_dirs = parse_gradle_project_dirs(settings_gradle)
+        framework_levels = load_framework_permission_levels()
+        expected_by_pkg: dict[str, set[str]] = {}
+        for name, spec in EXPECTED_MODULES.items():
+            requested_perms, _ = collect_transitive_uses_permissions(
+                spec["gradle_project"],
+                project_dirs,
+            )
+            dangerous_requested: set[str] = set()
+            for perm in requested_perms:
+                if framework_levels is not None and perm in framework_levels:
+                    if (framework_levels[perm] & PROTECTION_MASK_BASE) == PROTECTION_DANGEROUS:
+                        dangerous_requested.add(perm)
+                elif perm in KNOWN_DANGEROUS_PERMISSIONS:
+                    dangerous_requested.add(perm)
+            if dangerous_requested & VISUAL_MEDIA_PERMISSIONS:
+                dangerous_requested.add(VISUAL_USER_SELECTED_PERMISSION)
+            if dangerous_requested:
+                expected_by_pkg[spec["application_id"]] = dangerous_requested
+
+        self.assertEqual(granted_by_pkg, expected_by_pkg)
+
+        core_dangerous: set[str] = set()
+        for rel in ("manifests/main/AndroidManifest.xml", "manifests/core/AndroidManifest.xml"):
+            manifest_root = ET.fromstring((APP_ROOT / "android" / "app" / rel).read_text())
+            for tag in ("uses-permission", "uses-permission-sdk-23"):
+                for node in manifest_root.findall(tag):
+                    perm = node.attrib.get(ANDROID_NS + "name")
+                    if not perm:
+                        continue
+                    max_sdk = node.attrib.get(ANDROID_NS + "maxSdkVersion")
+                    if max_sdk is not None and int(max_sdk) < TARGET_API_LEVEL:
+                        continue
+                    if framework_levels is not None and perm in framework_levels:
+                        if (framework_levels[perm] & PROTECTION_MASK_BASE) == PROTECTION_DANGEROUS:
+                            core_dangerous.add(perm)
+                    elif perm in KNOWN_DANGEROUS_PERMISSIONS:
+                        core_dangerous.add(perm)
+
+        image_spec = (APP_ROOT.parent.parent / "spec" / "app" / "image" / "index.md").read_text()
+        spec_match = re.search(r"pure val firstBootGrants: List\[str\] = List\((.*?)\)", image_spec, re.DOTALL)
+        self.assertIsNotNone(spec_match)
+        spec_first_boot = set(re.findall(r'"([^"]+)"', spec_match.group(1)))
+        self.assertEqual(core_dangerous, spec_first_boot)
+
+        core_main_manifest = ET.fromstring((APP_ROOT / "android" / "app" / "manifests" / "main" / "AndroidManifest.xml").read_text())
+        core_queried_pkgs = {
+            node.attrib[ANDROID_NS + "name"]
+            for node in core_main_manifest.find("queries").findall("package")
+        }
+        suite_policy = json.loads(
+            (APP_ROOT / "android" / "alpha-ipc" / "src" / "main" / "assets" / "alpha-suite-policy.json").read_text()
+        )
+        policy_pkgs = {entry["applicationId"] for entry in suite_policy["apps"]}
+        for spec in EXPECTED_MODULES.values():
+            app_id = spec["application_id"]
+            self.assertIn(app_id, core_queried_pkgs, f"Core manifest queries missing {app_id}")
+            self.assertIn(app_id, policy_pkgs, f"alpha-suite-policy.json missing {app_id}")
+
+    def test_native_appops_patch_manifest_and_special_appop_parity(self):
+        patch_dir = ROOT / "patches" / "native-appops"
+        manifest = json.loads((patch_dir / "manifest.json").read_text())
+        self.assertEqual(manifest["schema"], 1)
+        self.assertEqual(manifest["project"], "frameworks/base")
+        patch_bytes = (patch_dir / manifest["patch"]).read_bytes()
+        self.assertEqual(hashlib.sha256(patch_bytes).hexdigest(), manifest["patchSha256"])
+
+        policy_src = (patch_dir / "AlphaNativeAppOpsPolicy.java").read_text()
+        grant_rows = re.findall(
+            r'new Grant\(\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)",\s*"([^"]+)"\s*\)',
+            policy_src,
+        )
+        policy_pairs = {(pkg, perm) for pkg, perm, _, _ in grant_rows}
+        self.assertEqual(len(policy_pairs), len(grant_rows))
+        self.assertEqual(len({setting for _, _, _, setting in grant_rows}), len(grant_rows))
+        for _, perm, _, _ in grant_rows:
+            self.assertNotIn(perm, OWNERS_CHOICE_PERMISSIONS)
+
+        settings_gradle = NATIVE_GRADLE_ROOT / "settings.gradle.kts"
+        if not settings_gradle.exists():
+            return
+
+        project_dirs = parse_gradle_project_dirs(settings_gradle)
+        framework_levels = load_framework_permission_levels()
+        expected_pairs: set[tuple[str, str]] = set()
+        for spec in EXPECTED_MODULES.values():
+            requested_perms, _ = collect_transitive_uses_permissions(
+                spec["gradle_project"],
+                project_dirs,
+            )
+            for perm in requested_perms:
+                if perm in OWNERS_CHOICE_PERMISSIONS:
+                    continue
+                if framework_levels is not None and perm in framework_levels:
+                    if (framework_levels[perm] & PROTECTION_FLAG_APPOP) != 0:
+                        expected_pairs.add((spec["application_id"], perm))
+                elif perm in KNOWN_SPECIAL_APPOP_PERMISSIONS:
+                    expected_pairs.add((spec["application_id"], perm))
+
+        self.assertEqual(policy_pairs, expected_pairs)
 
 
 if __name__ == "__main__":

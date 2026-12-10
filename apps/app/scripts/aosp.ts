@@ -1564,7 +1564,8 @@ function validateNativeSuiteModule(enabled: boolean): ModuleCheck {
   const makefile = `${SUITE_NATIVE_DIR}/native-suite.mk`;
   const blueprint = `${SUITE_NATIVE_DIR}/Android.bp`;
   const privappFile = `${SUITE_NATIVE_DIR}/privapp-permissions-alpha-native-suite.xml`;
-  const { present, problems } = checkModuleFiles("native-suite", [blueprint, makefile, privappFile], enabled);
+  const defaultPermsFile = `${SUITE_NATIVE_DIR}/default-permissions-alpha-native-suite.xml`;
+  const { present, problems } = checkModuleFiles("native-suite", [blueprint, makefile, privappFile, defaultPermsFile], enabled);
   if (enabled) {
     for (const file of walkFiles(place(SUITE_NATIVE_DIR))) {
       if ([...FORBIDDEN_BINARY_EXTENSIONS].some((suffix) => file.toLowerCase().endsWith(suffix))) {
@@ -1575,6 +1576,7 @@ function validateNativeSuiteModule(enabled: boolean): ModuleCheck {
       const bp = readFileSync(place(blueprint), "utf8");
       const mk = readFileSync(place(makefile), "utf8");
       const privapp = readFileSync(place(privappFile), "utf8");
+      const defaultPerms = readFileSync(place(defaultPermsFile), "utf8");
       for (const spec of NATIVE_SUITE_APKS) {
         if (!bp.includes(`name: "${spec.moduleName}"`) || !bp.includes(`apk: "apks/${spec.apkName}"`)) {
           problems.push(`native-suite Android.bp missing module ${spec.moduleName}`);
@@ -1583,12 +1585,29 @@ function validateNativeSuiteModule(enabled: boolean): ModuleCheck {
           problems.push(`native-suite.mk missing ${spec.moduleName}`);
         }
       }
+      if (!bp.includes('name: "AlphaNativeSuiteDefaultPermissions"')) {
+        problems.push("native-suite Android.bp missing module AlphaNativeSuiteDefaultPermissions");
+      }
+      if (!mk.includes("AlphaNativeSuiteDefaultPermissions")) {
+        problems.push("native-suite.mk missing AlphaNativeSuiteDefaultPermissions");
+      }
       if (privapp.includes("com.google.android") || privapp.includes("com.android.vending")) {
         problems.push("native-suite privapp-permissions must never grant privileges to Google packages");
       }
       for (const forbidden of NATIVE_SUITE_FORBIDDEN_PRIVAPP) {
         if (privapp.includes(forbidden)) {
           problems.push(`native-suite privapp-permissions must not grant ${forbidden}`);
+        }
+      }
+      if (defaultPerms.includes("com.google.android") || defaultPerms.includes("com.android.vending")) {
+        problems.push("native-suite default-permissions must never grant permissions to Google packages");
+      }
+      if (defaultPerms.includes('fixed="true"')) {
+        problems.push("native-suite default-permissions must remain user-revocable (fixed=\"false\")");
+      }
+      for (const choice of ownersChoices) {
+        if (defaultPerms.includes(choice)) {
+          problems.push(`native-suite default-permissions must not grant owner choice ${choice}`);
         }
       }
     }
@@ -2391,7 +2410,12 @@ function stageNativeSuiteDirectory(
   const nativeOut = join(output, "native-suite");
   const nativeApksOut = join(nativeOut, "apks");
   mkdirSync(nativeApksOut, { recursive: true });
-  for (const filename of ["Android.bp", "native-suite.mk", "privapp-permissions-alpha-native-suite.xml"]) {
+  for (const filename of [
+    "Android.bp",
+    "native-suite.mk",
+    "privapp-permissions-alpha-native-suite.xml",
+    "default-permissions-alpha-native-suite.xml",
+  ]) {
     copyFileSync(place(`${SUITE_NATIVE_DIR}/${filename}`), join(nativeOut, filename));
   }
   for (const row of resolvedNativeApks) {
