@@ -1550,9 +1550,9 @@ because signed apps use them for sign-in and verified App Links.
   first deploy. A conflict is resolved in Cloudflare, never by renaming.
 - **Each deploy, in order:** `pnpm cloud check`, `preflight`, `migrate`,
   `register`, `prices`, `deploy` (`--component api|edge` for one Worker; the
-  API first) and `smoke`, whose every gate must pass. Then by hand: `/api/health`,
-  `/api/v1/subscriptions/plans` (Plus and Pro) and `/api/v1/auth/methods` on
-  the API host and `/.well-known/assetlinks.json` (naming
+  API first), `smoke` and `smoke --messaging`, whose every gate must pass.
+  Then by hand: `/api/health`, `/api/v1/subscriptions/plans` (Plus and Pro)
+  and `/api/v1/auth/methods` on the API host and `/.well-known/assetlinks.json` (naming
   `ai.alphacompute.alphaphone`) on the web host answer. Check that Stripe's
   test webhook returns 200 and that Cloudflare Email Sending records the
   delivered code. Sign in, chat, talk and subscribe with a test card on a
@@ -1794,7 +1794,13 @@ or conversation text.
   rename and Share. Saved rows from Google, or from a provider that cannot be
   verified, stay readable and removable, without rename, sharing or
   directions, and out of route-origin choices, also after a provider outage
-  or change.
+  or change. The badge is Google's unmodified `GoogleMaps_Logo_DarkGray.svg`
+  from its [attribution assets](https://developers.google.com/static/maps/documentation/images/Google_Maps_Attribution_Assets.zip),
+  kept as `apps/app/src/maps/google-maps-attribution.svg`.
+  These checks cover the Maps screen alone: Google-derived answers the
+  assistant speaks or keeps from a Maps read need provider-aware speech and
+  retention qualified under the operator's Google agreement before the
+  pilot accepts them.
 - **Evidence:** the APK digest, the Cloud API and admission versions, the
   device's Android build, the connectivity, each journey checked and its
   result; a rollout is complete only once the operator's live checks and the

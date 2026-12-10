@@ -1,6 +1,10 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
-import http from "node:http";
-import type { AddressInfo } from "node:net";
+import {
+  type CommonLoopbackFault,
+  answerJson,
+  applyCommonLoopbackFault,
+  startLoopbackHttpServer,
+} from "./loopback-http.ts";
 
 /** One geocoding result as Open-Meteo's `/v1/search` lists it. */
 export interface OpenMeteoPlace {
@@ -21,7 +25,7 @@ export interface OpenMeteoForecast {
 }
 
 /** What the next request answers instead of the emulated API. */
-export type OpenMeteoFault = { readonly kind: "status"; readonly status: number } | { readonly kind: "body"; readonly body: string } | { readonly kind: "drop" };
+export type OpenMeteoFault = CommonLoopbackFault;
 
 /** Open-Meteo's geocoding and forecast APIs at one loopback origin, as a weather proxy holding the key serves them. */
 export interface FakeOpenMeteo {
@@ -38,38 +42,28 @@ const forecastDays = (count: number, forecast: OpenMeteoForecast) =>
 export async function startOpenMeteo(at: { readonly places: readonly OpenMeteoPlace[]; readonly forecast: OpenMeteoForecast }): Promise<FakeOpenMeteo> {
   const requests: URL[] = [];
   const faults: OpenMeteoFault[] = [];
-  const server = http.createServer((request, response) => {
+  const server = await startLoopbackHttpServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://open-meteo");
     requests.push(url);
-    const answer = (status: number, body: string) => response.writeHead(status, { "content-type": "application/json" }).end(body);
     const fault = faults.shift();
-    if (fault?.kind === "drop") return request.socket.destroy();
-    if (fault?.kind === "status") return answer(fault.status, JSON.stringify({ error: true, reason: "Service Unavailable" }));
-    if (fault?.kind === "body") return answer(200, fault.body);
-    if (request.method !== "GET") return answer(405, JSON.stringify({ error: true, reason: "Method not allowed" }));
+    if (applyCommonLoopbackFault(request, response, fault, JSON.stringify({ error: true, reason: "Service Unavailable" }))) return;
+    if (request.method !== "GET") return answerJson(response, 405, JSON.stringify({ error: true, reason: "Method not allowed" }));
     if (url.pathname === "/v1/search") {
       const name = url.searchParams.get("name") ?? "";
       const count = Number(url.searchParams.get("count") ?? "10");
       const results = at.places.filter((place) => place.name.toLowerCase() === name.toLowerCase()).slice(0, count);
-      return answer(200, JSON.stringify(results.length === 0 ? { generationtime_ms: 0.1 } : { results, generationtime_ms: 0.1 }));
+      return answerJson(response, 200, JSON.stringify(results.length === 0 ? { generationtime_ms: 0.1 } : { results, generationtime_ms: 0.1 }));
     }
     if (url.pathname === "/v1/forecast") {
       const latitude = Number(url.searchParams.get("latitude"));
       const longitude = Number(url.searchParams.get("longitude"));
       if (!Number.isFinite(latitude) || !Number.isFinite(longitude) || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) {
-        return answer(400, JSON.stringify({ error: true, reason: "Latitude must be in range of -90 to 90°. Longitude must be in range of -180 to 180°." }));
+        return answerJson(response, 400, JSON.stringify({ error: true, reason: "Latitude must be in range of -90 to 90°. Longitude must be in range of -180 to 180°." }));
       }
       const days = Number(url.searchParams.get("forecast_days") ?? "7");
-      return answer(200, JSON.stringify({ latitude, longitude, timezone: at.forecast.timezone, current: at.forecast.current, daily: forecastDays(days, at.forecast) }));
+      return answerJson(response, 200, JSON.stringify({ latitude, longitude, timezone: at.forecast.timezone, current: at.forecast.current, daily: forecastDays(days, at.forecast) }));
     }
-    return answer(404, JSON.stringify({ error: true, reason: "Not found" }));
+    return answerJson(response, 404, JSON.stringify({ error: true, reason: "Not found" }));
   });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  return {
-    base: `http://127.0.0.1:${port}`,
-    requests,
-    faults,
-    stop: () => new Promise<void>((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
-  };
+  return { base: server.base, requests, faults, stop: () => server.stop() };
 }
