@@ -44,12 +44,14 @@ interface AlphaAndroidSignalApi extends SignalUserApi {
   probeBridgeStatus(signal?: AbortSignal): Promise<AlphaAndroidBridgeStatus>;
   beginAdoptExisting(): void;
   endAdoptExisting(): void;
+  isAutoAdoptSuppressed(): boolean;
   withUploadMime<T>(rawMime: string, base64: string, fileName: string | undefined, run: () => Promise<T> | T): Promise<T>;
 }
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_BRIDGE_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_PLAINTEXT_BYTES = 4 * 1024 * 1024;
+const MAX_ATTACHMENTS_PER_MESSAGE = 4;
 const MAX_STAGED_ATTACHMENTS = 32;
 const MAX_REMEMBERED_IDS = 4096;
 const MAX_CACHED_CHATS = 512;
@@ -95,6 +97,8 @@ interface BridgeState {
   activeProfile: SignalAuthResult["profile"] | undefined;
   lastProvisioningUuid: string | undefined;
   adoptExistingDepth: number;
+  autoAdoptSuppressed: boolean;
+  bridgeDisconnected: boolean;
   point: number;
 }
 
@@ -361,6 +365,8 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
     activeProfile: undefined,
     lastProvisioningUuid: undefined,
     adoptExistingDepth: 0,
+    autoAdoptSuppressed: false,
+    bridgeDisconnected: false,
     point: 1,
   };
 
@@ -581,7 +587,7 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
 
 function accountBridgeMethods(ctx: BridgeContext): Pick<
   AlphaAndroidSignalApi,
-  | "probeBridgeStatus" | "beginAdoptExisting" | "endAdoptExisting" | "withUploadMime"
+  | "probeBridgeStatus" | "beginAdoptExisting" | "endAdoptExisting" | "isAutoAdoptSuppressed" | "withUploadMime"
   | "registerStart" | "registerCaptcha" | "registerResend" | "registerVerify" | "registerIdentity" | "saveProfilePin"
   | "startLinkQr" | "pollProvisioning" | "finishLink" | "listDevices" | "sendProvisionEnvelope" | "unlinkDevice"
   | "submitSvr2Pin" | "startTransferSession" | "applyTransfer" | "abortTransfer" | "importBackup"
@@ -595,6 +601,14 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
     state.sentByKey.clear();
     state.cachedChats.clear();
   };
+  const disconnectIfNeeded = async (): Promise<void> => {
+    state.autoAdoptSuppressed = true;
+    resetLocalState();
+    if (!state.bridgeDisconnected) {
+      await bridgeJson("POST", "/disconnect", { wipe: true });
+      state.bridgeDisconnected = true;
+    }
+  };
 
   return {
     probeBridgeStatus,
@@ -603,6 +617,9 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
     },
     endAdoptExisting() {
       state.adoptExistingDepth = Math.max(0, state.adoptExistingDepth - 1);
+    },
+    isAutoAdoptSuppressed() {
+      return state.autoAdoptSuppressed;
     },
     async withUploadMime<T>(rawMime: string, base64: string, fileName: string | undefined, run: () => Promise<T> | T): Promise<T> {
       const key = uploadKey(base64, fileName);
@@ -630,6 +647,8 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
           expiresAt: Date.now() + 60_000,
         };
       }
+      state.autoAdoptSuppressed = false;
+      state.bridgeDisconnected = false;
       const body = await bridgeJson("POST", "/link/start", { deviceName }, signal);
       const provisioningUuid = readStr(body, "provisioningUuid");
       const provisioningUri = readStr(body, "provisioningUri");
@@ -647,7 +666,10 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
 
     async finishLink(deviceName, signal) {
       const status = await probeBridgeStatus(signal);
-      return buildAuthResultFromStatus(status, deviceName);
+      const auth = buildAuthResultFromStatus(status, deviceName);
+      state.autoAdoptSuppressed = false;
+      state.bridgeDisconnected = false;
+      return auth;
     },
 
     async listDevices(signal) {
@@ -676,22 +698,22 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
       if (!status.connected || status.aci === undefined) {
         throw new SignalWireError(401, "SESSION_REVOKED", "Android Signal bridge is not linked.");
       }
-      return buildAuthResultFromStatus(status);
+      const auth = buildAuthResultFromStatus(status);
+      state.autoAdoptSuppressed = false;
+      state.bridgeDisconnected = false;
+      return auth;
     },
 
     async disconnect(signal) {
       await bridgeJson("POST", "/disconnect", { wipe: true }, signal);
+      state.bridgeDisconnected = true;
+      state.autoAdoptSuppressed = true;
+      resetLocalState();
     },
 
-    signOut() {
-      resetLocalState();
-      return Promise.resolve();
-    },
+    signOut: () => disconnectIfNeeded(),
 
-    forget() {
-      resetLocalState();
-      return Promise.resolve();
-    },
+    forget: () => disconnectIfNeeded(),
 
     close() {
       state.listeners.clear();
@@ -921,10 +943,27 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
       const bridgeChatId = toBridgeChatId(chatId);
       let res: Record<string, unknown>;
       if (attachmentIds.length > 0) {
+        if (attachmentIds.length > MAX_ATTACHMENTS_PER_MESSAGE) {
+          throw new SignalWireError(
+            400,
+            "TOO_MANY_ATTACHMENTS",
+            `At most ${MAX_ATTACHMENTS_PER_MESSAGE} attachments per Signal message.`,
+          );
+        }
+        const seen = new Set<string>();
+        let totalBytes = 0;
         const resolved = attachmentIds.map((attId) => {
+          if (seen.has(attId)) {
+            throw new SignalWireError(400, "DUPLICATE_ATTACHMENT_ID", `Duplicate attachment id ${attId}.`);
+          }
+          seen.add(attId);
           const item = state.stagedAttachments.get(attId);
           if (item === undefined) {
             throw new SignalWireError(400, "ATTACHMENT_NOT_FOUND", `Staged attachment ${attId} was not found.`);
+          }
+          totalBytes += item.size;
+          if (totalBytes > MAX_ATTACHMENT_PLAINTEXT_BYTES) {
+            throw new SignalWireError(413, "PAYLOAD_TOO_LARGE", "Attachments exceed 4 MiB total limit.");
           }
           return item;
         });
@@ -942,9 +981,11 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
           },
           signal,
         );
-        for (const attId of attachmentIds) state.stagedAttachments.delete(attId);
       } else {
         res = await bridgeJson("POST", "/send", { chatId: bridgeChatId, text: text }, signal);
+      }
+      if (res.sent === false) {
+        throw new SignalWireError(502, "BRIDGE_SEND_FAILED", "Signal bridge reported message was not sent.");
       }
       const rawMessage = asRecord(res.message);
       const message = Object.keys(rawMessage).length > 0
@@ -962,6 +1003,7 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
             },
             chatId,
           );
+      for (const attId of attachmentIds) state.stagedAttachments.delete(attId);
       if (key !== "") rememberBounded(state.sentByKey, key, message, MAX_REMEMBERED_IDS);
       observeReceipt?.(message.id);
       emit({
@@ -1085,7 +1127,7 @@ export function withAlphaSignalAndroidBridge(
             }
             return initial;
           }
-          if ((stage === "SignedOut" || stage === "ModeChoice") && !signedOutExplicitly) {
+          if ((stage === "SignedOut" || stage === "ModeChoice") && !signedOutExplicitly && !api.isAutoAdoptSuppressed()) {
             const bridge = await api.probeBridgeStatus(input.signal).catch(() => undefined);
             if (
               bridge !== undefined

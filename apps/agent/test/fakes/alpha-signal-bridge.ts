@@ -19,7 +19,7 @@ export interface MockBridgeServer {
   close(): Promise<void>;
 }
 
-/** What the fake bridge reports from `/status`, and whether `/disconnect` fails its wipe. */
+/** What the fake bridge reports from `/status`, and whether `/disconnect` or `/send-media` fails. */
 export interface MockBridgeState {
   state: string;
   connected: boolean;
@@ -31,6 +31,7 @@ export interface MockBridgeState {
   deviceName: string | null;
   provisioningUri: string | null;
   failDisconnect: boolean;
+  failSendMedia: boolean;
 }
 
 function str(value: unknown, fallback = ""): string {
@@ -54,6 +55,7 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
     deviceName: null,
     provisioningUri: null,
     failDisconnect: false,
+    failSendMedia: false,
     ...initial,
   };
   let nextSentIndex = 1;
@@ -238,6 +240,11 @@ export async function startMockAlphaSignalBridge(initial?: Partial<MockBridgeSta
             read: true,
           },
         });
+        return;
+      }
+
+      if (req.method === "POST" && reqUrl.pathname === "/send-media" && state.failSendMedia) {
+        sendJson(200, { ok: true, sent: false });
         return;
       }
 

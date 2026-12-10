@@ -12,6 +12,7 @@ import {
   signalAccountProviderName,
   signalInboundTriageEvaluatorName,
   signalThreadContextProviderName,
+  type SignalUserApi,
 } from "@elizaos/plugin-signal";
 import {
   DEFAULT_SIGNAL_MAX_PIN_TRIES,
@@ -507,7 +508,11 @@ async function mountWrappedSignal(env: Record<string, string>) {
     getService: () => undefined,
     contexts: { tryRegister: () => undefined },
   };
-  const factory = withAlphaSignalAndroidBridge(signalAccountModule, signalAccountModuleWith);
+  let capturedApi: SignalUserApi | undefined;
+  const factory = withAlphaSignalAndroidBridge(signalAccountModule, (options) => {
+    capturedApi = options?.api;
+    return signalAccountModuleWith(options);
+  });
   const built = await Effect.runPromise(
     factory({
       runtime: fakeRuntime as never,
@@ -542,6 +547,7 @@ async function mountWrappedSignal(env: Record<string, string>) {
   return {
     built,
     routes,
+    api: capturedApi,
     call,
     cleanup: () => fs.rmSync(dir, { recursive: true, force: true }),
   };
@@ -722,8 +728,166 @@ describe("Android AlphaSignalBridge loopback adapter", () => {
     expect(signedOut).toMatchObject({ status: 200, body: { auth: { stage: "SignedOut" } } });
     expect(bridge.calls.slice(callsBeforeSignOut).filter((entry) => entry.method === "POST" && entry.path === "/disconnect")).toHaveLength(1);
 
+    bridge.setState({
+      state: "connected",
+      connected: true,
+      aci: "11111111-2222-3333-4444-555555555555",
+      deviceId: 2,
+      deviceName: "Alpha Pixel",
+    });
+    const stayedSignedOut = await mounted.call("GET", "/api/signal/account/status");
+    expect(stayedSignedOut).toMatchObject({ status: 200, body: { auth: { stage: "SignedOut" } } });
+
     expect(bridge.calls.every((entry) => entry.authorization === `Bearer ${bridge.token}`)).toBe(true);
     expect(bridge.calls.every((entry) => entry.origin === undefined)).toBe(true);
+  });
+
+  it("disconnects bridge on direct forget() and keeps subsequent status signed out until explicit sign-in", async () => {
+    const bridge = await startMockAlphaSignalBridge({
+      state: "connected",
+      connected: true,
+      linking: false,
+      aci: "cccccccc-dddd-eeee-ffff-000000000000",
+      number: "+14155550188",
+      deviceId: 4,
+      deviceName: "Alpha Forget Test",
+    });
+    cleanups.push(() => bridge.close());
+
+    const api = createAlphaAndroidSignalApi(bridge.url, bridge.token);
+    await api.forget();
+    expect(bridge.calls.filter((entry) => entry.method === "POST" && entry.path === "/disconnect")).toHaveLength(1);
+
+    const { bridge: bridge2, mounted } = await startAndMountBridge({
+      state: "connected",
+      connected: true,
+      linking: false,
+      aci: "dddddddd-eeee-ffff-0000-111111111111",
+      number: "+14155550189",
+      deviceId: 5,
+      deviceName: "Alpha Relink Test",
+    });
+    const adopted = await mounted.call("GET", "/api/signal/account/status");
+    expect(adopted).toMatchObject({ status: 200, body: { auth: { stage: "Authenticated" } } });
+
+    const unlinked = await mounted.call("POST", "/api/signal/account/sign-out", { body: {} });
+    expect(unlinked).toMatchObject({ status: 200, body: { auth: { stage: "SignedOut" } } });
+
+    bridge2.setState({
+      state: "connected",
+      connected: true,
+      aci: "dddddddd-eeee-ffff-0000-111111111111",
+      deviceId: 5,
+      deviceName: "Alpha Relink Test",
+    });
+    expect(await mounted.call("GET", "/api/signal/account/status")).toMatchObject({
+      status: 200,
+      body: { auth: { stage: "SignedOut" } },
+    });
+
+    const relinkQr = await mounted.call("POST", "/api/signal/account/sign-in/qr", {
+      body: { deviceName: "Alpha Relink Test" },
+    });
+    expect(relinkQr).toMatchObject({ status: 200, body: { auth: { stage: "LinkSecondaryNaming" } } });
+
+    const { bridge: bridge3, mounted: mounted3 } = await startAndMountBridge({
+      state: "connected",
+      connected: true,
+      linking: false,
+      aci: "ffffffff-0000-1111-2222-333333333333",
+      number: "+14155550191",
+      deviceId: 7,
+      deviceName: "Alpha Forget Fail Test",
+      failDisconnect: true,
+    });
+    const api3 = mounted3.api;
+    if (api3 === undefined) throw new Error("Expected SignalUserApi");
+    const abortSignal = new AbortController().signal;
+    const stagedBeforeForget = await api3.uploadAttachment(
+      "image/png",
+      Buffer.from("local-staged-bytes").toString("base64"),
+      "local.png",
+      abortSignal,
+    );
+    await expect(api3.forget()).rejects.toThrow(/wipe failed/i);
+    expect(bridge3.calls.filter((entry) => entry.method === "POST" && entry.path === "/disconnect")).toHaveLength(1);
+    await expect(api3.getAttachment(stagedBeforeForget.id, abortSignal)).rejects.toThrow();
+    expect(await mounted3.call("GET", "/api/signal/account/status")).toMatchObject({
+      status: 200,
+      body: { auth: { stage: "SignedOut" } },
+    });
+  });
+
+  it("rejects duplicate, excess, and oversized attachmentIds and preserves staged attachments when /send-media reports sent: false", async () => {
+    const { bridge, mounted } = await startAndMountBridge({
+      state: "connected",
+      connected: true,
+      aci: "eeeeeeee-ffff-0000-1111-222222222222",
+      number: "+14155550190",
+      deviceId: 6,
+      deviceName: "Alpha Media Guard",
+    });
+
+    expect((await mounted.call("GET", "/api/signal/account/status")).status).toBe(200);
+    const chatsRes = await mounted.call("GET", "/api/signal/account/chats");
+    const peerWireChat = String((chatsRes.body.chats as Array<Record<string, unknown>>)[0]?.chat);
+
+    const stagedIds: string[] = [];
+    for (let i = 0; i < 5; i += 1) {
+      const up = await mounted.call("POST", "/api/signal/account/attachments", {
+        body: {
+          mime: "image/png",
+          base64: Buffer.from(`media-item-${i}`).toString("base64"),
+          fileName: `item-${i}.png`,
+        },
+      });
+      expect(up.status).toBe(200);
+      stagedIds.push(String(up.body.id));
+    }
+    const primaryId = stagedIds[0] ?? "";
+
+    const dupRes = await mounted.call("POST", "/api/signal/account/send", {
+      body: { chat: peerWireChat, text: "dup test", attachmentIds: [primaryId, primaryId] },
+    });
+    expect(dupRes.status).toBeGreaterThanOrEqual(400);
+    expect(dupRes.body.error).toMatchObject({ code: "DUPLICATE_ATTACHMENT_ID" });
+
+    const tooManyRes = await mounted.call("POST", "/api/signal/account/send", {
+      body: { chat: peerWireChat, text: "too many", attachmentIds: stagedIds },
+    });
+    expect(tooManyRes.status).toBeGreaterThanOrEqual(400);
+    expect(tooManyRes.body.error).toMatchObject({ code: "TOO_MANY_ATTACHMENTS" });
+
+    const largePayload = Buffer.alloc(3 * 1024 * 1024, 0x41).toString("base64");
+    const largeA = await mounted.call("POST", "/api/signal/account/attachments", {
+      body: { mime: "application/pdf", base64: largePayload, fileName: "part-a.pdf" },
+    });
+    const largeB = await mounted.call("POST", "/api/signal/account/attachments", {
+      body: { mime: "application/pdf", base64: largePayload, fileName: "part-b.pdf" },
+    });
+    expect(largeA.status).toBe(200);
+    expect(largeB.status).toBe(200);
+    const oversizedRes = await mounted.call("POST", "/api/signal/account/send", {
+      body: { chat: peerWireChat, text: "too big", attachmentIds: [String(largeA.body.id), String(largeB.body.id)] },
+    });
+    expect(oversizedRes.status).toBeGreaterThanOrEqual(400);
+    expect(oversizedRes.body.error).toMatchObject({ code: "PAYLOAD_TOO_LARGE" });
+    expect(bridge.calls.filter((entry) => entry.path === "/send-media")).toHaveLength(0);
+
+    bridge.setState({ failSendMedia: true });
+    const notSentRes = await mounted.call("POST", "/api/signal/account/send", {
+      body: { chat: peerWireChat, text: "retry me", attachmentIds: [primaryId] },
+    });
+    expect(notSentRes.status).toBe(502);
+    expect(notSentRes.body.error).toMatchObject({ code: "BRIDGE_SEND_FAILED" });
+    expect((await mounted.call("GET", "/api/signal/account/attachments/{id}", { params: { id: primaryId } })).status).toBe(200);
+
+    bridge.setState({ failSendMedia: false });
+    const retriedRes = await mounted.call("POST", "/api/signal/account/send", {
+      body: { chat: peerWireChat, text: "retry me", attachmentIds: [primaryId] },
+    });
+    expect(retriedRes.status).toBe(200);
+    expect(bridge.calls.filter((entry) => entry.path === "/send-media")).toHaveLength(2);
   });
 
   it("adopts an already-linked Android bridge session on cold start without triggering /link/start", async () => {
