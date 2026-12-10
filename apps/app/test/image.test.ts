@@ -2996,6 +2996,12 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(nativeBp).toContain('name: "AlphaNativePhone"');
     expect(nativeBp).toContain('name: "AlphaSignal"');
     expect(nativeBp).toContain('name: "AlphaWallet"');
+    expect(nativeBp).toContain('name: "AlphaNativeSuiteDefaultPermissions"');
+    const nativeDefaultPerms = readFileSync(join(output, "native-suite/default-permissions-alpha-native-suite.xml"), "utf8");
+    expect(nativeDefaultPerms).toContain('<exception package="ai.alphacompute.native.files">');
+    expect(nativeDefaultPerms).not.toContain('fixed="true"');
+    expect(nativeDefaultPerms).not.toContain("REQUEST_INSTALL_PACKAGES");
+    if (existsSync("/usr/bin/xmllint")) execFileSync("/usr/bin/xmllint", ["--noout", join(output, "native-suite/default-permissions-alpha-native-suite.xml")]);
     for (const apkName of allNativeApkNames) {
       expect(existsSync(join(output, "native-suite/apks", apkName))).toBe(true);
     }

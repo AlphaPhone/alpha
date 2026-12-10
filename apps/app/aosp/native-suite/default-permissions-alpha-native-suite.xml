@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<exceptions>
+    <exception package="ai.alphacompute.os.settings">
+        <permission name="android.permission.RECORD_AUDIO" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.os.overlay">
+        <permission name="android.permission.RECORD_AUDIO" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.assistant">
+        <permission name="android.permission.RECORD_AUDIO" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.phone">
+        <permission name="android.permission.CALL_PHONE" fixed="false" />
+        <permission name="android.permission.READ_CALL_LOG" fixed="false" />
+        <permission name="android.permission.READ_CONTACTS" fixed="false" />
+        <permission name="android.permission.WRITE_CONTACTS" fixed="false" />
+        <permission name="com.android.voicemail.permission.ADD_VOICEMAIL" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.messages">
+        <permission name="android.permission.READ_CONTACTS" fixed="false" />
+        <permission name="android.permission.READ_SMS" fixed="false" />
+        <permission name="android.permission.RECEIVE_MMS" fixed="false" />
+        <permission name="android.permission.RECEIVE_SMS" fixed="false" />
+        <permission name="android.permission.RECEIVE_WAP_PUSH" fixed="false" />
+        <permission name="android.permission.SEND_SMS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.notes">
+        <permission name="android.permission.RECORD_AUDIO" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.contacts">
+        <permission name="android.permission.READ_CONTACTS" fixed="false" />
+        <permission name="android.permission.WRITE_CONTACTS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.browser">
+        <permission name="android.permission.ACCESS_COARSE_LOCATION" fixed="false" />
+        <permission name="android.permission.ACCESS_FINE_LOCATION" fixed="false" />
+        <permission name="android.permission.CAMERA" fixed="false" />
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+        <permission name="android.permission.RECORD_AUDIO" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.inbox">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.telegram">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.slack">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.signal">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.calendar">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+        <permission name="android.permission.READ_CALENDAR" fixed="false" />
+        <permission name="android.permission.WRITE_CALENDAR" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.clock">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.reminders">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.camera">
+        <permission name="android.permission.ACCESS_COARSE_LOCATION" fixed="false" />
+        <permission name="android.permission.ACCESS_FINE_LOCATION" fixed="false" />
+        <permission name="android.permission.CAMERA" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_IMAGES" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_VIDEO" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" fixed="false" />
+        <permission name="android.permission.RECORD_AUDIO" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.photos">
+        <permission name="android.permission.READ_MEDIA_IMAGES" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_VIDEO" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.maps">
+        <permission name="android.permission.ACCESS_COARSE_LOCATION" fixed="false" />
+        <permission name="android.permission.ACCESS_FINE_LOCATION" fixed="false" />
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.files">
+        <permission name="android.permission.CAMERA" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_AUDIO" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_IMAGES" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_VIDEO" fixed="false" />
+        <permission name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" fixed="false" />
+    </exception>
+    <exception package="ai.alphacompute.native.workflows">
+        <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+        <permission name="android.permission.READ_CALENDAR" fixed="false" />
+    </exception>
+</exceptions>

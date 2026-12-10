@@ -245,6 +245,7 @@ describe("pixel-native-suite", () => {
     expect(result.screenshotActionPatch).toBe("skipped");
     expect(result.launcherNoBouncePatch).toBe("skipped");
     expect(result.launcherHotseatPatch).toBe("skipped");
+    expect(result.nativeAppOpsPatch).toBe("skipped");
     expect([...result.skippedThinIds].sort()).toEqual([...replacedThinIds].sort());
     expect(existsSync(path.join(stagedDir, "provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
     expect(readFileSync(path.join(stagedDir, "product.mk"), "utf8")).not.toContain("launcher-home.xml");
@@ -311,9 +312,20 @@ describe("pixel-native-suite", () => {
     expect(repoOverlayWallpaper.equals(sourceWallpaper)).toBe(true);
     expect(result.wallpaperSha256).toBe(expectedWallpaperSha);
 
+    const stagedDefaultPerms = readFileSync(
+      path.join(stagedDir, "alpha-next-suite/native-suite/default-permissions-alpha-native-suite.xml"),
+      "utf8",
+    );
+    expect(stagedDefaultPerms).toContain('<exception package="ai.alphacompute.native.files">');
+    expect(stagedDefaultPerms).toContain('<exception package="ai.alphacompute.os.overlay">');
+    expect(stagedDefaultPerms).toContain('<exception package="ai.alphacompute.os.settings">');
+    expect(stagedDefaultPerms).not.toContain('fixed="true"');
+    expect(stagedDefaultPerms).not.toContain("REQUEST_INSTALL_PACKAGES");
+
     const suiteManifest = JSON.parse(readFileSync(result.suiteManifestFile, "utf8")) as {
       readonly launcherNoBouncePatch: string;
       readonly launcherHotseatPatch: string;
+      readonly nativeAppOpsPatch: string;
       readonly cameraGesturePackage: string;
       readonly platformModules: readonly string[];
       readonly wallpaper: {
@@ -326,6 +338,7 @@ describe("pixel-native-suite", () => {
     };
     expect(suiteManifest.launcherNoBouncePatch).toBe("skipped");
     expect(suiteManifest.launcherHotseatPatch).toBe("skipped");
+    expect(suiteManifest.nativeAppOpsPatch).toBe("skipped");
     expect(suiteManifest.cameraGesturePackage).toBe(NATIVE_CAMERA_PACKAGE);
     expect(suiteManifest.platformModules).toEqual([...PIXEL_NATIVE_PLATFORM_MODULES]);
     expect(suiteManifest.wallpaper).toMatchObject({
@@ -577,6 +590,21 @@ describe("pixel-native-suite", () => {
       expect(createHash("sha256").update(readFileSync(path.join(launcherPatchDir, launcherManifest.patch))).digest("hex"))
         .toBe(launcherManifest.patchSha256);
     }
+
+    const nativeAppOpsDir = path.join(repoRoot, "apps/app/aosp/native-suite/patches/native-appops");
+    const nativeAppOpsManifest = JSON.parse(readFileSync(path.join(nativeAppOpsDir, "manifest.json"), "utf8")) as {
+      readonly project: string;
+      readonly patch: string;
+      readonly patchSha256: string;
+      readonly files: readonly { readonly path: string }[];
+    };
+    expect(nativeAppOpsManifest.project).toBe("frameworks/base");
+    expect(nativeAppOpsManifest.files.map((row) => row.path)).toEqual([
+      "services/core/java/com/android/server/pm/permission/AlphaNativeAppOpsPolicy.java",
+      "services/core/java/com/android/server/pm/permission/DefaultPermissionGrantPolicy.java",
+    ]);
+    expect(createHash("sha256").update(readFileSync(path.join(nativeAppOpsDir, nativeAppOpsManifest.patch))).digest("hex"))
+      .toBe(nativeAppOpsManifest.patchSha256);
 
     const root = makeTemp("alpha-patch-apply-");
     const fakeRepo = path.join(root, "repo");

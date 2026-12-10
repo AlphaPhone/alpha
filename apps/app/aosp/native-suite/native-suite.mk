@@ -23,4 +23,5 @@ PRODUCT_PACKAGES += \
     AlphaFiles \
     AlphaWorkflows \
     AlphaWallet \
-    AlphaNativeSuitePrivappPermissions
+    AlphaNativeSuitePrivappPermissions \
+    AlphaNativeSuiteDefaultPermissions
