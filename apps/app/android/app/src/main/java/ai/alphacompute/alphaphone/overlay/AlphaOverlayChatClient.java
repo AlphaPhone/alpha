@@ -391,6 +391,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
     private final Supplier<byte[]> screenJpeg;
     private volatile BooleanSupplier askBeforeActingSupplier;
+    private volatile BooleanSupplier aiEngineConfiguredSupplier;
     private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
     private volatile Runnable ensureAgentStarted;
     private volatile Function<Runnable, AutoCloseable> readySubscriber = AlphaAgentService::onReady;
@@ -438,6 +439,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         };
         this.screenJpeg = screenJpeg != null ? screenJpeg : this::captureScreenJpeg;
         this.askBeforeActingSupplier = this::queryAskBeforeActingEnabled;
+        this.aiEngineConfiguredSupplier = () -> hasConfiguredAiEngine(this.appContext);
         this.ensureAgentStarted = () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
         this.deviceActionClient = new AlphaHeadlessDeviceActionClient(this.appContext);
         this.reviewCoordinator = new AlphaHeadlessReviewCoordinator(this.appContext);
@@ -515,6 +517,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         this.speechDispatchOverride = speechDispatchOverride;
     }
 
+    static boolean hasConfiguredAiEngine(Context context) {
+        if (context == null) return true;
+        return AlphaAgentService.hasCloudCredentials(context)
+            || AlphaAgentService.hasDirectLlmConfig(context)
+            || AlphaAgentService.isLocalLlmMode(context);
+    }
+
+    void setAiEngineConfiguredSupplierForTest(BooleanSupplier supplier) {
+        this.aiEngineConfiguredSupplier = supplier != null
+            ? supplier
+            : () -> hasConfiguredAiEngine(this.appContext);
+    }
+
     void configureAgentForTest(
         Supplier<AgentChannel> channelSupplier,
         Runnable ensureAgentStarted,
@@ -527,6 +542,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             ? ensureAgentStarted
             : () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
         this.readySubscriber = readySubscriber != null ? readySubscriber : AlphaAgentService::onReady;
+        if (channelSupplier != null || ensureAgentStarted != null) {
+            this.aiEngineConfiguredSupplier = () -> true;
+        } else if (readySubscriber == null) {
+            this.aiEngineConfiguredSupplier = () -> hasConfiguredAiEngine(this.appContext);
+        }
         this.agentReadyTimeoutMs = Math.max(1L, readyTimeoutMs);
         this.agentReadyPollMs = Math.max(1L, readyPollMs);
     }
@@ -1854,8 +1874,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
                 return;
             }
-            ensureAgentStarted.run();
             AgentChannel channel = channelSupplier.get();
+            boolean channelReady = channel != null && channel.policy().servingEpoch() > 0L;
+            if (!channelReady && !aiEngineConfiguredSupplier.getAsBoolean()) {
+                if (turnCurrent.getAsBoolean()) {
+                    notifyAssistantError(NO_AI_PROVIDER_ERROR);
+                }
+                return;
+            }
+            ensureAgentStarted.run();
+            channel = channelSupplier.get();
             long readyDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
             if (!awaitAgentChannelReady(turnGen, channel, readyDeadlineNanos)) {
                 if (turnCurrent.getAsBoolean()) {

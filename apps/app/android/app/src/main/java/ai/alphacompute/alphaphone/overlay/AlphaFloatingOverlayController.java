@@ -6503,7 +6503,7 @@ public final class AlphaFloatingOverlayController implements
         AlphaShimmerLabelView bubble = new AlphaShimmerLabelView(ctx);
         bubble.setText(safeText);
         bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f);
-        bubble.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.accent());
+        bubble.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.secondary());
 
         if (user) {
             wrapper.setGravity(Gravity.END);

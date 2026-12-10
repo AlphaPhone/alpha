@@ -304,6 +304,18 @@ public final class AlphaOgOverlayDockTest {
     }
 
     @Test
+    public void shimmerThinkingDotsUseOpticalCenteringAndMonochromeDefaultColor() {
+        AlphaShimmerLabelView label = new AlphaShimmerLabelView(app);
+        assertEquals(0xFF9A9A9A, label.getDotColorForTest());
+        assertNotEquals(0xFF8A93FF, label.getDotColorForTest());
+        float opticalCenter = AlphaShimmerLabelView.computeOpticalDotCenterY(36f, -30f, 60f);
+        assertEquals(25.8f, opticalCenter, 0.001f);
+        assertNotEquals(30f, opticalCenter, 0.5f);
+        assertEquals(30f, AlphaShimmerLabelView.computeOpticalDotCenterY(0f, -30f, 60f), 0.001f);
+        assertEquals(30f, AlphaShimmerLabelView.computeOpticalDotCenterY(36f, 0f, 60f), 0.001f);
+    }
+
+    @Test
     public void voiceClientSupportsPauseResumeSpeakerMuteAndBargeInInterrupt() {
         List<String> calls = new ArrayList<>();
         VoiceStateRecorder listener = new VoiceStateRecorder();
