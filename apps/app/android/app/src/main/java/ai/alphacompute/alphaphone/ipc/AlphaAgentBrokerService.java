@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.ipc;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
+import ai.alphacompute.alphaphone.AlphaMapsNavigationRelay;
 import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -35,6 +36,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONException;
@@ -152,7 +154,8 @@ public final class AlphaAgentBrokerService extends Service {
         String owner,
         String id,
         IBinder binder,
-        IBinder.DeathRecipient deathRecipient
+        IBinder.DeathRecipient deathRecipient,
+        AutoCloseable cleanup
     ) {
         void unlink() {
             if (binder == null || deathRecipient == null) return;
@@ -161,12 +164,27 @@ public final class AlphaAgentBrokerService extends Service {
             } catch (RuntimeException ignored) {
             }
         }
+
+        void closeCleanup() {
+            if (cleanup == null) return;
+            try {
+                cleanup.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    @FunctionalInterface
+    interface MapsNavigationRelayOpener {
+        AlphaMapsNavigationRelay.Session open(AgentChannel channel, String conversationId, Map<String, Object> headers);
     }
 
     private static final int IO_MAX_THREADS = 16;
     private static final int IO_QUEUE_CAPACITY = 128;
 
     private volatile AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+    private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
+    private volatile MapsNavigationRelayOpener mapsRelayOpener;
     private volatile boolean destroyed;
     private final Map<String, AutoCloseable> statusObservers = new ConcurrentHashMap<>();
     private final Map<String, ActiveHandle> activeCalls = new ConcurrentHashMap<>();
@@ -336,7 +354,7 @@ public final class AlphaAgentBrokerService extends Service {
             if (callId == null || callId.isEmpty()) return false;
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
             releaseCall(owner, callId);
-            return AgentService.channel().abort(owner, callId);
+            return agentChannel().abort(owner, callId);
         }
 
         @Override public void subscribeEvents(String subId, String topic, String clientId, IAlphaEventCallback cb) {
@@ -430,16 +448,77 @@ public final class AlphaAgentBrokerService extends Service {
         statusObservers.clear();
         for (ActiveHandle handle : activeCalls.values()) {
             handle.unlink();
-            AgentService.channel().abort(handle.owner(), handle.id());
+            handle.closeCleanup();
+            agentChannel().abort(handle.owner(), handle.id());
         }
         activeCalls.clear();
         for (ActiveHandle handle : activeSubs.values()) {
             handle.unlink();
-            AgentService.channel().abort(handle.owner(), handle.id());
+            handle.closeCleanup();
+            agentChannel().abort(handle.owner(), handle.id());
         }
         activeSubs.clear();
         PfdStreams.shutdownAndClosePending(ioWorkers);
         super.onDestroy();
+    }
+
+    void setChannelSupplierForTest(Supplier<AgentChannel> supplier) {
+        this.channelSupplier = supplier != null ? supplier : AgentService::channel;
+    }
+
+    void setMapsRelayOpenerForTest(MapsNavigationRelayOpener opener) {
+        this.mapsRelayOpener = opener;
+    }
+
+    void executeRequestForTest(
+        String owner,
+        String callId,
+        String method,
+        String path,
+        byte[] inlineBody,
+        String headersJson,
+        IAlphaRequestCallback cb
+    ) {
+        executeRequest(owner, callId, method, path, inlineBody, null, headersJson, cb);
+    }
+
+    void executeStreamForTest(
+        String owner,
+        String callId,
+        String method,
+        String path,
+        byte[] inlineBody,
+        String headersJson,
+        IAlphaStreamCallback cb
+    ) {
+        executeStream(owner, callId, method, path, inlineBody, null, headersJson, cb);
+    }
+
+    boolean abortForTest(String owner, String callId) {
+        releaseCall(owner, callId);
+        return agentChannel().abort(owner, callId);
+    }
+
+    private AgentChannel agentChannel() {
+        return channelSupplier.get();
+    }
+
+    private AlphaMapsNavigationRelay.Session openMapsNavigationRelay(
+        AgentChannel channel,
+        String method,
+        String path,
+        Map<String, Object> headers
+    ) {
+        String convId = AlphaMapsNavigationRelay.extractTurnConversationId(method, path);
+        if (convId == null || channel == null) {
+            return AlphaMapsNavigationRelay.noop();
+        }
+        MapsNavigationRelayOpener custom = mapsRelayOpener;
+        if (custom != null) {
+            AlphaMapsNavigationRelay.Session session = custom.open(channel, convId, headers);
+            return session != null ? session : AlphaMapsNavigationRelay.noop();
+        }
+        return AlphaMapsNavigationRelay.open(this, policy, channel, convId, headers);
     }
 
     private void executeRequest(
@@ -467,51 +546,61 @@ public final class AlphaAgentBrokerService extends Service {
         body = enriched.body();
         String headlessViewClientId = enriched.clientId();
         Map<String, Object> requestHeaders = alignClientIdHeader(parseHeaders(headersJson), headlessViewClientId);
-        String key = scopedKey(owner, callId);
-        if (!trackHandle(activeCalls, key, owner, callId, cb.asBinder(), () -> {
-            releaseCall(owner, callId);
-            AgentService.channel().abort(owner, callId);
-        })) {
-            return;
-        }
-        FailCode refused = AgentService.channel().ask(owner, callId, method, path, false, body, requestHeaders, new AgentChannel.Listener() {
-            @Override public void head(String id, long index, int status, Map<String, String> headers) {}
-            @Override public void chunk(String id, long index, byte[] data) {}
-            @Override public void event(String id, long index, JSONObject event) {}
-
-            @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
-                releaseCall(owner, id);
-                if (outcome.kind() != OutcomeKind.RESPONSE) {
-                    notifyRequestError(cb, id, failCodeWire(outcome), outcome.kind().name());
-                    return;
-                }
-                if (headlessViewClientId != null && outcome.status() >= 200 && outcome.status() < 300) {
-                    AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
-                        AlphaAgentBrokerService.this,
-                        AgentService.channel(),
-                        replyBody,
-                        headlessViewClientId
-                    );
-                }
-                try {
-                    ioWorkers.execute(() -> {
-                        try (PfdStreams.Payload packed = PfdStreams.pack(replyBody, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
-                            cb.onResponse(id, (int) outcome.status(), packed.inlineBody(), packed.bodyFd());
-                        } catch (IOException | RemoteException failed) {
-                            String code = failed instanceof PfdStreams.PayloadTooLargeException
-                                ? AlphaIpcContract.FAIL_TOO_LARGE
-                                : AlphaIpcContract.FAIL_BROKEN;
-                            notifyRequestError(cb, id, code, failed.getMessage());
-                        }
-                    });
-                } catch (RejectedExecutionException shuttingDown) {
-                    notifyRequestError(cb, id, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down");
-                }
+        AgentChannel channel = agentChannel();
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, method, path, requestHeaders);
+        boolean relayOwnedByHandle = false;
+        try {
+            String key = scopedKey(owner, callId);
+            if (!trackHandle(activeCalls, key, owner, callId, cb.asBinder(), () -> {
+                releaseCall(owner, callId);
+                channel.abort(owner, callId);
+            }, mapsRelay)) {
+                return;
             }
-        });
-        if (refused != null) {
-            releaseCall(owner, callId);
-            notifyRequestError(cb, callId, failCodeName(refused), refused.name());
+            relayOwnedByHandle = true;
+            FailCode refused = channel.ask(owner, callId, method, path, false, body, requestHeaders, new AgentChannel.Listener() {
+                @Override public void head(String id, long index, int status, Map<String, String> headers) {}
+                @Override public void chunk(String id, long index, byte[] data) {}
+                @Override public void event(String id, long index, JSONObject event) {}
+
+                @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
+                    releaseCall(owner, id);
+                    if (outcome.kind() != OutcomeKind.RESPONSE) {
+                        notifyRequestError(cb, id, failCodeWire(outcome), outcome.kind().name());
+                        return;
+                    }
+                    if (headlessViewClientId != null && outcome.status() >= 200 && outcome.status() < 300) {
+                        AlphaHeadlessViewOpenHandler.handleUnaryReplyBytesAsync(
+                            AlphaAgentBrokerService.this,
+                            channel,
+                            replyBody,
+                            headlessViewClientId
+                        );
+                    }
+                    try {
+                        ioWorkers.execute(() -> {
+                            try (PfdStreams.Payload packed = PfdStreams.pack(replyBody, AlphaIpcContract.MAX_PFD_BODY_BYTES)) {
+                                cb.onResponse(id, (int) outcome.status(), packed.inlineBody(), packed.bodyFd());
+                            } catch (IOException | RemoteException failed) {
+                                String code = failed instanceof PfdStreams.PayloadTooLargeException
+                                    ? AlphaIpcContract.FAIL_TOO_LARGE
+                                    : AlphaIpcContract.FAIL_BROKEN;
+                                notifyRequestError(cb, id, code, failed.getMessage());
+                            }
+                        });
+                    } catch (RejectedExecutionException shuttingDown) {
+                        notifyRequestError(cb, id, AlphaIpcContract.FAIL_BROKEN, "Broker shutting down");
+                    }
+                }
+            });
+            if (refused != null) {
+                releaseCall(owner, callId);
+                notifyRequestError(cb, callId, failCodeName(refused), refused.name());
+            }
+        } finally {
+            if (!relayOwnedByHandle) {
+                mapsRelay.close();
+            }
         }
     }
 
@@ -543,66 +632,76 @@ public final class AlphaAgentBrokerService extends Service {
         AlphaHeadlessViewOpenHandler.SseViewScanner viewScanner = headlessViewClientId == null
             ? null
             : new AlphaHeadlessViewOpenHandler.SseViewScanner(headlessViewClientId);
-        String key = scopedKey(owner, callId);
-        if (!trackHandle(activeCalls, key, owner, callId, cb.asBinder(), () -> {
-            releaseCall(owner, callId);
-            AgentService.channel().abort(owner, callId);
-        })) {
-            return;
-        }
-        FailCode refused = AgentService.channel().ask(owner, callId, method, path, true, body, requestHeaders, new AgentChannel.Listener() {
-            @Override public void head(String id, long index, int status, Map<String, String> headers) {
-                try {
-                    cb.onHead(id, index, status, encodeHeaders(headers));
-                } catch (RemoteException dead) {
-                    releaseCall(owner, id);
-                    AgentService.channel().abort(owner, id);
-                }
+        AgentChannel channel = agentChannel();
+        AlphaMapsNavigationRelay.Session mapsRelay = openMapsNavigationRelay(channel, method, path, requestHeaders);
+        boolean relayOwnedByHandle = false;
+        try {
+            String key = scopedKey(owner, callId);
+            if (!trackHandle(activeCalls, key, owner, callId, cb.asBinder(), () -> {
+                releaseCall(owner, callId);
+                channel.abort(owner, callId);
+            }, mapsRelay)) {
+                return;
             }
-
-            @Override public void chunk(String id, long index, byte[] data) {
-                if (viewScanner != null) {
-                    AlphaHeadlessViewOpenHandler.PreparedView prepared = viewScanner.acceptChunk(data);
-                    if (prepared != null) {
-                        AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(
-                            AlphaAgentBrokerService.this,
-                            AgentService.channel(),
-                            prepared
-                        );
-                    }
-                }
-                List<byte[]> slices = PfdStreams.chunkBytes(data, AlphaIpcContract.MAX_STREAM_CHUNK_BYTES);
-                for (byte[] slice : slices) {
+            relayOwnedByHandle = true;
+            FailCode refused = channel.ask(owner, callId, method, path, true, body, requestHeaders, new AgentChannel.Listener() {
+                @Override public void head(String id, long index, int status, Map<String, String> headers) {
                     try {
-                        cb.onChunk(id, index, slice);
+                        cb.onHead(id, index, status, encodeHeaders(headers));
                     } catch (RemoteException dead) {
                         releaseCall(owner, id);
-                        AgentService.channel().abort(owner, id);
-                        return;
+                        channel.abort(owner, id);
                     }
                 }
-            }
 
-            @Override public void event(String id, long index, JSONObject event) {}
-
-            @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
-                if (viewScanner != null) {
-                    AlphaHeadlessViewOpenHandler.PreparedView prepared = viewScanner.finish();
-                    if (prepared != null) {
-                        AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(
-                            AlphaAgentBrokerService.this,
-                            AgentService.channel(),
-                            prepared
-                        );
+                @Override public void chunk(String id, long index, byte[] data) {
+                    if (viewScanner != null) {
+                        AlphaHeadlessViewOpenHandler.PreparedView prepared = viewScanner.acceptChunk(data);
+                        if (prepared != null) {
+                            AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(
+                                AlphaAgentBrokerService.this,
+                                channel,
+                                prepared
+                            );
+                        }
+                    }
+                    List<byte[]> slices = PfdStreams.chunkBytes(data, AlphaIpcContract.MAX_STREAM_CHUNK_BYTES);
+                    for (byte[] slice : slices) {
+                        try {
+                            cb.onChunk(id, index, slice);
+                        } catch (RemoteException dead) {
+                            releaseCall(owner, id);
+                            channel.abort(owner, id);
+                            return;
+                        }
                     }
                 }
-                releaseCall(owner, id);
-                notifyStreamEnd(cb, id, outcomeKindWire(outcome), failCodeWire(outcome));
+
+                @Override public void event(String id, long index, JSONObject event) {}
+
+                @Override public void settled(String id, Outcome outcome, byte[] replyBody) {
+                    releaseCall(owner, id);
+                    if (viewScanner != null) {
+                        AlphaHeadlessViewOpenHandler.PreparedView prepared = viewScanner.finish();
+                        if (prepared != null) {
+                            AlphaHeadlessViewOpenHandler.dispatchPreparedAsync(
+                                AlphaAgentBrokerService.this,
+                                channel,
+                                prepared
+                            );
+                        }
+                    }
+                    notifyStreamEnd(cb, id, outcomeKindWire(outcome), failCodeWire(outcome));
+                }
+            });
+            if (refused != null) {
+                releaseCall(owner, callId);
+                notifyStreamEnd(cb, callId, "failed", failCodeName(refused));
             }
-        });
-        if (refused != null) {
-            releaseCall(owner, callId);
-            notifyStreamEnd(cb, callId, "failed", failCodeName(refused));
+        } finally {
+            if (!relayOwnedByHandle) {
+                mapsRelay.close();
+            }
         }
     }
 
@@ -664,11 +763,24 @@ public final class AlphaAgentBrokerService extends Service {
         IBinder target,
         Runnable onDied
     ) {
+        return trackHandle(map, key, owner, id, target, onDied, null);
+    }
+
+    private boolean trackHandle(
+        Map<String, ActiveHandle> map,
+        String key,
+        String owner,
+        String id,
+        IBinder target,
+        Runnable onDied,
+        AutoCloseable cleanup
+    ) {
         IBinder.DeathRecipient recipient = onDied::run;
-        ActiveHandle handle = new ActiveHandle(owner, id, target, recipient);
+        ActiveHandle handle = new ActiveHandle(owner, id, target, recipient, cleanup);
         ActiveHandle previous = map.put(key, handle);
         if (previous != null) {
             previous.unlink();
+            previous.closeCleanup();
         }
         if (target == null) return true;
         try {
@@ -676,6 +788,7 @@ public final class AlphaAgentBrokerService extends Service {
             return true;
         } catch (RemoteException alreadyDead) {
             map.remove(key, handle);
+            handle.closeCleanup();
             onDied.run();
             return false;
         }
@@ -683,12 +796,18 @@ public final class AlphaAgentBrokerService extends Service {
 
     private void releaseCall(String owner, String callId) {
         ActiveHandle removed = activeCalls.remove(scopedKey(owner, callId));
-        if (removed != null) removed.unlink();
+        if (removed != null) {
+            removed.unlink();
+            removed.closeCleanup();
+        }
     }
 
     private void releaseSub(String owner, String subId) {
         ActiveHandle removed = activeSubs.remove(scopedKey(owner, subId));
-        if (removed != null) removed.unlink();
+        if (removed != null) {
+            removed.unlink();
+            removed.closeCleanup();
+        }
     }
 
     private String verifyPackageOrNull() {
