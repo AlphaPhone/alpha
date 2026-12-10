@@ -4,6 +4,7 @@ import ai.alphacompute.os.settings.SensitiveClipboard
 import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import android.app.KeyguardManager
 import android.app.role.RoleManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -112,15 +113,19 @@ class AndroidPasswordSystemAdapter(
             val autofill = appContext.getSystemService(AutofillManager::class.java)
             if (autofill != null) {
                 autofillSupported = autofill.isAutofillSupported
-                val component = autofill.autofillServiceComponentName
-                servicePkg = component?.packageName.orEmpty()
-                autofillSelection = when {
-                    component == null -> "none"
-                    component.packageName == "ai.alphacompute.alphaphone" ||
-                        component.packageName == appContext.packageName -> "this-app"
-                    component.packageName == AlphaVaultContract.PROTON_PASS_PACKAGE -> "proton"
-                    else -> "other"
-                }
+                val hasEnabledThisApp = runCatching { autofill.hasEnabledAutofillServices() }.getOrDefault(false)
+                val componentPkg = runCatching { autofill.autofillServiceComponentName?.packageName }.getOrNull()
+                val secureComponent = runCatching {
+                    Settings.Secure.getString(appContext.contentResolver, "autofill_service")
+                }.getOrNull()
+                val resolved = resolveAutofillSelection(
+                    hasEnabledThisApp = hasEnabledThisApp,
+                    componentPackage = componentPkg,
+                    secureSettingComponent = secureComponent,
+                    appPackage = appContext.packageName,
+                )
+                autofillSelection = resolved.first
+                servicePkg = resolved.second
             }
         }
 
@@ -159,10 +164,14 @@ class AndroidPasswordSystemAdapter(
             val autofill = appContext.getSystemService(AutofillManager::class.java)
             if (autofill != null) {
                 support = if (autofill.isAutofillSupported) "available" else "unavailable"
-                val svc = autofill.autofillServiceComponentName
+                val svcPkg = runCatching { autofill.autofillServiceComponentName?.packageName }.getOrNull()
+                    ?: runCatching {
+                        Settings.Secure.getString(appContext.contentResolver, "autofill_service")
+                            ?.let { ComponentName.unflattenFromString(it)?.packageName }
+                    }.getOrNull()
                 selection = when {
-                    svc == null -> "none"
-                    svc.packageName == AlphaVaultContract.PROTON_PASS_PACKAGE -> "proton"
+                    svcPkg.isNullOrBlank() -> "none"
+                    svcPkg == AlphaVaultContract.PROTON_PASS_PACKAGE -> "proton"
                     else -> "other"
                 }
             }
@@ -176,7 +185,7 @@ class AndroidPasswordSystemAdapter(
     }
 
     override fun openAutofillSettings(preferPackage: String?): Boolean {
-        val targetPkg = preferPackage?.takeIf { it.isNotBlank() } ?: "ai.alphacompute.alphaphone"
+        val targetPkg = preferPackage?.takeIf { it.isNotBlank() } ?: appContext.packageName
         val request = Intent(Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE, Uri.parse("package:$targetPkg"))
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         if (runCatching { appContext.startActivity(request); true }.getOrDefault(false)) {
@@ -272,6 +281,32 @@ class AndroidPasswordSystemAdapter(
 
     companion object {
         private const val ROLE_CREDENTIAL_MANAGER = "android.app.role.CREDENTIAL_MANAGER"
+        private const val LEGACY_CORE_PACKAGE = "ai.alphacompute.alphaphone"
+
+        internal fun resolveAutofillSelection(
+            hasEnabledThisApp: Boolean,
+            componentPackage: String?,
+            secureSettingComponent: String?,
+            appPackage: String,
+        ): Pair<String, String> {
+            if (hasEnabledThisApp) {
+                return "this-app" to appPackage
+            }
+            val parsedSecurePkg = secureSettingComponent
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.substringBefore('/')
+                ?.trim()
+                .orEmpty()
+            val activePkg = componentPackage?.trim()?.takeIf { it.isNotEmpty() } ?: parsedSecurePkg
+            return when {
+                activePkg.isEmpty() -> "none" to ""
+                activePkg == appPackage -> "this-app" to activePkg
+                activePkg == LEGACY_CORE_PACKAGE -> "legacy-core" to activePkg
+                activePkg == AlphaVaultContract.PROTON_PASS_PACKAGE -> "proton" to activePkg
+                else -> "other" to activePkg
+            }
+        }
 
         internal fun decodeHex(hex: String): ByteArray {
             val out = ByteArray(hex.length / 2)
@@ -351,6 +386,7 @@ class PasswordVaultController(
             return
         }
         val records = loaded.getOrDefault(emptyList())
+        AlphaAutofillSession.markUnlocked()
         _state.update {
             it.copy(
                 unlocked = true,
@@ -372,6 +408,7 @@ class PasswordVaultController(
     }
 
     fun lockVault() {
+        AlphaAutofillSession.lock()
         _state.update {
             it.copy(
                 unlocked = false,
