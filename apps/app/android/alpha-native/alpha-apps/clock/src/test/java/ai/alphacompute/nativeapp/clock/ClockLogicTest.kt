@@ -274,7 +274,7 @@ class ClockLogicTest {
         val ctx = ClockContextBuilder.fromState(store.uiState.value)
         assertEquals("clock", ctx.view)
         assertEquals("timer", ctx.screen)
-        assertTrue(ctx.summary.contains("1 running timer(s)"))
+        assertTrue(ctx.summary.contains("1 running timer"))
     }
 
     @Test
@@ -744,5 +744,12 @@ class ClockLogicTest {
         store.tick()
         assertEquals(TimerStatus.IDLE, store.uiState.value.timers.first { it.id == missedTimer.id }.status)
         assertEquals("Missed timer: Kettle finished while Clock was closed", store.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun stopwatchLapCountAndDockClearanceUseNaturalCopyAndFullDockHeight() {
+        assertEquals("1 lap", formatStopwatchLapCount(1))
+        assertEquals("4 laps", formatStopwatchLapCount(4))
+        assertTrue(CLOCK_ASK_ALPHA_DOCK_CLEARANCE.value >= 104f)
     }
 }

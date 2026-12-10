@@ -19,10 +19,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -108,6 +111,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -116,7 +120,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-private val NOTES_DOCK_CLEARANCE = 80.dp
+private val AlphaCobalt = Color(0xFF0000FF)
+internal val NOTES_DOCK_CLEARANCE = 104.dp
 
 @Composable
 private fun resolveTintColor(
@@ -390,8 +395,8 @@ private fun NotesHomeScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onCreateNote,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                containerColor = AlphaCobalt,
+                contentColor = Color.White,
                 modifier = Modifier
                     .navigationBarsPadding()
                     .padding(bottom = NOTES_DOCK_CLEARANCE)
@@ -404,13 +409,15 @@ private fun NotesHomeScreen(
             }
         },
     ) { innerPadding ->
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         if (partitions.pinned.isEmpty() && partitions.others.isEmpty()) {
             val activeFolder = uiState.selectedFolder
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .padding(horizontal = 24.dp),
+                    .navigationBarsPadding()
+                    .padding(start = 24.dp, end = 24.dp, bottom = NOTES_DOCK_CLEARANCE),
                 contentAlignment = Alignment.Center,
             ) {
                 Column(
@@ -440,7 +447,12 @@ private fun NotesHomeScreen(
                     .fillMaxSize()
                     .padding(innerPadding)
                     .onGloballyPositioned(onListPlaced),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 168.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 6.dp,
+                    bottom = NOTES_DOCK_CLEARANCE + 84.dp + navBarBottom,
+                ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalItemSpacing = 10.dp,
             ) {
@@ -1021,12 +1033,14 @@ private fun NoteEditorScreen(
             }
         },
         bottomBar = {
+            val imeVisible = WindowInsets.ime.getBottom(LocalDensity.current) > 0
             Surface(
                 color = surfaceColor,
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .imePadding(),
+                    .imePadding()
+                    .padding(bottom = if (imeVisible) 0.dp else NOTES_DOCK_CLEARANCE),
             ) {
                 Row(
                     modifier = Modifier

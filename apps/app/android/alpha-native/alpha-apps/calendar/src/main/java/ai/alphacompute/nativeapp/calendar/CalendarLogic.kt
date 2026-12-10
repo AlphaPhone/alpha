@@ -27,8 +27,8 @@ enum class CalendarViewMode(val label: String) {
 
 enum class CalendarSource(val label: String) {
     DEVICE("Device"),
-    AGENT("Alpha Agent"),
-    GOOGLE_CLOUD("Google Cloud"),
+    AGENT("Alpha"),
+    GOOGLE_CLOUD("Google"),
 }
 
 enum class CalendarDataSource {
@@ -458,10 +458,8 @@ class CalendarStore(
                     cloudAccountEmail = result.cloudAccountEmail,
                     isSyncing = false,
                     lastSyncedLabel = when {
-                        result.agentConnected && result.cloudConnected -> "Device + Agent + Google synced"
-                        result.agentConnected -> "Device + Alpha Agent synced"
-                        result.cloudConnected -> "Device + Google Cloud synced"
-                        else -> "On-device Calendar"
+                        result.agentConnected || result.cloudConnected -> "Synced"
+                        else -> null
                     },
                 ),
             )
@@ -901,7 +899,7 @@ object CalendarContextBuilder {
                 view = "calendar",
                 route = "alpha://calendar/${state.viewMode.name.lowercase(Locale.ROOT)}?date=${state.selectedDate}",
                 screen = state.viewMode.name.lowercase(Locale.ROOT),
-                summary = "${state.selectedDate}: ${dayEvents.size} event(s)",
+                summary = "${state.selectedDate}: ${formatCalendarEventCount(dayEvents.size)}",
                 sensitive = false,
                 metadata = mapOf(
                     "viewMode" to state.viewMode.name.lowercase(Locale.ROOT),

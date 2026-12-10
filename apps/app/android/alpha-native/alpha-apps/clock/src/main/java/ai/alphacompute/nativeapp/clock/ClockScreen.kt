@@ -30,7 +30,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Alarm
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Flag
 import androidx.compose.material.icons.outlined.HourglassBottom
@@ -84,12 +83,13 @@ import androidx.compose.ui.unit.sp
 import java.time.ZoneId
 
 private val AlphaCobalt = Color(0xFF0000FF)
-private val AlphaAccentInk = Color(0xFF8A93FF)
-private val AlphaObsidianCard = Color(0xFF0B0B0B)
+private val AlphaObsidianCard = Color(0xFF0A0A0A)
 private val AlphaObsidianRaised = Color(0xFF141414)
 private val AlphaHairline = Color(0xFF262626)
 private val AlphaOkGreen = Color(0xFF05C853)
 private val AlphaSlowRed = Color(0xFFFF6B60)
+
+internal fun formatStopwatchLapCount(count: Int): String = if (count == 1) "1 lap" else "$count laps"
 
 private val TimerPresetsSec: List<Pair<String, Long>> = listOf(
     "1m" to 60L,
@@ -200,12 +200,11 @@ internal fun ClockScreen(
             onOpenAddCity = onOpenAddCity,
             onRemoveCity = onRemoveCity,
             onOpenExactAlarmSettings = onOpenExactAlarmSettings,
-            onAskAlpha = onAskAlpha,
         )
     }
 }
 
-internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+internal val CLOCK_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
 
 @Composable
 private fun ClockMainShell(
@@ -230,10 +229,10 @@ private fun ClockMainShell(
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
-    onAskAlpha: (String) -> Unit,
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         floatingActionButton = {
             when (uiState.selectedTab) {
@@ -285,7 +284,7 @@ private fun ClockMainShell(
                             label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = Color.White,
-                                selectedTextColor = AlphaAccentInk,
+                                selectedTextColor = Color.White,
                                 indicatorColor = AlphaCobalt,
                                 unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
                                 unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -330,32 +329,6 @@ private fun ClockMainShell(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                Surface(
-                    onClick = {
-                        onAskAlpha("Manage my alarms or timers in Alpha Clock")
-                    },
-                    shape = CircleShape,
-                    color = AlphaObsidianRaised,
-                    border = BorderStroke(1.dp, AlphaHairline),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
-                            contentDescription = "Ask Alpha",
-                            tint = AlphaAccentInk,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Ask Alpha",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                    }
                 }
             }
 
@@ -419,7 +392,7 @@ private fun AlarmsTabContent(
                 Surface(
                     shape = RoundedCornerShape(16.dp),
                     color = AlphaObsidianCard,
-                    border = BorderStroke(1.dp, AlphaAccentInk.copy(alpha = 0.55f)),
+                    border = BorderStroke(1.dp, AlphaHairline),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Row(
@@ -428,12 +401,12 @@ private fun AlarmsTabContent(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Exact alarm permission recommended",
+                                text = "Exact alarms",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Allow exact alarms so wakeups fire on the exact second.",
+                                text = "Allow exact alarms so alarms ring on time.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -441,9 +414,9 @@ private fun AlarmsTabContent(
                         Spacer(modifier = Modifier.width(8.dp))
                         OutlinedButton(
                             onClick = onOpenExactAlarmSettings,
-                            border = BorderStroke(1.dp, AlphaAccentInk),
+                            border = BorderStroke(1.dp, AlphaHairline),
                         ) {
-                            Text("Enable", color = AlphaAccentInk)
+                            Text("Enable", color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -475,7 +448,7 @@ private fun AlarmsTabContent(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Tap + to schedule a real Android alarm with repeat days, custom ringtone, and vibration.",
+                            text = "Tap + to add an alarm.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -536,7 +509,7 @@ private fun AlarmCard(
                         Text(
                             text = alarm.label,
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (alarm.enabled) AlphaAccentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (alarm.enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -670,7 +643,7 @@ private fun TimerTabContent(
                             Text(
                                 text = label,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = AlphaAccentInk,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
                             )
                         }
@@ -731,15 +704,15 @@ private fun TimerTabContent(
                         label = { Text(TIMER_LABEL_FIELD) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = AlphaAccentInk,
+                            focusedBorderColor = MaterialTheme.colorScheme.onSurface,
                             unfocusedBorderColor = AlphaHairline,
                             focusedContainerColor = AlphaObsidianRaised,
                             unfocusedContainerColor = AlphaObsidianRaised,
                             focusedTextColor = MaterialTheme.colorScheme.onSurface,
                             unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                            focusedLabelColor = AlphaAccentInk,
+                            focusedLabelColor = MaterialTheme.colorScheme.onSurface,
                             unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            cursorColor = AlphaAccentInk,
+                            cursorColor = MaterialTheme.colorScheme.onSurface,
                         ),
                         shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -808,7 +781,7 @@ private fun DurationStepperUnit(
             modifier = Modifier.size(38.dp),
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Text("+", color = AlphaAccentInk, fontSize = 18.sp, fontWeight = FontWeight.Medium)
+                Text("+", color = MaterialTheme.colorScheme.onSurface, fontSize = 18.sp, fontWeight = FontWeight.Medium)
             }
         }
         Spacer(modifier = Modifier.height(6.dp))
@@ -853,7 +826,7 @@ private fun TimerCard(
         color = AlphaObsidianCard,
         border = BorderStroke(
             1.dp,
-            if (timer.status == TimerStatus.RUNNING) AlphaAccentInk.copy(alpha = 0.65f) else AlphaHairline,
+            if (timer.status == TimerStatus.RUNNING) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f) else AlphaHairline,
         ),
         modifier = Modifier.fillMaxWidth(),
     ) {
@@ -871,7 +844,7 @@ private fun TimerCard(
                 Text(
                     text = timer.status.name.lowercase().replaceFirstChar { it.uppercase() },
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (timer.status == TimerStatus.RUNNING) AlphaAccentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (timer.status == TimerStatus.RUNNING) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 IconButton(onClick = onDelete, modifier = Modifier.size(32.dp)) {
@@ -894,7 +867,7 @@ private fun TimerCard(
 
             LinearProgressIndicator(
                 progress = { timer.progress },
-                color = AlphaAccentInk,
+                color = AlphaCobalt,
                 trackColor = AlphaObsidianRaised,
                 modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape),
             )
@@ -926,7 +899,7 @@ private fun TimerCard(
                     border = BorderStroke(1.dp, AlphaHairline),
                     shape = RoundedCornerShape(14.dp),
                 ) {
-                    Text("+1:00", color = AlphaAccentInk)
+                    Text("+1:00", color = MaterialTheme.colorScheme.onSurface)
                 }
 
                 OutlinedButton(
@@ -965,7 +938,7 @@ private fun StopwatchTabContent(
             color = AlphaObsidianCard,
             border = BorderStroke(
                 width = 1.dp,
-                color = if (stopwatch.isRunning) AlphaAccentInk.copy(alpha = 0.7f) else AlphaHairline,
+                color = if (stopwatch.isRunning) MaterialTheme.colorScheme.onSurface.copy(alpha = 0.45f) else AlphaHairline,
             ),
             modifier = Modifier.fillMaxWidth(),
         ) {
@@ -983,7 +956,7 @@ private fun StopwatchTabContent(
                 if (stopwatch.laps.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "${stopwatch.laps.size} lap(s) recorded",
+                        text = formatStopwatchLapCount(stopwatch.laps.size),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -1007,7 +980,7 @@ private fun StopwatchTabContent(
                     Icon(
                         imageVector = Icons.Outlined.Flag,
                         contentDescription = null,
-                        tint = AlphaAccentInk,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
@@ -1128,7 +1101,7 @@ private fun WorldClockTabContent(
                     Text(
                         text = "LOCAL TIME",
                         style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 1.2.sp),
-                        color = AlphaAccentInk,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
@@ -1161,12 +1134,12 @@ private fun WorldClockTabContent(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         Text(
-                            text = "Track time across time zones",
+                            text = "No cities added",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
-                            text = "Add cities around the world to compare live local times at a glance.",
+                            text = "Add a city to see its local time.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -1176,7 +1149,7 @@ private fun WorldClockTabContent(
                             border = BorderStroke(1.dp, AlphaHairline),
                             shape = RoundedCornerShape(14.dp),
                         ) {
-                            Text(ADD_CITY_LABEL, color = AlphaAccentInk)
+                            Text(ADD_CITY_LABEL, color = MaterialTheme.colorScheme.onSurface)
                         }
                     }
                 }
@@ -1245,7 +1218,10 @@ private fun AlarmEditorScreen(
     onClose: () -> Unit,
     onSave: () -> Unit,
 ) {
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1396,15 +1372,15 @@ private fun AlarmEditorScreen(
                     label = { Text(ALARM_LABEL_FIELD) },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = AlphaAccentInk,
+                        focusedBorderColor = MaterialTheme.colorScheme.onSurface,
                         unfocusedBorderColor = AlphaHairline,
                         focusedContainerColor = AlphaObsidianCard,
                         unfocusedContainerColor = AlphaObsidianCard,
                         focusedTextColor = MaterialTheme.colorScheme.onSurface,
                         unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                        focusedLabelColor = AlphaAccentInk,
+                        focusedLabelColor = MaterialTheme.colorScheme.onSurface,
                         unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        cursorColor = AlphaAccentInk,
+                        cursorColor = MaterialTheme.colorScheme.onSurface,
                     ),
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
@@ -1427,7 +1403,7 @@ private fun AlarmEditorScreen(
                             Icon(
                                 imageVector = Icons.Outlined.MusicNote,
                                 contentDescription = null,
-                                tint = AlphaAccentInk,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -1447,7 +1423,7 @@ private fun AlarmEditorScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Vibration,
                                 contentDescription = null,
-                                tint = AlphaAccentInk,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -1478,7 +1454,7 @@ private fun AlarmEditorScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Snooze,
                                 contentDescription = null,
-                                tint = AlphaAccentInk,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp),
                             )
                             Spacer(modifier = Modifier.width(12.dp))
@@ -1527,6 +1503,8 @@ private fun AlarmEditorScreen(
                         Text("Delete alarm", color = MaterialTheme.colorScheme.error)
                     }
                 }
+
+                Spacer(modifier = Modifier.height(CLOCK_ASK_ALPHA_DOCK_CLEARANCE))
             }
         }
     }
@@ -1546,7 +1524,7 @@ private fun EditorTimeStepChip(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = AlphaAccentInk,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
         )
     }
@@ -1563,7 +1541,10 @@ private fun AddWorldCityScreen(
 ) {
     val matches = remember(query) { WorldClockCatalog.search(query) }
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1602,7 +1583,12 @@ private fun AddWorldCityScreen(
             Spacer(modifier = Modifier.height(10.dp))
 
             LazyColumn(
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 6.dp,
+                    bottom = CLOCK_ASK_ALPHA_DOCK_CLEARANCE + 16.dp,
+                ),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.weight(1f),
             ) {
@@ -1634,7 +1620,7 @@ private fun AddWorldCityScreen(
                             Text(
                                 text = if (alreadyAdded) "Added" else AlarmScheduleCalculator.formatWorldTime(nowEpochMs, city.timeZoneId),
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else AlphaAccentInk,
+                                color = if (alreadyAdded) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                             )
                         }
                     }
@@ -1670,14 +1656,14 @@ private fun RingingAlertScreen(
                     modifier = Modifier
                         .size(88.dp)
                         .clip(CircleShape)
-                        .background(Color(0xFF141736))
-                        .border(2.dp, AlphaAccentInk, CircleShape),
+                        .background(AlphaObsidianRaised)
+                        .border(1.5.dp, Color.White, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.NotificationsActive,
                         contentDescription = null,
-                        tint = AlphaAccentInk,
+                        tint = Color.White,
                         modifier = Modifier.size(38.dp),
                     )
                 }
@@ -1692,7 +1678,7 @@ private fun RingingAlertScreen(
                 Text(
                     text = alert.title,
                     style = MaterialTheme.typography.headlineSmall,
-                    color = AlphaAccentInk,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 

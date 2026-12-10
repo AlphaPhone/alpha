@@ -1107,7 +1107,7 @@ class NotesStore(
                     it.copy(
                         transcribingClipId = null,
                         voiceStatusMessage = if (outcome.local) {
-                            "Transcribed on device and added to note"
+                            "Transcribed and added to note"
                         } else {
                             "Transcript added to note"
                         },

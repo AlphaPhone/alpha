@@ -471,4 +471,12 @@ class CalendarLogicTest {
         assertTrue(deleteInviteReq.path.contains("expectedProviderVersion=2026-12-08T11%3A00%3A00Z"))
         assertTrue(deleteInviteReq.path.contains("cancellationMode=decline_invitation"))
     }
+
+    @Test
+    fun calendarEventCountAndDockClearanceUseNaturalCopyAndFullDockHeight() {
+        assertEquals("No events", formatCalendarEventCount(0))
+        assertEquals("1 event", formatCalendarEventCount(1))
+        assertEquals("3 events", formatCalendarEventCount(3))
+        assertTrue(CALENDAR_ASK_ALPHA_DOCK_CLEARANCE.value >= 104f)
+    }
 }

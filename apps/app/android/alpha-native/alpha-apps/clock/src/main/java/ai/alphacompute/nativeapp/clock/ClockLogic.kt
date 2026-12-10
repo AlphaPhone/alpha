@@ -2443,12 +2443,12 @@ object ClockContextBuilder {
                 route = "alpha://clock/${state.selectedTab.name.lowercase(Locale.ROOT)}",
                 screen = state.selectedTab.name.lowercase(Locale.ROOT),
                 summary = buildString {
-                    append("${activeAlarmCount} active alarm(s)")
+                    append(if (activeAlarmCount == 1) "1 active alarm" else "$activeAlarmCount active alarms")
                     if (nextAlarm != null) {
                         append(", next ${AlarmScheduleCalculator.formatAlarmTime(nextAlarm.hour, nextAlarm.minute)}")
                     }
                     if (runningTimerCount > 0) {
-                        append(", $runningTimerCount running timer(s)")
+                        append(if (runningTimerCount == 1) ", 1 running timer" else ", $runningTimerCount running timers")
                     }
                 },
                 sensitive = false,

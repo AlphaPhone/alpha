@@ -14,10 +14,12 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -88,7 +90,7 @@ import java.time.ZoneId
 import java.util.UUID
 
 private val AlphaBrandBlue = Color(0xFF0000FF)
-private val AlphaAccentLight = Color(0xFF8A93FF)
+internal val REMINDERS_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -157,14 +159,23 @@ internal fun RemindersScreen(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = REMINDERS_ASK_ALPHA_DOCK_CLEARANCE),
+            )
+        },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onOpenNewEditor,
                 containerColor = AlphaBrandBlue,
                 contentColor = Color.White,
                 shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = REMINDERS_ASK_ALPHA_DOCK_CLEARANCE),
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "New reminder")
             }
@@ -177,16 +188,14 @@ internal fun RemindersScreen(
                 .statusBarsPadding(),
         ) {
             RemindersTopHeader(
-                agentLive = uiState.agentLive,
                 isSyncing = uiState.isSyncing,
                 onSync = onSync,
-                onAskAlpha = onAskAlpha,
             )
 
             if (uiState.isSyncing) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = AlphaAccentLight,
+                    color = AlphaBrandBlue,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 )
             }
@@ -240,6 +249,7 @@ internal fun RemindersScreen(
                 )
             }
 
+            val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
             if (visibleItems.isEmpty()) {
                 RemindersEmptyState(
                     tab = uiState.activeTab,
@@ -249,7 +259,12 @@ internal fun RemindersScreen(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = REMINDERS_ASK_ALPHA_DOCK_CLEARANCE + 84.dp + navBarBottom,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     items(visibleItems, key = { it.id }) { item ->
@@ -291,57 +306,22 @@ internal fun RemindersScreen(
 
 @Composable
 private fun RemindersTopHeader(
-    agentLive: Boolean,
     isSyncing: Boolean,
     onSync: () -> Unit,
-    onAskAlpha: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 12.dp),
+            .padding(horizontal = 20.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = "Reminders",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Medium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(if (agentLive) AlphaTheme.colors.ok else MaterialTheme.colorScheme.outline),
-                )
-                Text(
-                    text = if (agentLive) "Synced with Alpha Agent" else "On-device SQLite",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
-
-        Surface(
-            onClick = onAskAlpha,
-            shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        ) {
-            Text(
-                text = "Ask Alpha",
-                style = MaterialTheme.typography.labelMedium,
-                color = AlphaAccentLight,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            )
-        }
-
-        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = "Reminders",
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Light,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(1f),
+        )
 
         IconButton(onClick = onSync, enabled = !isSyncing) {
             Icon(
@@ -441,7 +421,7 @@ private fun QuickAddBar(
             Icon(
                 imageVector = Icons.Rounded.Add,
                 contentDescription = null,
-                tint = AlphaAccentLight,
+                tint = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(20.dp),
             )
             Spacer(modifier = Modifier.width(10.dp))
@@ -460,7 +440,7 @@ private fun QuickAddBar(
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = MaterialTheme.colorScheme.onSurface,
                     ),
-                    cursorBrush = SolidColor(AlphaAccentLight),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = { onSubmit() }),
                     modifier = Modifier.fillMaxWidth(),
@@ -468,7 +448,7 @@ private fun QuickAddBar(
             }
             if (value.isNotBlank()) {
                 TextButton(onClick = onSubmit) {
-                    Text("Add", color = AlphaAccentLight, fontWeight = FontWeight.SemiBold)
+                    Text("Add", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -584,7 +564,7 @@ private fun ReminderRowCard(
                                     tint = if (overdue && !item.completed) {
                                         AlphaTheme.colors.error
                                     } else {
-                                        AlphaAccentLight
+                                        MaterialTheme.colorScheme.onSurface
                                     },
                                     modifier = Modifier.size(14.dp),
                                 )
@@ -594,7 +574,7 @@ private fun ReminderRowCard(
                                     color = if (overdue && !item.completed) {
                                         AlphaTheme.colors.error
                                     } else {
-                                        AlphaAccentLight
+                                        MaterialTheme.colorScheme.onSurface
                                     },
                                 )
                             }
@@ -623,7 +603,7 @@ private fun ReminderRowCard(
                             val priorityColor = when (item.priority) {
                                 ReminderPriority.HIGH -> AlphaTheme.colors.error
                                 ReminderPriority.MEDIUM -> AlphaTheme.colors.warn
-                                ReminderPriority.LOW -> AlphaAccentLight
+                                ReminderPriority.LOW -> MaterialTheme.colorScheme.onSurfaceVariant
                                 ReminderPriority.NONE -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                             Text(
@@ -729,10 +709,10 @@ private fun ReminderRowCard(
                             modifier = Modifier
                                 .size(16.dp)
                                 .clip(RoundedCornerShape(4.dp))
-                                .background(if (sub.done) AlphaAccentLight else Color.Transparent)
+                                .background(if (sub.done) AlphaBrandBlue else Color.Transparent)
                                 .border(
                                     1.5.dp,
-                                    if (sub.done) AlphaAccentLight else MaterialTheme.colorScheme.outline,
+                                    if (sub.done) AlphaBrandBlue else MaterialTheme.colorScheme.outline,
                                     RoundedCornerShape(4.dp),
                                 ),
                             contentAlignment = Alignment.Center,
@@ -741,7 +721,7 @@ private fun ReminderRowCard(
                                 Icon(
                                     imageVector = Icons.Rounded.Check,
                                     contentDescription = null,
-                                    tint = Color.Black,
+                                    tint = Color.White,
                                     modifier = Modifier.size(12.dp),
                                 )
                             }
@@ -769,7 +749,8 @@ private fun RemindersEmptyState(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 32.dp),
+            .navigationBarsPadding()
+            .padding(start = 32.dp, end = 32.dp, bottom = REMINDERS_ASK_ALPHA_DOCK_CLEARANCE),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -789,7 +770,7 @@ private fun RemindersEmptyState(
             text = if (hasSearch) {
                 "Try a different search keyword."
             } else {
-                "Add a reminder above or ask Alpha to schedule one."
+                "Add a reminder above or tap New reminder."
             },
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,

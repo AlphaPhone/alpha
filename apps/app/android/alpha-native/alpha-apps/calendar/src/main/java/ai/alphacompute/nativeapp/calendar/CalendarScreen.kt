@@ -10,10 +10,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,9 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccessTime
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CalendarToday
-import androidx.compose.material.icons.outlined.CloudSync
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Event
@@ -81,10 +82,15 @@ import java.time.LocalTime
 import java.time.ZoneId
 
 private val AlphaCobalt = Color(0xFF0000FF)
-private val AlphaAccentInk = Color(0xFF8A93FF)
-private val AlphaObsidianCard = Color(0xFF0B0B0B)
+private val AlphaObsidianCard = Color(0xFF0A0A0A)
 private val AlphaObsidianRaised = Color(0xFF141414)
 private val AlphaHairline = Color(0xFF262626)
+
+internal fun formatCalendarEventCount(count: Int): String = when (count) {
+    0 -> "No events"
+    1 -> "1 event"
+    else -> "$count events"
+}
 
 @Composable
 internal fun CalendarScreen(
@@ -177,9 +183,6 @@ internal fun CalendarScreen(
             onBack = onCloseEventDetail,
             onEdit = { onEditEvent(selected.id) },
             onRequestDelete = { onRequestDelete(selected.id) },
-            onAskAlpha = {
-                onAskAlpha("Help me prepare for calendar event \"${selected.title}\"")
-            },
         )
         else -> CalendarHomeScreen(
             uiState = uiState,
@@ -194,15 +197,12 @@ internal fun CalendarScreen(
             onOpenEvent = onOpenEvent,
             onNewEvent = onNewEvent,
             onNewEventAtHour = onNewEventAtHour,
-            onAskAlpha = {
-                onAskAlpha("What is on my schedule for ${CalendarDateMath.shortDate(uiState.selectedDate)}?")
-            },
             onRequestPermissions = onRequestPermissions,
         )
     }
 }
 
-internal val CALENDAR_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+internal val CALENDAR_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
 
 @Composable
 private fun CalendarHomeScreen(
@@ -218,11 +218,11 @@ private fun CalendarHomeScreen(
     onOpenEvent: (String) -> Unit,
     onNewEvent: () -> Unit,
     onNewEventAtHour: (LocalDate, Int) -> Unit,
-    onAskAlpha: () -> Unit,
     onRequestPermissions: () -> Unit,
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -257,41 +257,46 @@ private fun CalendarHomeScreen(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                    .padding(
+                        start = if (uiState.viewMode == CalendarViewMode.MONTH) 8.dp else 20.dp,
+                        end = 16.dp,
+                        top = 8.dp,
+                        bottom = 10.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = CalendarDateMath.monthTitle(uiState.visibleMonth),
-                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Light),
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    val syncSummary = uiState.syncStatus.lastSyncedLabel ?: if (uiState.permissions.readCalendar) {
-                        "On-device Calendar"
-                    } else {
-                        "Calendar access required"
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (uiState.syncStatus.agentConnected || uiState.syncStatus.cloudConnected) {
-                            Icon(
-                                imageVector = Icons.Outlined.CloudSync,
-                                contentDescription = null,
-                                tint = AlphaAccentInk,
-                                modifier = Modifier.size(13.dp),
-                            )
-                            Spacer(modifier = Modifier.width(5.dp))
-                        }
-                        Text(
-                            text = syncSummary,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
+                if (uiState.viewMode == CalendarViewMode.MONTH) {
+                    IconButton(
+                        onClick = { onNavigatePeriod(-1) },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
+                            contentDescription = PREV_PERIOD_LABEL,
+                            tint = MaterialTheme.colorScheme.onBackground,
                         )
                     }
                 }
+                Text(
+                    text = CalendarDateMath.monthTitle(uiState.visibleMonth),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Light),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (uiState.viewMode == CalendarViewMode.MONTH) {
+                    IconButton(
+                        onClick = { onNavigatePeriod(1) },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = NEXT_PERIOD_LABEL,
+                            tint = MaterialTheme.colorScheme.onBackground,
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.weight(1f))
                 IconButton(onClick = onSyncNow) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
@@ -308,23 +313,15 @@ private fun CalendarHomeScreen(
                     Text(
                         text = TODAY_LABEL,
                         style = MaterialTheme.typography.labelMedium,
-                        color = AlphaAccentInk,
+                        color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                    )
-                }
-                Spacer(modifier = Modifier.width(6.dp))
-                IconButton(onClick = onAskAlpha) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = "Ask Alpha",
-                        tint = AlphaAccentInk,
                     )
                 }
             }
 
             if (uiState.syncStatus.isSyncing) {
                 LinearProgressIndicator(
-                    color = AlphaAccentInk,
+                    color = AlphaCobalt,
                     trackColor = AlphaObsidianRaised,
                     modifier = Modifier.fillMaxWidth().height(2.dp),
                 )
@@ -372,7 +369,6 @@ private fun CalendarHomeScreen(
                     zone = zone,
                     today = today,
                     onSelectDate = onSelectDate,
-                    onNavigatePeriod = onNavigatePeriod,
                     onOpenEvent = onOpenEvent,
                     onNewEvent = onNewEvent,
                     modifier = Modifier.weight(1f),
@@ -406,7 +402,6 @@ private fun MonthCalendarView(
     zone: ZoneId,
     today: LocalDate,
     onSelectDate: (LocalDate) -> Unit,
-    onNavigatePeriod: (Int) -> Unit,
     onOpenEvent: (String) -> Unit,
     onNewEvent: () -> Unit,
     modifier: Modifier = Modifier,
@@ -418,9 +413,14 @@ private fun MonthCalendarView(
     val selectedDayEvents = remember(uiState.events, uiState.selectedDate, zone) {
         CalendarDateMath.eventsOnDate(uiState.events, uiState.selectedDate, zone)
     }
+    val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     LazyColumn(
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 168.dp),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE + 84.dp + navBarBottom,
+        ),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         modifier = modifier.fillMaxWidth(),
     ) {
@@ -432,33 +432,6 @@ private fun MonthCalendarView(
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Column(modifier = Modifier.padding(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        IconButton(onClick = { onNavigatePeriod(-1) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowLeft,
-                                contentDescription = PREV_PERIOD_LABEL,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        Text(
-                            text = CalendarDateMath.monthTitle(uiState.visibleMonth),
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier.weight(1f),
-                        )
-                        IconButton(onClick = { onNavigatePeriod(1) }) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
-                                contentDescription = NEXT_PERIOD_LABEL,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-
                     Row(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
                         for (dow in listOf("S", "M", "T", "W", "T", "F", "S")) {
                             Text(
@@ -501,7 +474,7 @@ private fun MonthCalendarView(
                                                 )
                                                 .then(
                                                     if (isToday && !isSelected) {
-                                                        Modifier.border(1.5.dp, AlphaAccentInk, CircleShape)
+                                                        Modifier.border(1.5.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
                                                     } else {
                                                         Modifier
                                                     },
@@ -515,7 +488,7 @@ private fun MonthCalendarView(
                                                 ),
                                                 color = when {
                                                     isSelected -> Color.White
-                                                    isToday -> AlphaAccentInk
+                                                    isToday -> MaterialTheme.colorScheme.onSurface
                                                     inMonth -> MaterialTheme.colorScheme.onSurface
                                                     else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                                                 },
@@ -528,7 +501,7 @@ private fun MonthCalendarView(
                                                 .clip(CircleShape)
                                                 .background(
                                                     if (hasEvents) {
-                                                        if (isSelected) Color.White else AlphaAccentInk
+                                                        if (isSelected) Color.White else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
                                                     } else {
                                                         Color.Transparent
                                                     },
@@ -555,7 +528,7 @@ private fun MonthCalendarView(
                     modifier = Modifier.weight(1f),
                 )
                 Text(
-                    text = "${selectedDayEvents.size} event(s)",
+                    text = formatCalendarEventCount(selectedDayEvents.size),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -625,9 +598,12 @@ private fun AgendaCalendarView(
             }
         }
 
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         if (grouped.isEmpty()) {
             Box(
-                modifier = Modifier.fillMaxSize().padding(20.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE + navBarBottom),
                 contentAlignment = Alignment.Center,
             ) {
                 EmptyDayCard(
@@ -637,7 +613,11 @@ private fun AgendaCalendarView(
             }
         } else {
             LazyColumn(
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 168.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE + 84.dp + navBarBottom,
+                ),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxSize(),
             ) {
@@ -646,7 +626,7 @@ private fun AgendaCalendarView(
                         Text(
                             text = CalendarDateMath.dayHeader(date, today),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (date == today) AlphaAccentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (date == today) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(start = 4.dp, top = 10.dp, bottom = 2.dp),
                         )
                     }
@@ -711,6 +691,7 @@ private fun DayTimelineView(
             }
         }
 
+        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         if (allDayEvents.isNotEmpty()) {
             LazyRow(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
@@ -720,13 +701,13 @@ private fun DayTimelineView(
                     Surface(
                         onClick = { onOpenEvent(event.id) },
                         shape = RoundedCornerShape(12.dp),
-                        color = Color(0xFF141736),
-                        border = BorderStroke(1.dp, AlphaAccentInk.copy(alpha = 0.55f)),
+                        color = AlphaObsidianRaised,
+                        border = BorderStroke(1.dp, AlphaHairline),
                     ) {
                         Text(
                             text = "All day - ${event.title}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
                         )
                     }
@@ -735,7 +716,11 @@ private fun DayTimelineView(
         }
 
         LazyColumn(
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 96.dp),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE + 84.dp + navBarBottom,
+            ),
             modifier = Modifier.fillMaxSize(),
         ) {
             items((0..23).toList(), key = { hour -> "hour-$hour" }) { hour ->
@@ -752,12 +737,12 @@ private fun DayTimelineView(
                     Text(
                         text = CalendarDateMath.formatHourMinute(hour, 0),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isToday && hour == nowHour) AlphaAccentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = if (isToday && hour == nowHour) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.width(64.dp).padding(top = 6.dp),
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         HorizontalDivider(
-                            color = if (isToday && hour == nowHour) AlphaAccentInk else AlphaHairline,
+                            color = if (isToday && hour == nowHour) MaterialTheme.colorScheme.onBackground else AlphaHairline,
                             thickness = if (isToday && hour == nowHour) 2.dp else 1.dp,
                         )
                         if (startingHere.isEmpty()) {
@@ -806,8 +791,8 @@ private fun CalendarEventCard(
                     .background(
                         when (event.source) {
                             CalendarSource.DEVICE -> AlphaCobalt
-                            CalendarSource.AGENT -> AlphaAccentInk
-                            CalendarSource.GOOGLE_CLOUD -> Color.White
+                            CalendarSource.AGENT -> Color.White
+                            CalendarSource.GOOGLE_CLOUD -> Color(0xFF8F8F8F)
                         },
                     ),
             )
@@ -824,7 +809,7 @@ private fun CalendarEventCard(
                 Text(
                     text = CalendarDateMath.formatEventTimeRange(event, zone),
                     style = MaterialTheme.typography.bodySmall,
-                    color = AlphaAccentInk,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 if (event.location.isNotBlank()) {
                     Spacer(modifier = Modifier.height(3.dp))
@@ -885,7 +870,7 @@ private fun EmptyDayCard(
                 border = BorderStroke(1.dp, AlphaHairline),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Text("Add event", color = AlphaAccentInk)
+                Text("Add event", color = MaterialTheme.colorScheme.onSurface)
             }
         }
     }
@@ -897,34 +882,41 @@ private fun CalendarPermissionCard(
     modifier: Modifier = Modifier,
 ) {
     Surface(
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(16.dp),
         color = AlphaObsidianCard,
         border = BorderStroke(1.dp, AlphaHairline),
         modifier = modifier.fillMaxWidth(),
     ) {
-        Column(
-            modifier = Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                text = "Allow Calendar Access",
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "Alpha Calendar reads and writes your real Android calendars on device and refreshes your Alpha Day widget when events change.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(
+                    text = "Calendar access",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Allow access to view and manage your events.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
             Button(
                 onClick = onGrantClick,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = AlphaCobalt,
                     contentColor = Color.White,
                 ),
-                shape = RoundedCornerShape(14.dp),
+                shape = RoundedCornerShape(12.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             ) {
-                Text("Grant permission")
+                Text("Allow")
             }
         }
     }
@@ -938,7 +930,6 @@ private fun CalendarEventDetailScreen(
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onRequestDelete: () -> Unit,
-    onAskAlpha: () -> Unit,
 ) {
     val startDate = remember(event, zone) {
         Instant.ofEpochMilli(event.startEpochMs).atZone(zone).toLocalDate()
@@ -946,7 +937,15 @@ private fun CalendarEventDetailScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = CALENDAR_ASK_ALPHA_DOCK_CLEARANCE),
+            )
+        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -995,7 +994,7 @@ private fun CalendarEventDetailScreen(
                     Text(
                         text = "${event.calendarName} | ${event.source.label}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = AlphaAccentInk,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     )
                 }
@@ -1048,40 +1047,7 @@ private fun CalendarEventDetailScreen(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            Surface(
-                onClick = onAskAlpha,
-                shape = RoundedCornerShape(16.dp),
-                color = AlphaObsidianCard,
-                border = BorderStroke(1.dp, AlphaHairline),
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = AlphaAccentInk,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Ask Alpha about this event",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Prep notes, check conflicts, or draft a follow-up",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
+            Spacer(modifier = Modifier.height(CALENDAR_ASK_ALPHA_DOCK_CLEARANCE + 24.dp))
         }
     }
 }
@@ -1133,18 +1099,21 @@ private fun CalendarEditorScreen(
     onSave: () -> Unit,
 ) {
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = AlphaAccentInk,
+        focusedBorderColor = MaterialTheme.colorScheme.onSurface,
         unfocusedBorderColor = AlphaHairline,
         focusedContainerColor = AlphaObsidianCard,
         unfocusedContainerColor = AlphaObsidianCard,
         focusedTextColor = MaterialTheme.colorScheme.onSurface,
         unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-        focusedLabelColor = AlphaAccentInk,
+        focusedLabelColor = MaterialTheme.colorScheme.onSurface,
         unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        cursorColor = AlphaAccentInk,
+        cursorColor = MaterialTheme.colorScheme.onSurface,
     )
 
-    Scaffold(containerColor = MaterialTheme.colorScheme.background) { innerPadding ->
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    ) { innerPadding ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1373,6 +1342,8 @@ private fun CalendarEditorScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+
+                Spacer(modifier = Modifier.height(CALENDAR_ASK_ALPHA_DOCK_CLEARANCE))
             }
         }
     }
@@ -1392,7 +1363,7 @@ private fun StepperChip(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = AlphaAccentInk,
+            color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         )
     }
