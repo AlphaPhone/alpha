@@ -24,7 +24,8 @@ final class AlphaCoreScreenTurn {
 
     private final JSONObject input;
     private final long deadline = SystemClock.elapsedRealtime() + ThinNotesObservation.ACTION_TURN_LIMIT_MS;
-    private final BooleanSupplier current;
+    private final BooleanSupplier alive;
+    private final BooleanSupplier onScreen;
     private final Consumer<String> preview;
     private final Review review;
     private final Supplier<Runnable> yieldFocus;
@@ -37,9 +38,10 @@ final class AlphaCoreScreenTurn {
     private AlphaNativeScreen.Operation approvedAction;
     private Object reviewPresentation;
 
-    AlphaCoreScreenTurn(String conversation, String room, String text,
-        BooleanSupplier current, Consumer<String> preview, Review review, Supplier<Runnable> yieldFocus) throws JSONException {
-        this.current = current;
+    AlphaCoreScreenTurn(String conversation, String room, String text, BooleanSupplier alive, BooleanSupplier onScreen,
+        Consumer<String> preview, Review review, Supplier<Runnable> yieldFocus) throws JSONException {
+        this.alive = alive;
+        this.onScreen = onScreen;
         this.preview = preview;
         this.review = review;
         this.yieldFocus = yieldFocus;
@@ -56,9 +58,13 @@ final class AlphaCoreScreenTurn {
 
     long remainingMillis() { return Math.max(0, deadline - SystemClock.elapsedRealtime()); }
 
-    boolean current() { return !result.isDone() && remainingMillis() > 0 && current.getAsBoolean(); }
+    /** Whether the turn still runs: it outlives the owner or the agent leaving the screen it started on, and ends only when it finishes, is stopped or replaced, the agent restarts, or its time runs out. */
+    boolean current() { return !result.isDone() && remainingMillis() > 0 && alive.getAsBoolean(); }
 
-    Runnable yieldFocus() { return current() ? yieldFocus.get() : null; }
+    /** Whether the turn may still read and act on the Alpha screen it started on. */
+    boolean onScreen() { return current() && onScreen.getAsBoolean(); }
+
+    Runnable yieldFocus() { return onScreen() ? yieldFocus.get() : null; }
 
     boolean admitsStop(String route) { return stopRoute.equals(route); }
 
@@ -73,13 +79,13 @@ final class AlphaCoreScreenTurn {
         approvedNonce = null;
         Object presentation = new Object();
         reviewPresentation = presentation;
-        if (!current() || title.isBlank() || title.length() > 160 || detail.length() > 4_200) {
+        if (!onScreen() || title.isBlank() || title.length() > 160 || detail.length() > 4_200) {
             choose.accept(false);
             return;
         }
         AlphaNativeScreen.ReviewPreview prepared = preparedReview;
         review.show(title, detail, allowed -> {
-            boolean approved = allowed && current() && reviewPresentation == presentation;
+            boolean approved = allowed && onScreen() && reviewPresentation == presentation;
             if (reviewPresentation == presentation) reviewPresentation = null;
             if (approved && action != null) {
                 approvedAction = action;
@@ -98,13 +104,13 @@ final class AlphaCoreScreenTurn {
     }
 
     boolean consumeActionReview(AlphaNativeScreen.Operation action) {
-        if (!current() || !action.equals(approvedAction)) return false;
+        if (!onScreen() || !action.equals(approvedAction)) return false;
         approvedAction = null;
         return true;
     }
 
     boolean consumeReview(String nonce) {
-        if (!current() || approvedNonce == null || !approvedNonce.equals(nonce)) return false;
+        if (!onScreen() || approvedNonce == null || !approvedNonce.equals(nonce)) return false;
         prepared(null);
         return true;
     }

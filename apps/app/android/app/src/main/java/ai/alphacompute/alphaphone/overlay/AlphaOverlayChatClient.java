@@ -94,8 +94,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     static final String AGENT_STARTING_UP = "Alpha is still starting up -- try again in a moment.";
     private static final String REACH_FAILED = "Could not reach Alpha right now.";
     private static final int MAX_CONTEXT_NODES = 24;
-    private static final int APPROVED_CONTROL_OPS = 6;
-    private static final long APPROVED_LEASE_MS = 60_000L;
+    private static final int APPROVED_CONTROL_OPS = 40;
+    private static final long APPROVED_LEASE_MS = 300_000L;
     private static final String CONTROL_STATE_PATH = "/api/alpha/control/state";
     private static final String CONTROL_LEASE_PATH = "/api/alpha/control/lease";
     private static final String CONTROL_STOP_PATH = "/api/alpha/control/stop";
@@ -1328,7 +1328,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!request.equals(parseLeaseRequest(state.optJSONObject("leaseRequest")))) return false;
         JSONObject lease = state.optJSONObject("lease");
         JSONObject foreground = state.optJSONObject("foreground");
-        if (lease == null || foreground == null || !inactiveLease(lease)
+        if (lease == null || foreground == null
+            || !(inactiveLease(lease) || "LeaseActive".equals(lease.opt("status")) && !request.packageName().equals(lease.opt("packageName")))
             || !"ScreenClear".equals(foreground.opt("protection")) || !"AllowedApp".equals(foreground.opt("targetKind"))) return false;
         ScreenSnapshot source = consent.source();
         return source.canShare() && source.packageName.equals(foreground.opt("packageName"))
@@ -2073,7 +2074,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private boolean runCoreScreen(String conversation, String prompt, boolean speakReply, long epoch, AgentChannel channel,
         CoreScreenAccess access) throws Exception {
         AlphaCoreScreenTurn turn = new AlphaCoreScreenTurn(conversation, conversationRoom, prompt,
-            () -> !closed.get() && channel.policy().servingEpoch() == epoch && access.current().getAsBoolean(),
+            () -> !closed.get() && channel.policy().servingEpoch() == epoch, access.current(),
             listener::onAssistantDelta, listener::onScreenReview, access.yieldFocus());
         activeCoreTurn.set(turn);
         AlphaCoreScreenTurn.Result answer;

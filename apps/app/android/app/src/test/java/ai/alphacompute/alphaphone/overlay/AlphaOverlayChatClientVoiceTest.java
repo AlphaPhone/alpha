@@ -387,17 +387,19 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void aCoreScreenTurnDoesNotReopenItsDeadlineWhilePreparingAnAction() throws JSONException {
         var visible = new AtomicBoolean(true);
         var shown = new AtomicBoolean(false);
-        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", visible::get,
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill Album name with a synthetic title", () -> true, visible::get,
             ignored -> {}, (title, detail, callback) -> shown.set(true), () -> () -> {});
         ShadowSystemClock.advanceBy(Duration.ofMillis(127_600));
-        assertTrue(turn.current());
+        assertTrue(turn.onScreen());
         visible.set(false);
-        assertFalse(turn.current());
+        assertFalse(turn.onScreen());
+        assertTrue(turn.current());
         visible.set(true);
         ShadowSystemClock.advanceBy(Duration.ofMillis(52_399));
-        assertTrue(turn.current());
+        assertTrue(turn.onScreen());
         ShadowSystemClock.advanceBy(Duration.ofMillis(1));
         assertFalse(turn.current());
+        assertFalse(turn.onScreen());
         assertNull(turn.yieldFocus());
         var approval = new ArrayList<Boolean>();
         turn.review("Fill Album name", "A synthetic title", null, approval::add);
@@ -444,7 +446,7 @@ public final class AlphaOverlayChatClientVoiceTest {
     public void aNoteDraftReviewIsOnlyForTheExactOfferedEditAndCanRunOnce() throws JSONException {
         var choose = new AtomicReference<Consumer<Boolean>>();
         var results = new ArrayList<Boolean>();
-        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title", () -> true,
+        var turn = new AlphaCoreScreenTurn("conversation", "room", "Fill the title", () -> true, () -> true,
             ignored -> {}, (title, detail, callback) -> choose.set(callback), () -> () -> {});
         var request = new JSONObject().put("lease", UUID.randomUUID().toString()).put("role", "field")
             .put("label", "Title").put("value", "First draft");
@@ -702,8 +704,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals(PhoneUsePeer.TARGET, approval.getString("packageName"));
             assertTrue(approval.get("requestedAt") instanceof Number);
             assertEquals(currentAt, approval.getLong("requestedAt"));
-            assertEquals(6, approval.get("maxOps"));
-            assertEquals(60_000, approval.get("durationMs"));
+            assertEquals(40, approval.get("maxOps"));
+            assertEquals(300_000, approval.get("durationMs"));
             assertEquals(AlphaOverlayChatClient.LeaseOutcome.REFUSED,
                 client.approveControlLease(peer.channel, current, () -> true));
             assertEquals(1, peer.leasePosts.size());
@@ -1044,8 +1046,8 @@ public final class AlphaOverlayChatClientVoiceTest {
                 byte[] approval = Base64.getDecoder().decode(payload.getString("bodyBase64"));
                 leasePosts.add(new JSONObject(new String(approval, StandardCharsets.UTF_8)));
                 var lease = new JSONObject().put("status", "LeaseActive").put("packageName", TARGET)
-                    .put("mode", "ModeForeground").put("displayId", 0).put("leaseId", 1).put("maxOps", 6)
-                    .put("usedOps", 0).put("expiresAtMs", System.currentTimeMillis() + 60_000);
+                    .put("mode", "ModeForeground").put("displayId", 0).put("leaseId", 1).put("maxOps", 40)
+                    .put("usedOps", 0).put("expiresAtMs", System.currentTimeMillis() + 300_000);
                 body = new JSONObject().put("lease", lease).toString();
                 state = new JSONObject(state).put("lease", lease).put("leaseRequest", JSONObject.NULL).toString();
             } else if (NAMED.equals(path) && "POST".equals(method)) {

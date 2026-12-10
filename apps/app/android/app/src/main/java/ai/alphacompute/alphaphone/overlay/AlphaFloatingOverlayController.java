@@ -549,7 +549,7 @@ public final class AlphaFloatingOverlayController implements
     private WindowManager.LayoutParams layoutParams;
     private FrameLayout sheetWindowRoot;
     private WindowManager.LayoutParams sheetLayoutParams;
-    private boolean sheetWindowAttached;
+    private volatile boolean sheetWindowAttached;
     private long windowHandoverGeneration;
     private View pendingWindowHandoverTarget;
     private ViewTreeObserver.OnPreDrawListener pendingWindowHandoverPreDraw;
@@ -1957,6 +1957,10 @@ public final class AlphaFloatingOverlayController implements
                 chatClient.refreshControlState();
             }
         });
+    }
+
+    @Override public boolean coversScreen() {
+        return sheetWindowAttached;
     }
 
     @Override public void onDodgeCoordinates(float x, float y, long durationMs) {
