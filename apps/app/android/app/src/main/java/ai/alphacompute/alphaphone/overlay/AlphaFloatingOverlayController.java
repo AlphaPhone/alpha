@@ -1564,7 +1564,6 @@ public final class AlphaFloatingOverlayController implements
     ) {
         boolean hasPackage = packageName != null && !packageName.isBlank();
         boolean protectedWindow = protectedScreen || isPermissionController(packageName);
-        boolean hiddenAmbient = hasPackage && ALWAYS_HIDE_PACKAGES.contains(packageName);
         String cleanPkg = hasPackage ? packageName.trim() : "";
         String cleanAct = activityName == null ? "" : activityName.trim();
         mainHandler.post(() -> {
@@ -1576,6 +1575,7 @@ public final class AlphaFloatingOverlayController implements
                 : (!cleanAct.isEmpty()
                     ? cleanAct
                     : (effectivePkg.equals(foregroundPackage) ? foregroundActivity : ""));
+            boolean hiddenAmbient = ALWAYS_HIDE_PACKAGES.contains(effectivePkg);
             boolean assistantHidden = isFullScreenAssistantSurface(effectivePkg);
             boolean wasAssistantHidden = assistantForegroundHidden;
             boolean wasCameraHidden = foregroundAppMode == AppMode.CAMERA

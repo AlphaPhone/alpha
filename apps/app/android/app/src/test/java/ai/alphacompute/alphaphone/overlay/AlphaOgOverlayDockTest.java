@@ -639,6 +639,14 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isSensitiveHidden());
             assertFalse(controller.isRootVisible());
 
+            controller.onForegroundWindowChanged("com.x8bit.bitwarden", "", false, false);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            controller.onForegroundWindowChanged("", "", false, false);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             drainFrame();
             assertFalse(controller.isSensitiveHidden());

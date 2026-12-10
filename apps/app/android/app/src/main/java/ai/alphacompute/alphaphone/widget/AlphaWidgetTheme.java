@@ -105,10 +105,6 @@ public final class AlphaWidgetTheme {
             return isDark ? R.drawable.alpha_widget_icon_plate_dark : R.drawable.alpha_widget_icon_plate_light;
         }
 
-        public int dividerColor() {
-            return isDark ? 0x1FFFFFFF : 0x18000000;
-        }
-
         public int dividerDrawableRes() {
             return isDark ? R.drawable.alpha_widget_divider_dark : R.drawable.alpha_widget_divider_light;
         }

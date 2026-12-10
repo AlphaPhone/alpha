@@ -12,10 +12,10 @@
     <string name="alpha_day_widget_eyebrow_sub">Schedule &amp; reminders</string>
     <string name="alpha_day_widget_status_today">Today</string>
     <string name="alpha_day_widget_status_synced">Live</string>
-    <string name="alpha_day_widget_preview_dow">TODAY</string>
-    <string name="alpha_day_widget_preview_num">9</string>
+    <string name="alpha_day_widget_preview_dow" />
+    <string name="alpha_day_widget_preview_num" />
     <string name="alpha_day_widget_preview_weekday">Today</string>
-    <string name="alpha_day_widget_preview_date">Alpha</string>
+    <string name="alpha_day_widget_preview_date" />
     <string name="alpha_day_widget_default_summary">Your day at a glance</string>
     <string name="alpha_day_widget_default_meta">Calendar and reminders ready</string>
     <string name="alpha_day_widget_footer">Open Calendar</string>

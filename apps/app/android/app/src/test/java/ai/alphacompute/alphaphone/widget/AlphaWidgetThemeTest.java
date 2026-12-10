@@ -112,13 +112,11 @@ public final class AlphaWidgetThemeTest {
         assertEquals(R.drawable.alpha_widget_chip_dark, inkDark.chipBackgroundRes());
         assertEquals(R.drawable.alpha_widget_tile_dark, inkDark.tileBackgroundRes());
         assertEquals(R.drawable.alpha_widget_icon_plate_dark, inkDark.iconPlateBackgroundRes());
-        assertEquals(0x1FFFFFFF, inkDark.dividerColor());
         assertEquals(R.drawable.alpha_widget_divider_dark, inkDark.dividerDrawableRes());
 
         assertEquals(R.drawable.alpha_widget_chip_light, crispLight.chipBackgroundRes());
         assertEquals(R.drawable.alpha_widget_tile_light, crispLight.tileBackgroundRes());
         assertEquals(R.drawable.alpha_widget_icon_plate_light, crispLight.iconPlateBackgroundRes());
-        assertEquals(0x18000000, crispLight.dividerColor());
         assertEquals(R.drawable.alpha_widget_divider_light, crispLight.dividerDrawableRes());
 
         assertEquals(R.drawable.alpha_widget_chip_dark, tokyoNight.chipBackgroundRes());
