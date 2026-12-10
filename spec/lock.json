@@ -256,7 +256,7 @@
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
         "cdb9158d8f26",
-        "178090a575ac"
+        "19dbc03601f5"
       ],
       "Story: Run Alpha's agent on the phone / The wallet runs on Sepolia and Solana's devnet until its keys can be backed up": [
         "35c0c6c3b1d1",
@@ -272,8 +272,8 @@
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
         "c4f1f3b22011",
-        "0eb9f7b9fa98",
-        "d8d4cb6159c4"
+        "37372bb659da",
+        "74f851e4d5eb"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
         "d7bbddc4bae2",
@@ -320,52 +320,52 @@
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
         "5c9cb9396bc2",
-        "a23ec650e7a8"
+        "3404967f289d"
       ],
       "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin": [
-        "7c2c69d7a621",
-        "0db06e4d8922",
-        "eed94b2373a1"
+        "cbc12d8f5da1",
+        "9d07250ceb6e",
+        "bca63932b1ee"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
         "ff98bb9d4aff",
-        "eed94b2373a1"
+        "bca63932b1ee"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "eed94b2373a1"
+        "bca63932b1ee"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "eed94b2373a1"
+        "bca63932b1ee"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "eed94b2373a1"
+        "bca63932b1ee"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
         "759c8226595b",
         "156996ac25e9",
-        "88d5c4170d1b"
+        "8141b994a352"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "ded78383e1ab",
         "bcd1b83a0537",
-        "84324b06e31d"
+        "114f8957665d"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "ef77eed7b6b8"
+        "411f5cb2ccf8"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
         "b5c51c14bbe7",
-        "7772dfc0daf5",
-        "eed94b2373a1"
+        "d2c8bd99442b",
+        "bca63932b1ee"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",
@@ -403,12 +403,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "b0fdf0d7ed98"
+        "366bd8a96b85"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "b0fdf0d7ed98"
+        "366bd8a96b85"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -4297,7 +4297,7 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "b63783bab47d",
+        "d341641c7594",
         "357025e750fc",
         "e74ec73b2f8e"
       ],
@@ -8789,54 +8789,59 @@
     },
     "spec/app/control/index.md": {
       "@document": [
-        "a2ca8fb00661"
+        "f5183586214a"
       ],
       "## Story: Control a third-party app within an owner-approved lease": [
-        "ad360c93510a"
+        "6a706c0f878e"
       ],
       "Story: Control a third-party app within an owner-approved lease / The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch": [
         "e3b0c44298fc",
-        "59be429c0583"
+        "ae1735ced55e"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work": [
         "e3b0c44298fc",
         "b95c0cb37bd7",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock": [
-        "e3b0c44298fc",
+        "92e7e8dd39e3",
         "2b48220240c6",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / Only the owner may grant a bounded dual-mode lease for a target app while the screen is clear, unblocked, idle, reconciled, and backed by a matching tier": [
         "49ef5737097e",
         "6471b59319b2",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation": [
-        "9bff55b077e1",
-        "7d610f6c4848",
-        "6531c3c0e176"
+        "6b4ea1557237",
+        "2c11b9042a5d",
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry": [
         "28ddd9e82137",
         "e20021ef21c3",
-        "6531c3c0e176"
+        "a055df3fbbdd"
+      ],
+      "Story: Control a third-party app within an owner-approved lease / The phone's readback of the operation in flight completes it with the screen it shows, even when the operation itself opened another app or the Home screen": [
+        "ab2d5ae72f89",
+        "e1e71b55df5e",
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming": [
         "51ce2b1886be",
         "e1c00360294a",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / An expired lease is revoked, releases any virtual display, and halts any in-flight operation": [
         "e3b0c44298fc",
         "35b93de69f0a",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay": [
         "e3b0c44298fc",
         "26525490786f",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "## Story: Enforce formal safety guarantees over external app control": [
         "e0805454456c"
@@ -8844,105 +8849,105 @@
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active on a protected screen, while killed, unreconciled, paused for takeover, or without a live control tier": [
         "e3b0c44298fc",
         "219d08307632",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app": [
         "b63fbf79ba45",
         "4d0c202fcc11",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every active snapshot-bound operation matches the foreground app and carries a positive snapshot id no newer than the current observation": [
         "e3b0c44298fc",
         "78f5327871be",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every lease stays within its operation budget, virtual display mode requires privileged tier and positive display id, and any active operation belongs to the active lease": [
-        "e3b0c44298fc",
-        "018eb63e61bf",
-        "6531c3c0e176"
+        "cbc258263a8f",
+        "ed38548c911d",
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / The kill-switch and takeover pause halt immediately, and every dispatched effect honors exact live snapshot, reconciliation, takeover, dual-mode, lease, and screen safety": [
         "e3b0c44298fc",
         "6f68ca5978c8",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / Protected screens, blocked apps, stale snapshots, exhausted leases, and engaged kill-switches always refuse dispatch": [
         "e3b0c44298fc",
         "a7cad231e91c",
-        "a33863e23aca"
+        "c30865f4543f"
       ],
       "Story: Enforce formal safety guarantees over external app control / Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and completing a UI step requires observed readback and verification for named presses and text entry": [
         "e3b0c44298fc",
         "d8c517876370",
-        "2a4836c924d5"
+        "9f3a4b335354"
       ],
-      "Story: Enforce formal safety guarantees over external app control / The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, and halt on the kill-switch": [
+      "Story: Enforce formal safety guarantees over external app control / The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, halt on the kill-switch, and finish a step that opened another app": [
         "e3b0c44298fc",
-        "d410768bcaac",
-        "6531c3c0e176"
+        "8db1255ac786",
+        "a055df3fbbdd"
       ]
     },
     "spec/app/control/overlay.md": {
       "@document": [
-        "21c1dd101f7a"
+        "77673d643f4c"
       ],
       "## Story: Approve and stop Alpha in another app": [
         "c7dbeecce879"
       ],
       "Story: Approve and stop Alpha in another app / The overlay holds the agent's control state as last read, the asking the owner dismissed, and one approval and one stop at a time": [
         "d678f354365f",
-        "bfdcc64a6cae",
+        "25aac8f00644",
         "9e081d8f7523"
       ],
       "Story: Approve and stop Alpha in another app / The overlay asks the agent again 1.5 seconds after it last asked, once that asking was answered": [
         "e3b0c44298fc",
         "6eba5542e6c3",
-        "839c1e453268"
+        "a3f64aa566a3"
       ],
       "Story: Approve and stop Alpha in another app / Only the newest asking's answer is taken: what the agent has replaces what was shown, and a failure keeps it": [
         "e3b0c44298fc",
         "e9b63338a4c1",
-        "2d836137f19a"
+        "ee1ca4fa23af"
       ],
-      "Story: Approve and stop Alpha in another app / The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them": [
-        "05882c09412c",
-        "49ff9ae13a00",
-        "f9a9c3abdda3"
+      "Story: Approve and stop Alpha in another app / The agent's asking is offered to the owner unless the app it asked for already holds the lease, and an approval that was refused or is unknown while no lease is active, until the owner dismisses them": [
+        "fea94e7ab1ff",
+        "b8214bbfdd47",
+        "1f17431df1ac"
       ],
-      "Story: Approve and stop Alpha in another app / Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for": [
+      "Story: Approve and stop Alpha in another app / Approving asks the agent, once at a time, for a lease of forty steps over five minutes on the app it asked for": [
         "b5a2365399b3",
-        "486024956dcf",
-        "2de0172db522"
+        "9fbd8e693db9",
+        "2ca80a53b6f7"
       ],
       "Story: Approve and stop Alpha in another app / The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once": [
         "6b3176a351d3",
         "e235282bf198",
-        "ea436f2ed137"
+        "d40f8746e87f"
       ],
       "Story: Approve and stop Alpha in another app / Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time": [
         "e3b0c44298fc",
         "2988c979fb12",
-        "8fd4df97d635"
+        "abfe83e69258"
       ],
       "Story: Approve and stop Alpha in another app / The agent's answer ends the stop as it says, or unknown, and the overlay asks the agent again at once": [
         "cad176de1a9e",
         "c6ba585633a1",
-        "ea436f2ed137"
+        "d40f8746e87f"
       ],
       "Story: Approve and stop Alpha in another app / The agent is told to stop only when the owner taps Stop, and asked for a lease only when the owner approves its asking": [
         "87fef83df49e",
         "a0502c867979",
-        "e44744bd007c"
+        "fd002ce4f5d3"
       ],
       "Story: Approve and stop Alpha in another app / An approval under way names the app the agent asked for": [
         "e3b0c44298fc",
         "95e66ea25f7a",
-        "f9a9c3abdda3"
+        "1f17431df1ac"
       ],
       "Story: Approve and stop Alpha in another app / The owner can be asked again after a Stop, see Alpha acting, and be told an approval was refused or a stop is unknown": [
         "e3b0c44298fc",
         "15f0b570abfa",
-        "e44744bd007c"
+        "fd002ce4f5d3"
       ]
     },
     "spec/app/control/profile.md": {
@@ -21702,6 +21707,29 @@
       "Story: Open Signal from its notice / A Signal notice opens its chat while the account is linked and the list holds the chat; any other opens the chats, above which the agent's proposal waits": [
         "e3b0c44298fc",
         "c54121ced3a0"
+      ],
+      "## Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone": [
+        "26797675d9d0"
+      ],
+      "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / Any unauthenticated onboarding, safety-number, companion-linking, or migration surface is marked sensitive and withholds ambient context": [
+        "fbc52fac46d9",
+        "599b1f654041"
+      ],
+      "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / Only a primary authenticated Signal device offers companion device linking on the phone": [
+        "98ff323d88bc",
+        "f6f25019e1b2"
+      ],
+      "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated": [
+        "1f8c679393f3",
+        "620e048cd9e2",
+        "f46289826512"
+      ],
+      "## Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views": [
+        "31231c4d3be6"
+      ],
+      "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views / Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed": [
+        "24c666492a29",
+        "2454e155a6c1"
       ]
     },
     "spec/app/slack/index.md": {

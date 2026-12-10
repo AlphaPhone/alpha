@@ -67,13 +67,6 @@ function syncMessagingBadges(S) {
   } else {
     S.badges.Slack = null;
   }
-
-  if (M.sig.phase === "linked" && S.scenario !== "empty" && S.scenario !== "signed-out") {
-    const sigUnread = M.sig.chats.reduce((a, c) => a + (c.unread || 0), 0);
-    S.badges.Signal = sigUnread > 0 ? { count: sigUnread } : null;
-  } else {
-    S.badges.Signal = null;
-  }
 }
 
 function createMessagingState() {
@@ -1754,7 +1747,6 @@ function renderAssistantMessagingSlot(S) {
   const cards = [
     renderTelegramProposalCard(M.tg, "asst"),
     renderSlackDraftsList(M.sl, "asst", null),
-    renderSignalProposalCard(M.sig, "asst"),
   ].filter(Boolean);
   if (!cards.length) return "";
   return `<div style="display:flex;flex-direction:column;gap:0.5rem" data-proto-id="assistant-messaging-drafts">${cards.join("")}</div>`;
@@ -1768,14 +1760,12 @@ P.registerDomain("messaging", {
   views: {
     Telegram: renderTelegram,
     Slack: renderSlack,
-    Signal: renderSignal,
   },
 
   slots: {
     "assistant/messaging": renderAssistantMessagingSlot,
     "home/card:TelegramCard": renderHomeTelegramCard,
     "home/card:SlackCard": renderHomeSlackCard,
-    "home/card:SignalCard": renderHomeSignalCard,
   },
 
   actions: {
@@ -2313,101 +2303,6 @@ P.registerDomain("messaging", {
     "sl-draft-dismiss": (S, el) => {
       S.messaging.sl.drafts = S.messaging.sl.drafts.filter((d) => d.id !== el.dataset.id);
     },
-
-    // ── Signal ──
-    "sig-retry": (S) => { S.messaging.sig.phase = "linked"; syncMessagingBadges(S); },
-    "sig-new-qr": (S, el, ctx) => { S.messaging.sig.qrToken = `signal-link-${Date.now()}`; ctx.showToast("Refreshed linking QR"); },
-    "sig-complete-link": (S, el, ctx) => {
-      S.messaging.sig.phase = "linked";
-      S.scenario = S.scenario === "signed-out" ? "happy" : S.scenario;
-      syncMessagingBadges(S);
-      ctx.showToast("Signal device linked");
-    },
-    "sig-toggle-menu": (S) => { S.messaging.sig.menuOpen = !S.messaging.sig.menuOpen; },
-    "sig-show-linking": (S) => { S.messaging.sig.menuOpen = false; S.messaging.sig.phase = "linking"; syncMessagingBadges(S); },
-    "sig-demo-absent": (S) => { S.messaging.sig.menuOpen = false; S.messaging.sig.phase = "absent"; syncMessagingBadges(S); },
-    "sig-demo-unreach": (S) => { S.messaging.sig.menuOpen = false; S.messaging.sig.phase = "unreachable"; syncMessagingBadges(S); },
-    "sig-unlink": (S, el, ctx) => {
-      S.messaging.sig.menuOpen = false;
-      ctx.openConfirm({
-        id: "sig-unlink-confirm",
-        title: "Unlink Signal from this phone?",
-        description: "You will need to scan a new QR code from your primary phone to reconnect.",
-        confirmLabel: "Unlink",
-        danger: true,
-        onConfirm: () => {
-          S.messaging.sig.phase = "linking";
-          S.messaging.sig.openChatId = null;
-          syncMessagingBadges(S);
-        },
-      });
-    },
-    "sig-open-chat": (S, el) => {
-      const chat = S.messaging.sig.chats.find((c) => c.id === el.dataset.id);
-      if (!chat) return;
-      chat.unread = 0;
-      S.messaging.sig.openChatId = chat.id;
-      S.messaging.sig.selectedMsgId = null;
-      syncMessagingBadges(S);
-    },
-    "sig-close-chat": (S) => { S.messaging.sig.openChatId = null; S.messaging.sig.selectedMsgId = null; },
-    "sig-select-msg": (S, el) => {
-      const id = el.dataset.id;
-      S.messaging.sig.selectedMsgId = S.messaging.sig.selectedMsgId === id ? null : id;
-    },
-    "sig-react-msg": (S, el) => {
-      const chat = S.messaging.sig.chats.find((c) => c.id === S.messaging.sig.openChatId);
-      const msg = chat && chat.messages.find((m) => m.id === el.dataset.id);
-      if (!msg) return;
-      msg.reactions = msg.reactions.includes("👍") ? msg.reactions.filter((r) => r !== "👍") : [...msg.reactions, "👍"];
-      S.messaging.sig.selectedMsgId = null;
-    },
-    "sig-copy-msg": (S, el, ctx) => { S.messaging.sig.selectedMsgId = null; ctx.showToast("Copied message"); },
-    "sig-delete-msg": (S, el, ctx) => {
-      const chat = S.messaging.sig.chats.find((c) => c.id === S.messaging.sig.openChatId);
-      const mid = el.dataset.id;
-      if (!chat) return;
-      ctx.openConfirm({
-        id: "sig-del-msg-confirm",
-        title: "Delete Signal message?",
-        description: "Removes this message from your local Signal history.",
-        confirmLabel: "Delete",
-        danger: true,
-        onConfirm: () => {
-          chat.messages = chat.messages.filter((m) => m.id !== mid);
-          S.messaging.sig.selectedMsgId = null;
-        },
-      });
-    },
-    "sig-ask-alpha": (S) => { S.assistantDetent = "Sheet"; },
-    "sig-send-msg": (S) => {
-      const sig = S.messaging.sig;
-      const chat = sig.chats.find((c) => c.id === sig.openChatId);
-      if (!chat) return;
-      const text = (sig.composerDrafts[chat.id] || "").trim();
-      if (!text) return;
-      chat.messages.push({
-        id: `sigm-${Date.now()}`, dir: "out", sender: "You",
-        text, time: "Now", date: "Today", tsMin: 580, reactions: [],
-      });
-      sig.composerDrafts[chat.id] = "";
-    },
-    "sig-prop-send": (S, el, ctx) => {
-      const sig = S.messaging.sig;
-      if (!sig.proposal) return;
-      if (S.scenario === "offline") { sig.proposal.outcome = "NotDelivered"; return; }
-      const chat = sig.chats.find((c) => c.id === sig.proposal.chatId);
-      if (chat) {
-        chat.messages.push({
-          id: `sigm-${Date.now()}`, dir: "out", sender: "You",
-          text: sig.proposal.text, time: "Now", date: "Today", tsMin: 580, reactions: [],
-        });
-      }
-      sig.proposal.outcome = "Sent";
-      ctx.showToast(`Sent to ${sig.proposal.recipient} on Signal`);
-    },
-    "sig-prop-decline": (S, el, ctx) => { S.messaging.sig.proposal = null; ctx.showToast("Signal draft declined"); },
-    "sig-prop-dismiss": (S) => { S.messaging.sig.proposal = null; },
   },
 
   inputs: {
@@ -2432,9 +2327,6 @@ P.registerDomain("messaging", {
       if (d) d.text = el.value;
       return false;
     },
-
-    "sig-query": (S, el) => { S.messaging.sig.query = el.value; return true; },
-    "sig-composer": (S, el) => { if (S.messaging.sig.openChatId) S.messaging.sig.composerDrafts[S.messaging.sig.openChatId] = el.value; return true; },
   },
 
   changes: {
@@ -2473,10 +2365,6 @@ P.registerDomain("messaging", {
       if (M.sl.openThreadMsgId) { M.sl.openThreadMsgId = null; return true; }
       if (M.sl.openChannelId) { M.sl.openChannelId = null; return true; }
     }
-    if (S.view === "Signal") {
-      if (M.sig.menuOpen) { M.sig.menuOpen = false; return true; }
-      if (M.sig.openChatId) { M.sig.openChatId = null; return true; }
-    }
     return false;
   },
 
@@ -2491,11 +2379,6 @@ P.registerDomain("messaging", {
       const body = q.replace(/^draft slack\s*/i, "").trim() || "Build 412 passed all soak tests.";
       S.messaging.sl.drafts.unshift({ id: `sld-${Date.now()}`, wsId: "ws1", channelId: "ch-release", channelLabel: "#release-pilot", text: body, outcome: null });
       return "Drafted a Slack update for #release-pilot. You can edit or send it below.";
-    }
-    if (/^send signal\b/i.test(q)) {
-      const body = q.replace(/^send signal\s*/i, "").trim() || "Fingerprint verified.";
-      S.messaging.sig.proposal = { id: `sigp-${Date.now()}`, chatId: "sigc1", recipient: "Elena Rostova", text: body, outcome: null };
-      return "Prepared an encrypted Signal message to Elena Rostova for your approval below.";
     }
     return undefined;
   },

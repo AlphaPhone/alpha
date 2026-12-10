@@ -217,14 +217,14 @@ under the package's name so public web search runs without a local Chromium
 profile or provider key.
 
 ```quint
-pure val corePlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-web-search")
+pure val corePlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search")
 pure val viewPlugins: List[str] = List("@elizaos/plugin-maps", "@elizaos/plugin-browser")
-pure val hostedPlugins: List[str] = List("@elizaos/plugin-notes", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram")
+pure val hostedPlugins: List[str] = List("@elizaos/plugin-notes", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal")
 pure val notesTrashDays = 3
-pure val packedPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-web-search")
+pure val packedPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search")
 pure val bundledPlugins: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-web-search")
 pure val agentModules: List[str] = List("@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
-pure val loadList: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-web-search", "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
+pure val loadList: List[str] = List("@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes", "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser", "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search", "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications", "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface")
 pure def lawPackListsAreConsistent(p: str): bool =
   (packedPlugins.includes(p) iff (corePlugins.includes(p) or viewPlugins.includes(p)))
     and (bundledPlugins.includes(p) iff (packedPlugins.includes(p) and not(hostedPlugins.includes(p))))
@@ -405,7 +405,7 @@ beside each name why the phone does not run it, which the check does not read:
 ```quint
 pure val productPluginName: str = "alpha-apps"
 pure val coreActions: List[str] = List("REPLY", "IGNORE", "NONE")
-pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE", "CONTACTS_SEARCH", "WEATHER_LOOKUP")
+pure val alphaAppActions: List[str] = List("CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_STOPWATCH", "CLOCK_WORLD", "REMINDERS_MANAGE", "DEVICE_CONTROL", "DECIDE_PENDING_REVIEW", "MEMORY_GRAPH", "SAFARI_COPILOT", "CONTACTS_SEARCH", "WEATHER_LOOKUP")
 pure def concatNames(a: List[str], b: List[str]): List[str] = a.concat(b)
 pure val allowedActions: List[str] = concatNames(coreActions, List(
   "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
@@ -421,7 +421,10 @@ pure val allowedActions: List[str] = concatNames(coreActions, List(
   "WALLET",
   "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
   "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY",
-  "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE",
+  "SIGNAL_STATUS", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SUMMARIZE_THREAD",
+  "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_REACT_MESSAGE",
+  "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
+  "SIGNAL_VERIFY_SAFETY_NUMBER", "SIGNAL_MANAGE_DEVICES",
   "CONTACTS_SEARCH", "WEATHER_LOOKUP", "WEB_SEARCH"
 ))
 pure def lawCoreActionsAreAlwaysAllowed(a: str): bool = coreActions.includes(a) implies allowedActions.includes(a)
@@ -1049,21 +1052,59 @@ pure val pageRoutesTelegram: List[Route] = List(
   { method: Post, path: "/api/telegram/account/proposals/approve", stream: false },
   { method: Post, path: "/api/telegram/account/proposals/decline", stream: false },
 )
-pure val pageRoutesSignal: List[Route] = List(
+pure val pageRoutesSignalAuth: List[Route] = List(
   { method: Get, path: "/api/signal/account/status", stream: false },
+  { method: Post, path: "/api/signal/account/register/start", stream: false },
+  { method: Post, path: "/api/signal/account/register/captcha", stream: false },
+  { method: Post, path: "/api/signal/account/register/verify", stream: false },
+  { method: Post, path: "/api/signal/account/register/profile-pin", stream: false },
   { method: Post, path: "/api/signal/account/sign-in/qr", stream: false },
+  { method: Post, path: "/api/signal/account/link/start", stream: false },
+  { method: Post, path: "/api/signal/account/link/confirm", stream: false },
+  { method: Post, path: "/api/signal/account/migrate/start", stream: false },
+  { method: Post, path: "/api/signal/account/migrate/verify", stream: false },
   { method: Post, path: "/api/signal/account/sign-out", stream: false },
+  { method: Get, path: "/api/signal/account/devices", stream: false },
+  { method: Post, path: "/api/signal/account/devices/link-companion", stream: false },
+  { method: Post, path: "/api/signal/account/devices/unlink", stream: false },
+)
+pure val pageRoutesSignalChat: List[Route] = List(
   { method: Get, path: "/api/signal/account/chats", stream: false },
+  { method: Post, path: "/api/signal/account/chats/new", stream: false },
+  { method: Post, path: "/api/signal/account/chats/{id}/pin", stream: false },
+  { method: Post, path: "/api/signal/account/chats/{id}/mute", stream: false },
+  { method: Post, path: "/api/signal/account/chats/{id}/archive", stream: false },
+  { method: Post, path: "/api/signal/account/chats/{id}/request", stream: false },
+  { method: Post, path: "/api/signal/account/chats/{id}/disappearing", stream: false },
   { method: Get, path: "/api/signal/account/history", stream: false },
   { method: Get, path: "/api/signal/account/search", stream: false },
-  { method: Get, path: "/api/signal/account/media", stream: false },
   { method: Post, path: "/api/signal/account/send", stream: false },
-  { method: Post, path: "/api/signal/account/send-media", stream: false },
+  { method: Post, path: "/api/signal/account/reply", stream: false },
+  { method: Post, path: "/api/signal/account/react", stream: false },
+  { method: Post, path: "/api/signal/account/edit", stream: false },
+  { method: Post, path: "/api/signal/account/delete", stream: false },
+  { method: Post, path: "/api/signal/account/read", stream: false },
+  { method: Post, path: "/api/signal/account/typing", stream: false },
+  { method: Post, path: "/api/signal/account/attachments", stream: false },
+  { method: Get, path: "/api/signal/account/attachments/{id}", stream: false },
+)
+pure val pageRoutesSignalGroup: List[Route] = List(
+  { method: Post, path: "/api/signal/account/groups", stream: false },
+  { method: Patch, path: "/api/signal/account/groups/{id}", stream: false },
+  { method: Post, path: "/api/signal/account/groups/{id}/members", stream: false },
+  { method: Delete, path: "/api/signal/account/groups/{id}/members/{aci}", stream: false },
+  { method: Post, path: "/api/signal/account/groups/{id}/leave", stream: false },
+  { method: Get, path: "/api/signal/account/safety-number/{chatId}", stream: false },
+  { method: Post, path: "/api/signal/account/safety-number/{chatId}/verify", stream: false },
+  { method: Get, path: "/api/signal/account/policy", stream: false },
+  { method: Patch, path: "/api/signal/account/policy", stream: false },
   { method: Post, path: "/api/signal/account/front", stream: false },
   { method: Get, path: "/api/signal/account/proposals", stream: false },
   { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
   { method: Post, path: "/api/signal/account/proposals/decline", stream: false },
 )
+pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
+pure val pageRoutesSignal: List[Route] = concatRoutes(pageRoutesSignalAuth, concatRoutes(pageRoutesSignalChat, pageRoutesSignalGroup))
 type RequestBodyLimit = { path: str, bytes: int }
 pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/client-devices/maps-navigation", bytes: 8192 },
@@ -1088,15 +1129,42 @@ pure val pageBodyLimits: List[RequestBodyLimit] = List(
   { path: "/api/telegram/account/proposals/approve", bytes: 256 },
   { path: "/api/telegram/account/proposals/decline", bytes: 256 },
   { path: "/api/slack/accounts/{accountId}/channels/{channelId}/files", bytes: 6291456 },
-  { path: "/api/signal/account/sign-in/qr", bytes: 1024 },
-  { path: "/api/signal/account/sign-out", bytes: 256 },
+  { path: "/api/signal/account/register/start", bytes: 1024 },
+  { path: "/api/signal/account/register/captcha", bytes: 4096 },
+  { path: "/api/signal/account/register/verify", bytes: 512 },
+  { path: "/api/signal/account/register/profile-pin", bytes: 1024 },
+  { path: "/api/signal/account/sign-in/qr", bytes: 512 },
+  { path: "/api/signal/account/link/start", bytes: 512 },
+  { path: "/api/signal/account/link/confirm", bytes: 512 },
+  { path: "/api/signal/account/migrate/start", bytes: 1024 },
+  { path: "/api/signal/account/migrate/verify", bytes: 6291456 },
+  { path: "/api/signal/account/sign-out", bytes: 64 },
+  { path: "/api/signal/account/devices/link-companion", bytes: 1024 },
+  { path: "/api/signal/account/devices/unlink", bytes: 512 },
+  { path: "/api/signal/account/chats/new", bytes: 1024 },
+  { path: "/api/signal/account/chats/{id}/pin", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/mute", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/archive", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/request", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/disappearing", bytes: 256 },
   { path: "/api/signal/account/send", bytes: 16384 },
-  { path: "/api/signal/account/send-media", bytes: 6291456 },
-  { path: "/api/signal/account/front", bytes: 256 },
-  { path: "/api/signal/account/proposals/approve", bytes: 256 },
-  { path: "/api/signal/account/proposals/decline", bytes: 256 }
+  { path: "/api/signal/account/reply", bytes: 16384 },
+  { path: "/api/signal/account/react", bytes: 1024 },
+  { path: "/api/signal/account/edit", bytes: 16384 },
+  { path: "/api/signal/account/delete", bytes: 1024 },
+  { path: "/api/signal/account/read", bytes: 512 },
+  { path: "/api/signal/account/typing", bytes: 512 },
+  { path: "/api/signal/account/attachments", bytes: 6291456 },
+  { path: "/api/signal/account/groups", bytes: 16384 },
+  { path: "/api/signal/account/groups/{id}", bytes: 4096 },
+  { path: "/api/signal/account/groups/{id}/members", bytes: 4096 },
+  { path: "/api/signal/account/groups/{id}/leave", bytes: 256 },
+  { path: "/api/signal/account/safety-number/{chatId}/verify", bytes: 256 },
+  { path: "/api/signal/account/policy", bytes: 2048 },
+  { path: "/api/signal/account/front", bytes: 512 },
+  { path: "/api/signal/account/proposals/approve", bytes: 512 },
+  { path: "/api/signal/account/proposals/decline", bytes: 512 }
 )
-pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutes: List[Route] = concatRoutes(concatRoutes(concatRoutes(pageRoutesCore, pageRoutesApps), concatRoutes(pageRoutesWorkflows, pageRoutesTasksWallet)), concatRoutes(pageRoutesMessaging, concatRoutes(pageRoutesTelegram, pageRoutesSignal)))
 pure def admitted(listed: List[Route], r: Route): bool = listed.includes(r)
 pure def routeListAdmitted(listed: List[Route]): bool =
@@ -1105,39 +1173,57 @@ pure def routeListAdmitted(listed: List[Route]): bool =
 
 ### Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin
 
-Alpha's resident Signal plugin exposes `/api/signal/account/*` for linking,
-reading, searching, sending and reviewing agent proposals, and registers
-`SIGNAL_LIST_CHATS`, `SIGNAL_READ_MESSAGES`, `SIGNAL_SEARCH_MESSAGES` and
-`SIGNAL_SEND_MESSAGE` (with sends waiting for owner approval). None of those
-account routes streams or overlaps Android's native-only routes.
+Eliza's hosted `@elizaos/plugin-signal` exposes `/api/signal/account/*` for
+creating, linking, migrating and managing a Signal account, reading, searching,
+messaging, Group V2, safety numbers, policy and reviewing agent proposals, and
+registers its 16 `SIGNAL_*` actions (with mutating operations waiting for owner
+approval or explicit allowlist policy). None of those account routes streams or
+overlaps Android's native-only routes.
 
 ```quint
 pure val signalActions: List[str] = List(
-  "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE",
+  "SIGNAL_STATUS", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SUMMARIZE_THREAD",
+  "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_REACT_MESSAGE",
+  "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
+  "SIGNAL_VERIFY_SAFETY_NUMBER", "SIGNAL_MANAGE_DEVICES",
 )
-pure val signalAccountRoutes: List[Route] = List(
-  { method: Get, path: "/api/signal/account/status", stream: false },
-  { method: Post, path: "/api/signal/account/sign-in/qr", stream: false },
-  { method: Post, path: "/api/signal/account/sign-out", stream: false },
-  { method: Get, path: "/api/signal/account/chats", stream: false },
-  { method: Get, path: "/api/signal/account/history", stream: false },
-  { method: Get, path: "/api/signal/account/search", stream: false },
-  { method: Get, path: "/api/signal/account/media", stream: false },
-  { method: Post, path: "/api/signal/account/send", stream: false },
-  { method: Post, path: "/api/signal/account/send-media", stream: false },
-  { method: Post, path: "/api/signal/account/front", stream: false },
-  { method: Get, path: "/api/signal/account/proposals", stream: false },
-  { method: Post, path: "/api/signal/account/proposals/approve", stream: false },
-  { method: Post, path: "/api/signal/account/proposals/decline", stream: false },
-)
+pure val signalAccountRoutes: List[Route] = pageRoutesSignal
 pure val signalBodyLimits: List[RequestBodyLimit] = List(
-  { path: "/api/signal/account/sign-in/qr", bytes: 1024 },
-  { path: "/api/signal/account/sign-out", bytes: 256 },
+  { path: "/api/signal/account/register/start", bytes: 1024 },
+  { path: "/api/signal/account/register/captcha", bytes: 4096 },
+  { path: "/api/signal/account/register/verify", bytes: 512 },
+  { path: "/api/signal/account/register/profile-pin", bytes: 1024 },
+  { path: "/api/signal/account/sign-in/qr", bytes: 512 },
+  { path: "/api/signal/account/link/start", bytes: 512 },
+  { path: "/api/signal/account/link/confirm", bytes: 512 },
+  { path: "/api/signal/account/migrate/start", bytes: 1024 },
+  { path: "/api/signal/account/migrate/verify", bytes: 6291456 },
+  { path: "/api/signal/account/sign-out", bytes: 64 },
+  { path: "/api/signal/account/devices/link-companion", bytes: 1024 },
+  { path: "/api/signal/account/devices/unlink", bytes: 512 },
+  { path: "/api/signal/account/chats/new", bytes: 1024 },
+  { path: "/api/signal/account/chats/{id}/pin", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/mute", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/archive", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/request", bytes: 256 },
+  { path: "/api/signal/account/chats/{id}/disappearing", bytes: 256 },
   { path: "/api/signal/account/send", bytes: 16384 },
-  { path: "/api/signal/account/send-media", bytes: 6291456 },
-  { path: "/api/signal/account/front", bytes: 256 },
-  { path: "/api/signal/account/proposals/approve", bytes: 256 },
-  { path: "/api/signal/account/proposals/decline", bytes: 256 },
+  { path: "/api/signal/account/reply", bytes: 16384 },
+  { path: "/api/signal/account/react", bytes: 1024 },
+  { path: "/api/signal/account/edit", bytes: 16384 },
+  { path: "/api/signal/account/delete", bytes: 1024 },
+  { path: "/api/signal/account/read", bytes: 512 },
+  { path: "/api/signal/account/typing", bytes: 512 },
+  { path: "/api/signal/account/attachments", bytes: 6291456 },
+  { path: "/api/signal/account/groups", bytes: 16384 },
+  { path: "/api/signal/account/groups/{id}", bytes: 4096 },
+  { path: "/api/signal/account/groups/{id}/members", bytes: 4096 },
+  { path: "/api/signal/account/groups/{id}/leave", bytes: 256 },
+  { path: "/api/signal/account/safety-number/{chatId}/verify", bytes: 256 },
+  { path: "/api/signal/account/policy", bytes: 2048 },
+  { path: "/api/signal/account/front", bytes: 512 },
+  { path: "/api/signal/account/proposals/approve", bytes: 512 },
+  { path: "/api/signal/account/proposals/decline", bytes: 512 },
 )
 pure def lawSignalSendIsReserved(name: str): bool =
   name == "SIGNAL_SEND_MESSAGE" implies signalActions.includes(name)
@@ -1436,16 +1522,17 @@ pure val pageQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/telegram/account/profile", key: "offset", kind: PatternQuery, value: "0|[1-9][0-9]{0,6}", example: "0" },
   { method: Get, path: "/api/telegram/account/profile", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
   { method: Get, path: "/api/telegram/account/resolve", key: "name", kind: AnyQuery, value: "", example: "@sam" },
+  { method: Get, path: "/api/signal/account/chats", key: "filter", kind: AnyQuery, value: "", example: "all" },
   { method: Get, path: "/api/signal/account/chats", key: "query", kind: AnyQuery, value: "", example: "Alex" },
-  { method: Get, path: "/api/signal/account/chats", key: "unreadOnly", kind: PatternQuery, value: "true|false|1|0", example: "true" },
+  { method: Get, path: "/api/signal/account/chats", key: "cursor", kind: PatternQuery, value: "[A-Za-z0-9_=+/:.-]{1,256}", example: "MTcwMDAwMDAwMA" },
   { method: Get, path: "/api/signal/account/chats", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
-  { method: Get, path: "/api/signal/account/history", key: "chat", kind: AnyQuery, value: "", example: "+15551234567" },
-  { method: Get, path: "/api/signal/account/history", key: "before", kind: PatternQuery, value: "[1-9][0-9]{0,15}", example: "1795478400000" },
+  { method: Get, path: "/api/signal/account/history", key: "chat", kind: AnyQuery, value: "", example: "aci:alice" },
+  { method: Get, path: "/api/signal/account/history", key: "cursor", kind: PatternQuery, value: "[A-Za-z0-9_=+/:.-]{1,256}", example: "120" },
   { method: Get, path: "/api/signal/account/history", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "50" },
   { method: Get, path: "/api/signal/account/search", key: "query", kind: AnyQuery, value: "", example: "dinner" },
-  { method: Get, path: "/api/signal/account/search", key: "chat", kind: AnyQuery, value: "", example: "+15551234567" },
+  { method: Get, path: "/api/signal/account/search", key: "chat", kind: AnyQuery, value: "", example: "aci:alice" },
+  { method: Get, path: "/api/signal/account/search", key: "cursor", kind: PatternQuery, value: "[A-Za-z0-9_=+/:.-]{1,256}", example: "120" },
   { method: Get, path: "/api/signal/account/search", key: "limit", kind: PatternQuery, value: "[1-9][0-9]{0,2}", example: "25" },
-  { method: Get, path: "/api/signal/account/media", key: "id", kind: PatternQuery, value: "[A-Za-z0-9_-]{1,128}", example: "att_1" },
 )
 pure val nativeDigestQueries: List[RequestQuery] = List(
   { method: Get, path: "/api/workflow/hosted/results", key: "clientId", kind: PatternQuery, value: "[A-Za-z0-9][A-Za-z0-9_-]{0,127}", example: "build-probe" },

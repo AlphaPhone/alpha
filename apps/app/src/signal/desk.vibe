@@ -1,9 +1,56 @@
-// spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "The chats show only while the agent says the account is linked, and linking shows otherwise"; spec/app/signal/index.md, "Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link"
-import { signalOffered, signalShowsChats } from "../../gen/app__signal.effect.vibe"
-import { MessagingBridge, type MessagingContextSnapshot, contextTeller } from "../messaging/bridge.vibe"
-import { type Agent, agentRoute } from "../platform/index.vibe"
-import { type Shelf, createShelf } from "../runtime/index.vibe"
+// spec/app/signal/index.md, "Story: Link and use my Signal account on my phone"; spec/app/signal/index.md, "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone"; spec/app/signal/index.md, "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views"; spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"
+import { ConversationRecord, TurnController, encodeTurnContext, type TurnResult } from "@elizaos/agent"
+import {
+  ChatListMachine,
+  ConversationMachine,
+  SignalAccountRefused,
+  SignalAccountUnreachable,
+  readSignalAccountEvent,
+  signalAccountClient,
+  signalChatListScreen,
+  signalConversationScreen,
+  type SignalAccountClient,
+  type SignalAccountEvent,
+  type SignalChange,
+  type SignalChat,
+  type SignalChatListScreen,
+  type SignalChatListView,
+  type SignalConversationScreen,
+  type SignalConversationView,
+  type SignalCreateGroupInput,
+  type SignalDevice,
+  type SignalDisappearingTimer,
+  type SignalMessage,
+  type SignalMigrateStartInput,
+  type SignalMigrateVerifyInput,
+  type SignalPolicy,
+  type SignalProfilePinInput,
+  type SignalProposal,
+  type SignalRegisterStartInput,
+  type SignalSafetyNumber,
+  type SignalSearchPage,
+  type SignalStatus,
+  type SignalUpdateGroupInput,
+  type SignalUploadAttachmentInput,
+  type Told,
+} from "@elizaos/plugin-signal-client"
+import { Machine as Shell, showing } from "../../gen/app__shell.effect.vibe"
+import {
+  signalAlphaContextAllowed,
+  signalChatBehind,
+  signalOffered,
+  signalSearchGoesOut,
+  signalSearchWait,
+  signalSensitiveSurface,
+  signalShowsChats,
+} from "../../gen/app__signal.effect.vibe"
+import * as Prefs from "../../gen/app__settings__preferences.effect.vibe"
+import { waiting } from "../home/waiting.vibe"
+import { MessagingBridge, type MessagingContextSnapshot, boundedMessagingContext, contextTeller } from "../messaging/bridge.vibe"
+import { Agent, Device, Garbled, type Reached, Refused, Unreachable, Unsent, agentRoute, ask } from "../platform/index.vibe"
+import { type Shelf, Time, createShelf, shelfChanges, started, together } from "../runtime/index.vibe"
 
+/** Probe state for Signal availability checks. */
 export type SignalProbeState =
   | { readonly kind: "loading" }
   | { readonly kind: "absent" }
@@ -17,15 +64,21 @@ function parseSignalProbe(status: number, body: unknown): SignalProbeState {
   try {
     const raw: unknown = typeof body === "string" ? JSON.parse(body) : body
     if (typeof raw !== "object" || raw === null) return { kind: "linking" }
-    const parsed = raw as { readonly stage?: unknown; readonly connected?: unknown }
-    const stage = typeof parsed.stage === "string" ? parsed.stage : parsed.connected === true ? "Authenticated" : "WaitingForQr"
+    const parsed = raw as { readonly stage?: unknown; readonly connected?: unknown; readonly auth?: { readonly stage?: unknown } }
+    const stage = typeof parsed.auth?.stage === "string"
+      ? parsed.auth.stage
+      : typeof parsed.stage === "string"
+        ? parsed.stage
+        : parsed.connected === true
+          ? "Authenticated"
+          : "WaitingForQr"
     return { kind: signalShowsChats(stage) ? "linked" : "linking" }
   } catch {
     return { kind: "linking" }
   }
 }
 
-function signalContextOf(state: SignalProbeState): MessagingContextSnapshot {
+function signalProbeContextOf(state: SignalProbeState): MessagingContextSnapshot {
   const linked = state.kind === "linked"
   return {
     platform: "signal",
@@ -37,12 +90,12 @@ function signalContextOf(state: SignalProbeState): MessagingContextSnapshot {
   }
 }
 
-/** Resident status probe for Signal while the first-party Signal screen is open. */
+/** Resident status probe for Signal availability checks. */
 export service SignalProbe {
   readonly shown: Shelf<SignalProbeState>
 }
 
-/** Layer that probes the resident agent for Signal availability in the area's own scope. */
+/** Layer that probes the resident agent for Signal availability in a scoped runtime. */
 export const signalProbeLayer: Layer.Layer<SignalProbe, never, Agent | MessagingBridge> = Layer.effect(
   SignalProbe,
   effect {
@@ -50,15 +103,1315 @@ export const signalProbeLayer: Layer.Layer<SignalProbe, never, Agent | Messaging
     const tell = contextTeller(bridge, "Signal")
     const initial: SignalProbeState = { kind: "loading" }
     const shown = createShelf<SignalProbeState>(initial)
-    tell(signalContextOf(initial))
+    tell(signalProbeContextOf(initial))
     try Effect.forkScoped(effect {
       const next = try Effect.match(agentRoute("GET", "/api/signal/account/status"), {
         onFailure: (): SignalProbeState => ({ kind: "unreachable" }),
         onSuccess: (reply): SignalProbeState => parseSignalProbe(reply.status, reply.body),
       })
       shown.set(next)
-      tell(signalContextOf(next))
+      tell(signalProbeContextOf(next))
     })
     return { shown }
   },
 )
+
+/** Which sensitive authenticated sheets are currently open in Signal. */
+export interface SignalSurfaceFlags {
+  readonly viewingSafety: boolean
+  readonly linkingCompanion: boolean
+  readonly migrating: boolean
+}
+
+/** One line in Signal's embedded Ask Alpha conversation. */
+export interface SignalAlphaMessage {
+  readonly id: string
+  readonly role: "user" | "assistant"
+  readonly text: string
+}
+
+/** Embedded Ask Alpha panel state driven by `@elizaos/agent`'s `TurnController`. */
+export interface SignalAlphaShown {
+  readonly conversationId: string
+  readonly opening: boolean
+  readonly replying: boolean
+  readonly preview: string
+  readonly messages: readonly SignalAlphaMessage[]
+  readonly error: string | undefined
+  readonly shareAllowed: boolean
+}
+
+/** Full state held by the resident Signal desk and rendered by the Signal app. */
+export interface SignalShown {
+  readonly status: SignalStatus | undefined
+  readonly absent: boolean
+  readonly unreachable: boolean
+  readonly asking: boolean
+  readonly actionError: string | undefined
+  readonly list: SignalChatListView
+  readonly conversation: SignalConversationView
+  readonly proposal: SignalProposal | undefined
+  readonly decided: Told | undefined
+  readonly found: SignalSearchPage | undefined
+  readonly chatFound: SignalSearchPage | undefined
+  readonly chatSearching: boolean
+  readonly devices: readonly SignalDevice[]
+  readonly safetyNumber: SignalSafetyNumber | undefined
+  readonly safetyLoading: boolean
+  readonly policy: SignalPolicy | undefined
+  readonly openedFrom: SignalChat | undefined
+  readonly typingChats: Readonly<Record<string, boolean>>
+  readonly surface: SignalSurfaceFlags
+  readonly alpha: SignalAlphaShown
+  readonly now: number
+}
+
+/** The owner's Signal account as the resident agent holds it, and every action the Signal screens take. */
+export service SignalDesk {
+  readonly shown: Shelf<SignalShown>
+  listCan(event: ChatListMachine.Event): boolean
+  list(event: ChatListMachine.Event): void!!
+  chatCan(event: ConversationMachine.Event): boolean
+  chat(event: ConversationMachine.Event): void!!
+  setSurface(patch: Partial<SignalSurfaceFlags>): void!!
+  clearError(): void!!
+  registerStart(input: SignalRegisterStartInput): (SignalStatus | undefined)!!
+  registerCaptcha(token: string): (SignalStatus | undefined)!!
+  registerVerify(code: string): (SignalStatus | undefined)!!
+  registerProfilePin(input: SignalProfilePinInput): (SignalStatus | undefined)!!
+  startLinkQr(deviceName?: string): (SignalStatus | undefined)!!
+  confirmLink(deviceName: string): (SignalStatus | undefined)!!
+  migrateStart(input: SignalMigrateStartInput): (SignalStatus | undefined)!!
+  migrateVerify(input: SignalMigrateVerifyInput): (SignalStatus | undefined)!!
+  signOut(): void!!
+  loadDevices(): void!!
+  linkCompanion(uri: string, confirm?: boolean): (SignalStatus | undefined)!!
+  unlinkDevice(deviceId: number, confirm?: boolean): (SignalStatus | undefined)!!
+  createChat(recipient: string, title?: string): (SignalChat | undefined)!!
+  createGroup(input: SignalCreateGroupInput): (SignalChat | undefined)!!
+  updateGroup(id: string, input: SignalUpdateGroupInput): (SignalChat | undefined)!!
+  addGroupMembers(id: string, members: readonly string[]): (SignalChat | undefined)!!
+  removeGroupMember(id: string, aci: string): (SignalChat | undefined)!!
+  leaveGroup(id: string): void!!
+  respondRequest(chat: string, decision: "accept" | "delete" | "block"): void!!
+  pinChat(chat: string, pinned: boolean): void!!
+  muteChat(chat: string, muted: boolean): void!!
+  archiveChat(chat: string, archived: boolean): void!!
+  setDisappearing(chat: string, seconds: SignalDisappearingTimer): void!!
+  markAllRead(): void!!
+  sendAttachment(chat: string, input: SignalUploadAttachmentInput, caption?: string): SignalChange!!
+  sendTyping(chat: string, typing: boolean): void!!
+  search(text: string): void!!
+  searchChat(chat: string, text: string): void!!
+  clearChatSearch(): void!!
+  retireSearch(): void!!
+  loadSafetyNumber(chat: string): void!!
+  verifySafetyNumber(chat: string): void!!
+  clearSafetyNumber(): void!!
+  loadPolicy(): void!!
+  updatePolicy(next: SignalPolicy): (SignalPolicy | undefined)!!
+  approve(): void!!
+  decline(): void!!
+  askAlpha(prompt: string): void!!
+  stopAlpha(): void!!
+  clearAlphaError(): void!!
+  look(): void!!
+}
+
+const defaultSurface: SignalSurfaceFlags = {
+  viewingSafety: false,
+  linkingCompanion: false,
+  migrating: false,
+}
+
+const defaultAlpha: SignalAlphaShown = {
+  conversationId: "",
+  opening: false,
+  replying: false,
+  preview: "",
+  messages: [],
+  error: undefined,
+  shareAllowed: false,
+}
+
+const createdConversation = () => Schema.Struct({ conversation: ConversationRecord })
+
+/** The client of `@elizaos/plugin-signal` routes carried through Alpha's `Agent` service. */
+function clientOver(agent: Reached): SignalAccountClient {
+  return signalAccountClient({
+    request: (method, path, body) => {
+      if (method === "GET" || method === "POST") {
+        return Effect.mapError(
+          Effect.provideService(agentRoute(method, path, body), Agent, agent),
+          () => new SignalAccountUnreachable({ reason: "The agent could not be reached." }),
+        )
+      }
+      const req = method === "PATCH"
+        ? HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.patch(path), body ?? {})
+        : HttpClientRequest.delete(path)
+      return effect {
+        return effect {
+          return { status: 200, body: try agent.call(req) }
+        } catch effect (failure) => match (failure) {
+          when Refused: { status: failure.status, body: { error: { code: failure.reason ?? "SIGNAL_REFUSED", message: failure.reason ?? "" } } };
+          when Garbled: { status: 200, body: undefined };
+          when Unsent: throw new SignalAccountUnreachable({ reason: "The agent could not be reached." });
+          when Unreachable: throw new SignalAccountUnreachable({ reason: "The agent could not be reached." });
+        }
+      }
+    },
+  })
+}
+
+function listedChatOf(shown: SignalShown, chat: string): SignalChat | undefined {
+  return shown.list.chats.find((one) => one.chat === chat) ?? shown.found?.chats.find((one) => one.chat === chat)
+}
+
+/** The listed row for `chat`, falling back to the row from which the chat was opened. */
+export function knownSignalChatOf(shown: SignalShown, chat: string): SignalChat | undefined {
+  if (chat === "") return undefined
+  return listedChatOf(shown, chat) ?? (shown.openedFrom?.chat === chat ? shown.openedFrom : undefined)
+}
+
+function messagePreviewText(message: SignalMessage | undefined): string {
+  if (message === undefined) return ""
+  if (message.deletedForEveryone === true) return "Message deleted"
+  if (message.text !== "") return message.text
+  const first = message.attachments?.[0]
+  if (first === undefined) return ""
+  return first.fileName ?? (first.mime.startsWith("image/") ? "Photo" : "Attachment")
+}
+
+/** Whether Signal is currently on a sensitive surface that must withhold ambient context. */
+export function isSignalShownSensitive(shown: SignalShown): boolean {
+  const stage = shown.status?.auth.stage ?? "SignedOut"
+  return signalSensitiveSurface(stage, shown.surface.viewingSafety, shown.surface.linkingCompanion, shown.surface.migrating)
+}
+
+/** Bounded, secret-free Signal context for `MessagingBridge`, strictly withheld on sensitive surfaces. */
+function contextOf(shown: SignalShown): MessagingContextSnapshot {
+  const stage = shown.status?.auth.stage ?? "SignedOut"
+  const authenticated = shown.status !== undefined && signalShowsChats(stage)
+  const sensitive = isSignalShownSensitive(shown)
+  if (!authenticated || sensitive) {
+    return {
+      platform: "signal",
+      authenticated: false,
+      sensitive: true,
+      pane: "auth",
+      accountLabel: "",
+      recentMessages: [],
+    }
+  }
+  const chat = shown.conversation.state.chat
+  const row = knownSignalChatOf(shown, chat)
+  return {
+    platform: "signal",
+    authenticated: true,
+    sensitive: false,
+    pane: chat === "" ? "list" : "conversation",
+    accountLabel: shown.status?.profile?.displayName ?? "",
+    ...(chat === ""
+      ? {}
+      : {
+          conversation: {
+            id: chat,
+            title: row?.title ?? chat,
+            kind: shown.conversation.state.kind,
+            muted: row?.muted ?? false,
+            unreadCount: row?.unread ?? 0,
+            ...(row?.members === undefined
+              ? {}
+              : { participants: row.members.map((member) => member.name ?? member.phone ?? member.aci) }),
+          },
+        }),
+    recentMessages: [...shown.conversation.messages].reverse().map((message) => ({
+      id: String(message.id),
+      sender: message.out ? "You" : message.senderName ?? row?.title ?? message.senderId,
+      at: message.timestamp,
+      text: messagePreviewText(message),
+      isOwn: message.out,
+      ...(message.replyTo === undefined ? {} : { replyToId: String(message.replyTo) }),
+    })),
+  }
+}
+
+function accountSessionKey(status: SignalStatus | undefined): string {
+  if (status === undefined || !signalShowsChats(status.auth.stage)) return ""
+  return `${status.profile?.aci ?? ""}:${status.auth.deviceId}:${status.auth.credentialRev}`
+}
+
+function refusalMessage(failure: unknown, fallback: string): string {
+  if (failure instanceof SignalAccountRefused) {
+    return failure.message !== "" ? failure.message : failure.code !== "" ? failure.code : fallback
+  }
+  return fallback
+}
+
+function turnReplyText(result: TurnResult | undefined): { readonly text?: string; readonly error?: string } {
+  if (result === undefined) return { error: "Could not reach Ask Alpha." }
+  return match (result) {
+    when { kind: "Replied", let reply }: { text: reply.text };
+    when { kind: "StoppedByOwner" }: { text: "Stopped." };
+    when { kind: "AgentFailed", let reply }: { error: reply?.text || "Ask Alpha could not complete that turn." };
+    default: { error: "Ask Alpha did not finish replying." };
+  }
+}
+
+function proposalFailureOutcome(failure: unknown, fallback: string): { readonly told: Told; readonly error: string } {
+  if (failure instanceof SignalAccountRefused) {
+    const stale = failure.status === 409 || failure.code === "STALE" || failure.code === "PROPOSAL_STALE"
+    return {
+      told: stale ? "Stale" : "NotDelivered",
+      error: refusalMessage(failure, stale ? "This proposal is no longer current." : fallback),
+    }
+  }
+  return { told: "Unsure", error: "Signal could not confirm that action." }
+}
+
+interface ReopenPatch {
+  readonly requestState?: SignalChat["requestState"]
+  readonly safetyState?: SignalChat["safetyState"]
+  readonly seconds?: SignalDisappearingTimer
+}
+
+interface SignalCoreDeps {
+  readonly client: SignalAccountClient
+  readonly lists: SignalChatListScreen
+  readonly chats: SignalConversationScreen
+  readonly shown: Shelf<SignalShown>
+  readonly show: (patch: Partial<SignalShown>) => void!!
+  readonly look: () => void!!
+  readonly reopenCurrentChat: (chat: string, patch?: ReopenPatch) => void!!
+}
+
+function patchOpenedFrom(
+  openedFrom: SignalChat | undefined,
+  chat: string,
+  patch: Partial<SignalChat>,
+): SignalChat | undefined {
+  return openedFrom !== undefined && openedFrom.chat === chat ? { ...openedFrom, ...patch } : openedFrom
+}
+
+function makeChatAndGroupActions(deps: SignalCoreDeps & {
+  readonly uploadSession: string
+  readonly nextUpload: () => number
+}): Pick<
+  SignalDesk.Shape,
+  | "createChat"
+  | "createGroup"
+  | "updateGroup"
+  | "addGroupMembers"
+  | "removeGroupMember"
+  | "leaveGroup"
+  | "respondRequest"
+  | "pinChat"
+  | "muteChat"
+  | "archiveChat"
+  | "setDisappearing"
+  | "markAllRead"
+  | "sendAttachment"
+  | "sendTyping"
+> {
+  const { client, lists, chats, shown, uploadSession, nextUpload, show, look, reopenCurrentChat } = deps
+
+  effect function openCreatedChat(created: SignalChat): void!! {
+    try look()
+    const opening = {
+      chat: created.chat,
+      kind: created.kind,
+      isMember: created.isMember,
+      isAdmin: created.isAdmin,
+      adminOnly: created.adminOnly,
+      requestState: created.requestState,
+      safetyState: created.safetyState,
+      seconds: created.disappearingSeconds,
+      front: true,
+    } as const
+    if (ConversationMachine.enabled((try chats.view()).state, { type: "closeChat" }, "Owner")) {
+      try chats.send({ type: "closeChat" })
+    }
+    if (ConversationMachine.enabled((try chats.view()).state, { type: "openChat", opening }, "Owner")) {
+      try chats.send({ type: "openChat", opening })
+    }
+    try show({ openedFrom: created, actionError: undefined })
+  }
+
+  effect function runChatMutation(
+    call: () => SignalChange!unknown,
+    fallbackError: string,
+  ): boolean!! {
+    let err: string | undefined
+    const outcome = call() catch (failure): SignalChange => {
+      err = refusalMessage(failure, fallbackError)
+      return { outcome: "not-delivered", reason: err }
+    }
+    if (outcome.outcome === "delivered") {
+      try show({ actionError: undefined })
+      return true
+    }
+    try show({ actionError: err ?? outcome.reason ?? fallbackError })
+    return false
+  }
+
+  return {
+    effect createChat(recipient, title) {
+      let failureMsg: string | undefined
+      const created = client.createChat(recipient, title) catch (failure) => {
+        failureMsg = refusalMessage(failure, "Could not start chat.")
+        return undefined
+      }
+      if (created === undefined) {
+        try show({ actionError: failureMsg })
+        return undefined
+      }
+      try openCreatedChat(created)
+      return created
+    },
+    effect createGroup(input) {
+      let failureMsg: string | undefined
+      const created = client.createGroup(input) catch (failure) => {
+        failureMsg = refusalMessage(failure, "Could not create group.")
+        return undefined
+      }
+      if (created === undefined) {
+        try show({ actionError: failureMsg })
+        return undefined
+      }
+      try openCreatedChat(created)
+      return created
+    },
+    effect updateGroup(id, input) {
+      let failureMsg: string | undefined
+      const updated = client.updateGroup(id, input) catch (failure) => {
+        failureMsg = refusalMessage(failure, "Could not update group.")
+        return undefined
+      }
+      if (updated === undefined) {
+        try show({ actionError: failureMsg })
+        return undefined
+      }
+      try look()
+      try show({ openedFrom: updated, actionError: undefined })
+      return updated
+    },
+    effect addGroupMembers(id, members) {
+      let failureMsg: string | undefined
+      const updated = client.addGroupMembers(id, members) catch (failure) => {
+        failureMsg = refusalMessage(failure, "Could not add members.")
+        return undefined
+      }
+      if (updated === undefined) {
+        try show({ actionError: failureMsg })
+        return undefined
+      }
+      try look()
+      try show({ openedFrom: updated, actionError: undefined })
+      return updated
+    },
+    effect removeGroupMember(id, aci) {
+      let failureMsg: string | undefined
+      const updated = client.removeGroupMember(id, aci) catch (failure) => {
+        failureMsg = refusalMessage(failure, "Could not remove member.")
+        return undefined
+      }
+      if (updated === undefined) {
+        try show({ actionError: failureMsg })
+        return undefined
+      }
+      try look()
+      try show({ openedFrom: updated, actionError: undefined })
+      return updated
+    },
+    effect leaveGroup(id) {
+      if (!(try runChatMutation(() => client.leaveGroup(id), "Could not leave group."))) return
+      if ((try chats.view()).state.chat === id && ConversationMachine.enabled((try chats.view()).state, { type: "closeChat" }, "Owner")) {
+        try chats.send({ type: "closeChat" })
+      }
+      try look()
+    },
+    effect respondRequest(chat, decision) {
+      if (!(try runChatMutation(() => client.respondRequest(chat, decision), "Could not update message request."))) return
+      try look()
+      if (decision === "delete") {
+        if ((try chats.view()).state.chat === chat && ConversationMachine.enabled((try chats.view()).state, { type: "closeChat" }, "Owner")) {
+          try chats.send({ type: "closeChat" })
+        }
+        try show({ openedFrom: undefined })
+      } else {
+        const nextReq = decision === "accept" ? "Accepted" as const : "Blocked" as const
+        const nextBlocked = decision === "block"
+        try show({ openedFrom: patchOpenedFrom(shown.get().openedFrom, chat, { requestState: nextReq, blocked: nextBlocked }) })
+        try reopenCurrentChat(chat, { requestState: nextReq })
+      }
+      try show({})
+    },
+    effect pinChat(chat, pinned) {
+      if (!(try runChatMutation(() => client.pinChat(chat, pinned), "Could not update pin state."))) return
+      try show({ openedFrom: patchOpenedFrom(shown.get().openedFrom, chat, { pinned }) })
+      try look()
+    },
+    effect muteChat(chat, muted) {
+      if (!(try runChatMutation(() => client.muteChat(chat, muted), "Could not update mute state."))) return
+      try show({ openedFrom: patchOpenedFrom(shown.get().openedFrom, chat, { muted }) })
+      try look()
+    },
+    effect archiveChat(chat, archived) {
+      if (!(try runChatMutation(() => client.archiveChat(chat, archived), "Could not update archive state."))) return
+      try show({ openedFrom: patchOpenedFrom(shown.get().openedFrom, chat, { archived }) })
+      try look()
+    },
+    effect setDisappearing(chat, seconds) {
+      if (!(try runChatMutation(() => client.setDisappearing(chat, seconds), "Could not update disappearing timer."))) return
+      try show({ openedFrom: patchOpenedFrom(shown.get().openedFrom, chat, { disappearingSeconds: seconds }) })
+      try look()
+      try reopenCurrentChat(chat, { seconds })
+      try show({})
+    },
+    effect markAllRead() {
+      const unreadChats = (try lists.view()).chats.filter((one) => one.unread > 0 && one.requestState === "Accepted")
+      let failed = false
+      try Effect.forEach(unreadChats, effect (chat) => {
+        const upTo = chat.lastMessage?.id ?? 1
+        client.markRead(chat.chat, upTo) catch () => {
+          failed = true
+          return undefined
+        }
+      }, { concurrency: 3, discard: true })
+      if (failed) try show({ actionError: "Could not mark all chats as read." })
+      else try show({ actionError: undefined })
+      try look()
+    },
+    effect sendAttachment(chat, input, caption = "") {
+      const uploaded = client.uploadAttachment(input) catch (failure) => ({
+        failed: refusalMessage(failure, "Could not upload attachment."),
+      })
+      if ("failed" in uploaded) {
+        return { outcome: "not-delivered", reason: uploaded.failed }
+      }
+      const key = `${uploadSession}:${chat}:${nextUpload()}`
+      const sent = client.send(chat, caption, key, [uploaded.id]) catch (failure): SignalChange =>
+        failure instanceof SignalAccountRefused
+          ? { outcome: "not-delivered", reason: failure.message || failure.code }
+          : { outcome: "unknown" }
+      if (sent.outcome === "delivered") {
+        try look()
+        try reopenCurrentChat(chat)
+        try show({})
+      }
+      return sent
+    },
+    effect sendTyping(chat, typing) {
+      client.sendTyping(chat, typing) catch () => undefined
+    },
+  }
+}
+
+function makeAlphaActions(deps: {
+  readonly agent: Reached
+  readonly controller: TurnController
+  readonly shown: Shelf<SignalShown>
+  readonly show: (patch: Partial<SignalShown>) => void!!
+  readonly look: () => void!!
+}): Pick<SignalDesk.Shape, "askAlpha" | "stopAlpha" | "clearAlphaError"> {
+  const { agent, controller, shown, show, look } = deps
+  let alphaMsgCounter = 0
+
+  return {
+    // spec/app/signal/index.md, "Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed"
+    effect askAlpha(rawPrompt) {
+      const prompt = rawPrompt.trim()
+      if (prompt === "" || shown.get().alpha.replying) return
+      alphaMsgCounter += 1
+      const userLine: SignalAlphaMessage = { id: `sig-u-${alphaMsgCounter}`, role: "user", text: prompt }
+      const before = shown.get()
+      try show({
+        alpha: {
+          ...before.alpha,
+          messages: [...before.alpha.messages, userLine],
+          replying: true,
+          preview: "",
+          error: undefined,
+        },
+      })
+      let conversationId = shown.get().alpha.conversationId
+      if (conversationId === "") {
+        try show({ alpha: { ...shown.get().alpha, opening: true } })
+        const opened = effect {
+          provide Agent = agent {
+            const { conversation } = try ask(
+              Agent,
+              HttpClientRequest.bodyJsonUnsafe(HttpClientRequest.post("/api/conversations"), { title: "Signal · Ask Alpha" }),
+              createdConversation(),
+            )
+            try promise(() => controller.bind(conversation))
+            return conversation.id
+          }
+        } catch () => undefined
+        if (opened === undefined) {
+          try show({
+            alpha: {
+              ...shown.get().alpha,
+              opening: false,
+              replying: false,
+              error: "Could not open an Ask Alpha conversation.",
+            },
+          })
+          return
+        }
+        conversationId = opened
+        try show({ alpha: { ...shown.get().alpha, conversationId, opening: false } })
+      }
+      const live = shown.get()
+      const stage = live.status?.auth.stage ?? "SignedOut"
+      const authenticated = live.status !== undefined && signalShowsChats(stage)
+      const sensitive = isSignalShownSensitive(live)
+      const allowContext = signalAlphaContextAllowed(authenticated, sensitive, live.alpha.shareAllowed)
+      const bounded = allowContext ? boundedMessagingContext(contextOf(live)) : undefined
+      const encoded = encodeTurnContext(
+        {
+          observation: {
+            view: "signal",
+            revision: live.status?.auth.credentialRev ?? 0,
+            sensitive: !allowContext,
+          },
+        },
+        { optionalFields: true },
+      )
+      const metadata: Readonly<Record<string, unknown>> = allowContext && bounded !== undefined
+        ? { ...encoded, messagingContext: bounded }
+        : { ...encoded }
+      const result = tryPromise(() => controller.send(
+        { text: prompt, metadata },
+        {
+          stream: {
+            onPreview: (written) => {
+              const cur = shown.get()
+              shown.set({ ...cur, alpha: { ...cur.alpha, preview: written } })
+            },
+          },
+        },
+      )) catch () => undefined
+      const outcome = turnReplyText(result)
+      const after = shown.get()
+      const nextMessages = outcome.text !== undefined && outcome.text !== ""
+        ? [...after.alpha.messages, { id: `sig-a-${++alphaMsgCounter}`, role: "assistant" as const, text: outcome.text }]
+        : after.alpha.messages
+      try show({
+        alpha: {
+          ...after.alpha,
+          replying: false,
+          preview: "",
+          messages: nextMessages,
+          error: outcome.error,
+        },
+      })
+      try look()
+    },
+    effect stopAlpha() {
+      tryPromise(() => controller.interrupt()) catch () => undefined
+      try show({ alpha: { ...shown.get().alpha, replying: false, preview: "" } })
+    },
+    effect clearAlphaError() {
+      try show({ alpha: { ...shown.get().alpha, error: undefined } })
+    },
+  }
+}
+
+function makeSearchAndPolicyActions(deps: SignalCoreDeps & {
+  readonly time: Time.Shape
+  readonly getGeneration: () => number
+  readonly bumpTyped: () => number
+  readonly currentTyped: () => number
+  readonly bumpChatSearch: () => number
+  readonly currentChatSearch: () => number
+  readonly bumpSafety: () => number
+  readonly currentSafety: () => number
+}): Pick<
+  SignalDesk.Shape,
+  | "search"
+  | "searchChat"
+  | "clearChatSearch"
+  | "retireSearch"
+  | "loadSafetyNumber"
+  | "verifySafetyNumber"
+  | "clearSafetyNumber"
+  | "loadPolicy"
+  | "updatePolicy"
+  | "approve"
+  | "decline"
+> {
+  const {
+    time,
+    client,
+    lists,
+    chats,
+    shown,
+    getGeneration,
+    bumpTyped,
+    currentTyped,
+    bumpChatSearch,
+    currentChatSearch,
+    bumpSafety,
+    currentSafety,
+    show,
+    look,
+    reopenCurrentChat,
+  } = deps
+
+  effect function waitQueryDebounce(normalized: string): void!! {
+    const delayMs = signalSearchWait(normalized)
+    if (delayMs > 0) {
+      const wakeAt = (try time.now()) + delayMs
+      try time.until(wakeAt)
+    }
+  }
+
+  effect function resolveProposal(
+    action: (proposal: SignalProposal) => ({ readonly told: Told })!unknown,
+    fallbackError: string,
+    refreshAfter: boolean,
+  ): void!! {
+    const pending = shown.get().proposal
+    if (pending === undefined) return
+    let failureInfo: { readonly told: Told; readonly error: string } | undefined
+    const reply = action(pending) catch (failure) => {
+      failureInfo = proposalFailureOutcome(failure, fallbackError)
+      return undefined
+    }
+    const decided = reply?.told ?? failureInfo?.told
+    try show({
+      decided,
+      proposal: undefined,
+      actionError: failureInfo?.error,
+    })
+    if (refreshAfter || failureInfo !== undefined) try look()
+  }
+
+  return {
+    effect retireSearch() {
+      bumpTyped()
+      bumpChatSearch()
+    },
+    effect clearChatSearch() {
+      bumpChatSearch()
+      try show({ chatFound: undefined, chatSearching: false })
+    },
+    effect searchChat(chat, text) {
+      const ticket = bumpChatSearch()
+      const gen = getGeneration()
+      const normalized = text.trim()
+      if (normalized === "" || chat === "") {
+        try show({ chatFound: undefined, chatSearching: false })
+        return
+      }
+      try show({ chatSearching: true })
+      try waitQueryDebounce(normalized)
+      const stillOpen = () => ticket === currentChatSearch() && gen === getGeneration() && shown.get().conversation.state.chat === chat
+      if (!stillOpen()) return
+      const chatFound = client.search(normalized, chat) catch () => undefined
+      if (stillOpen()) try show({ chatFound, chatSearching: false })
+    },
+    // spec/app/signal/index.md, "A search goes to the agent once typing pauses, and clearing it shows the chats at once"
+    effect search(text) {
+      const ticket = bumpTyped()
+      const normalized = text.trim()
+      try waitQueryDebounce(normalized)
+      if (!signalSearchGoesOut(ticket, currentTyped())) return
+      const queryEvent = { type: "search", query: normalized } as const
+      const canRun = ChatListMachine.enabled((try lists.view()).state, queryEvent, "Owner")
+      const applyFilter = effect {
+        if (canRun) try lists.send(queryEvent)
+        try show({})
+      }
+      const fetchMatches = effect {
+        const results = normalized === "" ? undefined : client.search(normalized) catch () => undefined
+        if (ticket === currentTyped()) try show({ found: results })
+      }
+      try Effect.all([applyFilter, fetchMatches], { concurrency: "unbounded" })
+    },
+    effect loadSafetyNumber(chat) {
+      const mine = bumpSafety()
+      const gen = getGeneration()
+      try show({ safetyLoading: true })
+      const fetched = client.safetyNumber(chat) catch () => undefined
+      if (mine !== currentSafety() || gen !== getGeneration()) return
+      try show({ safetyNumber: fetched, safetyLoading: false })
+    },
+    effect verifySafetyNumber(chat) {
+      let failureMsg: string | undefined
+      const verified = client.verifySafetyNumber(chat) catch (failure) => {
+        failureMsg = refusalMessage(failure, "Could not verify safety number.")
+        return undefined
+      }
+      if (verified === undefined) {
+        try show({ actionError: failureMsg })
+        return
+      }
+      try show({
+        safetyNumber: verified,
+        actionError: undefined,
+        openedFrom: patchOpenedFrom(shown.get().openedFrom, chat, { safetyState: verified.state }),
+      })
+      if ((try chats.view()).state.chat === chat && ConversationMachine.enabled((try chats.view()).state, { type: "verifySafetyNumber" }, "Owner")) {
+        try chats.send({ type: "verifySafetyNumber" })
+      }
+      try look()
+      try reopenCurrentChat(chat, { safetyState: verified.state })
+      try show({})
+    },
+    effect clearSafetyNumber() {
+      bumpSafety()
+      try show({ safetyNumber: undefined, safetyLoading: false })
+    },
+    effect loadPolicy() {
+      const gen = getGeneration()
+      const policy = client.policy() catch () => undefined
+      if (gen !== getGeneration() || policy === undefined) return
+      try show({ policy })
+    },
+    effect updatePolicy(next) {
+      let failureMsg: string | undefined
+      const updated = client.updatePolicy(next) catch (failure) => {
+        failureMsg = refusalMessage(failure, "Could not update Alpha Agent controls.")
+        return undefined
+      }
+      if (updated === undefined) {
+        try show({ actionError: failureMsg })
+        return undefined
+      }
+      try show({ policy: updated, actionError: undefined })
+      return updated
+    },
+    // spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal"
+    effect approve() {
+      try resolveProposal(
+        (pending) => client.approveProposal(pending.id, pending.revision),
+        "Signal did not send this message.",
+        true,
+      )
+    },
+    effect decline() {
+      try resolveProposal(
+        (pending) => client.declineProposal(pending.id),
+        "Could not decline Signal proposal.",
+        false,
+      )
+    },
+  }
+}
+
+function makeAuthAndDeviceActions(deps: {
+  readonly client: SignalAccountClient
+  readonly shown: Shelf<SignalShown>
+  readonly getGeneration: () => number
+  readonly show: (patch: Partial<SignalShown>) => void!!
+  readonly took: (status: SignalStatus) => void!!
+}): Pick<
+  SignalDesk.Shape,
+  | "registerStart"
+  | "registerCaptcha"
+  | "registerVerify"
+  | "registerProfilePin"
+  | "startLinkQr"
+  | "confirmLink"
+  | "migrateStart"
+  | "migrateVerify"
+  | "signOut"
+  | "loadDevices"
+  | "linkCompanion"
+  | "unlinkDevice"
+> {
+  const { client, shown, getGeneration, show, took } = deps
+
+  effect function runAuthCall(run: () => SignalStatus!unknown, fallbackError: string): (SignalStatus | undefined)!! {
+    if (shown.get().asking) return undefined
+    try show({ asking: true, actionError: undefined })
+    let failureMsg: string | undefined
+    const status = run() catch (failure) => {
+      failureMsg = refusalMessage(failure, fallbackError)
+      return undefined
+    }
+    try show({ asking: false, ...(failureMsg === undefined ? {} : { actionError: failureMsg }) })
+    if (status !== undefined) try took(status)
+    return status
+  }
+
+  return {
+    registerStart: (input) => runAuthCall(() => client.registerStart(input), "Could not start Signal registration."),
+    registerCaptcha: (token) => runAuthCall(() => client.registerCaptcha(token), "Could not submit CAPTCHA token."),
+    registerVerify: (code) => runAuthCall(() => client.registerVerify(code), "Verification code was not accepted."),
+    registerProfilePin: (input) => runAuthCall(() => client.registerProfilePin(input), "Could not finish registration."),
+    startLinkQr: (deviceName) => runAuthCall(() => client.startLinkQr(deviceName), "Could not start device linking."),
+    confirmLink: (deviceName) => runAuthCall(() => client.confirmLink(deviceName), "Could not confirm linked device."),
+    migrateStart: (input) => runAuthCall(() => client.migrateStart(input), "Could not start account transfer."),
+    migrateVerify: (input) => runAuthCall(() => effect {
+      if (input.method === "EncryptedBackupImport" && shown.get().status?.auth.stage !== "MigrateBackupImport") {
+        try client.migrateStart({ method: "EncryptedBackupImport" })
+      }
+      return try client.migrateVerify(input)
+    }, "Could not complete account restore."),
+    effect signOut() {
+      try show({ asking: true, actionError: undefined })
+      let failureMsg: string | undefined
+      const status = client.signOut() catch (failure) => {
+        failureMsg = refusalMessage(failure, "Could not sign out of Signal.")
+        return undefined
+      }
+      try show({ asking: false, ...(failureMsg === undefined ? {} : { actionError: failureMsg }) })
+      if (status !== undefined) try took(status)
+    },
+    effect loadDevices() {
+      const gen = getGeneration()
+      const devices = client.devices() catch () => undefined
+      if (gen !== getGeneration() || devices === undefined) return
+      try show({ devices })
+    },
+    linkCompanion: (uri, confirm = true) => runAuthCall(() => client.linkCompanion(uri, confirm), "Could not link companion device."),
+    unlinkDevice: (deviceId, confirm = true) => runAuthCall(() => client.unlinkDevice(deviceId, confirm), "Could not unlink device."),
+  }
+}
+
+effect function caughtUpView(lists: SignalChatListScreen, chats: SignalConversationScreen): void!! {
+  const openView = try chats.view()
+  const activeId = openView.state.chat
+  if (activeId === "") return
+  const listed = (try lists.view()).chats.find((entry) => entry.chat === activeId)
+  const latestShown = openView.messages[0]?.timestamp ?? 0
+  if (listed?.lastMessage === undefined || !signalChatBehind(listed.lastMessage.timestamp, latestShown)) return
+  try reopenChatView(lists, chats, activeId, {
+    requestState: listed.requestState,
+    safetyState: listed.safetyState,
+    seconds: listed.disappearingSeconds,
+  })
+}
+
+effect function reopenChatView(lists: SignalChatListScreen, chats: SignalConversationScreen, chat: string, patch?: ReopenPatch): void!! {
+  const current = try chats.view()
+  if (current.state.chat !== chat) return
+  const row = (try lists.view()).chats.find((one) => one.chat === chat)
+  const { kind, isMember, isAdmin, adminOnly, requestState, safetyState, disappearingSeconds, front } = current.state
+  if (try chats.send({ type: "closeChat" })) {
+    try chats.send({
+      type: "openChat",
+      opening: {
+        chat,
+        kind: row?.kind ?? kind,
+        isMember: row?.isMember ?? isMember,
+        isAdmin: row?.isAdmin ?? isAdmin,
+        adminOnly: row?.adminOnly ?? adminOnly,
+        requestState: patch?.requestState ?? row?.requestState ?? requestState,
+        safetyState: patch?.safetyState ?? row?.safetyState ?? safetyState,
+        seconds: patch?.seconds ?? row?.disappearingSeconds ?? disappearingSeconds,
+        front,
+      },
+    })
+  }
+}
+
+const made = effect {
+  const time = try Time
+  const agent = try Agent
+  const client = clientOver(agent)
+  const lists: SignalChatListScreen = try signalChatListScreen(client)
+  const chats: SignalConversationScreen = try signalConversationScreen(client)
+  const controller = new TurnController(agent.runtime)
+  const initialNow = try time.latest()
+
+  const shown = createShelf<SignalShown>({
+    status: undefined,
+    absent: false,
+    unreachable: false,
+    asking: false,
+    actionError: undefined,
+    list: try lists.view(),
+    conversation: try chats.view(),
+    proposal: undefined,
+    decided: undefined,
+    found: undefined,
+    chatFound: undefined,
+    chatSearching: false,
+    devices: [],
+    safetyNumber: undefined,
+    safetyLoading: false,
+    policy: undefined,
+    openedFrom: undefined,
+    typingChats: {},
+    surface: defaultSurface,
+    alpha: defaultAlpha,
+    now: initialNow,
+  })
+
+  let sessionKey = ""
+  let generation = 0
+  let typed = 0
+  let chatSearchTicket = 0
+  let safetyTicket = 0
+  let uploadCounter = 0
+  const uploadSession = (try Random.nextIntBetween(0, 2 ** 31)).toString(36)
+
+  effect function show(patch: Partial<SignalShown>): void!! {
+    const now = try time.latest()
+    const current = shown.get()
+    shown.set({
+      ...current,
+      ...patch,
+      list: try lists.view(),
+      conversation: try chats.view(),
+      now: now > 0 ? now : current.now,
+    })
+  }
+
+  function updateSession(nextKey: string): boolean {
+    if (nextKey === sessionKey) return false
+    sessionKey = nextKey
+    generation += 1
+    return true
+  }
+
+  effect function took(status: SignalStatus): void!! {
+    const signedIn = signalShowsChats(status.auth.stage)
+    const changed = updateSession(accountSessionKey(status))
+    const gen = generation
+    if (changed) {
+      typed += 1
+      chatSearchTicket += 1
+      safetyTicket += 1
+    }
+    if (changed && (try lists.view()).state.credentialRev > 0) {
+      try lists.send({ type: "sessionChanged", credentialRev: 0, signedIn: false })
+    }
+    if (changed && (try chats.view()).state.signedIn) {
+      try chats.send({ type: "sessionChanged", signedIn: false })
+    }
+    const listState = (try lists.view()).state
+    if (signedIn && status.auth.credentialRev > listState.credentialRev) {
+      try lists.send({ type: "sessionChanged", credentialRev: status.auth.credentialRev, signedIn: true })
+    }
+    if (!signedIn && listState.credentialRev > 0) {
+      try lists.send({ type: "sessionChanged", credentialRev: 0, signedIn: false })
+    }
+    if (signedIn !== (try chats.view()).state.signedIn) {
+      try chats.send({ type: "sessionChanged", signedIn })
+    }
+    const proposals = signedIn ? (client.proposals() catch () => undefined) : undefined
+    const devices = signedIn
+      ? (status.linkedDevices !== undefined ? status.linkedDevices : (client.devices() catch () => undefined))
+      : undefined
+    const policy = signedIn ? (client.policy() catch () => undefined) : undefined
+    if (gen !== generation) return
+    const current = shown.get()
+    try show({
+      status,
+      absent: false,
+      unreachable: false,
+      ...(changed
+        ? {
+            actionError: undefined,
+            found: undefined,
+            chatFound: undefined,
+            chatSearching: false,
+            safetyNumber: undefined,
+            safetyLoading: false,
+            openedFrom: undefined,
+            typingChats: {},
+            surface: defaultSurface,
+          }
+        : {}),
+      devices: devices ?? (signedIn && !changed ? current.devices : []),
+      policy: policy ?? (signedIn && !changed ? current.policy : undefined),
+      proposal: proposals === undefined ? (signedIn && !changed ? current.proposal : undefined) : proposals.pending,
+      now: status.now > 0 ? status.now : current.now,
+    })
+  }
+
+  // spec/app/signal/index.md, "Signal says it is not on the phone while the agent answers that it has no Signal, instead of waiting for a link"
+  effect function look(): void!! {
+    const gen = generation
+    const status = client.status() catch effect (failure) => {
+      if (gen !== generation) return undefined
+      if (failure instanceof SignalAccountRefused && !signalOffered(failure.status)) {
+        if (updateSession("")) typed += 1
+        try show({ status: undefined, absent: true, unreachable: false, found: undefined, openedFrom: undefined })
+      } else {
+        try show({ unreachable: true })
+      }
+      return undefined
+    }
+    if (gen !== generation) return
+    if (status !== undefined) try took(status)
+    const listState = (try lists.view()).state
+    if (ChatListMachine.enabled(listState, { type: "refresh" }, "Owner")) {
+      try lists.send({ type: "refresh" })
+    }
+    try caughtUpView(lists, chats)
+    try show({})
+  }
+
+  const reopenCurrentChat = (chat: string, patch?: ReopenPatch) => reopenChatView(lists, chats, chat, patch)
+  const authAndDevice = makeAuthAndDeviceActions({
+    client,
+    shown,
+    getGeneration: () => generation,
+    show,
+    took,
+  })
+  const chatAndGroup = makeChatAndGroupActions({
+    client,
+    lists,
+    chats,
+    shown,
+    uploadSession,
+    nextUpload: () => {
+      uploadCounter += 1
+      return uploadCounter
+    },
+    show,
+    look,
+    reopenCurrentChat,
+  })
+  const searchAndPolicy = makeSearchAndPolicyActions({
+    time,
+    client,
+    lists,
+    chats,
+    shown,
+    getGeneration: () => generation,
+    bumpTyped: () => {
+      typed += 1
+      return typed
+    },
+    currentTyped: () => typed,
+    bumpChatSearch: () => {
+      chatSearchTicket += 1
+      return chatSearchTicket
+    },
+    currentChatSearch: () => chatSearchTicket,
+    bumpSafety: () => {
+      safetyTicket += 1
+      return safetyTicket
+    },
+    currentSafety: () => safetyTicket,
+    show,
+    look,
+    reopenCurrentChat,
+  })
+  const alphaActions = makeAlphaActions({ agent, controller, shown, show, look })
+
+  const desk: SignalDesk.Shape = {
+    shown,
+    listCan: (event) => ChatListMachine.enabled(shown.get().list.state, event, "Owner"),
+    effect list(event) {
+      if (event.type === "search" || event.type === "chooseFilter") typed += 1
+      try lists.send(event)
+      try show({})
+    },
+    chatCan: (event) => ConversationMachine.enabled(shown.get().conversation.state, event, "Owner"),
+    effect chat(event) {
+      if (event.type === "closeChat" || event.type === "openChat") {
+        chatSearchTicket += 1
+        safetyTicket += 1
+      }
+      const openedFrom = event.type === "openChat" ? listedChatOf(shown.get(), event.opening.chat) : undefined
+      try chats.send(event)
+      try show(
+        event.type === "closeChat"
+          ? { chatFound: undefined, chatSearching: false, openedFrom: undefined, safetyNumber: undefined }
+          : event.type === "openChat"
+            ? { chatFound: undefined, chatSearching: false, openedFrom, safetyNumber: undefined }
+            : {},
+      )
+    },
+    effect setSurface(patch) {
+      const current = shown.get()
+      const nextSurface: SignalSurfaceFlags = {
+        viewingSafety: patch.viewingSafety ?? current.surface.viewingSafety,
+        linkingCompanion: patch.linkingCompanion ?? current.surface.linkingCompanion,
+        migrating: patch.migrating ?? current.surface.migrating,
+      }
+      if (
+        nextSurface.viewingSafety === current.surface.viewingSafety
+        && nextSurface.linkingCompanion === current.surface.linkingCompanion
+        && nextSurface.migrating === current.surface.migrating
+      ) return
+      try show({ surface: nextSurface })
+    },
+    effect clearError() {
+      try show({ actionError: undefined })
+    },
+    ...authAndDevice,
+    ...chatAndGroup,
+    ...searchAndPolicy,
+    ...alphaActions,
+    look,
+  }
+
+  return desk
+}
+
+const desk = Layer.effect(SignalDesk, made)
+
+/** Signal's status, chats and pending proposal, read when Alpha starts. */
+const reading = started(effect {
+  try (try SignalDesk).look()
+}, "reading Signal")
+
+const worthReading = (shown: SignalShown) =>
+  shown.status === undefined ? !shown.absent : signalShowsChats(shown.status.auth.stage)
+
+function signalWatchCadence(activeView: boolean, snapshot: SignalShown): "Foreground" | "Background" | "Paused" {
+  if (activeView) return "Foreground"
+  return worthReading(snapshot) ? "Background" : "Paused"
+}
+
+/**
+ * While Signal is on top, polls status, chats, and open chat every few seconds;
+ * otherwise polls slowly for Home cards while authenticated.
+ */
+const watching = started(effect {
+  const desk = try SignalDesk
+  const shell = try Shell
+  const device = try Device
+  const modeStream = Stream.changes(
+    Stream.map(
+      Stream.zipLatest(shell.changes, shelfChanges(desk.shown)),
+      ([location, snapshot]) => signalWatchCadence(showing(location, "Signal"), snapshot),
+    ),
+  )
+  const pollStream = Stream.switchMap(modeStream, (cadence) => {
+    if (cadence === "Paused") return Stream.succeed(false)
+    const isFront = cadence === "Foreground"
+    const interval = isFront ? "5 seconds" : "3 minutes"
+    return Stream.concat(
+      Stream.succeed(isFront),
+      Stream.as(Stream.fromSchedule(Schedule.spaced(interval)), isFront),
+    )
+  })
+  try Stream.runForEach(pollStream, effect (inFront) => {
+    if (!inFront) try desk.retireSearch()
+    const visible = try device.showing()
+    if (!visible) return
+    const latestId = desk.shown.get().conversation.messages[0]?.id ?? 0
+    const visibilityEvent = { type: "visibilityChanged", front: inFront, upTo: latestId } as const
+    if (desk.chatCan(visibilityEvent)) try desk.chat(visibilityEvent)
+    try desk.look()
+  })
+}, "watching Signal")
+
+/** Live SSE event feed from `/api/events?topic=module` decoded via `readSignalAccountEvent`. */
+const listening = started(effect {
+  const desk = try SignalDesk
+  const agent = try Agent
+  const shell = try Shell
+  const onSignal = Stream.changes(Stream.map(shell.changes, (where) => showing(where, "Signal")))
+  const applyEvent = effect (event: SignalAccountEvent): void!! => {
+    switch (event.kind) {
+      case "typing": {
+        const cur = desk.shown.get()
+        desk.shown.set({ ...cur, typingChats: { ...cur.typingChats, [event.chat]: event.typing } })
+        break
+      }
+      case "policy": {
+        const cur = desk.shown.get()
+        desk.shown.set({ ...cur, policy: event.policy })
+        break
+      }
+      case "proposal": {
+        const cur = desk.shown.get()
+        desk.shown.set({
+          ...cur,
+          proposal: event.pending,
+          ...(event.decided === undefined ? {} : { decided: event.decided.told }),
+        })
+        break
+      }
+      case "devices":
+        try desk.loadDevices()
+        break
+      case "status":
+      case "chats":
+      case "messages":
+      case "safety":
+        try desk.look()
+        break
+    }
+  }
+  try Stream.runDrain(Stream.switchMap(onSignal, (active) => {
+    if (!active) return Stream.empty
+    const stream = Stream.catch(agent.events(HttpClientRequest.get("/api/events?topic=module")), () => Stream.empty)
+    return Stream.mapEffect(stream, effect (frame) => {
+      const decoded = readSignalAccountEvent(frame)
+      if (decoded !== undefined) try applyEvent(decoded)
+    })
+  }))
+}, "listening to Signal events")
+
+/** Follows privacy preferences so the embedded Ask Alpha panel reflects live `SignalContext` permission. */
+const followingPreferences = started(effect {
+  const desk = try SignalDesk
+  const prefs = try Prefs.Machine
+  const apply = (shareAllowed: boolean) => sync(() => {
+    const cur = desk.shown.get()
+    if (cur.alpha.shareAllowed !== shareAllowed) {
+      desk.shown.set({ ...cur, alpha: { ...cur.alpha, shareAllowed } })
+    }
+  })
+  try apply(Prefs.allows(try prefs.get(), "SignalContext"))
+  try Stream.runForEach(prefs.changes, (state) => apply(Prefs.allows(state, "SignalContext")))
+}, "following Signal sharing preferences")
+
+function publishSignalBridgeState(
+  bridge: MessagingBridge.Shape,
+  tellContext: (snapshot: MessagingContextSnapshot) => void,
+  snapshot: SignalShown,
+): void {
+  tellContext(contextOf(snapshot))
+  const { attention, chats } = snapshot.list
+  const previewRows = chats
+    .filter((entry) => entry.unread > 0 && !entry.archived && entry.requestState === "Accepted")
+    .slice(0, 2)
+    .map((entry) => ({
+      title: entry.title,
+      detail: messagePreviewText(entry.lastMessage),
+    }))
+  const signedIn = attention.standing !== "SignedOut"
+  bridge.publishHomeCard("Signal", {
+    connected: signedIn,
+    unread: attention.unread,
+    mentions: attention.requests,
+    rows: previewRows,
+    current: attention.standing === "Ready",
+  })
+  waiting.tell("Signal", signedIn && attention.unread > 0 ? `${attention.unread} unread` : undefined)
+}
+
+// spec/app/home/cards.md, "The Telegram and Slack cards show unread and mention counts with up to two preview rows, marked not up to date when stale, and are not drawn when disconnected or with nothing unread"; spec/app/signal/index.md, "Any unauthenticated onboarding, safety-number, companion-linking, or migration surface is marked sensitive and withholds ambient context"
+/** Publishes Home's Signal card, badge, and shielded ambient context to `MessagingBridge`. */
+const telling = started(effect {
+  const desk = try SignalDesk
+  const bridge = try MessagingBridge
+  const tellContext = contextTeller(bridge, "Signal")
+  try Stream.runForEach(shelfChanges(desk.shown), (snapshot) => sync(() => {
+    publishSignalBridgeState(bridge, tellContext, snapshot)
+  }))
+}, "telling what Signal shows")
+
+/** Signal's own step back: closes the open conversation first, then clears an active search. */
+export const signalBack = effect {
+  const desk = try SignalDesk
+  const closeEvent = { type: "closeChat" } as const
+  if (desk.chatCan(closeEvent)) {
+    try desk.chat(closeEvent)
+    return true
+  }
+  const activeQuery = desk.shown.get().list.state.selected.query
+  const resetSearch = { type: "search", query: "" } as const
+  if (activeQuery !== "" && desk.listCan(resetSearch)) {
+    try desk.list(resetSearch)
+    return true
+  }
+  return false
+}
+
+/** The resident Signal desk kept from launch for Home cards, Ask Alpha drafts, and the Signal app. */
+export const signalResident = together(desk, reading, watching, listening, followingPreferences, telling)

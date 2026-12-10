@@ -24,7 +24,7 @@ const PATHS = {
   inbox: '<rect width="20" height="16" x="2" y="4" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/>',
   telegram: '<path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/>',
   slack: '<line x1="4" x2="20" y1="9" y2="9"/><line x1="4" x2="20" y1="15" y2="15"/><line x1="10" x2="8" y1="3" y2="21"/><line x1="16" x2="14" y1="3" y2="21"/>',
-  signal: '<path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/>',
+  signal: '<path d="M12 4.5a7.5 7.5 0 0 0-6.56 11.12l-.94 3.38 3.38-.94A7.5 7.5 0 1 0 12 4.5Z"/><circle cx="12" cy="12" r="10.2" stroke-dasharray="2.6 2.8" stroke-width="1.5"/>',
   calendar: '<rect width="18" height="18" x="3" y="4" rx="2"/><line x1="16" x2="16" y1="2" y2="6"/><line x1="8" x2="8" y1="2" y2="6"/><line x1="3" x2="21" y1="10" y2="10"/>',
   clock: '<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>',
   reminders: '<path d="m3 17 2 2 4-4"/><path d="m3 7 2 2 4-4"/><path d="M13 6h8"/><path d="M13 12h8"/><path d="M13 18h8"/>',
@@ -157,6 +157,14 @@ const PATHS = {
   terminal: '<polyline points="4 17 10 11 4 5"/><line x1="12" x2="20" y1="19" y2="19"/>',
   logOut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/>',
   logIn: '<path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" x2="3" y1="12" y2="12"/>',
+  squarePen: '<path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.375 2.625a1 1 0 0 1 3 3l-9.013 9.014a2 2 0 0 1-.853.505l-2.873.84a.5.5 0 0 1-.62-.62l.84-2.873a2 2 0 0 1 .506-.852z"/>',
+  laptop: '<path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/>',
+  smartphone: '<rect width="14" height="20" x="5" y="2" rx="2" ry="2"/><path d="M12 18h.01"/>',
+  shieldAlert: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="M12 8v4"/><path d="M12 16h.01"/>',
+  checkCheck: '<path d="M18 6 7 17l-5-5"/><path d="m22 10-7.5 7.5L13 16"/>',
+  bellOff: '<path d="M8.7 3A6 6 0 0 1 18 8a21.3 21.3 0 0 0 .6 5"/><path d="M17 17H3s3-2 3-9a4.67 4.67 0 0 1 .3-1.7"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/><path d="m2 2 20 20"/>',
+  smile: '<circle cx="12" cy="12" r="10"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" x2="9.01" y1="9" y2="9"/><line x1="15" x2="15.01" y1="9" y2="9"/>',
+  transfer: '<path d="m16 3 4 4-4 4"/><path d="M20 7H4"/><path d="m8 21-4-4 4-4"/><path d="M4 17h16"/>',
 };
 
 function icon(name, cls = "ico") {
@@ -164,9 +172,52 @@ function icon(name, cls = "ico") {
   return `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" class="${cls}">${body}</svg>`;
 }
 
+function signalQrSvg(payload, size = 188) {
+  const n = 25;
+  let hash = 2166136261;
+  const s = String(payload || "sgnl://linkdevice");
+  for (let i = 0; i < s.length; i += 1) {
+    hash ^= s.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  const inFinder = (r, c) =>
+    (r < 7 && c < 7) || (r < 7 && c >= n - 7) || (r >= n - 7 && c < 7);
+  const inSep = (r, c) =>
+    (r < 8 && c < 8) || (r < 8 && c >= n - 8) || (r >= n - 8 && c < 8);
+  const inAlign = (r, c) => r >= n - 9 && r <= n - 5 && c >= n - 9 && c <= n - 5;
+  const rects = [];
+  const finder = (ox, oy) => {
+    rects.push(`<rect x="${ox}" y="${oy}" width="7" height="7" rx="0.7" fill="currentColor"/>`);
+    rects.push(`<rect x="${ox + 1}" y="${oy + 1}" width="5" height="5" rx="0.4" fill="var(--background)"/>`);
+    rects.push(`<rect x="${ox + 2}" y="${oy + 2}" width="3" height="3" rx="0.3" fill="currentColor"/>`);
+  };
+  finder(0, 0);
+  finder(n - 7, 0);
+  finder(0, n - 7);
+  rects.push(`<rect x="${n - 9}" y="${n - 9}" width="5" height="5" rx="0.4" fill="currentColor"/>`);
+  rects.push(`<rect x="${n - 8}" y="${n - 8}" width="3" height="3" fill="var(--background)"/>`);
+  rects.push(`<rect x="${n - 7}" y="${n - 7}" width="1" height="1" fill="currentColor"/>`);
+  let seed = hash || 1337;
+  for (let r = 0; r < n; r += 1) {
+    for (let c = 0; c < n; c += 1) {
+      if (inFinder(r, c) || inSep(r, c) || inAlign(r, c)) continue;
+      if (r === 6 || c === 6) {
+        if ((r + c) % 2 === 0) rects.push(`<rect x="${c}" y="${r}" width="1" height="1" fill="currentColor"/>`);
+        continue;
+      }
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      if (((seed >>> 24) ^ ((r * 31 + c * 17) & 255)) & 1) {
+        rects.push(`<rect x="${c}" y="${r}" width="1" height="1" fill="currentColor"/>`);
+      }
+    }
+  }
+  return `<svg role="img" aria-label="Signal QR code" viewBox="-2 -2 ${n + 4} ${n + 4}" width="${size}" height="${size}" shape-rendering="crispEdges" style="display:block;color:var(--foreground);background:var(--background);border-radius:var(--radius)">${rects.join("")}</svg>`;
+}
+
 P.alphaMark = alphaMark;
 P.voiceStopIcon = voiceStopIcon;
 P.svgAvatar = svgAvatar;
 P.icon = icon;
+P.signalQrSvg = signalQrSvg;
 P.ICON_NAMES = Object.keys(PATHS);
 })();
