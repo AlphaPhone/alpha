@@ -20,6 +20,7 @@ import ai.alphacompute.os.settings.oobe.AndroidOobePreferences
 import ai.alphacompute.os.settings.oobe.AndroidOobeSystemAdapter
 import ai.alphacompute.os.settings.oobe.OobeAiOption
 import ai.alphacompute.os.settings.oobe.OobeController
+import ai.alphacompute.os.settings.oobe.OobeNavigationMode
 import ai.alphacompute.os.settings.oobe.OobeStep
 import ai.alphacompute.os.settings.oobe.OobeUiState
 import ai.alphacompute.os.settings.updates.AndroidSystemUpdatesDeviceAdapter
@@ -468,7 +469,11 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun resetOobeToWelcomePreview() = oobeController.resetToWelcomePreview()
 
+    fun setOobeProvisionMode(enabled: Boolean) = oobeController.setProvisionMode(enabled)
+
     fun beginOobeSetup() = oobeController.beginSetup()
+
+    fun skipOobeScreenLock() = oobeController.skipScreenLock()
 
     fun nextOobeStep() = oobeController.nextStep()
 
@@ -484,6 +489,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         oobeController.selectTheme(mode)
         client.selectThemeMode(mode)
     }
+
+    fun selectOobeNavigationMode(mode: OobeNavigationMode) = oobeController.selectNavigationMode(mode)
 
     fun refreshOobePermissions() {
         oobeController.refreshPermissions()
@@ -503,21 +510,39 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
 
     fun refreshOobeDeviceBasics() = oobeController.refreshDeviceBasics()
 
+    fun refreshOobeSecurityStatus() = oobeController.refreshSecurityStatus()
+
     fun openOobeLanguageSettings() = oobeController.openLanguageSettings()
 
     fun openOobeDateTimeSettings() = oobeController.openDateTimeSettings()
 
     fun openOobeWifiSettings() = oobeController.openWifiSettings()
 
+    fun openOobeAccessibilitySettings() = oobeController.openAccessibilitySettings()
+
+    fun openOobeSimSettings() = oobeController.openSimSettings()
+
+    fun openOobeScreenLockSetup() = oobeController.openScreenLockSetup()
+
+    fun openOobeBiometricEnroll() = oobeController.openBiometricEnroll()
+
     fun openOobeOverlaySettings() = oobeController.openOverlayPermissionSettings()
+
+    fun buildOobeProvisionResultExtras(): Pair<String, String> = oobeController.buildProvisionResultExtras()
 
     fun completeOobeAndGoHome(): Boolean {
         client.selectThemeMode(oobeController.state.value.selectedTheme)
-        return oobeController.completeOnboarding()
+        return oobeController.completeOnboarding(launchHome = true)
+    }
+
+    fun completeOobeForProvision(): Boolean {
+        client.selectThemeMode(oobeController.state.value.selectedTheme)
+        return oobeController.completeOnboarding(launchHome = false)
     }
 
     fun markAlreadyConfiguredAndSuppressFirstBoot() {
         oobePreferences.setDeviceConfiguredFlag(true)
+        oobePreferences.setUpgradePromptedV1(true)
         oobePreferences.setOobeCompleted(completed = true, completedAtMs = System.currentTimeMillis())
         oobeSystemAdapter.disableFirstBootReceiver()
     }

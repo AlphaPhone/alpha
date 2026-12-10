@@ -18,12 +18,17 @@ import kotlinx.coroutines.withTimeoutOrNull
 
 class AlphaFirstBootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
-        if (!AlphaOobePolicy.isSupportedBootAction(intent?.action)) return
+        val action = intent?.action
+        if (!AlphaOobePolicy.isSupportedBootAction(action)) return
         val appContext = context.applicationContext
         val systemAdapter = AndroidOobeSystemAdapter(appContext)
         if (!systemAdapter.isUserUnlocked()) return
 
         val prefs = AndroidOobePreferences(appContext)
+        val isUpgradeTrigger = AlphaOobePolicy.isUpgradeAction(action)
+        if (isUpgradeTrigger && prefs.isUpgradePromptedV1()) {
+            return
+        }
         val hasByokFile = AlphaByokKeyStore.hasConfiguredKeysFile(appContext)
         val alreadyConfiguredLocal = AlphaOobePolicy.isDeviceAlreadyConfigured(
             signedIn = false,
@@ -35,6 +40,9 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
             if (!prefs.isOobeCompleted() && alreadyConfiguredLocal) {
                 prefs.setOobeCompleted(completed = true, completedAtMs = System.currentTimeMillis())
             }
+            if (isUpgradeTrigger) {
+                prefs.setUpgradePromptedV1(true)
+            }
             systemAdapter.disableFirstBootReceiver()
             return
         }
@@ -44,11 +52,16 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
         scope.launch {
             val bridge = AndroidSettingsPlatformBridge(appContext)
             try {
-                if (!awaitUserSetupComplete(systemAdapter)) {
+                if (isUpgradeTrigger) {
+                    if (!systemAdapter.isDeviceProvisioned() || !systemAdapter.isUserSetupComplete()) {
+                        return@launch
+                    }
+                } else if (!awaitUserSetupComplete(systemAdapter)) {
                     return@launch
                 }
                 val liveConfigured = checkLiveCoreConfigured(bridge)
-                val shouldLaunch = evaluateAndApplyFirstBoot(
+                val shouldLaunch = evaluateAndApplyTrigger(
+                    action = action,
                     prefs = prefs,
                     systemAdapter = systemAdapter,
                     hasByokKey = hasByokFile,
@@ -124,7 +137,26 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
             liveSignedIn: Boolean,
             liveInstalledLocalModel: Boolean,
             nowMs: Long = System.currentTimeMillis(),
+        ): Boolean = evaluateAndApplyTrigger(
+            action = Intent.ACTION_BOOT_COMPLETED,
+            prefs = prefs,
+            systemAdapter = systemAdapter,
+            hasByokKey = hasByokKey,
+            liveSignedIn = liveSignedIn,
+            liveInstalledLocalModel = liveInstalledLocalModel,
+            nowMs = nowMs,
+        )
+
+        internal fun evaluateAndApplyTrigger(
+            action: String?,
+            prefs: OobePreferences,
+            systemAdapter: OobeSystemAdapter,
+            hasByokKey: Boolean,
+            liveSignedIn: Boolean,
+            liveInstalledLocalModel: Boolean,
+            nowMs: Long = System.currentTimeMillis(),
         ): Boolean {
+            val isUpgrade = AlphaOobePolicy.isUpgradeAction(action)
             val alreadyConfigured = AlphaOobePolicy.isDeviceAlreadyConfigured(
                 signedIn = liveSignedIn,
                 hasByokKey = hasByokKey,
@@ -134,8 +166,25 @@ class AlphaFirstBootReceiver : BroadcastReceiver() {
             if (alreadyConfigured) {
                 prefs.setDeviceConfiguredFlag(true)
                 prefs.setOobeCompleted(completed = true, completedAtMs = nowMs)
+                if (isUpgrade) {
+                    prefs.setUpgradePromptedV1(true)
+                }
                 systemAdapter.disableFirstBootReceiver()
                 return false
+            }
+            if (isUpgrade) {
+                val shouldPromptUpgrade = AlphaOobePolicy.shouldAutoLaunchOnUpgrade(
+                    userUnlocked = systemAdapter.isUserUnlocked(),
+                    deviceProvisioned = systemAdapter.isDeviceProvisioned(),
+                    userSetupComplete = systemAdapter.isUserSetupComplete(),
+                    oobeCompleted = prefs.isOobeCompleted(),
+                    alreadyConfigured = false,
+                    upgradePromptedV1 = prefs.isUpgradePromptedV1(),
+                )
+                if (shouldPromptUpgrade) {
+                    prefs.setUpgradePromptedV1(true)
+                }
+                return shouldPromptUpgrade
             }
             return AlphaOobePolicy.shouldAutoLaunchFirstBoot(
                 userUnlocked = systemAdapter.isUserUnlocked(),
