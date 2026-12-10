@@ -47,29 +47,25 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
     }
   });
 
-  it(`registers CONTACTS_SEARCH and WEATHER_LOOKUP in alpha-apps, spec, and host policies (spec/agent/index.md, "Story: Run Alpha's agent on the phone")`, async () => {
-    const { plugin, signal } = createAlphaAppsPlugin({ environment: {} });
-    try {
-      const names = (plugin.actions ?? []).map((action) => action.name);
-      expect(names).toContain(CONTACTS_SEARCH_ACTION);
-      expect(names).toContain(WEATHER_LOOKUP_ACTION);
-      expect(alphaAppActions).toContain(CONTACTS_SEARCH_ACTION);
-      expect(alphaAppActions).toContain(WEATHER_LOOKUP_ACTION);
-      expect(allowedActions).toContain(CONTACTS_SEARCH_ACTION);
-      expect(allowedActions).toContain(WEATHER_LOOKUP_ACTION);
+  it(`registers CONTACTS_SEARCH and WEATHER_LOOKUP in alpha-apps, spec, and host policies (spec/agent/index.md, "Story: Run Alpha's agent on the phone")`, () => {
+    const { plugin } = createAlphaAppsPlugin({ environment: {} });
+    const names = (plugin.actions ?? []).map((action) => action.name);
+    expect(names).toContain(CONTACTS_SEARCH_ACTION);
+    expect(names).toContain(WEATHER_LOOKUP_ACTION);
+    expect(alphaAppActions).toContain(CONTACTS_SEARCH_ACTION);
+    expect(alphaAppActions).toContain(WEATHER_LOOKUP_ACTION);
+    expect(allowedActions).toContain(CONTACTS_SEARCH_ACTION);
+    expect(allowedActions).toContain(WEATHER_LOOKUP_ACTION);
 
-      const policyPaths = [
-        path.resolve(import.meta.dirname, "../host/policy.json"),
-        path.resolve(import.meta.dirname, "../host/policy.macos.json"),
-      ];
-      for (const policyPath of policyPaths) {
-        const raw = JSON.parse(readFileSync(policyPath, "utf8")) as Record<string, unknown>;
-        const actionConfig = raw.actions as { readonly allowed: readonly string[] };
-        expect(actionConfig.allowed).toContain(CONTACTS_SEARCH_ACTION);
-        expect(actionConfig.allowed).toContain(WEATHER_LOOKUP_ACTION);
-      }
-    } finally {
-      await signal.dispose();
+    const policyPaths = [
+      path.resolve(import.meta.dirname, "../host/policy.json"),
+      path.resolve(import.meta.dirname, "../host/policy.macos.json"),
+    ];
+    for (const policyPath of policyPaths) {
+      const raw = JSON.parse(readFileSync(policyPath, "utf8")) as Record<string, unknown>;
+      const actionConfig = raw.actions as { readonly allowed: readonly string[] };
+      expect(actionConfig.allowed).toContain(CONTACTS_SEARCH_ACTION);
+      expect(actionConfig.allowed).toContain(WEATHER_LOOKUP_ACTION);
     }
   });
 
@@ -145,32 +141,28 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
       },
     };
 
-    const { plugin, signal } = createAlphaAppsPlugin({ contacts: fakeBackend, environment: {} });
-    try {
-      const search = actionOf(plugin, CONTACTS_SEARCH_ACTION);
-      const found = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw" } });
-      expect(found?.success).toBe(true);
-      expect(found?.text).toContain("Shaw Walters");
-      expect(found?.text).not.toContain("Bradshaw");
-      expect((found?.data as { resolution?: string })?.resolution).toBe("exact");
+    const { plugin } = createAlphaAppsPlugin({ contacts: fakeBackend, environment: {} });
+    const search = actionOf(plugin, CONTACTS_SEARCH_ACTION);
+    const found = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw" } });
+    expect(found?.success).toBe(true);
+    expect(found?.text).toContain("Shaw Walters");
+    expect(found?.text).not.toContain("Bradshaw");
+    expect((found?.data as { resolution?: string })?.resolution).toBe("exact");
 
-      const none = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Zed" } });
-      expect(none?.success).toBe(true);
-      expect((none?.data as { resolution?: string })?.resolution).toBe("none");
+    const none = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Zed" } });
+    expect(none?.success).toBe(true);
+    expect((none?.data as { resolution?: string })?.resolution).toBe("none");
 
-      const missingQuery = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: {} });
-      expect(missingQuery?.success).toBe(false);
+    const missingQuery = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: {} });
+    expect(missingQuery?.success).toBe(false);
 
-      const badLimit = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw", limit: 99 } });
-      expect(badLimit?.success).toBe(false);
+    const badLimit = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw", limit: 99 } });
+    expect(badLimit?.success).toBe(false);
 
-      mode = "denied";
-      const denied = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw" } });
-      expect(denied?.success).toBe(false);
-      expect(denied?.text).toContain("Open Contacts to allow access");
-    } finally {
-      await signal.dispose();
-    }
+    mode = "denied";
+    const denied = await search.handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw" } });
+    expect(denied?.success).toBe(false);
+    expect(denied?.text).toContain("Open Contacts to allow access");
 
     const unavailable = selectContactsBackend({ environment: {} });
     expect(unavailable.kind).toBe("unavailable");
@@ -246,13 +238,9 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
       { ALPHA_CONTACTS_BRIDGE_URL: `http://127.0.0.1:${address.port}`, ALPHA_CONTACTS_BRIDGE_TOKEN: "short" },
     ]) {
       expect(selectContactsBackend({ environment }).kind).toBe("unavailable");
-      const { plugin, signal } = createAlphaAppsPlugin({ environment });
-      try {
-        const search = await actionOf(plugin, CONTACTS_SEARCH_ACTION).handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw" } });
-        expect(search?.success).toBe(false);
-      } finally {
-        await signal.dispose();
-      }
+      const { plugin } = createAlphaAppsPlugin({ environment });
+      const search = await actionOf(plugin, CONTACTS_SEARCH_ACTION).handler(emptyRuntime, emptyMessage, emptyState, { parameters: { query: "Shaw" } });
+      expect(search?.success).toBe(false);
     }
   });
 
@@ -360,13 +348,9 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
       ];
       for (const badEnv of badEnvs) {
         const misconfigured = createAlphaAppsPlugin({ environment: badEnv });
-        try {
-          const refused = await actionOf(misconfigured.plugin, WEATHER_LOOKUP_ACTION).handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "San Francisco" } });
-          expect(refused?.success).toBe(false);
-          expect((refused?.data as { refusal?: string })?.refusal).toBe("WEATHER_UNAVAILABLE");
-        } finally {
-          await misconfigured.signal.dispose();
-        }
+        const refused = await actionOf(misconfigured.plugin, WEATHER_LOOKUP_ACTION).handler(emptyRuntime, emptyMessage, emptyState, { parameters: { location: "San Francisco" } });
+        expect(refused?.success).toBe(false);
+        expect((refused?.data as { refusal?: string })?.refusal).toBe("WEATHER_UNAVAILABLE");
       }
       expect(openMeteo.requests).toHaveLength(0);
       expect(metWeather.requests).toHaveLength(0);
@@ -377,8 +361,7 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
           NOMINATIM_BASE_URL: metWeather.base,
         },
       });
-      try {
-        const metAction = actionOf(fallback.plugin, WEATHER_LOOKUP_ACTION);
+      const metAction = actionOf(fallback.plugin, WEATHER_LOOKUP_ACTION);
 
         const metSf = await metAction.handler(emptyRuntime, emptyMessage, emptyState, {
           parameters: { location: "San Francisco, CA", days: 2 },
@@ -457,20 +440,16 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
         });
         expect(metOffline?.success).toBe(false);
         expect(metOffline?.text).toContain("Live weather is unavailable right now");
-      } finally {
-        await fallback.signal.dispose();
-      }
 
       const metCountBeforeOpenMeteo = metWeather.requests.length;
-      const { plugin, signal } = createAlphaAppsPlugin({
+      const { plugin } = createAlphaAppsPlugin({
         environment: {
           ALPHA_WEATHER_BASE_URL: openMeteo.base,
           MET_BASE_URL: metWeather.base,
           NOMINATIM_BASE_URL: metWeather.base,
         },
       });
-      try {
-        const weatherAction = actionOf(plugin, WEATHER_LOOKUP_ACTION);
+      const weatherAction = actionOf(plugin, WEATHER_LOOKUP_ACTION);
 
         const sf = await weatherAction.handler(emptyRuntime, emptyMessage, emptyState, {
           parameters: { location: "San Francisco, CA", days: 2 },
@@ -529,9 +508,6 @@ describe("resident agent CONTACTS_SEARCH and WEATHER_LOOKUP actions", () => {
         expect(offline?.success).toBe(false);
         expect(offline?.text).toContain("Live weather is unavailable right now");
         expect(metWeather.requests.length).toBe(metCountBeforeOpenMeteo);
-      } finally {
-        await signal.dispose();
-      }
     } finally {
       await openMeteo.stop();
       await metWeather.stop();

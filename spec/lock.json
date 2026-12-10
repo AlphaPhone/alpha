@@ -256,7 +256,7 @@
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
         "2f2e4140e167",
-        "6cd92d1801b2"
+        "ed482bc240e6"
       ],
       "Story: Run Alpha's agent on the phone / The wallet runs on Sepolia and Solana's devnet until its keys can be backed up": [
         "35c0c6c3b1d1",
@@ -272,8 +272,8 @@
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
         "fdf3953c9e62",
-        "d8183bc3e375",
-        "5c5599d3bc0d"
+        "488223b08c07",
+        "f4273554906b"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
         "d7bbddc4bae2",
@@ -320,52 +320,52 @@
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
         "e9b4c2868127",
-        "c1d7e8f4a1da"
+        "107115d76d2d"
       ],
       "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin": [
-        "7c2c69d7a621",
-        "0db06e4d8922",
-        "d4214736ec5f"
+        "cbc12d8f5da1",
+        "9d07250ceb6e",
+        "5b693aa14ab3"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
         "ff98bb9d4aff",
-        "d4214736ec5f"
+        "5b693aa14ab3"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "d4214736ec5f"
+        "5b693aa14ab3"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "d4214736ec5f"
+        "5b693aa14ab3"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "d4214736ec5f"
+        "5b693aa14ab3"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
         "759c8226595b",
         "156996ac25e9",
-        "52a607529efc"
+        "7a3a1ccd5e74"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
         "ded78383e1ab",
         "bcd1b83a0537",
-        "010dca89e53a"
+        "46cebdf63cc5"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "8ad0662a737b"
+        "7ddd415520d1"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
         "b5c51c14bbe7",
-        "7772dfc0daf5",
-        "d4214736ec5f"
+        "2ba6545bcaf0",
+        "5b693aa14ab3"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",
@@ -403,12 +403,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "afbc32edff64"
+        "5f47428ce713"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "afbc32edff64"
+        "5f47428ce713"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -21702,6 +21702,29 @@
       "Story: Open Signal from its notice / A Signal notice opens its chat while the account is linked and the list holds the chat; any other opens the chats, above which the agent's proposal waits": [
         "e3b0c44298fc",
         "c54121ced3a0"
+      ],
+      "## Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone": [
+        "26797675d9d0"
+      ],
+      "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / Any unauthenticated onboarding, safety-number, companion-linking, or migration surface is marked sensitive and withholds ambient context": [
+        "fbc52fac46d9",
+        "599b1f654041"
+      ],
+      "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / Only a primary authenticated Signal device offers companion device linking on the phone": [
+        "98ff323d88bc",
+        "f6f25019e1b2"
+      ],
+      "Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone / The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated": [
+        "1f8c679393f3",
+        "620e048cd9e2",
+        "f46289826512"
+      ],
+      "## Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views": [
+        "31231c4d3be6"
+      ],
+      "Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views / Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed": [
+        "24c666492a29",
+        "2454e155a6c1"
       ]
     },
     "spec/app/slack/index.md": {
