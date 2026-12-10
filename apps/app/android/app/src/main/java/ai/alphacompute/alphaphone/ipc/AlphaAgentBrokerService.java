@@ -192,6 +192,10 @@ public final class AlphaAgentBrokerService extends Service {
     };
     private volatile MapsNavigationRelayOpener mapsRelayOpener;
     private volatile boolean destroyed;
+    private static final long RECENT_NATIVE_CALLER_WINDOW_MS = 120_000L;
+    private static volatile String recentNativeCallerPackage = "";
+    private static volatile long recentNativeCallerAtMs;
+
     private final Map<String, AutoCloseable> statusObservers = new ConcurrentHashMap<>();
     private final Map<String, ActiveHandle> activeCalls = new ConcurrentHashMap<>();
     private final Map<String, ActiveHandle> activeSubs = new ConcurrentHashMap<>();
@@ -200,6 +204,7 @@ public final class AlphaAgentBrokerService extends Service {
     private final IAlphaAgentBroker.Stub binder = new IAlphaAgentBroker.Stub() {
         @Override public String getStatusJson() {
             String callingPkg = requireAuthorizedPackage();
+            recordRecentNativeCaller(callingPkg);
             Log.i(TAG, "getStatusJson caller=" + callingPkg);
             return AlphaAgentService.status(AlphaAgentBrokerService.this).toString();
         }
@@ -291,6 +296,7 @@ public final class AlphaAgentBrokerService extends Service {
                 notifyRequestError(cb, callId, AlphaIpcContract.FAIL_ROUTE_REFUSED, "Route not permitted for " + callingPkg);
                 return;
             }
+            recordRecentNativeCaller(callingPkg);
             Log.i(TAG, "request caller=" + callingPkg + " method=" + method);
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
             Runnable task = PfdStreams.pfdTask(
@@ -340,6 +346,7 @@ public final class AlphaAgentBrokerService extends Service {
                 notifyStreamEnd(cb, callId, "failed", AlphaIpcContract.FAIL_ROUTE_REFUSED);
                 return;
             }
+            recordRecentNativeCaller(callingPkg);
             Log.i(TAG, "requestStream caller=" + callingPkg + " method=" + method);
             String owner = ownerKey(callingPkg, Binder.getCallingPid());
             Runnable task = PfdStreams.pfdTask(
@@ -843,6 +850,36 @@ public final class AlphaAgentBrokerService extends Service {
 
     private String verifyPackageOrNull() {
         return AlphaIpcContract.verifySameSignaturePackage(this, Binder.getCallingUid(), policy);
+    }
+
+    /** Records the most recent foreground native app package interacting with the agent broker. */
+    public static void recordRecentNativeCaller(String packageName) {
+        if (packageName == null || packageName.isBlank()) return;
+        String pkg = packageName.trim();
+        if ("ai.alphacompute.alphaphone".equals(pkg)
+            || "ai.alphacompute.os.overlay".equals(pkg)
+            || "ai.alphacompute.native.assistant".equals(pkg)) {
+            return;
+        }
+        recentNativeCallerPackage = pkg;
+        recentNativeCallerAtMs = System.currentTimeMillis();
+    }
+
+    /** Returns the most recent native app package that contacted the broker within the freshness window. */
+    public static String currentRecentNativeCallerPackage() {
+        String pkg = recentNativeCallerPackage;
+        long at = recentNativeCallerAtMs;
+        if (pkg == null || pkg.isEmpty() || at <= 0L) return "";
+        if ((System.currentTimeMillis() - at) > RECENT_NATIVE_CALLER_WINDOW_MS) {
+            return "";
+        }
+        return pkg;
+    }
+
+    /** Clears the recent native caller hint (for example when Home is explicitly opened). */
+    public static void clearRecentNativeCaller() {
+        recentNativeCallerPackage = "";
+        recentNativeCallerAtMs = 0L;
     }
 
     private String requireAuthorizedPackage() {
