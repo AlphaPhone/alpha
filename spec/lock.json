@@ -364,7 +364,7 @@
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
         "b5c51c14bbe7",
-        "2ba6545bcaf0",
+        "d2c8bd99442b",
         "5b693aa14ab3"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
@@ -4297,7 +4297,7 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "b63783bab47d",
+        "d341641c7594",
         "357025e750fc",
         "e74ec73b2f8e"
       ],
@@ -8789,54 +8789,59 @@
     },
     "spec/app/control/index.md": {
       "@document": [
-        "a2ca8fb00661"
+        "f5183586214a"
       ],
       "## Story: Control a third-party app within an owner-approved lease": [
-        "ad360c93510a"
+        "6a706c0f878e"
       ],
       "Story: Control a third-party app within an owner-approved lease / The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch": [
         "e3b0c44298fc",
-        "59be429c0583"
+        "ae1735ced55e"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work": [
         "e3b0c44298fc",
         "b95c0cb37bd7",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock": [
-        "e3b0c44298fc",
+        "92e7e8dd39e3",
         "2b48220240c6",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / Only the owner may grant a bounded dual-mode lease for a target app while the screen is clear, unblocked, idle, reconciled, and backed by a matching tier": [
         "49ef5737097e",
         "6471b59319b2",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation": [
-        "9bff55b077e1",
-        "7d610f6c4848",
-        "6531c3c0e176"
+        "6b4ea1557237",
+        "2c11b9042a5d",
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry": [
         "28ddd9e82137",
         "e20021ef21c3",
-        "6531c3c0e176"
+        "a055df3fbbdd"
+      ],
+      "Story: Control a third-party app within an owner-approved lease / The phone's readback of the operation in flight completes it with the screen it shows, even when the operation itself opened another app or the Home screen": [
+        "ab2d5ae72f89",
+        "e1e71b55df5e",
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming": [
         "51ce2b1886be",
         "e1c00360294a",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / An expired lease is revoked, releases any virtual display, and halts any in-flight operation": [
         "e3b0c44298fc",
         "35b93de69f0a",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Control a third-party app within an owner-approved lease / The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay": [
         "e3b0c44298fc",
         "26525490786f",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "## Story: Enforce formal safety guarantees over external app control": [
         "e0805454456c"
@@ -8844,105 +8849,105 @@
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active on a protected screen, while killed, unreconciled, paused for takeover, or without a live control tier": [
         "e3b0c44298fc",
         "219d08307632",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app": [
         "b63fbf79ba45",
         "4d0c202fcc11",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every active snapshot-bound operation matches the foreground app and carries a positive snapshot id no newer than the current observation": [
         "e3b0c44298fc",
         "78f5327871be",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every lease stays within its operation budget, virtual display mode requires privileged tier and positive display id, and any active operation belongs to the active lease": [
-        "e3b0c44298fc",
-        "018eb63e61bf",
-        "6531c3c0e176"
+        "cbc258263a8f",
+        "ed38548c911d",
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / The kill-switch and takeover pause halt immediately, and every dispatched effect honors exact live snapshot, reconciliation, takeover, dual-mode, lease, and screen safety": [
         "e3b0c44298fc",
         "6f68ca5978c8",
-        "6531c3c0e176"
+        "a055df3fbbdd"
       ],
       "Story: Enforce formal safety guarantees over external app control / Protected screens, blocked apps, stale snapshots, exhausted leases, and engaged kill-switches always refuse dispatch": [
         "e3b0c44298fc",
         "a7cad231e91c",
-        "a33863e23aca"
+        "c30865f4543f"
       ],
       "Story: Enforce formal safety guarantees over external app control / Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and completing a UI step requires observed readback and verification for named presses and text entry": [
         "e3b0c44298fc",
         "d8c517876370",
-        "2a4836c924d5"
+        "9f3a4b335354"
       ],
-      "Story: Enforce formal safety guarantees over external app control / The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, and halt on the kill-switch": [
+      "Story: Enforce formal safety guarantees over external app control / The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, halt on the kill-switch, and finish a step that opened another app": [
         "e3b0c44298fc",
-        "d410768bcaac",
-        "6531c3c0e176"
+        "8db1255ac786",
+        "a055df3fbbdd"
       ]
     },
     "spec/app/control/overlay.md": {
       "@document": [
-        "21c1dd101f7a"
+        "77673d643f4c"
       ],
       "## Story: Approve and stop Alpha in another app": [
         "c7dbeecce879"
       ],
       "Story: Approve and stop Alpha in another app / The overlay holds the agent's control state as last read, the asking the owner dismissed, and one approval and one stop at a time": [
         "d678f354365f",
-        "bfdcc64a6cae",
+        "25aac8f00644",
         "9e081d8f7523"
       ],
       "Story: Approve and stop Alpha in another app / The overlay asks the agent again 1.5 seconds after it last asked, once that asking was answered": [
         "e3b0c44298fc",
         "6eba5542e6c3",
-        "839c1e453268"
+        "a3f64aa566a3"
       ],
       "Story: Approve and stop Alpha in another app / Only the newest asking's answer is taken: what the agent has replaces what was shown, and a failure keeps it": [
         "e3b0c44298fc",
         "e9b63338a4c1",
-        "2d836137f19a"
+        "ee1ca4fa23af"
       ],
-      "Story: Approve and stop Alpha in another app / The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them": [
-        "05882c09412c",
-        "49ff9ae13a00",
-        "f9a9c3abdda3"
+      "Story: Approve and stop Alpha in another app / The agent's asking is offered to the owner unless the app it asked for already holds the lease, and an approval that was refused or is unknown while no lease is active, until the owner dismisses them": [
+        "fea94e7ab1ff",
+        "b8214bbfdd47",
+        "1f17431df1ac"
       ],
-      "Story: Approve and stop Alpha in another app / Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for": [
+      "Story: Approve and stop Alpha in another app / Approving asks the agent, once at a time, for a lease of forty steps over five minutes on the app it asked for": [
         "b5a2365399b3",
-        "486024956dcf",
-        "2de0172db522"
+        "9fbd8e693db9",
+        "2ca80a53b6f7"
       ],
       "Story: Approve and stop Alpha in another app / The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once": [
         "6b3176a351d3",
         "e235282bf198",
-        "ea436f2ed137"
+        "d40f8746e87f"
       ],
       "Story: Approve and stop Alpha in another app / Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time": [
         "e3b0c44298fc",
         "2988c979fb12",
-        "8fd4df97d635"
+        "abfe83e69258"
       ],
       "Story: Approve and stop Alpha in another app / The agent's answer ends the stop as it says, or unknown, and the overlay asks the agent again at once": [
         "cad176de1a9e",
         "c6ba585633a1",
-        "ea436f2ed137"
+        "d40f8746e87f"
       ],
       "Story: Approve and stop Alpha in another app / The agent is told to stop only when the owner taps Stop, and asked for a lease only when the owner approves its asking": [
         "87fef83df49e",
         "a0502c867979",
-        "e44744bd007c"
+        "fd002ce4f5d3"
       ],
       "Story: Approve and stop Alpha in another app / An approval under way names the app the agent asked for": [
         "e3b0c44298fc",
         "95e66ea25f7a",
-        "f9a9c3abdda3"
+        "1f17431df1ac"
       ],
       "Story: Approve and stop Alpha in another app / The owner can be asked again after a Stop, see Alpha acting, and be told an approval was refused or a stop is unknown": [
         "e3b0c44298fc",
         "15f0b570abfa",
-        "e44744bd007c"
+        "fd002ce4f5d3"
       ]
     },
     "spec/app/control/profile.md": {
