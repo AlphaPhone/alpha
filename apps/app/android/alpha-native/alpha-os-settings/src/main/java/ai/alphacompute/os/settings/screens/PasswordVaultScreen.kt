@@ -118,6 +118,8 @@ fun PasswordVaultScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
                 onLockVault()
+            } else if (event == Lifecycle.Event.ON_RESUME) {
+                onRefresh()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -427,21 +429,34 @@ fun PasswordVaultScreen(
         }
 
         item(key = "autofill_header") {
-            SettingsSectionHeader(title = "Autofill & Credential Manager")
+            SettingsSectionHeader(title = "Autofill")
         }
 
         item(key = "autofill_group") {
+            val isAlphaAutofillActive = state.autofill.autofillSelection == "this-app"
             val autofillLabel = when (state.autofill.autofillSelection) {
-                "this-app" -> "Alpha Phone"
+                "this-app" -> "Active"
                 "proton" -> "Proton Pass"
-                "other" -> state.autofill.autofillServicePackage.ifBlank { "Other service" }
-                "none" -> "None"
-                else -> "Unknown"
+                "other" -> state.autofill.autofillServicePackage.ifBlank { "Other" }
+                "none" -> "Off"
+                else -> "Off"
             }
             val autofillTone = when (state.autofill.autofillSelection) {
                 "this-app", "proton" -> StatusTone.Ok
                 "other" -> StatusTone.Active
                 else -> StatusTone.Neutral
+            }
+            val autofillSummary = when {
+                !state.autofill.autofillSupported ->
+                    "Autofill is not supported on this device"
+                isAlphaAutofillActive ->
+                    "Alpha Password Vault fills and saves logins across apps and browsers"
+                state.autofill.autofillSelection == "proton" ->
+                    "Proton Pass is active. Switch to Alpha Password Vault anytime."
+                state.autofill.autofillSelection == "other" ->
+                    "Active provider: ${state.autofill.autofillServicePackage.ifBlank { "Other service" }}"
+                else ->
+                    "Enable Alpha Password Vault to fill and save logins across apps and browsers"
             }
             val credLabel = when (state.autofill.credentialManagerStatus) {
                 "held" -> "Alpha active"
@@ -459,12 +474,8 @@ fun PasswordVaultScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Android AutofillService",
-                        summary = if (state.autofill.autofillSupported) {
-                            "Active provider: $autofillLabel"
-                        } else {
-                            "Android Autofill framework is not supported on this device"
-                        },
+                        title = "Autofill service",
+                        summary = autofillSummary,
                         leadingIcon = Icons.Rounded.Key,
                         showChevron = true,
                         onClick = { onOpenAutofillSettings(false) },
@@ -472,6 +483,37 @@ fun PasswordVaultScreen(
                             StatusPill(label = autofillLabel, tone = autofillTone)
                         },
                     )
+                }
+                if (state.autofill.autofillSupported) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 12.dp),
+                        ) {
+                            if (isAlphaAutofillActive) {
+                                OutlinedButton(
+                                    onClick = { onOpenAutofillSettings(false) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text("Change autofill service")
+                                }
+                            } else {
+                                Button(
+                                    onClick = { onOpenAutofillSettings(false) },
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Key,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Enable Alpha autofill")
+                                }
+                            }
+                        }
+                    }
                 }
                 item {
                     SettingsActionRow(

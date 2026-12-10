@@ -3,4 +3,5 @@
     <string name="ia_settings_title">Alpha OS</string>
     <string name="ia_settings_summary">Account, AI Keys, Passwords, Updates, Phone Use, Themes</string>
     <string name="welcome_setup_title">Alpha Welcome Setup</string>
+    <string name="autofill_service_label">Alpha Password Vault</string>
 </resources>

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="config_defaultAutofillService" translatable="false">ai.alphacompute.os.settings/ai.alphacompute.os.settings.vault.AlphaAutofillService</string>
+</resources>
