@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "project": "packages/apps/Launcher3",
+  "revision": "c612e6ece389f21c40f8cb9cd9a4b44239f00009",
+  "patch": "alpha-disable-discovery-bounce.patch",
+  "patchSha256": "6572dff18a8ce01baa01678e17ce51629d9a23981e7f4c5671a69217550b8149",
+  "files": [
+    {
+      "path": "src/com/android/launcher3/allapps/DiscoveryBounce.java",
+      "beforeSha256": "e826ccc9c314b2b9fa5066e1aac210a6963310ed3c53b0bba429d27dc093f18b",
+      "afterSha256": "7150443448d0b9696b129fff75c99b2ba46c55fb1859c4323c10bfe55c733893",
+      "url": "https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/src/com/android/launcher3/allapps/DiscoveryBounce.java"
+    }
+  ]
+}

@@ -2028,7 +2028,7 @@ function writeAlphaNextRolesOverlay(
   };
 }
 
-/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and pinning AlphaAssistant. */
+/** Rewrites Launcher3 partner_default_layout.xml in place for native-suite images, replacing skipped thin icons and ensuring AlphaAssistant is placed on page 0. */
 export function renderNativePartnerDefaultLayout(baseXml: string): string {
   let updated = baseXml;
   for (const spec of NATIVE_SUITE_APKS) {
@@ -2042,19 +2042,15 @@ export function renderNativePartnerDefaultLayout(baseXml: string): string {
   }
   const assistant = NATIVE_SUITE_APKS.find((spec) => spec.moduleName === "AlphaAssistant");
   if (assistant !== undefined && assistant.launcherActivity !== null && !updated.includes(`packageName="${assistant.applicationId}"`)) {
-    const pinnedHotseat = [
+    const pinnedAssistant = [
       "    <favorite",
       `        className="${assistant.launcherActivity}"`,
       `        packageName="${assistant.applicationId}"`,
-      '        container="-101"',
-      '        screen="2"',
+      '        screen="0"',
       '        x="2"',
-      '        y="0" />',
+      '        y="3" />',
     ].join("\n");
-    const messagesDockTag = /(<favorite\b[^>]*packageName="ai\.alphacompute\.native\.messages"[^>]*container="-101"[^>]*\/>)/;
-    updated = messagesDockTag.test(updated)
-      ? updated.replace(messagesDockTag, `$1\n${pinnedHotseat}`)
-      : updated.replace("</favorites>", `${pinnedHotseat}\n</favorites>`);
+    updated = updated.replace("</favorites>", `${pinnedAssistant}\n</favorites>`);
   }
   return updated;
 }
