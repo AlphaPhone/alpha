@@ -639,6 +639,14 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isSensitiveHidden());
             assertFalse(controller.isRootVisible());
 
+            controller.onForegroundWindowChanged("com.x8bit.bitwarden", "", false, false);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            controller.onForegroundWindowChanged("", "", false, false);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
             drainFrame();
             assertFalse(controller.isSensitiveHidden());
@@ -750,6 +758,11 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isRootVisible());
 
             controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            controller.onForegroundWindowChanged("", "", false, false);
             drainFrame();
             assertFalse(controller.isSensitiveHidden());
             assertTrue(controller.isRootVisible());
@@ -1076,6 +1089,8 @@ public final class AlphaOgOverlayDockTest {
 
             controller.onOverlayEnvironmentChanged(true, false, false);
             drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(160));
+            drainFrame();
             assertTrue(controller.isSystemOverlayHidden());
             assertFalse(controller.isRootVisible());
 
@@ -1087,6 +1102,8 @@ public final class AlphaOgOverlayDockTest {
             assertTrue(controller.isRootVisible());
 
             controller.onOverlayEnvironmentChanged(false, true, false);
+            drainFrame();
+            ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(160));
             drainFrame();
             assertTrue(controller.isExternalImeVisible());
             assertFalse(controller.isRootVisible());

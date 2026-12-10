@@ -74,13 +74,24 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_mail_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_mail_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
+        views.setInt(R.id.alpha_mail_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
+        views.setInt(R.id.alpha_mail_status, "setBackgroundResource", palette.chipBackgroundRes());
         views.setInt(R.id.alpha_mail_widget_icon, "setColorFilter", palette.accentColor());
-        views.setTextColor(R.id.alpha_mail_eyebrow, palette.mutedColor());
+        views.setImageViewResource(R.id.alpha_mail_divider, palette.dividerDrawableRes());
+        views.setInt(R.id.alpha_mail_footer_chevron, "setColorFilter", palette.mutedColor());
+        views.setTextColor(R.id.alpha_mail_eyebrow, palette.foregroundColor());
         views.setTextColor(R.id.alpha_mail_status, palette.mutedColor());
         views.setTextColor(R.id.alpha_mail_subject, palette.foregroundColor());
         views.setTextColor(R.id.alpha_mail_sender, palette.mutedColor());
+        views.setTextColor(R.id.alpha_mail_footer_label, palette.mutedColor());
 
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        int unreadCount = cache.getInt(KEY_UNREAD_COUNT, 0);
+        views.setInt(
+            R.id.alpha_mail_footer_dot,
+            "setColorFilter",
+            unreadCount > 0 ? palette.accentColor() : palette.mutedColor()
+        );
         views.setTextViewText(
             R.id.alpha_mail_status,
             AlphaWidgetTheme.readOrDefault(
@@ -102,11 +113,15 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_SENDER,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_sender, "Tap to open Inbox")
+                AlphaWidgetTheme.stringOrFallback(
+                    context,
+                    R.string.alpha_mail_widget_default_sender,
+                    "Sign in or link Google to preview unread mail"
+                )
             )
         );
 
-        String badge = AlphaWidgetTheme.formatUnreadBadge(cache.getInt(KEY_UNREAD_COUNT, 0));
+        String badge = AlphaWidgetTheme.formatUnreadBadge(unreadCount);
         if (badge.isEmpty()) {
             views.setViewVisibility(R.id.alpha_mail_badge, View.GONE);
         } else {

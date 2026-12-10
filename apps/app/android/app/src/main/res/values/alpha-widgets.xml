@@ -9,8 +9,17 @@
 
     <string name="alpha_day_widget_label">Alpha Day</string>
     <string name="alpha_day_widget_description">Date and live Alpha summary card</string>
-    <string name="alpha_day_widget_default_summary">Ask Alpha</string>
-    <string name="alpha_day_widget_default_meta">Tap to view your day</string>
+    <string name="alpha_day_widget_eyebrow_sub">Schedule &amp; reminders</string>
+    <string name="alpha_day_widget_status_today">Today</string>
+    <string name="alpha_day_widget_status_synced">Live</string>
+    <string name="alpha_day_widget_preview_dow" />
+    <string name="alpha_day_widget_preview_num" />
+    <string name="alpha_day_widget_preview_weekday">Today</string>
+    <string name="alpha_day_widget_preview_date" />
+    <string name="alpha_day_widget_default_summary">Your day at a glance</string>
+    <string name="alpha_day_widget_default_meta">Calendar and reminders ready</string>
+    <string name="alpha_day_widget_footer">Open Calendar</string>
+    <string name="alpha_day_widget_ask_cta">Ask Alpha</string>
 
     <string name="alpha_search_widget_label">Ask Alpha</string>
     <string name="alpha_search_widget_description">Quick Ask Alpha text and voice bar</string>
@@ -23,13 +32,15 @@
     <string name="alpha_comms_widget_default_status">Ready</string>
     <string name="alpha_comms_widget_default_headline">All caught up</string>
     <string name="alpha_comms_widget_default_detail">Messages, Calls, Telegram, Slack, Signal</string>
+    <string name="alpha_comms_widget_footer">Open Messages</string>
 
     <string name="alpha_mail_widget_label">Alpha Inbox</string>
     <string name="alpha_mail_widget_description">Latest unread email summary from Alpha Inbox</string>
     <string name="alpha_mail_widget_eyebrow">Inbox</string>
     <string name="alpha_mail_widget_default_status">Ready</string>
     <string name="alpha_mail_widget_default_subject">Connect your inbox</string>
-    <string name="alpha_mail_widget_default_sender">Tap to open Inbox</string>
+    <string name="alpha_mail_widget_default_sender">Sign in or link Google to preview unread mail</string>
+    <string name="alpha_mail_widget_footer">Open Inbox</string>
 
     <string name="alpha_clock_widget_label">Alpha Clock</string>
     <string name="alpha_clock_widget_description">Live clock, next alarm, and active timer card</string>
@@ -42,5 +53,6 @@
     <string name="alpha_brief_widget_eyebrow">Daily Brief</string>
     <string name="alpha_brief_widget_default_status">Notes &amp; Reminders</string>
     <string name="alpha_brief_widget_default_summary">Your daily brief</string>
-    <string name="alpha_brief_widget_default_detail">Tap to open Notes and reminders</string>
+    <string name="alpha_brief_widget_default_detail">Pinned notes, reminders, and morning summaries</string>
+    <string name="alpha_brief_widget_footer">Open Notes</string>
 </resources>

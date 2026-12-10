@@ -2,6 +2,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/alpha_comms_widget_description"
     android:initialLayout="@layout/alpha_comms_widget"
+    android:previewLayout="@layout/alpha_comms_widget"
     android:minHeight="110dp"
     android:minWidth="250dp"
     android:resizeMode="horizontal|vertical"

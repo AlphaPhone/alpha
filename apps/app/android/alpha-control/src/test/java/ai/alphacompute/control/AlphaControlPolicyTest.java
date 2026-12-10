@@ -893,6 +893,15 @@ public final class AlphaControlPolicyTest {
             "matching explicit and leased packages resolve cleanly"
         );
         check(
+            "com.android.launcher3.Launcher".equals(AlphaAccessibilityService.resolveNextActivity(
+                "com.android.launcher3",
+                "com.android.launcher3",
+                "com.android.launcher3.Launcher",
+                "com.android.launcher3.allapps.DiscoveryBounce"
+            )),
+            "DiscoveryBounce floating view does not overwrite Launcher activity"
+        );
+        check(
             AlphaUiControlExecutor.resolveLeasedPackage("com.android.chrome", "org.mozilla.firefox") == null,
             "mismatched explicit package returns null"
         );

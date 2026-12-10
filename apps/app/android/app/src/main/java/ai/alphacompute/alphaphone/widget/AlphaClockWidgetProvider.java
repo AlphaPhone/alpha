@@ -108,16 +108,37 @@ public final class AlphaClockWidgetProvider extends AppWidgetProvider {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_clock_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_clock_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
+        views.setInt(R.id.alpha_clock_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
+        views.setInt(R.id.alpha_clock_date, "setBackgroundResource", palette.chipBackgroundRes());
+        views.setInt(R.id.alpha_clock_status_chip, "setBackgroundResource", palette.chipBackgroundRes());
         views.setInt(R.id.alpha_clock_widget_icon, "setColorFilter", palette.accentColor());
-        views.setTextColor(R.id.alpha_clock_eyebrow, palette.mutedColor());
+        views.setInt(R.id.alpha_clock_footer_chevron, "setColorFilter", palette.mutedColor());
+        views.setTextColor(R.id.alpha_clock_eyebrow, palette.foregroundColor());
         views.setTextColor(R.id.alpha_clock_date, palette.mutedColor());
         views.setTextColor(R.id.alpha_clock_time, palette.foregroundColor());
 
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         String activeSummary = cache.getString(KEY_ACTIVE_SUMMARY, null);
         boolean hasActiveTimer = activeSummary != null && !activeSummary.isBlank();
-        views.setTextColor(R.id.alpha_clock_status, hasActiveTimer ? palette.accentColor() : palette.mutedColor());
-        views.setTextViewText(R.id.alpha_clock_status, resolveStatusLine(context));
+        String statusLine = resolveStatusLine(context);
+        String defaultStatus = AlphaWidgetTheme.stringOrFallback(
+            context,
+            R.string.alpha_clock_widget_default_status,
+            "No alarms set"
+        );
+        boolean hasScheduledAlarm = !hasActiveTimer && !defaultStatus.equals(statusLine);
+        views.setInt(
+            R.id.alpha_clock_status_dot,
+            "setColorFilter",
+            (hasActiveTimer || hasScheduledAlarm) ? palette.accentColor() : palette.mutedColor()
+        );
+        views.setTextColor(
+            R.id.alpha_clock_status,
+            hasActiveTimer
+                ? palette.accentColor()
+                : (hasScheduledAlarm ? palette.foregroundColor() : palette.mutedColor())
+        );
+        views.setTextViewText(R.id.alpha_clock_status, statusLine);
 
         AlphaWidgetTheme.LaunchTarget nativeTarget = AlphaWidgetTheme.resolveClockTarget(
             pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)

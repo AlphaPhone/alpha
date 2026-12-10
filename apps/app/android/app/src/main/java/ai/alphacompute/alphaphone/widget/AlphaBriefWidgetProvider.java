@@ -65,11 +65,17 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_brief_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_brief_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
+        views.setInt(R.id.alpha_brief_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
+        views.setInt(R.id.alpha_brief_status, "setBackgroundResource", palette.chipBackgroundRes());
         views.setInt(R.id.alpha_brief_widget_icon, "setColorFilter", palette.accentColor());
-        views.setTextColor(R.id.alpha_brief_eyebrow, palette.mutedColor());
+        views.setImageViewResource(R.id.alpha_brief_divider, palette.dividerDrawableRes());
+        views.setInt(R.id.alpha_brief_footer_dot, "setColorFilter", palette.accentColor());
+        views.setInt(R.id.alpha_brief_footer_chevron, "setColorFilter", palette.mutedColor());
+        views.setTextColor(R.id.alpha_brief_eyebrow, palette.foregroundColor());
         views.setTextColor(R.id.alpha_brief_status, palette.mutedColor());
         views.setTextColor(R.id.alpha_brief_summary, palette.foregroundColor());
         views.setTextColor(R.id.alpha_brief_detail, palette.mutedColor());
+        views.setTextColor(R.id.alpha_brief_footer_label, palette.mutedColor());
 
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
         views.setTextViewText(
@@ -96,7 +102,7 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
                 AlphaWidgetTheme.stringOrFallback(
                     context,
                     R.string.alpha_brief_widget_default_detail,
-                    "Tap to open Notes and reminders"
+                    "Pinned notes, reminders, and morning summaries"
                 )
             )
         );

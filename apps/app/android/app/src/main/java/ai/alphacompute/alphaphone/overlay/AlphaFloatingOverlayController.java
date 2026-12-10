@@ -733,6 +733,7 @@ public final class AlphaFloatingOverlayController implements
     private volatile boolean keyguardHidden;
     private volatile boolean sensitiveHidden;
     private boolean systemOverlayHidden;
+    private boolean envHideAnimating;
     private boolean externalImeVisible;
     private boolean bottomInteractiveControls;
     private boolean dockStowed;
@@ -1563,42 +1564,46 @@ public final class AlphaFloatingOverlayController implements
     ) {
         boolean hasPackage = packageName != null && !packageName.isBlank();
         boolean protectedWindow = protectedScreen || isPermissionController(packageName);
-        boolean hiddenAmbient = hasPackage && ALWAYS_HIDE_PACKAGES.contains(packageName);
         String cleanPkg = hasPackage ? packageName.trim() : "";
         String cleanAct = activityName == null ? "" : activityName.trim();
         mainHandler.post(() -> {
             String previousPkg = foregroundPackage;
-            String effectiveAct = !cleanAct.isEmpty()
-                ? cleanAct
-                : (cleanPkg.equals(foregroundPackage) ? foregroundActivity : "");
-            boolean assistantHidden = isFullScreenAssistantSurface(cleanPkg);
+            boolean transientEmptyPkg = !hasPackage && !protectedWindow && !previousPkg.isEmpty();
+            String effectivePkg = transientEmptyPkg ? previousPkg : cleanPkg;
+            String effectiveAct = transientEmptyPkg
+                ? foregroundActivity
+                : (!cleanAct.isEmpty()
+                    ? cleanAct
+                    : (effectivePkg.equals(foregroundPackage) ? foregroundActivity : ""));
+            boolean hiddenAmbient = ALWAYS_HIDE_PACKAGES.contains(effectivePkg);
+            boolean assistantHidden = isFullScreenAssistantSurface(effectivePkg);
             boolean wasAssistantHidden = assistantForegroundHidden;
             boolean wasCameraHidden = foregroundAppMode == AppMode.CAMERA
                 && mode == Mode.PILL && !controlActive && !isVoiceSessionActive();
-            AppMode nextAppMode = resolveAppMode(cleanPkg, effectiveAct);
-            boolean enteringHome = AlphaDockLayoutPolicy.isHomeLauncherPackage(cleanPkg)
-                && !cleanPkg.equals(previousPkg);
-            if (!cleanPkg.equals(previousPkg)) {
+            AppMode nextAppMode = resolveAppMode(effectivePkg, effectiveAct);
+            boolean enteringHome = AlphaDockLayoutPolicy.isHomeLauncherPackage(effectivePkg)
+                && !effectivePkg.equals(previousPkg);
+            if (!effectivePkg.equals(previousPkg)) {
                 appBarStowDeclined = false;
             }
             if (enteringHome) {
                 bottomInteractiveControls = false;
-            } else if (AlphaDockLayoutPolicy.isBrowserPackage(cleanPkg)) {
+            } else if (AlphaDockLayoutPolicy.isBrowserPackage(effectivePkg)) {
                 bottomInteractiveControls = false;
             }
-            boolean recentsOrSysUi = AlphaAccessibilityService.isRecentsOrSystemUiActivity(cleanPkg, effectiveAct);
+            boolean recentsOrSysUi = AlphaAccessibilityService.isRecentsOrSystemUiActivity(effectivePkg, effectiveAct);
             keyguardHidden = isDeviceLocked();
-            foregroundConfirmed = hasPackage;
-            foregroundPackage = cleanPkg;
+            foregroundConfirmed = hasPackage || transientEmptyPkg;
+            foregroundPackage = effectivePkg;
             foregroundActivity = effectiveAct;
             foregroundAppMode = nextAppMode;
             boolean nextCameraHidden = nextAppMode == AppMode.CAMERA
                 && mode == Mode.PILL && !controlActive && !isVoiceSessionActive();
             chatClient.setForegroundAppMode(nextAppMode.wireName());
             boolean ownerSheet = mode == Mode.SHEET && coreAssistVisit != null
-                && coreAssistVisit.currentLocalAssistant(packageName);
+                && coreAssistVisit.currentLocalAssistant(effectivePkg);
             boolean shouldHide = protectedWindow
-                || isCurrentSurfaceOnboarding(cleanPkg, effectiveAct)
+                || isCurrentSurfaceOnboarding(effectivePkg, effectiveAct)
                 || (hiddenAmbient && !ownerSheet);
             sensitiveHidden = shouldHide;
             assistantForegroundHidden = assistantHidden;
@@ -1607,7 +1612,7 @@ public final class AlphaFloatingOverlayController implements
                 cancelDockAnchorTransition();
                 cancelPendingEnvRestore();
                 systemOverlayHidden = true;
-            } else if (!cleanPkg.isEmpty() && !AlphaDockLayoutPolicy.isHomeLauncherPackage(cleanPkg) && systemOverlayHidden) {
+            } else if (!effectivePkg.isEmpty() && !AlphaDockLayoutPolicy.isHomeLauncherPackage(effectivePkg) && systemOverlayHidden) {
                 systemOverlayHidden = false;
             }
             if (shouldHide) {
@@ -1871,16 +1876,20 @@ public final class AlphaFloatingOverlayController implements
         cancelPendingEnvRestore();
         cancelPendingPlacementSettle();
         cancelDockAnchorTransition();
+        envHideAnimating = false;
         if (pillRingFrame != null) {
-            pillRingFrame.animate().cancel();
             pillRingFrame.animate().setListener(null);
+            pillRingFrame.animate().cancel();
             pillRingFrame.setAlpha(1f);
             pillRingFrame.setScaleX(1f);
             pillRingFrame.setScaleY(1f);
             pillRingFrame.setTranslationY(0f);
         }
         if (rootView != null && mode != Mode.SHEET && rootView.getVisibility() == View.VISIBLE) {
-            rootView.setVisibility(View.INVISIBLE);
+            systemOverlayHidden = nextSystemOverlayHidden;
+            externalImeVisible = nextExternalImeVisible;
+            applyVisibilityState();
+            return;
         }
         Runnable applyRestore = () -> {
             pendingEnvRestoreTask = null;
@@ -1926,8 +1935,9 @@ public final class AlphaFloatingOverlayController implements
         cancelDockAnchorTransition();
         long dur = AlphaOverlayMotion.resolveDuration(appContext, ENV_HIDE_DURATION_MS);
         if (dur <= 0L || !pillRingFrame.isLaidOut() || rootView.getVisibility() != View.VISIBLE) {
-            pillRingFrame.animate().cancel();
+            envHideAnimating = false;
             pillRingFrame.animate().setListener(null);
+            pillRingFrame.animate().cancel();
             pillRingFrame.setAlpha(1f);
             pillRingFrame.setScaleX(1f);
             pillRingFrame.setScaleY(1f);
@@ -1935,8 +1945,9 @@ public final class AlphaFloatingOverlayController implements
             applyVisibilityState();
             return;
         }
-        pillRingFrame.animate().cancel();
         pillRingFrame.animate().setListener(null);
+        pillRingFrame.animate().cancel();
+        envHideAnimating = true;
         updateDockPassThroughFlagsOnly(true);
         pillRingFrame.animate()
             .alpha(0f)
@@ -1949,9 +1960,11 @@ public final class AlphaFloatingOverlayController implements
 
                 @Override public void onAnimationCancel(Animator animation) {
                     cancelled = true;
+                    envHideAnimating = false;
                 }
 
                 @Override public void onAnimationEnd(Animator animation) {
+                    envHideAnimating = false;
                     if (pillRingFrame != null) {
                         pillRingFrame.animate().setListener(null);
                         pillRingFrame.setAlpha(1f);
@@ -3062,6 +3075,7 @@ public final class AlphaFloatingOverlayController implements
             int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), nav.bottom);
             int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), status.top);
             boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
+            boolean imeChanged = ime.bottom != imeBottomInsetPx;
             navBottomInsetPx = measuredNav;
             statusTopInsetPx = measuredStatus;
             imeBottomInsetPx = ime.bottom;
@@ -3071,7 +3085,9 @@ public final class AlphaFloatingOverlayController implements
             if (insetsChanged && mode != Mode.SHEET) {
                 updateWindowParamsForCurrentMode();
             }
-            applyVisibilityState();
+            if ((insetsChanged || imeChanged) && !envHideAnimating) {
+                applyVisibilityState();
+            }
             return insets;
         });
         host.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
@@ -3100,6 +3116,7 @@ public final class AlphaFloatingOverlayController implements
         cancelPendingWindowHandover();
         clearPendingKeyboardFocus();
         cancelPendingEnvRestore();
+        envHideAnimating = false;
         cancelPendingPlacementSettle();
         cancelDockAnchorTransition();
         if (sheetCard != null) sheetCard.animate().cancel();
@@ -3253,6 +3270,7 @@ public final class AlphaFloatingOverlayController implements
             int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), nav.bottom);
             int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), status.top);
             boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
+            boolean imeChanged = ime.bottom != imeBottomInsetPx;
             navBottomInsetPx = measuredNav;
             statusTopInsetPx = measuredStatus;
             imeBottomInsetPx = ime.bottom;
@@ -3262,7 +3280,9 @@ public final class AlphaFloatingOverlayController implements
             if (insetsChanged && mode != Mode.SHEET) {
                 updateWindowParamsForCurrentMode();
             }
-            applyVisibilityState();
+            if ((insetsChanged || imeChanged) && !envHideAnimating) {
+                applyVisibilityState();
+            }
             return insets;
         });
 

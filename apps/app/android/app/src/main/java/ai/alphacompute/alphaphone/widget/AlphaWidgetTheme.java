@@ -92,6 +92,22 @@ public final class AlphaWidgetTheme {
         public boolean isCuratedPack() {
             return id != null && !id.isEmpty();
         }
+
+        public int chipBackgroundRes() {
+            return isDark ? R.drawable.alpha_widget_chip_dark : R.drawable.alpha_widget_chip_light;
+        }
+
+        public int tileBackgroundRes() {
+            return isDark ? R.drawable.alpha_widget_tile_dark : R.drawable.alpha_widget_tile_light;
+        }
+
+        public int iconPlateBackgroundRes() {
+            return isDark ? R.drawable.alpha_widget_icon_plate_dark : R.drawable.alpha_widget_icon_plate_light;
+        }
+
+        public int dividerDrawableRes() {
+            return isDark ? R.drawable.alpha_widget_divider_dark : R.drawable.alpha_widget_divider_light;
+        }
     }
 
     /** Resolved Activity launch target for a Home widget tap, or null when falling back to Core overlay. */

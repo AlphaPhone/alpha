@@ -16,6 +16,7 @@ import java.util.Locale;
 public final class AlphaDayWidgetProvider extends AppWidgetProvider {
     public static final String ACTION_REFRESH = "ai.alphacompute.alphaphone.widget.DAY_REFRESH";
     public static final String ACTION_OPEN_DAY = "ai.alphacompute.alphaphone.widget.DAY_OPEN";
+    public static final String ACTION_OPEN_ASK = "ai.alphacompute.alphaphone.widget.DAY_ASK";
 
     private static final String KEY_SUMMARY_TITLE = "day_summary_title";
     private static final String KEY_SUMMARY_SUBTITLE = "day_summary_subtitle";
@@ -37,6 +38,12 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
                 pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)
             );
             AlphaWidgetTheme.launchOrFallbackOverlay(context, target, "day-widget", false);
+        } else if (ACTION_OPEN_ASK.equals(action)) {
+            AlphaWidgetTheme.LaunchTarget target = AlphaWidgetTheme.resolveSearchTarget(
+                false,
+                pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)
+            );
+            AlphaWidgetTheme.launchOrFallbackOverlay(context, target, "day-widget-ask", false);
         }
     }
 
@@ -61,25 +68,55 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_day_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_day_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
+        views.setInt(R.id.alpha_day_date_tile, "setBackgroundResource", palette.tileBackgroundRes());
+        views.setInt(R.id.alpha_day_status_pill, "setBackgroundResource", palette.chipBackgroundRes());
+        views.setInt(R.id.alpha_day_ask_chip, "setBackgroundResource", palette.chipBackgroundRes());
         views.setInt(R.id.alpha_day_widget_mark, "setColorFilter", palette.accentColor());
+        views.setInt(R.id.alpha_day_status_dot, "setColorFilter", palette.accentColor());
+        views.setImageViewResource(R.id.alpha_day_divider, palette.dividerDrawableRes());
+        views.setInt(R.id.alpha_day_footer_chevron, "setColorFilter", palette.mutedColor());
+        views.setInt(R.id.alpha_day_ask_icon, "setColorFilter", palette.accentColor());
+        views.setTextColor(R.id.alpha_day_badge_dow, palette.accentColor());
+        views.setTextColor(R.id.alpha_day_badge_num, palette.foregroundColor());
         views.setTextColor(R.id.alpha_day_weekday, palette.mutedColor());
         views.setTextColor(R.id.alpha_day_date, palette.foregroundColor());
+        views.setTextColor(R.id.alpha_day_eyebrow_sub, palette.mutedColor());
+        views.setTextColor(R.id.alpha_day_status_label, palette.foregroundColor());
         views.setTextColor(R.id.alpha_day_summary, palette.foregroundColor());
         views.setTextColor(R.id.alpha_day_meta, palette.mutedColor());
+        views.setTextColor(R.id.alpha_day_footer_label, palette.mutedColor());
+        views.setTextColor(R.id.alpha_day_ask_label, palette.foregroundColor());
 
         Date now = new Date();
-        String weekday = new SimpleDateFormat("EEEE", Locale.getDefault()).format(now);
-        String dateText = new SimpleDateFormat("MMM d", Locale.getDefault()).format(now);
+        Locale locale = Locale.getDefault();
+        String shortDow = new SimpleDateFormat("EEE", locale).format(now).toUpperCase(locale);
+        String dayNum = new SimpleDateFormat("d", locale).format(now);
+        String weekday = new SimpleDateFormat("EEEE", locale).format(now);
+        String dateText = new SimpleDateFormat("MMM d", locale).format(now);
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);
+        String cachedSummary = cache.getString(KEY_SUMMARY_TITLE, null);
+        boolean hasLiveSummary = cachedSummary != null && !cachedSummary.isBlank();
 
+        views.setTextViewText(R.id.alpha_day_badge_dow, shortDow);
+        views.setTextViewText(R.id.alpha_day_badge_num, dayNum);
         views.setTextViewText(R.id.alpha_day_weekday, weekday);
         views.setTextViewText(R.id.alpha_day_date, dateText);
+        views.setTextViewText(
+            R.id.alpha_day_status_label,
+            hasLiveSummary
+                ? AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_day_widget_status_synced, "Live")
+                : AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_day_widget_status_today, "Today")
+        );
         views.setTextViewText(
             R.id.alpha_day_summary,
             AlphaWidgetTheme.readOrDefault(
                 cache,
                 KEY_SUMMARY_TITLE,
-                AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_day_widget_default_summary, "Ask Alpha")
+                AlphaWidgetTheme.stringOrFallback(
+                    context,
+                    R.string.alpha_day_widget_default_summary,
+                    "Your day at a glance"
+                )
             )
         );
         views.setTextViewText(
@@ -90,7 +127,7 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
                 AlphaWidgetTheme.stringOrFallback(
                     context,
                     R.string.alpha_day_widget_default_meta,
-                    "Tap to view your day"
+                    "Calendar and reminders ready"
                 )
             )
         );
@@ -101,6 +138,14 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
         Intent fallbackBroadcast = new Intent(context, AlphaDayWidgetProvider.class).setAction(ACTION_OPEN_DAY);
         PendingIntent pendingOpen = AlphaWidgetTheme.buildPendingIntent(context, 101, nativeTarget, fallbackBroadcast);
         views.setOnClickPendingIntent(R.id.alpha_day_widget_root, pendingOpen);
+
+        AlphaWidgetTheme.LaunchTarget askTarget = AlphaWidgetTheme.resolveSearchTarget(
+            false,
+            pkg -> AlphaWidgetTheme.isTrustedCompanionInstalled(context, pkg)
+        );
+        Intent askFallback = new Intent(context, AlphaDayWidgetProvider.class).setAction(ACTION_OPEN_ASK);
+        PendingIntent pendingAsk = AlphaWidgetTheme.buildPendingIntent(context, 102, askTarget, askFallback);
+        views.setOnClickPendingIntent(R.id.alpha_day_ask_chip, pendingAsk);
         return views;
     }
 }
