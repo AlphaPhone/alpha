@@ -3068,9 +3068,9 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(staleChecked.ok ? [] : staleChecked.problems).toContainEqual(expect.stringContaining("config_defaultDialer"));
     rmSync(join(output, "launcher-features/telephony-defaults"), { recursive: true });
 
-    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(20);
     expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(5);
-    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(4);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.browser"[\s\S]*?container="-101"[\s\S]*?screen="2"[\s\S]*?x="2"[\s\S]*?y="0"/);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.signal"[\s\S]*?container="-101"[\s\S]*?screen="3"[\s\S]*?x="3"[\s\S]*?y="0"/);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.camera"[\s\S]*?container="-101"[\s\S]*?screen="4"[\s\S]*?x="4"[\s\S]*?y="0"/);
@@ -3084,6 +3084,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       'packageName="ai.alphacompute.native.camera"',
       'packageName="ai.alphacompute.os.settings"',
       'packageName="ai.alphacompute.native.assistant"',
+      'packageName="ai.alphacompute.native.wallet"',
+      'packageName="ai.alphacompute.native.contacts"',
     ]) {
       expect(partnerLayout).toContain(nativePkg);
     }
@@ -3092,8 +3094,6 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       'packageName="ai.alphacompute.messages"',
       'packageName="ai.alphacompute.notes"',
       'packageName="ai.alphacompute.settings"',
-      'packageName="ai.alphacompute.native.wallet"',
-      'packageName="ai.alphacompute.native.contacts"',
     ]) {
       expect(partnerLayout).not.toContain(omittedPkg);
     }
