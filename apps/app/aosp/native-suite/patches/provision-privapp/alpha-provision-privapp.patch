@@ -1,0 +1,13 @@
+diff --git a/data/etc/com.android.provision.xml b/data/etc/com.android.provision.xml
+index 68f8298..786eeac 100644
+--- a/data/etc/com.android.provision.xml
++++ b/data/etc/com.android.provision.xml
+@@ -19,5 +19,8 @@
+         <permission name="android.permission.WRITE_SECURE_SETTINGS"/>
+         <permission name="android.permission.DISPATCH_PROVISIONING_MESSAGE"/>
+         <permission name="android.permission.MASTER_CLEAR"/>
++        <permission name="android.permission.STATUS_BAR"/>
++        <permission name="android.permission.CHANGE_OVERLAY_PACKAGES"/>
++        <permission name="android.permission.MODIFY_DAY_NIGHT_MODE"/>
+     </privapp-permissions>
+ </permissions>

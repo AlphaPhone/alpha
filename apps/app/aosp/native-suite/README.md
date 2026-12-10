@@ -66,6 +66,16 @@ engine for browsing web pages).
   Each grant checks `mode == MODE_DEFAULT` and records its own `Settings.Secure` one-time marker so
   explicit owner allow/deny decisions and later revocations are always preserved. `REQUEST_INSTALL_PACKAGES`
   is never pre-granted (`ownersChoices`).
+- `patches/provision-oobe/` (`alpha-provision-oobe.patch`, applied idempotently by
+  `stagePixelNativeSuite` onto `packages/apps/Provision`) and its companion
+  `patches/provision-privapp/` (`alpha-provision-privapp.patch` onto
+  `frameworks/base/data/etc/com.android.provision.xml`) turn stock `com.android.provision/.DefaultActivity`
+  into a privileged first-boot OOBE trampoline for `ai.alphacompute.os.settings/.AlphaWelcomeActivity`
+  (`EXTRA_PROVISION_MODE=true`), locking SystemUI chrome during setup, preserving enterprise/managed/secondary-user
+  bypasses, failing safe after at most 2 attempts, and atomically writing first-boot theme, navigation,
+  assistant context (`assist_structure_enabled=1`, `assist_screenshot_enabled=1`), keyboard defaults,
+  `DEVICE_PROVISIONED=1`, and `USER_SETUP_COMPLETE=1` before disabling itself into Launcher3 Home
+  without altering `PROVISION_HOME` / `builtHomeProblems`.
 
 ## Image staging
 
