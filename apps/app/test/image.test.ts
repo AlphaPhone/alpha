@@ -2803,6 +2803,18 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(partnerLayout).not.toContain("AlphaSearchWidgetProvider");
     expect(launcherOverlayConfig).toContain('<bool name="config_alpha_qsb_ask_bar">false</bool>');
     expect(existsSync(join(output, "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png"))).toBe(true);
+    const brandingMk = readFileSync(join(output, "branding/branding.mk"), "utf8");
+    const audioMk = readFileSync(join(output, "branding/alpha-audio.mk"), "utf8");
+    expect(brandingMk).toContain("$(call inherit-product, $(alpha_branding_dir)/alpha-audio.mk)");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Ringtone.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/ringtones/Alpha_Ringtone.ogg");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Notification.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/notifications/Alpha_Notification.ogg");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Alarm.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/alarms/Alpha_Alarm.ogg");
+    expect(audioMk).toContain("ro.config.ringtone=Alpha_Ringtone.ogg");
+    expect(audioMk).toContain("ro.config.notification_sound=Alpha_Notification.ogg");
+    expect(audioMk).toContain("ro.config.alarm_alert=Alpha_Alarm.ogg");
+    for (const tone of ["Alpha_Ringtone.ogg", "Alpha_Notification.ogg", "Alpha_Alarm.ogg"]) {
+      expect(readFileSync(join(output, "branding/audio", tone)).subarray(0, 4).toString("ascii")).toBe("OggS");
+    }
     expect(partnerGridConfig).toContain('<integer name="grid_num_rows">5</integer>');
     expect(partnerGridConfig).toContain('<integer name="grid_num_columns">5</integer>');
     expect(partnerGridConfig).toContain('<dimen name="grid_icon_size_dp">48dp</dimen>');
