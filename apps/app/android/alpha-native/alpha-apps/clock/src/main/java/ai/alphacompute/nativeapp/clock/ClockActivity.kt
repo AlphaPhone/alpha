@@ -47,7 +47,6 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
     private lateinit var ringer: ClockRingerController
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: ClockStore
-    private var isActivityStarted by mutableStateOf(false)
     private var isActivityResumed by mutableStateOf(false)
     private var pendingRingtoneDraftVisit: Long? = null
     private var hasRequestedNotificationPermission = false
@@ -143,12 +142,8 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                     }
                 }
 
-                LaunchedEffect(isActivityStarted, uiState.ringingAlert) {
-                    if (isActivityStarted) {
-                        ringer.syncRinging(uiState.ringingAlert)
-                    } else {
-                        ringer.stop()
-                    }
+                LaunchedEffect(uiState.ringingAlert) {
+                    ringer.syncRinging(uiState.ringingAlert)
                 }
 
                 LaunchedEffect(
@@ -258,7 +253,6 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
 
     override fun onStart() {
         super.onStart()
-        isActivityStarted = true
         transport.connect()
         contextPublisher.connect()
     }
@@ -282,8 +276,6 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
     }
 
     override fun onStop() {
-        isActivityStarted = false
-        ringer.stop()
         contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()

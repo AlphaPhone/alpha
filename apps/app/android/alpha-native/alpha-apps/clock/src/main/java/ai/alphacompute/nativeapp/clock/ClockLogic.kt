@@ -669,9 +669,11 @@ class ClockStore(
         val loadedAlarms = persistence.loadAlarms()
             .map { alarm -> settleStaleLoadedAlarm(alarm, now, zone) }
             .sortedWith(compareBy<AlarmRecord> { it.hour }.thenBy { it.minute })
-        val loadedTimers = persistence.loadTimers().map { timer ->
-            settleStaleLoadedTimer(timer, now)
-        }
+        val storedTimers = persistence.loadTimers()
+        val loadedTimers = storedTimers.map { timer -> settleStaleLoadedTimer(timer, now) }
+        val missedTimers = storedTimers.zip(loadedTimers)
+            .filter { (stored, loaded) -> stored.status == TimerStatus.RUNNING && loaded.status == TimerStatus.IDLE }
+            .map { (_, loaded) -> loaded }
         val loadedCities = persistence.loadWorldCities()
         val loadedStopwatch = ClockJsonCodec.parseStopwatch(persistence.loadMeta(META_STOPWATCH_STATE))
             ?.let { fromRemoteStopwatch(it, now, monotonicClockMs()) }
@@ -684,7 +686,16 @@ class ClockStore(
             worldCities = loadedCities,
             canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
             nowEpochMs = now,
+            statusBanner = missedTimersBanner(missedTimers),
         )
+    }
+
+    private fun missedTimersBanner(timers: List<TimerRecord>): String? {
+        if (timers.isEmpty()) return null
+        val names = timers.joinToString(", ") { timer ->
+            timer.label.ifBlank { AlarmScheduleCalculator.formatTimerDuration(timer.durationMs) }
+        }
+        return "Missed timer: $names finished while Clock was closed"
     }
 
     private fun settleStaleLoadedAlarm(alarm: AlarmRecord, now: Long, zone: ZoneId): AlarmRecord {
@@ -1496,6 +1507,7 @@ class ClockStore(
         val mono = monotonicClockMs()
         var newlyFinishedTimers: List<TimerRecord> = emptyList()
         var staleExpiredTimerIds: List<String> = emptyList()
+        var missedTimers: List<TimerRecord> = emptyList()
         _uiState.update { state ->
             val updatedTimers = state.timers.map { timer ->
                 if (timer.status == TimerStatus.RUNNING && timer.endEpochMs > 0L) {
@@ -1504,6 +1516,7 @@ class ClockStore(
                         val settled = if (now - timer.endEpochMs > STALE_EXPIRED_TIMER_GRACE_MS) {
                             staleExpiredTimerIds = staleExpiredTimerIds + timer.id
                             timer.copy(remainingMs = timer.durationMs, endEpochMs = 0L, status = TimerStatus.IDLE)
+                                .also { missedTimers = missedTimers + it }
                         } else {
                             timer.copy(remainingMs = 0L, endEpochMs = timer.endEpochMs, status = TimerStatus.RINGING)
                         }
@@ -1533,6 +1546,7 @@ class ClockStore(
                 stopwatch = updatedSw,
                 nowEpochMs = now,
                 canScheduleExactAlarms = scheduler.canScheduleExactAlarms(),
+                statusBanner = missedTimersBanner(missedTimers) ?: state.statusBanner,
             )
         }
         for (finished in newlyFinishedTimers) {
@@ -1896,10 +1910,23 @@ class ClockStore(
         for (remoteAlarm in remote.alarms) {
             if (remoteAlarm.id in pendingDelAlarms || remoteAlarm.id in remoteDeletedAlarms) continue
             val local = existingAlarmsById[remoteAlarm.id]
-            val resolved = if (local != null && remoteAlarm.id in dirtyAlarms) {
+            val merged = if (local != null && remoteAlarm.id in dirtyAlarms) {
                 local
             } else {
                 fromRemoteAlarm(remoteAlarm, local, now, zone)
+            }
+            val resolved = if (merged.enabled && !merged.isRinging && merged.nextTriggerEpochMs <= now) {
+                merged.copy(
+                    nextTriggerEpochMs = AlarmScheduleCalculator.computeNextTriggerEpochMs(
+                        hour = merged.hour,
+                        minute = merged.minute,
+                        daysMask = merged.daysMask,
+                        afterEpochMs = now,
+                        zone = zone,
+                    ),
+                )
+            } else {
+                merged
             }
             mergedAlarms[resolved.id] = resolved
             persistence.upsertAlarm(resolved)
@@ -1908,7 +1935,7 @@ class ClockStore(
             }
             when {
                 resolved.isRinging -> Unit
-                resolved.enabled && resolved.nextTriggerEpochMs > now -> scheduler.scheduleAlarm(resolved)
+                resolved.enabled -> scheduler.scheduleAlarm(resolved)
                 else -> scheduler.cancelAlarm(resolved.id)
             }
         }

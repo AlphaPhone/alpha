@@ -679,6 +679,10 @@ class ClockLogicTest {
         assertTrue(scheduler.canceledTimerIds.contains("stale-running-timer"))
         assertTrue(scheduler.canceledAlarmIds.contains("disabled-ringing-alarm"))
         assertTrue(scheduler.canceledAlarmIds.contains("stale-oneshot-alarm"))
+        assertEquals(
+            "Missed timer: Old pasta finished while Clock was closed",
+            store.uiState.value.statusBanner,
+        )
     }
 
     @Test
@@ -734,5 +738,11 @@ class ClockLogicTest {
         assertNull(store.uiState.value.ringingAlert)
         assertEquals(TimerStatus.IDLE, store.uiState.value.timers.single().status)
         assertTrue(scheduler.canceledTimerIds.contains(timer.id))
+
+        val missedTimer = requireNotNull(store.createAndStartTimer(30_000L, "Kettle"))
+        nowMs += 30_000L + ClockStore.STALE_EXPIRED_TIMER_GRACE_MS + 1_000L
+        store.tick()
+        assertEquals(TimerStatus.IDLE, store.uiState.value.timers.first { it.id == missedTimer.id }.status)
+        assertEquals("Missed timer: Kettle finished while Clock was closed", store.uiState.value.statusBanner)
     }
 }

@@ -605,6 +605,10 @@ class ClockAgentSyncTest {
         assertNull(store.uiState.value.ringingAlert)
         assertTrue(canceledAlarmIds.contains("agent-a1"))
         assertTrue(canceledTimerIds.contains("agent-t1"))
+        val overdueIdle = store.uiState.value.alarms.first { it.id == "agent-a1" }
+        assertTrue(overdueIdle.enabled)
+        assertTrue(overdueIdle.nextTriggerEpochMs > nowMs)
+        assertEquals(overdueIdle.nextTriggerEpochMs, scheduledAlarms.single { it.id == "agent-a1" }.nextTriggerEpochMs)
 
         deleteTimer = false
         includeOneShotStale = true
