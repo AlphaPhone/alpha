@@ -2,7 +2,6 @@ package ai.alphacompute.nativeapp.workflows
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
@@ -14,6 +13,7 @@ import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.content.Intent
 import android.os.Bundle
+import android.provider.AlarmClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
@@ -92,18 +92,20 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                     onStopExecution = { runId, wfId -> lifecycleScope.launch { store.stopExecution(runId, wfId) } },
                     onDecideApproval = { id, approve -> lifecycleScope.launch { store.decideApproval(id, approve) } },
                     onOpenNewTrigger = { store.openNewTriggerEditor() },
+                    onOpenDigestEditor = {
+                        store.openNewTriggerEditor(
+                            initialName = "Daily digest",
+                            initialInstructions = "Summarize my schedule and important messages.",
+                        )
+                    },
+                    onOpenClockAlarms = ::launchClockAlarms,
+                    onOpenPhoneReminders = ::launchPhoneReminders,
                     onOpenEditTrigger = { id -> store.openEditTriggerEditor(id) },
                     onDeleteTrigger = { id -> lifecycleScope.launch { store.deleteTrigger(id) } },
                     onUpdateDraft = store::updateEditorDraft,
                     onSaveDraft = { lifecycleScope.launch { store.saveEditorDraft() } },
                     onCloseEditor = store::closeEditor,
                     onClearNotice = store::clearStatusNotice,
-                    onAskAlpha = {
-                        AlphaCrossAppIntents.launchAskAlpha(
-                            context = this,
-                            initialPrompt = "Help me review or create a workflow",
-                        )
-                    },
                 )
 
                 SideEffect {
@@ -163,6 +165,30 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
             WorkflowsAgentOpenHandler.apply(store, verified) { routineId ->
                 lifecycleScope.launch { store.openRoutineDetail(routineId) }
             }
+        }
+    }
+
+    private fun launchClockAlarms() {
+        val alarmIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
+            `package` = "ai.alphacompute.native.clock"
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val launched = runCatching {
+            startActivity(alarmIntent)
+            true
+        }.getOrDefault(false)
+        if (!launched) {
+            runCatching {
+                startActivity(Intent(AlarmClock.ACTION_SHOW_ALARMS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            }
+        }
+    }
+
+    private fun launchPhoneReminders() {
+        val launcher = packageManager.getLaunchIntentForPackage("ai.alphacompute.native.reminders")
+        if (launcher != null) {
+            launcher.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { startActivity(launcher) }
         }
     }
 }

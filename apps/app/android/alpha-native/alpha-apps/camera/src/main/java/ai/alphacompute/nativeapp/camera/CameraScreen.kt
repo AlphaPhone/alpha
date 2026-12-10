@@ -49,17 +49,15 @@ import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Timer
-import androidx.compose.material.icons.rounded.Videocam
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -76,10 +74,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -91,15 +91,19 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 private val CameraBlack = Color(0xFF000000)
-private val CameraObsidian = Color(0xFF0B0B0B)
-private val CameraPanel = Color(0xFF141414)
+private val CameraPanel = Color(0xFF161616)
 private val CameraBorder = Color(0xFF262626)
 private val CameraForeground = Color(0xFFFFFFFF)
-private val CameraMuted = Color(0xFF8F8F8F)
+private val CameraMuted = Color(0xFF9A9A9A)
 private val CameraAlphaBlue = Color(0xFF0000FF)
-private val CameraAccent = Color(0xFF8A93FF)
-private val CameraRecordShutter = Color(0xFFEF4444)
-private val CameraFocusTarget = Color(0xFFFACC15)
+private val CameraRecordShutter = Color(0xFFE5484D)
+private val CameraFocusTarget = Color(0xFFF5D25B)
+private val CameraAskAlphaDockClearance = 88.dp
+
+private val CameraOgModeOrder = listOf(
+    CameraMode.VIDEO,
+    CameraMode.PHOTO,
+)
 
 @Composable
 fun CameraScreen(
@@ -168,6 +172,15 @@ fun CameraScreen(
             .fillMaxSize()
             .background(CameraBlack),
     ) {
+        CameraTopChromeBar(
+            uiState = uiState,
+            onSwitchLens = onSwitchLens,
+            onCycleFlash = onCycleFlash,
+            onCycleTimer = onCycleTimer,
+            onCycleDocumentFilter = onCycleDocumentFilter,
+            onCancelExternalCapture = onCancelExternalCapture,
+        )
+
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
@@ -202,9 +215,7 @@ fun CameraScreen(
             )
 
             if (uiState.mode == CameraMode.SCAN) {
-                DocumentScanFrameOverlay(
-                    modifier = Modifier.fillMaxSize(),
-                )
+                DocumentScanFrameOverlay(modifier = Modifier.fillMaxSize())
             }
 
             androidx.compose.animation.AnimatedVisibility(
@@ -220,29 +231,16 @@ fun CameraScreen(
             }
 
             uiState.focusIndicator?.let { focus ->
-                val ringSizePx = with(androidx.compose.ui.platform.LocalDensity.current) { 72.dp.toPx() }
+                val ringSizePx = with(LocalDensity.current) { 64.dp.toPx() }
                 val offsetX = (focus.xFraction * widthPx - ringSizePx / 2f).roundToInt()
                 val offsetY = (focus.yFraction * heightPx - ringSizePx / 2f).roundToInt()
                 Box(
                     modifier = Modifier
                         .offset { IntOffset(offsetX, offsetY) }
-                        .size(72.dp)
-                        .border(2.dp, CameraFocusTarget, RoundedCornerShape(8.dp)),
+                        .size(64.dp)
+                        .border(1.5.dp, CameraFocusTarget, RoundedCornerShape(8.dp)),
                 )
             }
-
-            CameraTopBar(
-                uiState = uiState,
-                onCycleFlash = onCycleFlash,
-                onCycleTimer = onCycleTimer,
-                onCycleDocumentFilter = onCycleDocumentFilter,
-                onCancelExternalCapture = onCancelExternalCapture,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-            )
 
             val bannerText = uiState.errorMessage ?: uiState.statusMessage
             androidx.compose.animation.AnimatedVisibility(
@@ -251,8 +249,7 @@ fun CameraScreen(
                 exit = fadeOut(tween(180)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(top = 68.dp),
+                    .padding(top = 12.dp),
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -263,14 +260,14 @@ fun CameraScreen(
                         color = if (uiState.errorMessage != null) {
                             CameraRecordShutter.copy(alpha = 0.92f)
                         } else {
-                            CameraObsidian.copy(alpha = 0.88f)
+                            CameraBlack.copy(alpha = 0.72f)
                         },
-                        border = BorderStroke(1.dp, CameraBorder),
                     ) {
                         Text(
                             text = bannerText.orEmpty(),
                             color = CameraForeground,
-                            style = MaterialTheme.typography.labelMedium,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                         )
                     }
@@ -284,7 +281,8 @@ fun CameraScreen(
                             Text(
                                 text = "Open PDF",
                                 color = CameraForeground,
-                                style = MaterialTheme.typography.labelMedium,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
                             )
                         }
@@ -312,7 +310,7 @@ fun CameraScreen(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(bottom = 14.dp),
+                    .padding(bottom = 16.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
@@ -336,7 +334,7 @@ fun CameraScreen(
                         modifier = Modifier.padding(horizontal = 12.dp),
                     )
                 } else {
-                    ZoomChipBar(
+                    OgZoomCircles(
                         presets = uiState.availableZoomPresets,
                         currentZoom = uiState.zoomRatio,
                         onSelectPreset = onSelectZoomPreset,
@@ -345,14 +343,466 @@ fun CameraScreen(
             }
         }
 
-        CameraControlDeck(
+        CameraOgControlDeck(
             uiState = uiState,
             lastThumbnail = lastThumbnail,
             onSelectMode = onSelectMode,
             onTriggerShutter = onTriggerShutter,
-            onSwitchLens = onSwitchLens,
             onOpenGallery = onOpenGallery,
         )
+    }
+}
+
+@Composable
+private fun CameraTopChromeBar(
+    uiState: CameraUiState,
+    onSwitchLens: () -> Unit,
+    onCycleFlash: () -> Unit,
+    onCycleTimer: () -> Unit,
+    onCycleDocumentFilter: () -> Unit,
+    onCancelExternalCapture: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(CameraBlack)
+            .statusBarsPadding()
+            .height(52.dp)
+            .padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.weight(1f),
+        ) {
+            if (uiState.launchMode.isExternalCapture) {
+                IconButton(
+                    onClick = onCancelExternalCapture,
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Cancel capture",
+                        tint = CameraForeground,
+                        modifier = Modifier.size(24.dp),
+                    )
+                }
+            } else if (uiState.mode == CameraMode.SCAN) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(enabled = !uiState.isSavingPdf, onClick = onCycleDocumentFilter)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .semantics {
+                            contentDescription = cameraFilterButtonLabel(uiState.documentFilter)
+                            role = Role.Button
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.AutoFixHigh,
+                        contentDescription = null,
+                        tint = if (uiState.documentFilter != DocumentFilterMode.ORIGINAL) {
+                            CameraForeground
+                        } else {
+                            CameraForeground.copy(alpha = 0.55f)
+                        },
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = uiState.documentFilter.label,
+                        color = CameraForeground,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                    )
+                }
+            } else if (!uiState.isRecordingVideo && uiState.timerOption != TimerOption.OFF) {
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .clickable(onClick = onCycleTimer)
+                        .padding(horizontal = 10.dp, vertical = 8.dp)
+                        .semantics {
+                            contentDescription = cameraTimerButtonLabel(uiState.timerOption)
+                            role = Role.Button
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = null,
+                        tint = CameraFocusTarget,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = uiState.timerOption.label,
+                        color = CameraFocusTarget,
+                        style = TextStyle(
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
+                }
+            } else if (!uiState.isRecordingVideo) {
+                IconButton(
+                    onClick = onCycleTimer,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .semantics {
+                            contentDescription = cameraTimerButtonLabel(uiState.timerOption)
+                            role = Role.Button
+                        },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Timer,
+                        contentDescription = null,
+                        tint = CameraForeground.copy(alpha = 0.48f),
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+            }
+        }
+
+        if (uiState.isRecordingVideo) {
+            Surface(
+                shape = CircleShape,
+                color = CameraPanel,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(CameraRecordShutter),
+                    )
+                    Text(
+                        text = CameraFormatters.formatRecordingDuration(uiState.recordingElapsedSec),
+                        color = CameraForeground,
+                        style = TextStyle(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum",
+                        ),
+                    )
+                }
+            }
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.End,
+            modifier = Modifier.weight(1f),
+        ) {
+            if (uiState.canSwitchLens) {
+                IconButton(
+                    onClick = onSwitchLens,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .semantics {
+                            contentDescription = CAMERA_SWITCH_LENS_LABEL
+                            role = Role.Button
+                        },
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Cameraswitch,
+                        contentDescription = CAMERA_SWITCH_LENS_LABEL,
+                        tint = CameraForeground,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+            }
+            if (!uiState.isRecordingVideo && uiState.hasFlashUnit) {
+                IconButton(
+                    onClick = onCycleFlash,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .semantics {
+                            contentDescription = cameraFlashButtonLabel(uiState.flashMode)
+                            role = Role.Button
+                        },
+                ) {
+                    Icon(
+                        imageVector = when (uiState.flashMode) {
+                            FlashMode.AUTO -> Icons.Rounded.FlashAuto
+                            FlashMode.ON -> Icons.Rounded.FlashOn
+                            FlashMode.OFF -> Icons.Rounded.FlashOff
+                        },
+                        contentDescription = cameraFlashButtonLabel(uiState.flashMode),
+                        tint = if (uiState.flashMode == FlashMode.ON) CameraFocusTarget else CameraForeground,
+                        modifier = Modifier.size(23.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OgZoomCircles(
+    presets: List<ZoomPreset>,
+    currentZoom: Float,
+    onSelectPreset: (ZoomPreset) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val activePreset = CameraFormatters.closestZoomPreset(currentZoom, presets)
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        for (preset in presets) {
+            val selected = preset == activePreset
+            val circleSize = if (selected) 40.dp else 34.dp
+            val shortLabel = when (preset) {
+                ZoomPreset.ULTRA_WIDE -> ".5"
+                ZoomPreset.STANDARD -> "1"
+                ZoomPreset.TELE -> "2"
+            }
+            Box(
+                modifier = Modifier
+                    .size(circleSize)
+                    .clip(CircleShape)
+                    .background(if (selected) CameraForeground else CameraBlack.copy(alpha = 0.65f))
+                    .clickable { onSelectPreset(preset) }
+                    .semantics {
+                        contentDescription = preset.label
+                        role = Role.Button
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (selected) CameraFormatters.formatZoomLabel(currentZoom) else shortLabel,
+                    color = if (selected) CameraBlack else CameraForeground,
+                    style = TextStyle(
+                        fontSize = if (selected) 13.sp else 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+        if (activePreset == null) {
+            Box(
+                modifier = Modifier
+                    .height(40.dp)
+                    .clip(CircleShape)
+                    .background(CameraForeground)
+                    .padding(horizontal = 12.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = CameraFormatters.formatZoomLabel(currentZoom),
+                    color = CameraBlack,
+                    style = TextStyle(
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum",
+                    ),
+                    maxLines = 1,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CameraOgControlDeck(
+    uiState: CameraUiState,
+    lastThumbnail: Bitmap?,
+    onSelectMode: (CameraMode) -> Unit,
+    onTriggerShutter: () -> Unit,
+    onOpenGallery: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(CameraBlack)
+            .navigationBarsPadding()
+            .padding(top = 14.dp, bottom = CameraAskAlphaDockClearance),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        val visibleModes = if (uiState.mode == CameraMode.SCAN) {
+            listOf(CameraMode.SCAN)
+        } else {
+            CameraOgModeOrder
+        }
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(28.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (mode in visibleModes) {
+                val selected = uiState.mode == mode
+                val enabled = !uiState.isModeLocked || selected
+                Column(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(enabled = enabled) { onSelectMode(mode) }
+                        .padding(horizontal = 6.dp, vertical = 4.dp)
+                        .semantics {
+                            contentDescription = mode.label
+                            role = Role.Tab
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Text(
+                        text = mode.label,
+                        color = if (selected) CameraForeground else CameraForeground.copy(alpha = 0.55f),
+                        fontSize = 15.sp,
+                        fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal,
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(4.dp)
+                            .clip(CircleShape)
+                            .background(if (selected) CameraForeground else Color.Transparent),
+                    )
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 36.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (!uiState.launchMode.isExternalCapture && uiState.mode != CameraMode.SCAN) {
+                Box(
+                    modifier = Modifier
+                        .size(52.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (lastThumbnail != null) CameraBlack else CameraPanel)
+                        .border(
+                            width = if (lastThumbnail != null) 1.5.dp else 1.dp,
+                            color = if (lastThumbnail != null) {
+                                CameraForeground.copy(alpha = 0.7f)
+                            } else {
+                                CameraForeground.copy(alpha = 0.18f)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable(enabled = !uiState.isRecordingVideo, onClick = onOpenGallery)
+                        .semantics {
+                            contentDescription = CAMERA_OPEN_GALLERY_LABEL
+                            role = Role.Button
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (lastThumbnail != null) {
+                        Image(
+                            bitmap = lastThumbnail.asImageBitmap(),
+                            contentDescription = "Latest photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Rounded.PhotoLibrary,
+                            contentDescription = "Photos",
+                            tint = CameraForeground.copy(alpha = 0.55f),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.size(52.dp))
+            }
+
+            ShutterButton(
+                mode = uiState.mode,
+                isRecording = uiState.isRecordingVideo,
+                isCapturing = uiState.isCapturingPhoto || uiState.isSavingPdf,
+                countdownActive = uiState.countdownRemainingSec != null,
+                onClick = onTriggerShutter,
+            )
+
+            Spacer(modifier = Modifier.size(52.dp))
+        }
+    }
+}
+
+@Composable
+private fun ShutterButton(
+    mode: CameraMode,
+    isRecording: Boolean,
+    isCapturing: Boolean,
+    countdownActive: Boolean,
+    onClick: () -> Unit,
+) {
+    val innerSize by animateDpAsState(
+        targetValue = when {
+            isRecording -> 30.dp
+            isCapturing -> 56.dp
+            else -> 64.dp
+        },
+        animationSpec = tween(160),
+        label = "shutterSize",
+    )
+    val innerRadius by animateDpAsState(
+        targetValue = if (isRecording) 8.dp else 32.dp,
+        animationSpec = tween(160),
+        label = "shutterRadius",
+    )
+    val fillColor = when {
+        countdownActive -> CameraAlphaBlue
+        mode == CameraMode.VIDEO -> CameraRecordShutter
+        else -> CameraForeground
+    }
+    val actionLabel = when {
+        countdownActive -> CAMERA_CANCEL_TIMER_LABEL
+        mode == CameraMode.SCAN -> CAMERA_SHUTTER_SCAN_LABEL
+        mode == CameraMode.VIDEO && isRecording -> CAMERA_STOP_VIDEO_LABEL
+        mode == CameraMode.VIDEO -> CAMERA_START_VIDEO_LABEL
+        else -> CAMERA_SHUTTER_PHOTO_LABEL
+    }
+
+    Box(
+        modifier = Modifier
+            .size(80.dp)
+            .clip(CircleShape)
+            .border(3.5.dp, CameraForeground, CircleShape)
+            .clickable(enabled = !isCapturing, onClick = onClick)
+            .semantics {
+                contentDescription = actionLabel
+                role = Role.Button
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(innerSize)
+                .clip(RoundedCornerShape(innerRadius))
+                .background(fillColor),
+            contentAlignment = Alignment.Center,
+        ) {
+            if (countdownActive) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = null,
+                    tint = CameraForeground,
+                    modifier = Modifier.size(26.dp),
+                )
+            } else if (mode == CameraMode.SCAN) {
+                Icon(
+                    imageVector = Icons.Rounded.DocumentScanner,
+                    contentDescription = null,
+                    tint = CameraBlack,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
     }
 }
 
@@ -363,41 +813,39 @@ private fun DocumentScanFrameOverlay(
     Box(modifier = modifier) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val padX = size.width * 0.08f
-            val padTop = size.height * 0.14f
-            val padBottom = size.height * 0.20f
+            val padTop = size.height * 0.12f
+            val padBottom = size.height * 0.18f
             val left = padX
             val right = size.width - padX
             val top = padTop
             val bottom = size.height - padBottom
-            val cornerLen = 34.dp.toPx()
-            val stroke = 3.dp.toPx()
+            val cornerLen = 32.dp.toPx()
+            val stroke = 2.5.dp.toPx()
 
-            drawLine(CameraAccent, Offset(left, top), Offset(left + cornerLen, top), stroke, StrokeCap.Round)
-            drawLine(CameraAccent, Offset(left, top), Offset(left, top + cornerLen), stroke, StrokeCap.Round)
+            drawLine(CameraForeground, Offset(left, top), Offset(left + cornerLen, top), stroke, StrokeCap.Round)
+            drawLine(CameraForeground, Offset(left, top), Offset(left, top + cornerLen), stroke, StrokeCap.Round)
 
-            drawLine(CameraAccent, Offset(right - cornerLen, top), Offset(right, top), stroke, StrokeCap.Round)
-            drawLine(CameraAccent, Offset(right, top), Offset(right, top + cornerLen), stroke, StrokeCap.Round)
+            drawLine(CameraForeground, Offset(right - cornerLen, top), Offset(right, top), stroke, StrokeCap.Round)
+            drawLine(CameraForeground, Offset(right, top), Offset(right, top + cornerLen), stroke, StrokeCap.Round)
 
-            drawLine(CameraAccent, Offset(left, bottom), Offset(left + cornerLen, bottom), stroke, StrokeCap.Round)
-            drawLine(CameraAccent, Offset(left, bottom - cornerLen), Offset(left, bottom), stroke, StrokeCap.Round)
+            drawLine(CameraForeground, Offset(left, bottom), Offset(left + cornerLen, bottom), stroke, StrokeCap.Round)
+            drawLine(CameraForeground, Offset(left, bottom - cornerLen), Offset(left, bottom), stroke, StrokeCap.Round)
 
-            drawLine(CameraAccent, Offset(right - cornerLen, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
-            drawLine(CameraAccent, Offset(right, bottom - cornerLen), Offset(right, bottom), stroke, StrokeCap.Round)
+            drawLine(CameraForeground, Offset(right - cornerLen, bottom), Offset(right, bottom), stroke, StrokeCap.Round)
+            drawLine(CameraForeground, Offset(right, bottom - cornerLen), Offset(right, bottom), stroke, StrokeCap.Round)
         }
 
         Surface(
             shape = CircleShape,
-            color = CameraObsidian.copy(alpha = 0.80f),
-            border = BorderStroke(1.dp, CameraBorder),
+            color = CameraBlack.copy(alpha = 0.72f),
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(top = 68.dp),
+                .padding(top = 14.dp),
         ) {
             Text(
                 text = "Align document within frame",
-                color = CameraMuted,
-                style = MaterialTheme.typography.labelSmall,
+                color = CameraForeground.copy(alpha = 0.85f),
+                fontSize = 12.sp,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
             )
         }
@@ -419,12 +867,12 @@ private fun DetectedCodePill(
     }
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = CameraPanel.copy(alpha = 0.96f),
         border = BorderStroke(1.dp, CameraBorder),
     ) {
         Column(
-            modifier = Modifier.padding(12.dp),
+            modifier = Modifier.padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Row(
@@ -433,38 +881,38 @@ private fun DetectedCodePill(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(38.dp)
+                        .size(36.dp)
                         .clip(RoundedCornerShape(10.dp))
-                        .background(CameraObsidian)
-                        .border(1.dp, CameraBorder, RoundedCornerShape(10.dp)),
+                        .background(CameraBlack),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = leadIcon,
                         contentDescription = code.kind.badgeLabel,
-                        tint = CameraAccent,
-                        modifier = Modifier.size(20.dp),
+                        tint = CameraForeground,
+                        modifier = Modifier.size(19.dp),
                     )
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = code.title,
                         color = CameraForeground,
-                        style = MaterialTheme.typography.titleSmall,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                     Text(
                         text = "${code.kind.badgeLabel}  |  ${code.subtitle}",
                         color = CameraMuted,
-                        style = MaterialTheme.typography.bodySmall,
+                        fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.size(36.dp),
+                    modifier = Modifier.size(34.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Close,
@@ -494,7 +942,8 @@ private fun DetectedCodePill(
                 ) {
                     Text(
                         text = code.primaryActionLabel,
-                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
@@ -502,7 +951,7 @@ private fun DetectedCodePill(
                 Surface(
                     onClick = onCopy,
                     shape = CircleShape,
-                    color = CameraObsidian,
+                    color = CameraBlack,
                     border = BorderStroke(1.dp, CameraBorder),
                     modifier = Modifier.size(40.dp),
                 ) {
@@ -531,12 +980,12 @@ private fun ScannedPagesTray(
 ) {
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(18.dp),
+        shape = RoundedCornerShape(22.dp),
         color = CameraPanel.copy(alpha = 0.94f),
         border = BorderStroke(1.dp, CameraBorder),
     ) {
         Column(
-            modifier = Modifier.padding(10.dp),
+            modifier = Modifier.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             LazyRow(
@@ -558,19 +1007,11 @@ private fun ScannedPagesTray(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                OutlinedButton(
+                TextButton(
                     onClick = onClearPages,
                     enabled = !isSavingPdf,
-                    border = BorderStroke(1.dp, CameraBorder),
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    modifier = Modifier.height(40.dp),
                 ) {
-                    Text(
-                        text = "Clear",
-                        color = CameraMuted,
-                        style = MaterialTheme.typography.labelMedium,
-                    )
+                    Text("Clear", color = CameraMuted, fontSize = 14.sp)
                 }
 
                 Button(
@@ -591,7 +1032,7 @@ private fun ScannedPagesTray(
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Saving...", style = MaterialTheme.typography.labelLarge)
+                        Text("Saving...", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                     } else {
                         Icon(
                             imageVector = Icons.Rounded.PictureAsPdf,
@@ -601,7 +1042,8 @@ private fun ScannedPagesTray(
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = if (pages.size == 1) "Save PDF (1 page)" else "Save PDF (${pages.size} pages)",
-                            style = MaterialTheme.typography.labelLarge,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
                         )
                     }
                 }
@@ -625,7 +1067,7 @@ private fun ScannedPageChip(
         modifier = Modifier
             .size(width = 56.dp, height = 72.dp)
             .clip(RoundedCornerShape(10.dp))
-            .background(CameraObsidian)
+            .background(CameraBlack)
             .border(1.dp, CameraBorder, RoundedCornerShape(10.dp)),
     ) {
         if (bitmap != null) {
@@ -673,443 +1115,6 @@ private fun ScannedPageChip(
 }
 
 @Composable
-private fun CameraTopBar(
-    uiState: CameraUiState,
-    onCycleFlash: () -> Unit,
-    onCycleTimer: () -> Unit,
-    onCycleDocumentFilter: () -> Unit,
-    onCancelExternalCapture: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Row(
-        modifier = modifier,
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (uiState.launchMode.isExternalCapture) {
-            Surface(
-                shape = CircleShape,
-                color = CameraObsidian.copy(alpha = 0.78f),
-                border = BorderStroke(1.dp, CameraBorder),
-            ) {
-                IconButton(
-                    onClick = onCancelExternalCapture,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Cancel capture",
-                        tint = CameraForeground,
-                    )
-                }
-            }
-        } else {
-            TopControlChip(
-                label = uiState.flashMode.label,
-                contentDesc = cameraFlashButtonLabel(uiState.flashMode),
-                active = uiState.flashMode == FlashMode.ON,
-                enabled = !uiState.isRecordingVideo && uiState.hasFlashUnit,
-                icon = {
-                    Icon(
-                        imageVector = when (uiState.flashMode) {
-                            FlashMode.AUTO -> Icons.Rounded.FlashAuto
-                            FlashMode.ON -> Icons.Rounded.FlashOn
-                            FlashMode.OFF -> Icons.Rounded.FlashOff
-                        },
-                        contentDescription = null,
-                        tint = if (uiState.flashMode == FlashMode.ON) CameraAccent else CameraForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                onClick = onCycleFlash,
-            )
-        }
-
-        if (uiState.isRecordingVideo) {
-            Surface(
-                shape = CircleShape,
-                color = CameraObsidian.copy(alpha = 0.90f),
-                border = BorderStroke(1.dp, CameraRecordShutter),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(CameraRecordShutter),
-                    )
-                    Text(
-                        text = CameraFormatters.formatRecordingDuration(uiState.recordingElapsedSec),
-                        color = CameraForeground,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-            }
-        } else if (uiState.launchMode.isExternalCapture) {
-            TopControlChip(
-                label = uiState.flashMode.label,
-                contentDesc = cameraFlashButtonLabel(uiState.flashMode),
-                active = uiState.flashMode == FlashMode.ON,
-                enabled = uiState.hasFlashUnit,
-                icon = {
-                    Icon(
-                        imageVector = when (uiState.flashMode) {
-                            FlashMode.AUTO -> Icons.Rounded.FlashAuto
-                            FlashMode.ON -> Icons.Rounded.FlashOn
-                            FlashMode.OFF -> Icons.Rounded.FlashOff
-                        },
-                        contentDescription = null,
-                        tint = if (uiState.flashMode == FlashMode.ON) CameraAccent else CameraForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                onClick = onCycleFlash,
-            )
-        } else {
-            Spacer(modifier = Modifier.width(8.dp))
-        }
-
-        if (uiState.mode == CameraMode.SCAN) {
-            TopControlChip(
-                label = uiState.documentFilter.label,
-                contentDesc = cameraFilterButtonLabel(uiState.documentFilter),
-                active = uiState.documentFilter != DocumentFilterMode.ORIGINAL,
-                enabled = !uiState.isSavingPdf,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoFixHigh,
-                        contentDescription = null,
-                        tint = if (uiState.documentFilter != DocumentFilterMode.ORIGINAL) CameraAccent else CameraForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                onClick = onCycleDocumentFilter,
-            )
-        } else {
-            TopControlChip(
-                label = uiState.timerOption.label,
-                contentDesc = cameraTimerButtonLabel(uiState.timerOption),
-                active = uiState.timerOption != TimerOption.OFF,
-                enabled = !uiState.isRecordingVideo,
-                icon = {
-                    Icon(
-                        imageVector = Icons.Rounded.Timer,
-                        contentDescription = null,
-                        tint = if (uiState.timerOption != TimerOption.OFF) CameraAccent else CameraForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                },
-                onClick = onCycleTimer,
-            )
-        }
-    }
-}
-
-@Composable
-private fun TopControlChip(
-    label: String,
-    contentDesc: String,
-    active: Boolean,
-    enabled: Boolean,
-    icon: @Composable () -> Unit,
-    onClick: () -> Unit,
-) {
-    Surface(
-        onClick = onClick,
-        enabled = enabled,
-        shape = CircleShape,
-        color = if (active) CameraPanel.copy(alpha = 0.92f) else CameraObsidian.copy(alpha = 0.78f),
-        border = BorderStroke(1.dp, if (active) CameraAccent else CameraBorder),
-        modifier = Modifier
-            .height(44.dp)
-            .semantics {
-                contentDescription = contentDesc
-                role = Role.Button
-            },
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            icon()
-            Text(
-                text = label,
-                color = if (active) CameraAccent else CameraForeground,
-                style = MaterialTheme.typography.labelMedium,
-            )
-        }
-    }
-}
-
-@Composable
-private fun ZoomChipBar(
-    presets: List<ZoomPreset>,
-    currentZoom: Float,
-    onSelectPreset: (ZoomPreset) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val activePreset = CameraFormatters.closestZoomPreset(currentZoom, presets)
-    Surface(
-        modifier = modifier,
-        shape = CircleShape,
-        color = CameraObsidian.copy(alpha = 0.84f),
-        border = BorderStroke(1.dp, CameraBorder),
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for (preset in presets) {
-                val selected = preset == activePreset
-                Surface(
-                    onClick = { onSelectPreset(preset) },
-                    shape = CircleShape,
-                    color = if (selected) CameraPanel else Color.Transparent,
-                    border = if (selected) BorderStroke(1.dp, CameraAccent) else null,
-                    modifier = Modifier.size(44.dp),
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Text(
-                            text = if (selected) CameraFormatters.formatZoomLabel(currentZoom) else preset.label,
-                            color = if (selected) CameraAccent else CameraMuted,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-            if (activePreset == null) {
-                Surface(
-                    shape = CircleShape,
-                    color = CameraPanel,
-                    border = BorderStroke(1.dp, CameraAccent),
-                    modifier = Modifier.height(36.dp),
-                ) {
-                    Box(
-                        modifier = Modifier.padding(horizontal = 10.dp),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = CameraFormatters.formatZoomLabel(currentZoom),
-                            color = CameraAccent,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun CameraControlDeck(
-    uiState: CameraUiState,
-    lastThumbnail: Bitmap?,
-    onSelectMode: (CameraMode) -> Unit,
-    onTriggerShutter: () -> Unit,
-    onSwitchLens: () -> Unit,
-    onOpenGallery: () -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(CameraBlack)
-            .navigationBarsPadding()
-            .padding(top = 12.dp, bottom = 20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            for (mode in CameraMode.entries) {
-                val selected = uiState.mode == mode
-                Surface(
-                    onClick = { onSelectMode(mode) },
-                    enabled = !uiState.isModeLocked || selected,
-                    shape = CircleShape,
-                    color = if (selected) CameraPanel else Color.Transparent,
-                    border = if (selected) BorderStroke(1.dp, CameraBorder) else null,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = when (mode) {
-                                CameraMode.PHOTO -> Icons.Rounded.PhotoCamera
-                                CameraMode.VIDEO -> Icons.Rounded.Videocam
-                                CameraMode.SCAN -> Icons.Rounded.DocumentScanner
-                            },
-                            contentDescription = null,
-                            tint = when {
-                                selected && mode == CameraMode.VIDEO -> CameraRecordShutter
-                                selected -> CameraAccent
-                                else -> CameraMuted
-                            },
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = mode.label,
-                            color = if (selected) CameraForeground else CameraMuted,
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        )
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(18.dp))
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 32.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (!uiState.launchMode.isExternalCapture && uiState.mode != CameraMode.SCAN) {
-                Surface(
-                    onClick = onOpenGallery,
-                    enabled = !uiState.isRecordingVideo,
-                    shape = RoundedCornerShape(14.dp),
-                    color = CameraPanel,
-                    border = BorderStroke(1.dp, CameraBorder),
-                    modifier = Modifier
-                        .size(54.dp)
-                        .semantics { contentDescription = CAMERA_OPEN_GALLERY_LABEL },
-                ) {
-                    if (lastThumbnail != null) {
-                        Image(
-                            bitmap = lastThumbnail.asImageBitmap(),
-                            contentDescription = "Latest photo",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    } else {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhotoLibrary,
-                                contentDescription = "Photos",
-                                tint = CameraMuted,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                    }
-                }
-            } else {
-                Spacer(modifier = Modifier.size(54.dp))
-            }
-
-            ShutterButton(
-                mode = uiState.mode,
-                isRecording = uiState.isRecordingVideo,
-                isCapturing = uiState.isCapturingPhoto || uiState.isSavingPdf,
-                countdownActive = uiState.countdownRemainingSec != null,
-                onClick = onTriggerShutter,
-            )
-
-            Surface(
-                onClick = onSwitchLens,
-                enabled = uiState.canSwitchLens,
-                shape = CircleShape,
-                color = CameraPanel,
-                border = BorderStroke(1.dp, CameraBorder),
-                modifier = Modifier
-                    .size(54.dp)
-                    .semantics { contentDescription = CAMERA_SWITCH_LENS_LABEL },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Rounded.Cameraswitch,
-                        contentDescription = CAMERA_SWITCH_LENS_LABEL,
-                        tint = if (uiState.canSwitchLens) CameraForeground else CameraMuted,
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ShutterButton(
-    mode: CameraMode,
-    isRecording: Boolean,
-    isCapturing: Boolean,
-    countdownActive: Boolean,
-    onClick: () -> Unit,
-) {
-    val innerSize by animateDpAsState(
-        targetValue = when {
-            isRecording -> 28.dp
-            isCapturing -> 54.dp
-            else -> 60.dp
-        },
-        animationSpec = tween(160),
-        label = "shutterSize",
-    )
-    val innerRadius by animateDpAsState(
-        targetValue = if (isRecording) 8.dp else 30.dp,
-        animationSpec = tween(160),
-        label = "shutterRadius",
-    )
-    val fillColor = when {
-        countdownActive -> CameraAccent
-        mode == CameraMode.VIDEO -> CameraRecordShutter
-        mode == CameraMode.SCAN -> CameraAccent
-        else -> CameraForeground
-    }
-    val actionLabel = when {
-        countdownActive -> CAMERA_CANCEL_TIMER_LABEL
-        mode == CameraMode.SCAN -> CAMERA_SHUTTER_SCAN_LABEL
-        mode == CameraMode.VIDEO && isRecording -> CAMERA_STOP_VIDEO_LABEL
-        mode == CameraMode.VIDEO -> CAMERA_START_VIDEO_LABEL
-        else -> CAMERA_SHUTTER_PHOTO_LABEL
-    }
-
-    Box(
-        modifier = Modifier
-            .size(76.dp)
-            .clip(CircleShape)
-            .border(3.dp, CameraForeground, CircleShape)
-            .clickable(enabled = !isCapturing, onClick = onClick)
-            .semantics {
-                contentDescription = actionLabel
-                role = Role.Button
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .size(innerSize)
-                .clip(RoundedCornerShape(innerRadius))
-                .background(fillColor),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (mode == CameraMode.SCAN) {
-                Icon(
-                    imageVector = Icons.Rounded.DocumentScanner,
-                    contentDescription = null,
-                    tint = CameraBlack,
-                    modifier = Modifier.size(26.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun CameraPermissionScreen(
     permanentlyDenied: Boolean,
     onRequestPermissions: () -> Unit,
@@ -1123,12 +1128,15 @@ private fun CameraPermissionScreen(
             .background(CameraBlack)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(24.dp),
+            .padding(bottom = CameraAskAlphaDockClearance)
+            .padding(horizontal = 32.dp),
     ) {
         if (showCancel) {
             IconButton(
                 onClick = onCancel,
-                modifier = Modifier.align(Alignment.TopStart),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(top = 6.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
@@ -1138,83 +1146,48 @@ private fun CameraPermissionScreen(
             }
         }
 
-        Surface(
+        Column(
             modifier = Modifier
                 .align(Alignment.Center)
-                .fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
-            color = CameraPanel,
-            border = BorderStroke(1.dp, CameraBorder),
+                .padding(bottom = 32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+            Icon(
+                imageVector = Icons.Rounded.PhotoCamera,
+                contentDescription = null,
+                tint = CameraMuted,
+                modifier = Modifier.size(38.dp),
+            )
+            Text(
+                text = "Allow camera access",
+                color = CameraMuted,
+                fontSize = 16.sp,
+                textAlign = TextAlign.Center,
+            )
+            Button(
+                onClick = onRequestPermissions,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = CameraAlphaBlue,
+                    contentColor = CameraForeground,
+                ),
+                shape = CircleShape,
+                contentPadding = PaddingValues(horizontal = 28.dp, vertical = 12.dp),
+                modifier = Modifier.height(48.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(CircleShape)
-                        .background(CameraObsidian)
-                        .border(1.dp, CameraBorder, CircleShape),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PhotoCamera,
-                        contentDescription = null,
-                        tint = CameraAccent,
-                        modifier = Modifier.size(30.dp),
-                    )
-                }
-
                 Text(
-                    text = "Camera access needed",
-                    color = CameraForeground,
-                    style = MaterialTheme.typography.headlineSmall,
-                    textAlign = TextAlign.Center,
+                    text = CAMERA_GRANT_ACCESS_LABEL,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
                 )
-
-                Text(
-                    text = "Allow Camera and Microphone access to capture photos, scan QR codes, record videos, and scan documents to PDF.",
-                    color = CameraMuted,
-                    style = MaterialTheme.typography.bodyMedium,
-                    textAlign = TextAlign.Center,
-                )
-
-                Spacer(modifier = Modifier.height(6.dp))
-
-                Button(
-                    onClick = onRequestPermissions,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = CameraAlphaBlue,
-                        contentColor = CameraForeground,
-                    ),
-                    shape = CircleShape,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                ) {
+            }
+            if (permanentlyDenied) {
+                TextButton(onClick = onOpenAppSettings) {
                     Text(
-                        text = CAMERA_GRANT_ACCESS_LABEL,
-                        style = MaterialTheme.typography.labelLarge,
+                        text = "Open settings",
+                        color = CameraMuted,
+                        fontSize = 14.sp,
                     )
-                }
-
-                if (permanentlyDenied) {
-                    OutlinedButton(
-                        onClick = onOpenAppSettings,
-                        border = BorderStroke(1.dp, CameraBorder),
-                        shape = CircleShape,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp),
-                    ) {
-                        Text(
-                            text = "Open app settings",
-                            color = CameraForeground,
-                            style = MaterialTheme.typography.labelLarge,
-                        )
-                    }
                 }
             }
         }

@@ -362,4 +362,9 @@ class WorkflowsLogicTest {
         assertNotNull(parsed)
         assertEquals(trickyId, (parsed!!.entries["workflowId"] as? WJson.Str)?.value)
     }
+
+    @Test
+    fun workflowsDockClearanceClearsAskAlphaDock() {
+        assertTrue(WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE.value >= 104f)
+    }
 }

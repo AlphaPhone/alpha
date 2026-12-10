@@ -1,10 +1,16 @@
 package ai.alphacompute.nativeapp.browser
 
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
+import android.graphics.Bitmap
 import android.widget.FrameLayout
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,6 +21,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -23,76 +30,137 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.ArrowForward
-import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bookmark
-import androidx.compose.material.icons.rounded.BookmarkBorder
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FindInPage
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
-import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.LockOpen
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.PathParser
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import java.net.URI
 
-@OptIn(ExperimentalMaterial3Api::class)
+internal val BROWSER_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
+
+private data class BrowserOgPalette(
+    val isDark: Boolean,
+    val background: Color,
+    val foreground: Color,
+    val secondary: Color,
+    val popover: Color,
+    val mutedForeground: Color,
+    val border: Color,
+    val alpha: Color,
+    val alphaForeground: Color,
+    val destructive: Color,
+)
+
+@Composable
+private fun rememberBrowserOgPalette(): BrowserOgPalette {
+    val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    return remember(isDark) {
+        if (isDark) {
+            BrowserOgPalette(
+                isDark = true,
+                background = Color(0xFF000000),
+                foreground = Color(0xFFFFFFFF),
+                secondary = Color(0xFF1A1A1A),
+                popover = Color(0xFF141414),
+                mutedForeground = Color(0xFF9A9A9A),
+                border = Color(0xFF262626),
+                alpha = Color(0xFF0000FF),
+                alphaForeground = Color(0xFFFFFFFF),
+                destructive = Color(0xFFFF6B60),
+            )
+        } else {
+            BrowserOgPalette(
+                isDark = false,
+                background = Color(0xFFFFFFFF),
+                foreground = Color(0xFF000000),
+                secondary = Color(0xFFF3F3F3),
+                popover = Color(0xFFFFFFFF),
+                mutedForeground = Color(0xFF666666),
+                border = Color(0xFFE6E6E6),
+                alpha = Color(0xFF0000FF),
+                alphaForeground = Color(0xFFFFFFFF),
+                destructive = Color(0xFFC5221F),
+            )
+        }
+    }
+}
+
+private data class AddressParts(
+    val host: String,
+    val path: String,
+)
+
+private fun splitAddressParts(url: String): AddressParts {
+    if (url.isBlank()) return AddressParts("", "")
+    val parsed = runCatching { URI(url) }.getOrNull()
+    val host = parsed?.host?.removePrefix("www.")?.takeIf { it.isNotBlank() }
+        ?: BrowserUrlEngine.displayHost(url)
+    if (host.isBlank()) return AddressParts(url, "")
+    val rawPath = parsed?.rawPath.orEmpty()
+    val rawQuery = parsed?.rawQuery?.takeIf { it.isNotEmpty() }?.let { "?$it" }.orEmpty()
+    val suffix = when {
+        rawPath.isEmpty() && rawQuery.isEmpty() -> "/"
+        else -> "$rawPath$rawQuery"
+    }
+    return AddressParts(host = host, path = suffix)
+}
+
 @Composable
 fun BrowserScreen(
     uiState: BrowserUiState,
     webViewPool: BrowserWebViewPool,
+    thumbnails: Map<String, Bitmap> = emptyMap(),
+    faviconsByHost: Map<String, Bitmap> = emptyMap(),
+    onEnsureFavicon: (String) -> Unit = {},
     onOmniboxChange: (String) -> Unit,
     onOmniboxFocusChange: (Boolean) -> Unit,
     onSubmitOmnibox: () -> Unit,
@@ -102,6 +170,8 @@ fun BrowserScreen(
     onToggleBookmark: () -> Unit,
     onAskAlphaPage: () -> Unit,
     onSharePage: () -> Unit,
+    onOpenPasswords: () -> Unit,
+    onOpenDownloads: () -> Unit,
     onOpenSheet: (BrowserSheet) -> Unit,
     onDismissSheet: () -> Unit,
     onSelectTab: (String) -> Unit,
@@ -123,121 +193,11 @@ fun BrowserScreen(
     onDismissBanner: () -> Unit,
     onCoverChanged: (Any, Boolean) -> Unit,
 ) {
+    val palette = rememberBrowserOgPalette()
     val activeTab = uiState.activeTab
-    val colors = MaterialTheme.colorScheme
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .statusBarsPadding()
-            .navigationBarsPadding()
-            .imePadding(),
-    ) {
-        if (activeTab?.isLoading == true && activeTab.progress in 1..99) {
-            LinearProgressIndicator(
-                progress = { activeTab.progress / 100f },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp),
-                color = colors.primary,
-                trackColor = colors.surfaceContainerLow,
-            )
-        } else {
-            Spacer(modifier = Modifier.height(2.dp))
-        }
-
-        if (uiState.findState.active) {
-            FindInPageBar(
-                findState = uiState.findState,
-                onQueryChange = onUpdateFindQuery,
-                onPrev = { onFindNext(false) },
-                onNext = { onFindNext(true) },
-                onClose = onCloseFindInPage,
-            )
-        }
-
-        if (uiState.statusBanner != null) {
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                shape = RoundedCornerShape(12.dp),
-                color = colors.surfaceContainerLow,
-                border = BorderStroke(1.dp, colors.outlineVariant),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = uiState.statusBanner,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurface,
-                        modifier = Modifier.weight(1f),
-                    )
-                    IconButton(
-                        onClick = onDismissBanner,
-                        modifier = Modifier.size(28.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Close,
-                            contentDescription = "Dismiss notice",
-                            tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp),
-                        )
-                    }
-                }
-            }
-        }
-
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(colors.background),
-        ) {
-            if (activeTab == null || activeTab.isBlank) {
-                BrowserNewTabPage(
-                    isPrivate = activeTab?.isPrivate == true,
-                    bookmarks = uiState.bookmarks,
-                    history = uiState.history,
-                    onOpenUrl = onOpenUrl,
-                    onNewPrivateTab = { onNewTab(true) },
-                    onOpenBookmarks = { onOpenSheet(BrowserSheet.BOOKMARKS) },
-                    onOpenHistory = { onOpenSheet(BrowserSheet.HISTORY) },
-                )
-            } else {
-                AndroidView(
-                    factory = { ctx -> FrameLayout(ctx) },
-                    update = { container -> webViewPool.attachTabToContainer(container, activeTab) },
-                    modifier = Modifier.fillMaxSize(),
-                )
-
-                if (activeTab.errorMessage != null) {
-                    PageErrorOverlay(
-                        url = activeTab.url,
-                        message = activeTab.errorMessage,
-                        onRetry = onReloadOrStop,
-                    )
-                }
-            }
-        }
-
-        BrowserBottomChrome(
-            uiState = uiState,
-            activeTab = activeTab,
-            onOmniboxChange = onOmniboxChange,
-            onOmniboxFocusChange = onOmniboxFocusChange,
-            onSubmitOmnibox = onSubmitOmnibox,
-            onBack = onBack,
-            onForward = onForward,
-            onReloadOrStop = onReloadOrStop,
-            onAskAlphaPage = onAskAlphaPage,
-            onOpenTabs = { onOpenSheet(BrowserSheet.TABS) },
-            onOpenMenu = { onOpenSheet(BrowserSheet.MENU) },
-        )
-    }
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
+    val dockClearance = if (imeVisible) 0.dp else BROWSER_ASK_ALPHA_DOCK_CLEARANCE
 
     if (uiState.activeSheet != BrowserSheet.NONE) {
         val coverToken = remember { Any() }
@@ -247,559 +207,1574 @@ fun BrowserScreen(
         }
     }
 
-    when (uiState.activeSheet) {
-        BrowserSheet.NONE -> Unit
-        BrowserSheet.TABS -> {
-            ModalBottomSheet(
-                onDismissRequest = onDismissSheet,
-                containerColor = colors.surfaceContainerLow,
-                contentColor = colors.onSurface,
-            ) {
-                TabSwitcherSheetContent(
-                    uiState = uiState,
-                    onFilterChange = onTabSwitcherFilterChange,
-                    onSelectTab = onSelectTab,
-                    onCloseTab = onCloseTab,
-                    onNewTab = onNewTab,
-                    onCloseAllPrivate = onCloseAllPrivate,
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .imePadding(),
+        ) {
+            if (uiState.isEditingOmnibox) {
+                BrowserAddressEditBar(
+                    palette = palette,
+                    value = uiState.omniboxText,
+                    onValueChange = onOmniboxChange,
+                    onSubmit = onSubmitOmnibox,
+                    onCancel = { onOmniboxFocusChange(false) },
                 )
-            }
-        }
-        BrowserSheet.BOOKMARKS -> {
-            ModalBottomSheet(
-                onDismissRequest = onDismissSheet,
-                containerColor = colors.surfaceContainerLow,
-                contentColor = colors.onSurface,
-            ) {
-                BookmarksSheetContent(
-                    bookmarks = uiState.bookmarks,
-                    searchQuery = uiState.librarySearchQuery,
-                    onSearchChange = onLibrarySearchChange,
-                    onOpenUrl = onOpenUrl,
-                    onDeleteBookmark = onDeleteBookmark,
-                )
-            }
-        }
-        BrowserSheet.HISTORY -> {
-            ModalBottomSheet(
-                onDismissRequest = onDismissSheet,
-                containerColor = colors.surfaceContainerLow,
-                contentColor = colors.onSurface,
-            ) {
-                HistorySheetContent(
-                    history = uiState.history,
-                    searchQuery = uiState.librarySearchQuery,
-                    onSearchChange = onLibrarySearchChange,
-                    onOpenUrl = onOpenUrl,
-                    onDeleteEntry = onDeleteHistory,
-                    onClearAll = onClearAllData,
-                )
-            }
-        }
-        BrowserSheet.MENU -> {
-            ModalBottomSheet(
-                onDismissRequest = onDismissSheet,
-                containerColor = colors.surfaceContainerLow,
-                contentColor = colors.onSurface,
-            ) {
-                BrowserMenuSheetContent(
-                    uiState = uiState,
+            } else {
+                BrowserTopBar(
+                    palette = palette,
                     activeTab = activeTab,
-                    onNewTab = { onNewTab(false) },
-                    onNewPrivateTab = { onNewTab(true) },
-                    onToggleBookmark = {
-                        onToggleBookmark()
-                        onDismissSheet()
+                    tabCount = uiState.tabs.size,
+                    onEditAddress = { onOmniboxFocusChange(true) },
+                    onStopLoading = if (activeTab?.isLoading == true) onReloadOrStop else null,
+                    onBack = onBack,
+                    onForward = onForward,
+                    onOpenTabs = { onOpenSheet(BrowserSheet.TABS) },
+                    onToggleMenu = {
+                        if (uiState.activeSheet == BrowserSheet.MENU) {
+                            onDismissSheet()
+                        } else {
+                            onOpenSheet(BrowserSheet.MENU)
+                        }
                     },
-                    onOpenBookmarks = { onOpenSheet(BrowserSheet.BOOKMARKS) },
-                    onOpenHistory = { onOpenSheet(BrowserSheet.HISTORY) },
-                    onToggleDesktopMode = onToggleDesktopMode,
-                    onOpenFindInPage = onOpenFindInPage,
-                    onSharePage = {
-                        onDismissSheet()
-                        onSharePage()
-                    },
-                    onAskAlphaPage = {
-                        onDismissSheet()
-                        onAskAlphaPage()
-                    },
-                    onSetSearchEngine = onSetSearchEngine,
-                    onClearAllData = onClearAllData,
                 )
+            }
+
+            if (activeTab?.isLoading == true && activeTab.progress in 1..99) {
+                LinearProgressIndicator(
+                    progress = { activeTab.progress / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.5.dp),
+                    color = palette.alpha,
+                    trackColor = palette.secondary,
+                )
+            } else {
+                HorizontalDivider(thickness = 0.5.dp, color = palette.border)
+            }
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(palette.background),
+            ) {
+                if (activeTab == null || activeTab.isBlank) {
+                    BrowserNewTabContent(
+                        palette = palette,
+                        isPrivate = activeTab?.isPrivate == true,
+                        bookmarks = uiState.bookmarks,
+                        history = uiState.history,
+                        faviconsByHost = faviconsByHost,
+                        onEnsureFavicon = onEnsureFavicon,
+                        dockClearance = dockClearance,
+                        onSubmitQuery = { query ->
+                            onOmniboxChange(query)
+                            onSubmitOmnibox()
+                        },
+                        onOpenUrl = onOpenUrl,
+                    )
+                } else {
+                    AndroidView(
+                        factory = { ctx -> FrameLayout(ctx) },
+                        update = { container -> webViewPool.attachTabToContainer(container, activeTab) },
+                        modifier = Modifier.fillMaxSize(),
+                    )
+
+                    if (activeTab.errorMessage != null) {
+                        PageErrorOverlay(
+                            palette = palette,
+                            url = activeTab.url,
+                            message = activeTab.errorMessage,
+                            onRetry = onReloadOrStop,
+                        )
+                    }
+                }
+
+                if (uiState.isEditingOmnibox) {
+                    BrowserAddressSuggestions(
+                        palette = palette,
+                        query = uiState.omniboxText,
+                        isPrivate = activeTab?.isPrivate == true,
+                        bookmarks = uiState.bookmarks,
+                        history = uiState.history,
+                        dockClearance = dockClearance,
+                        onOpenUrl = onOpenUrl,
+                    )
+                }
+
+                if (uiState.findState.active) {
+                    FindInPageOverlayBar(
+                        palette = palette,
+                        findState = uiState.findState,
+                        onQueryChange = onUpdateFindQuery,
+                        onPrev = { onFindNext(false) },
+                        onNext = { onFindNext(true) },
+                        onClose = onCloseFindInPage,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
+
+                if (uiState.statusBanner != null) {
+                    StatusNoticePill(
+                        palette = palette,
+                        message = uiState.statusBanner,
+                        onDismiss = onDismissBanner,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                    )
+                }
+            }
+        }
+
+        if (uiState.activeSheet == BrowserSheet.MENU) {
+            BrowserOverflowMenuOverlay(
+                palette = palette,
+                uiState = uiState,
+                activeTab = activeTab,
+                onDismiss = onDismissSheet,
+                onReloadOrStop = {
+                    onDismissSheet()
+                    onReloadOrStop()
+                },
+                onNewTab = {
+                    onDismissSheet()
+                    onNewTab(false)
+                },
+                onPrivateTab = {
+                    onDismissSheet()
+                    onNewTab(true)
+                },
+                onToggleBookmark = {
+                    onToggleBookmark()
+                    onDismissSheet()
+                },
+                onOpenLibrary = { onOpenSheet(BrowserSheet.BOOKMARKS) },
+                onOpenFindInPage = {
+                    onDismissSheet()
+                    onOpenFindInPage()
+                },
+                onSharePage = {
+                    onDismissSheet()
+                    onSharePage()
+                },
+                onOpenPasswords = {
+                    onDismissSheet()
+                    onOpenPasswords()
+                },
+                onAskPage = {
+                    onDismissSheet()
+                    onAskAlphaPage()
+                },
+            )
+        }
+
+        if (uiState.activeSheet == BrowserSheet.TABS) {
+            BrowserTabsOverlay(
+                palette = palette,
+                uiState = uiState,
+                thumbnails = thumbnails,
+                faviconsByHost = faviconsByHost,
+                onEnsureFavicon = onEnsureFavicon,
+                dockClearance = dockClearance,
+                onBack = onDismissSheet,
+                onSelectTab = onSelectTab,
+                onCloseTab = onCloseTab,
+                onNewTab = { onNewTab(false) },
+                onNewPrivateTab = { onNewTab(true) },
+                onCloseAllPrivate = onCloseAllPrivate,
+            )
+        }
+
+        if (uiState.activeSheet == BrowserSheet.BOOKMARKS || uiState.activeSheet == BrowserSheet.HISTORY) {
+            BrowserLibraryOverlay(
+                palette = palette,
+                section = uiState.activeSheet,
+                bookmarks = uiState.bookmarks,
+                history = uiState.history,
+                faviconsByHost = faviconsByHost,
+                onEnsureFavicon = onEnsureFavicon,
+                dockClearance = dockClearance,
+                onSectionChange = onOpenSheet,
+                onBack = onDismissSheet,
+                onDownloads = onOpenDownloads,
+                onOpenUrl = onOpenUrl,
+                onDeleteBookmark = onDeleteBookmark,
+                onDeleteHistory = onDeleteHistory,
+                onClearAllHistory = onClearAllData,
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrowserTopBar(
+    palette: BrowserOgPalette,
+    activeTab: BrowserTab?,
+    tabCount: Int,
+    onEditAddress: () -> Unit,
+    onStopLoading: (() -> Unit)?,
+    onBack: () -> Unit,
+    onForward: () -> Unit,
+    onOpenTabs: () -> Unit,
+    onToggleMenu: () -> Unit,
+) {
+    val isPrivate = activeTab?.isPrivate == true
+    val hasPage = activeTab != null && !activeTab.isBlank
+    val parts = remember(activeTab?.url) { splitAddressParts(activeTab?.url.orEmpty()) }
+    val canGoBack = activeTab?.canGoBack == true
+    val canGoForward = activeTab?.canGoForward == true
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .background(palette.background)
+            .padding(start = 12.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(42.dp)
+                .clip(CircleShape)
+                .background(palette.secondary)
+                .clickable(onClick = onEditAddress)
+                .padding(horizontal = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (isPrivate) {
+                Icon(
+                    imageVector = BrowserOgIcons.PrivateMask,
+                    contentDescription = "Private tab",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(16.dp),
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+            } else if (hasPage) {
+                Icon(
+                    imageVector = if (activeTab.isSecure) BrowserOgIcons.Lock else BrowserOgIcons.LockOpen,
+                    contentDescription = if (activeTab.isSecure) "Secure connection" else "Not secure",
+                    tint = palette.mutedForeground,
+                    modifier = Modifier.size(14.dp),
+                )
+                Spacer(modifier = Modifier.width(7.dp))
+            }
+
+            if (hasPage && parts.host.isNotBlank()) {
+                Text(
+                    text = parts.host,
+                    color = palette.foreground,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (parts.path.isNotEmpty()) {
+                    Text(
+                        text = parts.path,
+                        color = if (parts.path == "/") palette.foreground else palette.mutedForeground,
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+            } else {
+                Text(
+                    text = if (isPrivate) "Private search or address" else "Search or address",
+                    color = palette.mutedForeground,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.width(4.dp))
+
+        if (onStopLoading != null) {
+            IconButton(
+                onClick = onStopLoading,
+                modifier = Modifier.size(width = 38.dp, height = 44.dp),
+            ) {
+                Icon(
+                    imageVector = BrowserOgIcons.Close,
+                    contentDescription = "Stop loading",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(19.dp),
+                )
+            }
+        }
+
+        IconButton(
+            onClick = onBack,
+            enabled = canGoBack,
+            modifier = Modifier.size(width = 40.dp, height = 44.dp),
+        ) {
+            Icon(
+                imageVector = BrowserOgIcons.ChevronLeft,
+                contentDescription = "Previous page",
+                tint = if (canGoBack) palette.foreground else palette.foreground.copy(alpha = 0.28f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        IconButton(
+            onClick = onForward,
+            enabled = canGoForward,
+            modifier = Modifier.size(width = 40.dp, height = 44.dp),
+        ) {
+            Icon(
+                imageVector = BrowserOgIcons.ChevronRight,
+                contentDescription = "Next page",
+                tint = if (canGoForward) palette.foreground else palette.foreground.copy(alpha = 0.28f),
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .size(width = 42.dp, height = 44.dp)
+                .clip(CircleShape)
+                .clickable(onClick = onOpenTabs),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(22.dp)
+                    .border(
+                        width = 1.6.dp,
+                        color = palette.foreground,
+                        shape = RoundedCornerShape(7.dp),
+                    ),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = tabCount.coerceAtMost(99).toString(),
+                    color = palette.foreground,
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                )
+            }
+        }
+
+        IconButton(
+            onClick = onToggleMenu,
+            modifier = Modifier.size(width = 42.dp, height = 44.dp),
+        ) {
+            Icon(
+                imageVector = BrowserOgIcons.Ellipsis,
+                contentDescription = "Browser menu",
+                tint = palette.foreground,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrowserAddressEditBar(
+    palette: BrowserOgPalette,
+    value: String,
+    onValueChange: (String) -> Unit,
+    onSubmit: () -> Unit,
+    onCancel: () -> Unit,
+) {
+    val focusManager = LocalFocusManager.current
+    val focusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(Unit) {
+        runCatching { focusRequester.requestFocus() }
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(56.dp)
+            .background(palette.background)
+            .padding(start = 12.dp, end = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .clip(CircleShape)
+                .background(palette.secondary)
+                .border(1.5.dp, palette.alpha, CircleShape)
+                .padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = BrowserOgIcons.Search,
+                contentDescription = null,
+                tint = palette.mutedForeground,
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = "Search or type address",
+                        color = palette.mutedForeground,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = palette.foreground,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Normal,
+                    ),
+                    cursorBrush = SolidColor(palette.alpha),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onGo = {
+                            focusManager.clearFocus()
+                            onSubmit()
+                        },
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                )
+            }
+            if (value.isNotEmpty()) {
+                IconButton(
+                    onClick = { onValueChange("") },
+                    modifier = Modifier.size(36.dp),
+                ) {
+                    Icon(
+                        imageVector = BrowserOgIcons.Close,
+                        contentDescription = "Clear address",
+                        tint = palette.mutedForeground,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+        }
+
+        IconButton(
+            onClick = {
+                focusManager.clearFocus()
+                onCancel()
+            },
+            modifier = Modifier.size(44.dp),
+        ) {
+            Icon(
+                imageVector = BrowserOgIcons.Close,
+                contentDescription = "Cancel editing",
+                tint = palette.foreground,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun BrowserAddressSuggestions(
+    palette: BrowserOgPalette,
+    query: String,
+    isPrivate: Boolean,
+    bookmarks: List<BookmarkEntry>,
+    history: List<HistoryEntry>,
+    dockClearance: androidx.compose.ui.unit.Dp,
+    onOpenUrl: (String) -> Unit,
+) {
+    val suggestions = remember(query, isPrivate, bookmarks, history) {
+        val needle = query.trim().lowercase()
+        val seen = LinkedHashSet<String>()
+        buildList {
+            for (bm in bookmarks) {
+                if (needle.isEmpty() || bm.url.lowercase().contains(needle) || bm.title.lowercase().contains(needle)) {
+                    if (seen.add(bm.url)) add(Triple(true, bm.title.ifBlank { BrowserUrlEngine.displayHost(bm.url) }, bm.url))
+                }
+                if (size >= 8) break
+            }
+            if (!isPrivate && size < 8) {
+                for (entry in history) {
+                    if (needle.isEmpty() || entry.url.lowercase().contains(needle) || entry.title.lowercase().contains(needle)) {
+                        if (seen.add(entry.url)) add(Triple(false, entry.title.ifBlank { BrowserUrlEngine.displayHost(entry.url) }, entry.url))
+                    }
+                    if (size >= 8) break
+                }
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background),
+        contentPadding = PaddingValues(top = 6.dp, bottom = dockClearance + 16.dp),
+    ) {
+        if (isPrivate) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Icon(
+                        imageVector = BrowserOgIcons.PrivateMask,
+                        contentDescription = null,
+                        tint = palette.mutedForeground,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Private tab. History and cookies are not kept.",
+                        color = palette.mutedForeground,
+                        fontSize = 13.5.sp,
+                    )
+                }
+            }
+        }
+        items(suggestions, key = { "${it.first}:${it.third}" }) { (isBookmark, title, url) ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 58.dp)
+                    .clickable { onOpenUrl(url) }
+                    .padding(horizontal = 22.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Icon(
+                    imageVector = if (isBookmark) BrowserOgIcons.StarOutline else BrowserOgIcons.Clock,
+                    contentDescription = null,
+                    tint = palette.mutedForeground,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = title,
+                        color = palette.foreground,
+                        fontSize = 15.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = url.removePrefix("https://").removePrefix("http://"),
+                        color = palette.mutedForeground,
+                        fontSize = 12.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }
 }
 
-internal val BROWSER_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+private data class BrowserOverflowItem(
+    val label: String,
+    val icon: ImageVector,
+    val enabled: Boolean = true,
+    val onClick: () -> Unit,
+)
 
 @Composable
-private fun BrowserBottomChrome(
+private fun BrowserOverflowMenuOverlay(
+    palette: BrowserOgPalette,
     uiState: BrowserUiState,
     activeTab: BrowserTab?,
-    onOmniboxChange: (String) -> Unit,
-    onOmniboxFocusChange: (Boolean) -> Unit,
-    onSubmitOmnibox: () -> Unit,
-    onBack: () -> Unit,
-    onForward: () -> Unit,
+    onDismiss: () -> Unit,
     onReloadOrStop: () -> Unit,
-    onAskAlphaPage: () -> Unit,
-    onOpenTabs: () -> Unit,
-    onOpenMenu: () -> Unit,
+    onNewTab: () -> Unit,
+    onPrivateTab: () -> Unit,
+    onToggleBookmark: () -> Unit,
+    onOpenLibrary: () -> Unit,
+    onOpenFindInPage: () -> Unit,
+    onSharePage: () -> Unit,
+    onOpenPasswords: () -> Unit,
+    onAskPage: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val focusManager = LocalFocusManager.current
-    val density = LocalDensity.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
+    val hasPage = activeTab != null && !activeTab.isBlank
     val isPrivate = activeTab?.isPrivate == true
-    val displayValue = if (uiState.isEditingOmnibox) {
-        uiState.omniboxText
-    } else {
-        activeTab?.displayHost?.takeIf { it.isNotBlank() } ?: uiState.omniboxText
+    val isLoading = activeTab?.isLoading == true
+    val isBookmarked = uiState.isCurrentPageBookmarked
+
+    val items = buildList {
+        add(
+            BrowserOverflowItem(
+                label = if (isLoading) "Stop" else "Reload",
+                icon = if (isLoading) BrowserOgIcons.Close else BrowserOgIcons.RotateCw,
+                enabled = hasPage,
+                onClick = onReloadOrStop,
+            ),
+        )
+        add(BrowserOverflowItem(label = "New tab", icon = BrowserOgIcons.Plus, onClick = onNewTab))
+        add(BrowserOverflowItem(label = "Private tab", icon = BrowserOgIcons.PrivateMask, onClick = onPrivateTab))
+        add(
+            BrowserOverflowItem(
+                label = if (isBookmarked) "Bookmarked" else "Bookmark",
+                icon = if (isBookmarked) BrowserOgIcons.StarFilled else BrowserOgIcons.StarOutline,
+                enabled = hasPage,
+                onClick = onToggleBookmark,
+            ),
+        )
+        add(BrowserOverflowItem(label = "Library", icon = BrowserOgIcons.Clock, onClick = onOpenLibrary))
+        if (hasPage) {
+            add(BrowserOverflowItem(label = "Find in page", icon = BrowserOgIcons.Search, onClick = onOpenFindInPage))
+        }
+        add(
+            BrowserOverflowItem(
+                label = "Share",
+                icon = BrowserOgIcons.Share2,
+                enabled = hasPage,
+                onClick = onSharePage,
+            ),
+        )
+        add(BrowserOverflowItem(label = "Passwords", icon = BrowserOgIcons.Lock, onClick = onOpenPasswords))
+        if (!isPrivate) {
+            add(
+                BrowserOverflowItem(
+                    label = "Ask",
+                    icon = BrowserOgIcons.AlphaStarburst,
+                    enabled = hasPage,
+                    onClick = onAskPage,
+                ),
+            )
+        }
     }
 
-    Surface(
+    Box(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = if (imeVisible) 0.dp else BROWSER_ASK_ALPHA_DOCK_CLEARANCE),
-        color = colors.background,
-        tonalElevation = 0.dp,
+            .fillMaxSize()
+            .statusBarsPadding(),
     ) {
-        Column(
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = onDismiss,
+                ),
+        )
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 52.dp, end = 10.dp)
+                .width(236.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = palette.popover,
+            shadowElevation = if (palette.isDark) 16.dp else 10.dp,
+            border = BorderStroke(0.5.dp, palette.border),
+        ) {
+            Column(
+                modifier = Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(6.dp),
+            ) {
+                for (item in items) {
+                    val alpha = if (item.enabled) 1f else 0.38f
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .clickable(enabled = item.enabled, onClick = item.onClick)
+                            .padding(horizontal = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = null,
+                            tint = palette.foreground.copy(alpha = alpha),
+                            modifier = Modifier.size(20.dp),
+                        )
+                        Text(
+                            text = item.label,
+                            color = palette.foreground.copy(alpha = alpha),
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Normal,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SiteFavicon(
+    urlOrHost: String,
+    faviconsByHost: Map<String, Bitmap>,
+    onEnsureFavicon: (String) -> Unit,
+    palette: BrowserOgPalette,
+    size: androidx.compose.ui.unit.Dp,
+    fallbackSize: androidx.compose.ui.unit.Dp = size,
+    cornerRadius: androidx.compose.ui.unit.Dp = 4.dp,
+) {
+    val hostKey = remember(urlOrHost) { BrowserFaviconCodec.normalizeHost(urlOrHost) }
+    val bitmap = if (hostKey != null) faviconsByHost[hostKey] else null
+    LaunchedEffect(urlOrHost, bitmap == null) {
+        if (urlOrHost.isNotBlank() && bitmap == null) {
+            onEnsureFavicon(urlOrHost)
+        }
+    }
+    if (bitmap != null) {
+        val imageBitmap = remember(bitmap) { bitmap.asImageBitmap() }
+        Image(
+            bitmap = imageBitmap,
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(size)
+                .clip(RoundedCornerShape(cornerRadius)),
+        )
+    } else {
+        Icon(
+            imageVector = BrowserOgIcons.Globe,
+            contentDescription = null,
+            tint = palette.mutedForeground,
+            modifier = Modifier.size(fallbackSize),
+        )
+    }
+}
+
+@Composable
+private fun BrowserNewTabContent(
+    palette: BrowserOgPalette,
+    isPrivate: Boolean,
+    bookmarks: List<BookmarkEntry>,
+    history: List<HistoryEntry>,
+    faviconsByHost: Map<String, Bitmap>,
+    onEnsureFavicon: (String) -> Unit,
+    dockClearance: androidx.compose.ui.unit.Dp,
+    onSubmitQuery: (String) -> Unit,
+    onOpenUrl: (String) -> Unit,
+) {
+    var query by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+    val recentSites = remember(isPrivate, bookmarks, history) {
+        if (isPrivate) {
+            emptyList()
+        } else {
+            val byHost = LinkedHashMap<String, String>()
+            for (bm in bookmarks) {
+                val host = BrowserUrlEngine.displayHost(bm.url)
+                if (host.isNotBlank() && host !in byHost) byHost[host] = bm.url
+                if (byHost.size >= 8) break
+            }
+            if (byHost.size < 8) {
+                for (entry in history) {
+                    val host = BrowserUrlEngine.displayHost(entry.url)
+                    if (host.isNotBlank() && host !in byHost) byHost[host] = entry.url
+                    if (byHost.size >= 8) break
+                }
+            }
+            byHost.entries.map { it.key to it.value }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 24.dp, end = 24.dp, top = 112.dp, bottom = dockClearance + 24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(26.dp),
+    ) {
+        GoogleWordmark(
+            monochrome = isPrivate,
+            foreground = palette.foreground,
+            alphaBlue = palette.alpha,
+        )
+
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .widthIn(max = 440.dp)
+                .height(54.dp),
+            shape = CircleShape,
+            color = if (palette.isDark) palette.secondary else palette.background,
+            border = BorderStroke(1.dp, palette.border),
+            shadowElevation = if (palette.isDark) 0.dp else 2.dp,
         ) {
-            HorizontalDivider(thickness = 1.dp, color = colors.outlineVariant)
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 18.dp, end = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Icon(
+                    imageVector = BrowserOgIcons.Search,
+                    contentDescription = null,
+                    tint = palette.mutedForeground,
+                    modifier = Modifier.size(18.dp),
+                )
+                Box(
+                    modifier = Modifier.weight(1f),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    if (query.isEmpty()) {
+                        Text(
+                            text = "Search Google or type a URL",
+                            color = palette.mutedForeground,
+                            fontSize = 15.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = TextStyle(
+                            color = palette.foreground,
+                            fontSize = 15.5.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        cursorBrush = SolidColor(palette.alpha),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            imeAction = ImeAction.Search,
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onSearch = {
+                                if (query.isNotBlank()) {
+                                    focusManager.clearFocus()
+                                    onSubmitQuery(query)
+                                }
+                            },
+                        ),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    IconButton(
+                        onClick = { query = "" },
+                        modifier = Modifier.size(38.dp),
+                    ) {
+                        Icon(
+                            imageVector = BrowserOgIcons.Close,
+                            contentDescription = "Clear search",
+                            tint = palette.mutedForeground,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+                if (query.isNotBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(CircleShape)
+                            .background(palette.alpha)
+                            .clickable {
+                                focusManager.clearFocus()
+                                onSubmitQuery(query)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = BrowserOgIcons.ArrowRight,
+                            contentDescription = "Search",
+                            tint = palette.alphaForeground,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
 
-            Surface(
+        if (isPrivate) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = BrowserOgIcons.PrivateMask,
+                    contentDescription = null,
+                    tint = palette.mutedForeground,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Private tabs do not save history or cookies.",
+                    color = palette.mutedForeground,
+                    fontSize = 13.5.sp,
+                    textAlign = TextAlign.Center,
+                )
+            }
+        }
+
+        if (recentSites.isNotEmpty()) {
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(48.dp),
-                shape = CircleShape,
-                color = if (isPrivate) colors.surfaceContainerHigh else colors.surfaceContainerLow,
-                border = BorderStroke(
-                    width = 1.dp,
-                    color = if (uiState.isEditingOmnibox || isPrivate) colors.primary else colors.outlineVariant,
-                ),
+                    .widthIn(max = 440.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    val leadingIcon = when {
-                        isPrivate -> Icons.Rounded.Shield
-                        activeTab == null || activeTab.isBlank -> Icons.Rounded.Search
-                        activeTab.isSecure -> Icons.Rounded.Lock
-                        else -> Icons.Rounded.LockOpen
-                    }
-                    Icon(
-                        imageVector = leadingIcon,
-                        contentDescription = if (isPrivate) "Private tab" else "Site security",
-                        tint = if (isPrivate || activeTab?.isSecure == true) colors.primary else colors.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
-                    )
-
-                    Box(
-                        modifier = Modifier.weight(1f),
-                        contentAlignment = Alignment.CenterStart,
+                recentSites.chunked(4).forEach { rowItems ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (displayValue.isEmpty()) {
+                        rowItems.forEach { (host, url) ->
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .clickable { onOpenUrl(url) }
+                                    .padding(vertical = 6.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.secondary)
+                                        .border(0.5.dp, palette.border, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    SiteFavicon(
+                                        urlOrHost = url,
+                                        faviconsByHost = faviconsByHost,
+                                        onEnsureFavicon = onEnsureFavicon,
+                                        palette = palette,
+                                        size = 26.dp,
+                                        fallbackSize = 22.dp,
+                                        cornerRadius = 6.dp,
+                                    )
+                                }
+                                Text(
+                                    text = host,
+                                    color = palette.mutedForeground,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        repeat(4 - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private val GoogleLetterPaths = listOf(
+    "M35.53 69.36C16.17 69.36 0 53.68 0 34.68 0 15.68 16.17 0 35.53 0c10.69 0 18.31 4.19 24.03 9.65l-6.75 6.75c-4.1-3.85-9.65-6.84-17.28-6.84-14.08 0-25.09 11.35-25.09 25.12s11.01 25.12 25.09 25.12c9.13 0 14.34-3.67 17.67-7 2.73-2.73 4.52-6.66 5.21-12.04H35.53v-9.47h32.26c.34 1.71.51 3.76.51 5.98 0 7.17-1.96 16.05-8.28 22.37-6.15 6.4-14 9.72-24.49 9.72z",
+    "M115.75 47.18c0 12.77-9.99 22.18-22.25 22.18s-22.25-9.41-22.25-22.18C71.25 34.32 81.24 25 93.5 25s22.25 9.32 22.25 22.18zm-9.74 0c0-7.98-5.79-13.44-12.51-13.44S80.99 39.2 80.99 47.18c0 7.9 5.79 13.44 12.51 13.44s12.51-5.55 12.51-13.44z",
+    "M163.75 47.18c0 12.77-9.99 22.18-22.25 22.18s-22.25-9.41-22.25-22.18c0-12.85 9.99-22.18 22.25-22.18s22.25 9.32 22.25 22.18zm-9.74 0c0-7.98-5.79-13.44-12.51-13.44s-12.51 5.46-12.51 13.44c0 7.9 5.79 13.44 12.51 13.44s12.51-5.55 12.51-13.44z",
+    "M209.75 26.34v39.82c0 16.38-9.66 23.07-21.08 23.07-10.75 0-17.22-7.19-19.66-13.07l8.48-3.53c1.51 3.61 5.21 7.87 11.17 7.87 7.31 0 11.84-4.51 11.84-13v-3.19h-.34c-2.18 2.69-6.38 5.04-11.68 5.04-11.09 0-21.25-9.66-21.25-22.09 0-12.52 10.16-22.26 21.25-22.26 5.29 0 9.49 2.35 11.68 4.96h.34v-3.61h9.25zm-8.56 20.92c0-7.81-5.21-13.52-11.84-13.52-6.72 0-12.35 5.71-12.35 13.52 0 7.73 5.63 13.36 12.35 13.36 6.63 0 11.84-5.63 11.84-13.36z",
+    "M225 3v65h-9.5V3h9.5z",
+    "M262.02 54.48l7.56 5.04c-2.44 3.61-8.32 9.83-18.48 9.83-12.6 0-22.01-9.74-22.01-22.18 0-13.19 9.49-22.18 20.92-22.18 11.51 0 17.14 9.16 18.98 14.11l1.01 2.52-29.65 12.28c2.27 4.45 5.8 6.72 10.75 6.72 4.96 0 8.4-2.44 10.92-6.14zm-23.27-7.98l19.82-8.23c-1.09-2.77-4.37-4.7-8.23-4.7-4.95 0-11.84 4.37-11.59 12.93z",
+)
+
+@Composable
+private fun GoogleWordmark(
+    monochrome: Boolean,
+    foreground: Color,
+    alphaBlue: Color,
+    width: androidx.compose.ui.unit.Dp = 136.dp,
+    height: androidx.compose.ui.unit.Dp = 46.dp,
+) {
+    val parsedPaths = remember {
+        GoogleLetterPaths.map { PathParser().parsePathString(it).toPath() }
+    }
+    val letterColors = remember(monochrome, foreground, alphaBlue) {
+        if (monochrome) {
+            List(6) { foreground }
+        } else {
+            listOf(
+                alphaBlue,
+                Color(0xFFD93025),
+                Color(0xFFE8A200),
+                alphaBlue,
+                Color(0xFF188038),
+                Color(0xFFD93025),
+            )
+        }
+    }
+    Canvas(
+        modifier = Modifier
+            .width(width)
+            .height(height),
+    ) {
+        val sx = size.width / 272f
+        val sy = size.height / 92f
+        scale(scaleX = sx, scaleY = sy, pivot = androidx.compose.ui.geometry.Offset.Zero) {
+            parsedPaths.forEachIndexed { idx, path ->
+                drawPath(path = path, color = letterColors[idx])
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserTabsOverlay(
+    palette: BrowserOgPalette,
+    uiState: BrowserUiState,
+    thumbnails: Map<String, Bitmap>,
+    faviconsByHost: Map<String, Bitmap>,
+    onEnsureFavicon: (String) -> Unit,
+    dockClearance: androidx.compose.ui.unit.Dp,
+    onBack: () -> Unit,
+    onSelectTab: (String) -> Unit,
+    onCloseTab: (String) -> Unit,
+    onNewTab: () -> Unit,
+    onNewPrivateTab: () -> Unit,
+    onCloseAllPrivate: () -> Unit,
+) {
+    val countLabel = if (uiState.tabs.size == 1) "1 tab" else "${uiState.tabs.size} tabs"
+    val hasPrivateTabs = uiState.privateTabs.isNotEmpty()
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = BrowserOgIcons.ChevronLeft,
+                    contentDescription = "Back to page",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+
+            Text(
+                text = countLabel,
+                color = palette.foreground,
+                fontFamily = FontFamily.Serif,
+                fontWeight = FontWeight.Light,
+                fontSize = 24.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+
+            Box(
+                modifier = Modifier
+                    .height(38.dp)
+                    .clip(CircleShape)
+                    .background(palette.secondary)
+                    .clickable(onClick = onNewPrivateTab)
+                    .padding(horizontal = 14.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = "Private",
+                    color = palette.foreground,
+                    fontSize = 13.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+            }
+
+            IconButton(
+                onClick = onNewTab,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = BrowserOgIcons.Plus,
+                    contentDescription = "New tab",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+
+        if (hasPrivateTabs) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onCloseAllPrivate) {
+                    Text(
+                        text = "Close all private tabs",
+                        color = palette.mutedForeground,
+                        fontSize = 13.sp,
+                    )
+                }
+            }
+        }
+
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(2),
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                top = 8.dp,
+                bottom = dockClearance + 20.dp,
+            ),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            items(uiState.tabs, key = { it.id }) { tab ->
+                val isCurrent = tab.id == uiState.activeTabId
+                val title = tab.title.ifBlank { if (tab.isPrivate) "Private tab" else "New tab" }
+                val where = tab.displayHost.ifBlank { if (tab.isPrivate) "Private" else "Start page" }
+                val previewBitmap = if (tab.isPrivate || tab.isBlank) null else thumbnails[tab.id]
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(palette.secondary)
+                        .border(
+                            width = if (isCurrent) 2.dp else 0.5.dp,
+                            color = if (isCurrent) palette.alpha else palette.border,
+                            shape = RoundedCornerShape(22.dp),
+                        )
+                        .clickable { onSelectTab(tab.id) }
+                        .padding(6.dp),
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(152.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(
+                                    if (tab.isPrivate) {
+                                        if (palette.isDark) Color(0xFF0D0D0D) else Color(0xFF1F1F1F)
+                                    } else {
+                                        palette.background
+                                    },
+                                )
+                                .border(0.5.dp, palette.border, RoundedCornerShape(16.dp)),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                tab.isPrivate -> {
+                                    Icon(
+                                        imageVector = BrowserOgIcons.PrivateMask,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFFFFFF).copy(alpha = 0.72f),
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                                previewBitmap != null -> {
+                                    val imageBitmap = remember(previewBitmap) { previewBitmap.asImageBitmap() }
+                                    Image(
+                                        bitmap = imageBitmap,
+                                        contentDescription = null,
+                                        contentScale = ContentScale.Crop,
+                                        alignment = Alignment.TopCenter,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                }
+                                tab.isBlank -> {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    ) {
+                                        GoogleWordmark(
+                                            monochrome = false,
+                                            foreground = palette.foreground,
+                                            alphaBlue = palette.alpha,
+                                            width = 58.dp,
+                                            height = 20.dp,
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(22.dp)
+                                                .clip(CircleShape)
+                                                .background(palette.secondary)
+                                                .border(0.5.dp, palette.border, CircleShape),
+                                        )
+                                    }
+                                }
+                                else -> {
+                                    SiteFavicon(
+                                        urlOrHost = tab.url,
+                                        faviconsByHost = faviconsByHost,
+                                        onEnsureFavicon = onEnsureFavicon,
+                                        palette = palette,
+                                        size = 30.dp,
+                                        fallbackSize = 26.dp,
+                                        cornerRadius = 8.dp,
+                                    )
+                                }
+                            }
+                        }
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                when {
+                                    tab.isPrivate -> {
+                                        Icon(
+                                            imageVector = BrowserOgIcons.PrivateMask,
+                                            contentDescription = null,
+                                            tint = palette.mutedForeground,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    tab.isBlank -> {
+                                        Icon(
+                                            imageVector = BrowserOgIcons.Search,
+                                            contentDescription = null,
+                                            tint = palette.mutedForeground,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                    }
+                                    else -> {
+                                        SiteFavicon(
+                                            urlOrHost = tab.url,
+                                            faviconsByHost = faviconsByHost,
+                                            onEnsureFavicon = onEnsureFavicon,
+                                            palette = palette,
+                                            size = 15.dp,
+                                            fallbackSize = 14.dp,
+                                            cornerRadius = 3.dp,
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = title,
+                                    color = palette.foreground,
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = if (isPrivate) "Private search or URL" else BROWSER_OMNIBOX_LABEL,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onSurfaceVariant,
+                                text = where,
+                                color = palette.mutedForeground,
+                                fontSize = 12.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        BasicTextField(
-                            value = displayValue,
-                            onValueChange = onOmniboxChange,
-                            singleLine = true,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
-                            cursorBrush = SolidColor(colors.primary),
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Uri,
-                                imeAction = ImeAction.Go,
-                            ),
-                            keyboardActions = KeyboardActions(
-                                onGo = {
-                                    focusManager.clearFocus()
-                                    onSubmitOmnibox()
-                                },
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onFocusChanged { focusState ->
-                                    onOmniboxFocusChange(focusState.isFocused)
-                                },
-                        )
                     }
 
-                    if (uiState.isEditingOmnibox && uiState.omniboxText.isNotEmpty()) {
-                        IconButton(
-                            onClick = { onOmniboxChange("") },
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Clear address",
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
-                    } else if (activeTab != null && !activeTab.isBlank) {
-                        IconButton(
-                            onClick = onReloadOrStop,
-                            modifier = Modifier.size(32.dp),
-                        ) {
-                            Icon(
-                                imageVector = if (activeTab.isLoading) Icons.Rounded.Close else Icons.Rounded.Refresh,
-                                contentDescription = if (activeTab.isLoading) "Stop loading" else "Reload page",
-                                tint = colors.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
-                            )
-                        }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(30.dp)
+                            .clip(CircleShape)
+                            .background(palette.background.copy(alpha = 0.82f))
+                            .border(0.5.dp, palette.border, CircleShape)
+                            .clickable { onCloseTab(tab.id) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = BrowserOgIcons.Close,
+                            contentDescription = "Close tab",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(14.dp),
+                        )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserLibraryOverlay(
+    palette: BrowserOgPalette,
+    section: BrowserSheet,
+    bookmarks: List<BookmarkEntry>,
+    history: List<HistoryEntry>,
+    faviconsByHost: Map<String, Bitmap>,
+    onEnsureFavicon: (String) -> Unit,
+    dockClearance: androidx.compose.ui.unit.Dp,
+    onSectionChange: (BrowserSheet) -> Unit,
+    onBack: () -> Unit,
+    onDownloads: () -> Unit,
+    onOpenUrl: (String) -> Unit,
+    onDeleteBookmark: (String) -> Unit,
+    onDeleteHistory: (String) -> Unit,
+    onClearAllHistory: () -> Unit,
+) {
+    var clearOpen by remember(section) { mutableStateOf(false) }
+    val isHistory = section == BrowserSheet.HISTORY
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(palette.background)
+            .statusBarsPadding()
+            .navigationBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp)
+                .padding(horizontal = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(44.dp),
+            ) {
+                Icon(
+                    imageVector = BrowserOgIcons.ChevronLeft,
+                    contentDescription = "Back to page",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(22.dp),
+                )
             }
 
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(15.dp))
+                    .background(palette.secondary)
+                    .padding(3.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                IconButton(
-                    onClick = onBack,
-                    enabled = activeTab?.canGoBack == true,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                        contentDescription = "Back",
-                        tint = if (activeTab?.canGoBack == true) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.4f),
-                    )
-                }
-
-                IconButton(
-                    onClick = onForward,
-                    enabled = activeTab?.canGoForward == true,
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                        contentDescription = "Forward",
-                        tint = if (activeTab?.canGoForward == true) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.4f),
-                    )
-                }
-
-                Surface(
-                    onClick = onAskAlphaPage,
-                    enabled = activeTab != null && !activeTab.isBlank,
-                    shape = CircleShape,
-                    color = if (activeTab != null && !activeTab.isBlank) colors.surfaceContainerLow else colors.background,
-                    border = BorderStroke(
-                        1.dp,
-                        if (activeTab != null && !activeTab.isBlank) colors.primary.copy(alpha = 0.7f) else colors.outlineVariant,
-                    ),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
-                            contentDescription = "Ask Alpha about this page",
-                            tint = if (activeTab != null && !activeTab.isBlank) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f),
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Text(
-                            text = "Ask Alpha",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = if (activeTab != null && !activeTab.isBlank) colors.onSurface else colors.onSurfaceVariant.copy(alpha = 0.45f),
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onOpenTabs),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .border(
-                                width = 1.6.dp,
-                                color = if (isPrivate) colors.primary else colors.onSurface,
-                                shape = RoundedCornerShape(6.dp),
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = uiState.tabs.size.coerceAtMost(99).toString(),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (isPrivate) colors.primary else colors.onSurface,
-                        )
-                    }
-                }
-
-                IconButton(onClick = onOpenMenu) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Browser menu",
-                        tint = colors.onSurface,
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun BrowserNewTabPage(
-    isPrivate: Boolean,
-    bookmarks: List<BookmarkEntry>,
-    history: List<HistoryEntry>,
-    onOpenUrl: (String) -> Unit,
-    onNewPrivateTab: () -> Unit,
-    onOpenBookmarks: () -> Unit,
-    onOpenHistory: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
-    ) {
-        item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    Icon(
-                        imageVector = if (isPrivate) Icons.Rounded.Shield else Icons.Rounded.Language,
-                        contentDescription = null,
-                        tint = colors.primary,
-                        modifier = Modifier.size(24.dp),
-                    )
-                    Text(
-                        text = if (isPrivate) "Private Tab" else "Alpha Browser",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = colors.onBackground,
-                    )
-                }
-                Text(
-                    text = if (isPrivate) {
-                        "Pages opened here are excluded from history and session restore, and private cookies clear when you close your private tabs."
-                    } else {
-                        "Enter a web address or search below to start browsing."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant,
+                LibrarySegmentTab(
+                    label = "Bookmarks",
+                    selected = !isHistory,
+                    palette = palette,
+                    onClick = { onSectionChange(BrowserSheet.BOOKMARKS) },
                 )
-            }
-        }
-
-        if (!isPrivate) {
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    QuickSurfaceButton(
-                        icon = Icons.Rounded.Bookmark,
-                        label = "Bookmarks (${bookmarks.size})",
-                        onClick = onOpenBookmarks,
-                        modifier = Modifier.weight(1f),
-                    )
-                    QuickSurfaceButton(
-                        icon = Icons.Rounded.History,
-                        label = "History (${history.size})",
-                        onClick = onOpenHistory,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            item {
-                QuickSurfaceButton(
-                    icon = Icons.Rounded.Shield,
-                    label = "Open Private Tab",
-                    onClick = onNewPrivateTab,
-                    modifier = Modifier.fillMaxWidth(),
+                LibrarySegmentTab(
+                    label = "History",
+                    selected = isHistory,
+                    palette = palette,
+                    onClick = { onSectionChange(BrowserSheet.HISTORY) },
                 )
             }
 
-            if (bookmarks.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Bookmarks",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                items(bookmarks.take(6), key = { it.id }) { bm ->
-                    LibraryLinkCard(
-                        title = bm.title,
-                        subtitle = bm.url,
-                        onClick = { onOpenUrl(bm.url) },
-                    )
-                }
-            }
+            Spacer(modifier = Modifier.weight(1f))
 
-            if (history.isNotEmpty()) {
-                item {
-                    Text(
-                        text = "Recent",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                items(history.take(5), key = { it.id }) { entry ->
-                    LibraryLinkCard(
-                        title = entry.title,
-                        subtitle = entry.url,
-                        onClick = { onOpenUrl(entry.url) },
+            if (isHistory && history.isNotEmpty()) {
+                IconButton(
+                    onClick = { clearOpen = !clearOpen },
+                    modifier = Modifier.size(44.dp),
+                ) {
+                    Icon(
+                        imageVector = BrowserOgIcons.Trash2,
+                        contentDescription = "Clear history",
+                        tint = palette.foreground,
+                        modifier = Modifier.size(20.dp),
                     )
                 }
             }
         }
-    }
-}
 
-@Composable
-private fun QuickSurfaceButton(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        modifier = modifier,
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
         Row(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .height(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onDownloads)
+                .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Icon(
-                imageVector = icon,
+                imageVector = BrowserOgIcons.Download,
                 contentDescription = null,
-                tint = colors.primary,
+                tint = palette.foreground,
                 modifier = Modifier.size(18.dp),
             )
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                text = "Downloads",
+                color = palette.foreground,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
             )
         }
-    }
-}
 
-@Composable
-private fun LibraryLinkCard(
-    title: String,
-    subtitle: String,
-    onClick: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            Text(
-                text = title.ifBlank { subtitle },
-                style = MaterialTheme.typography.titleSmall,
-                color = colors.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
-private fun PageErrorOverlay(
-    url: String,
-    message: String,
-    onRetry: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(colors.background)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
-    ) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = colors.surfaceContainerLow,
-            border = BorderStroke(1.dp, colors.outlineVariant),
-        ) {
+        if (isHistory && clearOpen) {
             Column(
-                modifier = Modifier.padding(20.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 8.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(palette.secondary)
+                    .padding(14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Page unavailable",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = colors.onSurface,
+                    text = "Clear browsing history, cache, and cookies?",
+                    color = palette.foreground,
+                    fontSize = 14.5.sp,
+                    fontWeight = FontWeight.Medium,
                 )
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = colors.onSurfaceVariant,
-                )
-                Text(
-                    text = url,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Button(
-                    onClick = onRetry,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.primary,
-                        contentColor = colors.onPrimary,
-                    ),
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Button(
+                        onClick = {
+                            clearOpen = false
+                            onClearAllHistory()
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.foreground,
+                            contentColor = palette.background,
+                        ),
+                    ) {
+                        Text("Clear history", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                    }
+                    TextButton(onClick = { clearOpen = false }) {
+                        Text("Cancel", color = palette.mutedForeground, fontSize = 14.sp)
+                    }
+                }
+            }
+        }
+
+        val rows: List<Triple<String, String, () -> Unit>> = if (isHistory) {
+            history.map { entry ->
+                Triple(entry.title, entry.url) { onDeleteHistory(entry.id) }
+            }
+        } else {
+            bookmarks.map { entry ->
+                Triple(entry.title, entry.url) { onDeleteBookmark(entry.url) }
+            }
+        }
+
+        if (rows.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .padding(bottom = dockClearance),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Reload")
+                    Icon(
+                        imageVector = if (isHistory) BrowserOgIcons.Clock else BrowserOgIcons.StarOutline,
+                        contentDescription = null,
+                        tint = palette.mutedForeground,
+                        modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                        text = "Empty",
+                        color = palette.mutedForeground,
+                        fontSize = 15.5.sp,
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(top = 6.dp, bottom = dockClearance + 20.dp),
+            ) {
+                items(rows, key = { "${isHistory}:${it.second}:${it.first}" }) { (rawTitle, url, onDelete) ->
+                    val host = BrowserUrlEngine.displayHost(url).ifBlank { url }
+                    val title = rawTitle.ifBlank { host }
+                    val where = url.removePrefix("https://").removePrefix("http://")
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 58.dp)
+                            .clickable { onOpenUrl(url) }
+                            .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(palette.secondary)
+                                .border(0.5.dp, palette.border, CircleShape),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            SiteFavicon(
+                                urlOrHost = url,
+                                faviconsByHost = faviconsByHost,
+                                onEnsureFavicon = onEnsureFavicon,
+                                palette = palette,
+                                size = 20.dp,
+                                fallbackSize = 18.dp,
+                                cornerRadius = 4.dp,
+                            )
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                color = palette.foreground,
+                                fontSize = 15.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = where,
+                                color = palette.mutedForeground,
+                                fontSize = 12.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = BrowserOgIcons.Close,
+                                contentDescription = if (isHistory) "Remove from history" else "Remove bookmark",
+                                tint = palette.mutedForeground,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -807,427 +1782,108 @@ private fun PageErrorOverlay(
 }
 
 @Composable
-private fun FindInPageBar(
+private fun LibrarySegmentTab(
+    label: String,
+    selected: Boolean,
+    palette: BrowserOgPalette,
+    onClick: () -> Unit,
+) {
+    Box(
+        modifier = Modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(11.dp))
+            .background(if (selected) palette.alpha else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 16.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            color = if (selected) palette.alphaForeground else palette.foreground,
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+        )
+    }
+}
+
+@Composable
+private fun FindInPageOverlayBar(
+    palette: BrowserOgPalette,
     findState: FindInPageState,
     onQueryChange: (String) -> Unit,
     onPrev: () -> Unit,
     onNext: () -> Unit,
     onClose: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 12.dp, vertical = 6.dp),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainerLow,
-        border = BorderStroke(1.dp, colors.outlineVariant),
+            .height(52.dp),
+        shape = RoundedCornerShape(26.dp),
+        color = palette.popover,
+        border = BorderStroke(0.5.dp, palette.border),
+        shadowElevation = if (palette.isDark) 12.dp else 6.dp,
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 16.dp, end = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            Box(modifier = Modifier.weight(1f)) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
                 if (findState.query.isEmpty()) {
                     Text(
                         text = "Find in page",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.onSurfaceVariant,
+                        color = palette.mutedForeground,
+                        fontSize = 15.5.sp,
                     )
                 }
                 BasicTextField(
                     value = findState.query,
                     onValueChange = onQueryChange,
                     singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
-                    cursorBrush = SolidColor(colors.primary),
+                    textStyle = TextStyle(
+                        color = palette.foreground,
+                        fontSize = 15.5.sp,
+                    ),
+                    cursorBrush = SolidColor(palette.alpha),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
             if (findState.query.isNotEmpty()) {
                 Text(
                     text = "${findState.activeMatchOrdinal}/${findState.numberOfMatches}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.onSurfaceVariant,
+                    color = palette.mutedForeground,
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(horizontal = 6.dp),
                 )
             }
-            IconButton(onClick = onPrev, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.KeyboardArrowUp, contentDescription = "Previous match", tint = colors.onSurface)
-            }
-            IconButton(onClick = onNext, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Next match", tint = colors.onSurface)
-            }
-            IconButton(onClick = onClose, modifier = Modifier.size(32.dp)) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close find", tint = colors.onSurface)
-            }
-        }
-    }
-}
-
-@Composable
-private fun TabSwitcherSheetContent(
-    uiState: BrowserUiState,
-    onFilterChange: (Boolean) -> Unit,
-    onSelectTab: (String) -> Unit,
-    onCloseTab: (String) -> Unit,
-    onNewTab: (Boolean) -> Unit,
-    onCloseAllPrivate: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val visibleTabs = if (uiState.tabSwitcherPrivateFilter) uiState.privateTabs else uiState.normalTabs
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterPill(
-                    label = "Tabs (${uiState.normalTabs.size})",
-                    selected = !uiState.tabSwitcherPrivateFilter,
-                    onClick = { onFilterChange(false) },
-                )
-                FilterPill(
-                    label = "Private (${uiState.privateTabs.size})",
-                    selected = uiState.tabSwitcherPrivateFilter,
-                    onClick = { onFilterChange(true) },
-                )
-            }
-            Button(
-                onClick = { onNewTab(uiState.tabSwitcherPrivateFilter) },
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.primary,
-                    contentColor = colors.onPrimary,
-                ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-            ) {
-                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(if (uiState.tabSwitcherPrivateFilter) "Private" else "New Tab")
-            }
-        }
-
-        if (uiState.tabSwitcherPrivateFilter && uiState.privateTabs.isNotEmpty()) {
-            OutlinedButton(
-                onClick = onCloseAllPrivate,
-                modifier = Modifier.fillMaxWidth(),
-                border = BorderStroke(1.dp, colors.outlineVariant),
-            ) {
-                Text("Close all private tabs & clear cookies", color = colors.onSurface)
-            }
-        }
-
-        if (visibleTabs.isEmpty()) {
-            Text(
-                text = if (uiState.tabSwitcherPrivateFilter) {
-                    "No private tabs open."
-                } else {
-                    "No open tabs."
-                },
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 20.dp),
-            )
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(2),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp),
-            ) {
-                items(visibleTabs, key = { it.id }) { tab ->
-                    val isSelected = tab.id == uiState.activeTabId
-                    Surface(
-                        onClick = { onSelectTab(tab.id) },
-                        shape = RoundedCornerShape(16.dp),
-                        color = colors.surfaceContainer,
-                        border = BorderStroke(
-                            width = if (isSelected) 1.5.dp else 1.dp,
-                            color = if (isSelected) colors.primary else colors.outlineVariant,
-                        ),
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(126.dp)
-                                .padding(12.dp),
-                            verticalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = if (tab.isPrivate) Icons.Rounded.Shield else Icons.Rounded.Language,
-                                    contentDescription = null,
-                                    tint = if (tab.isPrivate || isSelected) colors.primary else colors.onSurfaceVariant,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = tab.title.ifBlank { "New Tab" },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = colors.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = { onCloseTab(tab.id) },
-                                    modifier = Modifier.size(26.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Close tab",
-                                        tint = colors.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
-                                    )
-                                }
-                            }
-                            Text(
-                                text = tab.displayHost.ifBlank { if (tab.isPrivate) "Private start" else "Start page" },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = colors.onSurfaceVariant,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FilterPill(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onClick,
-        shape = CircleShape,
-        color = if (selected) colors.primary else colors.surfaceContainer,
-        border = BorderStroke(1.dp, if (selected) colors.primary else colors.outlineVariant),
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelMedium,
-            color = if (selected) colors.onPrimary else colors.onSurface,
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-        )
-    }
-}
-
-@Composable
-private fun BookmarksSheetContent(
-    bookmarks: List<BookmarkEntry>,
-    searchQuery: String,
-    onSearchChange: (String) -> Unit,
-    onOpenUrl: (String) -> Unit,
-    onDeleteBookmark: (String) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val filtered = remember(bookmarks, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) bookmarks else bookmarks.filter {
-            it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text("Bookmarks", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
-        LibrarySearchField(query = searchQuery, placeholder = "Filter bookmarks", onQueryChange = onSearchChange)
-        if (filtered.isEmpty()) {
-            Text(
-                text = if (bookmarks.isEmpty()) "No bookmarks saved yet." else "No matching bookmarks.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 20.dp),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(filtered, key = { it.id }) { item ->
-                    DeletableLinkRow(
-                        title = item.title,
-                        url = item.url,
-                        onOpen = { onOpenUrl(item.url) },
-                        onDelete = { onDeleteBookmark(item.url) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun HistorySheetContent(
-    history: List<HistoryEntry>,
-    searchQuery: String,
-    onSearchChange: (String) -> Unit,
-    onOpenUrl: (String) -> Unit,
-    onDeleteEntry: (String) -> Unit,
-    onClearAll: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val filtered = remember(history, searchQuery) {
-        val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) history else history.filter {
-            it.title.lowercase().contains(q) || it.url.lowercase().contains(q)
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("History", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
-            if (history.isNotEmpty()) {
-                TextButton(onClick = onClearAll) {
-                    Text("Clear all", color = colors.error)
-                }
-            }
-        }
-        LibrarySearchField(query = searchQuery, placeholder = "Filter history", onQueryChange = onSearchChange)
-        if (filtered.isEmpty()) {
-            Text(
-                text = if (history.isEmpty()) "No browsing history recorded yet." else "No matching visits.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 20.dp),
-            )
-        } else {
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(340.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(filtered, key = { it.id }) { item ->
-                    DeletableLinkRow(
-                        title = item.title,
-                        url = item.url,
-                        onOpen = { onOpenUrl(item.url) },
-                        onDelete = { onDeleteEntry(item.id) },
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun LibrarySearchField(
-    query: String,
-    placeholder: String,
-    onQueryChange: (String) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(44.dp),
-        shape = CircleShape,
-        color = colors.surfaceContainer,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Rounded.Search, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
-            Box(modifier = Modifier.weight(1f)) {
-                if (query.isEmpty()) {
-                    Text(placeholder, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-                }
-                BasicTextField(
-                    value = query,
-                    onValueChange = onQueryChange,
-                    singleLine = true,
-                    textStyle = MaterialTheme.typography.bodyMedium.copy(color = colors.onSurface),
-                    cursorBrush = SolidColor(colors.primary),
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DeletableLinkRow(
-    title: String,
-    url: String,
-    onOpen: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Surface(
-        onClick = onOpen,
-        shape = RoundedCornerShape(14.dp),
-        color = colors.surfaceContainer,
-        border = BorderStroke(1.dp, colors.outlineVariant),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title.ifBlank { url },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = colors.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = url,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = colors.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
+            IconButton(onClick = onPrev, modifier = Modifier.size(40.dp)) {
                 Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "Delete item",
-                    tint = colors.onSurfaceVariant,
+                    imageVector = BrowserOgIcons.ChevronUp,
+                    contentDescription = "Previous match",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(onClick = onNext, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    imageVector = BrowserOgIcons.ChevronDown,
+                    contentDescription = "Next match",
+                    tint = palette.foreground,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
+                Icon(
+                    imageVector = BrowserOgIcons.Close,
+                    contentDescription = "Close find",
+                    tint = palette.foreground,
                     modifier = Modifier.size(18.dp),
                 )
             }
@@ -1236,112 +1892,83 @@ private fun DeletableLinkRow(
 }
 
 @Composable
-private fun BrowserMenuSheetContent(
-    uiState: BrowserUiState,
-    activeTab: BrowserTab?,
-    onNewTab: () -> Unit,
-    onNewPrivateTab: () -> Unit,
-    onToggleBookmark: () -> Unit,
-    onOpenBookmarks: () -> Unit,
-    onOpenHistory: () -> Unit,
-    onToggleDesktopMode: () -> Unit,
-    onOpenFindInPage: () -> Unit,
-    onSharePage: () -> Unit,
-    onAskAlphaPage: () -> Unit,
-    onSetSearchEngine: (BrowserSearchEngine) -> Unit,
-    onClearAllData: () -> Unit,
+private fun StatusNoticePill(
+    palette: BrowserOgPalette,
+    message: String,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    val colors = MaterialTheme.colorScheme
-    val hasPage = activeTab != null && !activeTab.isBlank
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .padding(bottom = 24.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+    Surface(
+        onClick = onDismiss,
+        modifier = modifier,
+        shape = CircleShape,
+        color = palette.popover,
+        border = BorderStroke(0.5.dp, palette.border),
+        shadowElevation = if (palette.isDark) 12.dp else 6.dp,
     ) {
-        MenuActionRow(Icons.Rounded.Add, "New tab", onClick = onNewTab)
-        MenuActionRow(Icons.Rounded.Shield, "New private tab", onClick = onNewPrivateTab)
-        if (hasPage) {
-            MenuActionRow(
-                icon = if (uiState.isCurrentPageBookmarked) Icons.Rounded.Bookmark else Icons.Rounded.BookmarkBorder,
-                label = if (uiState.isCurrentPageBookmarked) "Remove bookmark" else "Bookmark page",
-                onClick = onToggleBookmark,
-            )
-            MenuActionRow(Icons.Rounded.AutoAwesome, "Ask Alpha about this page", onClick = onAskAlphaPage)
-            MenuActionRow(Icons.Rounded.FindInPage, "Find in page", onClick = onOpenFindInPage)
-            MenuActionRow(Icons.Rounded.Share, "Share page", onClick = onSharePage)
-        }
-        MenuActionRow(Icons.Rounded.Bookmark, "Bookmarks (${uiState.bookmarks.size})", onClick = onOpenBookmarks)
-        MenuActionRow(Icons.Rounded.History, "History (${uiState.history.size})", onClick = onOpenHistory)
-
-        HorizontalDivider(modifier = Modifier.padding(vertical = 6.dp), color = colors.outlineVariant)
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(onClick = onToggleDesktopMode)
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Rounded.Computer, contentDescription = null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
-            Spacer(modifier = Modifier.width(12.dp))
-            Text("Desktop site", style = MaterialTheme.typography.bodyLarge, color = colors.onSurface, modifier = Modifier.weight(1f))
-            Switch(checked = activeTab?.isDesktopMode == true, onCheckedChange = { onToggleDesktopMode() })
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text("Search engine", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BrowserSearchEngine.entries.forEach { engine ->
-                    FilterPill(
-                        label = engine.label,
-                        selected = uiState.searchEngine == engine,
-                        onClick = { onSetSearchEngine(engine) },
-                    )
-                }
-            }
-        }
-
-        MenuActionRow(Icons.Rounded.DeleteOutline, "Clear browsing data", onClick = onClearAllData, destructive = true)
+        Text(
+            text = message,
+            color = palette.foreground,
+            fontSize = 14.5.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+        )
     }
 }
 
 @Composable
-private fun MenuActionRow(
-    icon: ImageVector,
-    label: String,
-    onClick: () -> Unit,
-    destructive: Boolean = false,
+private fun PageErrorOverlay(
+    palette: BrowserOgPalette,
+    url: String,
+    message: String,
+    onRetry: () -> Unit,
 ) {
-    val colors = MaterialTheme.colorScheme
-    Row(
+    Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .fillMaxSize()
+            .background(palette.background)
+            .padding(horizontal = 28.dp),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.Start,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = if (destructive) colors.error else colors.onSurfaceVariant,
-            modifier = Modifier.size(20.dp),
-        )
         Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge,
-            color = if (destructive) colors.error else colors.onSurface,
+            text = "Page unavailable",
+            color = palette.foreground,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Light,
+            fontSize = 28.sp,
         )
+        Spacer(modifier = Modifier.height(10.dp))
+        Text(
+            text = message,
+            color = palette.mutedForeground,
+            fontSize = 15.sp,
+            lineHeight = 22.sp,
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = url,
+            color = palette.mutedForeground,
+            fontSize = 13.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Spacer(modifier = Modifier.height(22.dp))
+        Button(
+            onClick = onRetry,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = palette.alpha,
+                contentColor = palette.alphaForeground,
+            ),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+        ) {
+            Text(
+                text = "Reload",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Medium,
+            )
+        }
     }
 }

@@ -69,7 +69,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -78,7 +80,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
-import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistToolReceipt
 import ai.alphacompute.os.overlay.model.AssistTurn
@@ -118,9 +119,10 @@ fun AssistSheetScreen(
     onComposerChanged: (String) -> Unit,
     onSubmitPrompt: () -> Unit,
     onToggleVoice: () -> Unit,
-    onCycleContext: () -> Unit,
-    onOpenPhoneUseHud: () -> Unit,
+    onCycleContext: () -> Unit = {},
+    onOpenPhoneUseHud: () -> Unit = {},
     onDismiss: () -> Unit,
+    onClearPageContext: () -> Unit = {},
     onRemoveScreenshot: (String) -> Unit = {},
     onPauseVoice: () -> Unit = {},
     onResumeVoice: () -> Unit = {},
@@ -154,7 +156,13 @@ fun AssistSheetScreen(
     val tokens = LocalAlphaOverlayDockTokens.current
     val reducedMotion = rememberReducedMotion()
     val density = LocalDensity.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val coroutineScope = rememberCoroutineScope()
+    fun dismissKeyboard() {
+        focusManager.clearFocus(force = true)
+        keyboardController?.hide()
+    }
     val risePx = with(density) { 28.dp.toPx() }
     val riseProgress = remember { Animatable(if (reducedMotion) 1f else 0f) }
     val listState = rememberLazyListState()
@@ -299,6 +307,7 @@ fun AssistSheetScreen(
             dismissed = true
             currentOnDismissMessageActions()
             currentOnAttachSheetOpenChange(false)
+            dismissKeyboard()
             coroutineScope.launch {
                 val duration = AlphaOverlayMotion.resolveDurationMs(220, reducedMotion)
                 if (duration > 0) {
@@ -330,6 +339,7 @@ fun AssistSheetScreen(
                         ),
                     )
                     currentOnDismissMessageActions()
+                    dismissKeyboard()
                 },
                 onVerticalDrag = { change, dragAmountPx ->
                     change.consume()
@@ -398,7 +408,10 @@ fun AssistSheetScreen(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = { onDismissMessageActions() },
+                        onClick = {
+                            onDismissMessageActions()
+                            dismissKeyboard()
+                        },
                     ),
                 shape = RoundedCornerShape(
                     topStart = topRadiusDp.dp,
@@ -419,9 +432,6 @@ fun AssistSheetScreen(
                     OgChatHeader(
                         isExpanded = isExpandedFull,
                         isSensitiveScreen = state.activeContext?.isSensitive == true,
-                        activeContext = state.activeContext,
-                        onCycleContext = onCycleContext,
-                        onOpenPhoneUseHud = onOpenPhoneUseHud,
                         onToggleExpand = {
                             if (isExpandedFull) {
                                 animateSheetTo(ChatSheetDragPhysics.restingHeight(keptShare, bounds))
@@ -470,15 +480,13 @@ fun AssistSheetScreen(
                                 modifier = Modifier.fillMaxSize(),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Text(
-                                    text = if (state.brokerConnected) {
-                                        "Ask Alpha anything about your screen or device."
-                                    } else {
-                                        "Alpha Core is not connected. Open Alpha Phone to chat."
-                                    },
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = tokens.muted,
-                                )
+                                if (!state.brokerConnected) {
+                                    Text(
+                                        text = "Open Alpha Phone to connect.",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = tokens.muted,
+                                    )
+                                }
                             }
                         } else {
                             LazyColumn(
@@ -518,7 +526,10 @@ fun AssistSheetScreen(
                                         onFork = onForkFromTurn,
                                         onOpenCard = onOpenCard,
                                         onSelectChoice = onSelectChoice,
-                                        onRetryTurn = onRetryTurn,
+                                        onRetryTurn = { turnId ->
+                                            dismissKeyboard()
+                                            onRetryTurn(turnId)
+                                        },
                                         onOpenSettings = onOpenSettings,
                                     )
                                     }
@@ -543,6 +554,17 @@ fun AssistSheetScreen(
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
+
+                    val explicitPageContext = state.activeContext?.takeIf {
+                        !it.webUri.isNullOrBlank() && !it.isSensitive
+                    }
+                    if (explicitPageContext != null) {
+                        AttachedPageChip(
+                            label = explicitPageContext.appName,
+                            onDismiss = onClearPageContext,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
 
                     if (state.attachedScreenshots.isNotEmpty()) {
                         ScreenshotAttachmentStrip(
@@ -603,10 +625,19 @@ fun AssistSheetScreen(
                                 canAttachMore = state.canAttachMore,
                                 isSending = state.isSending,
                                 onValueChange = onComposerChanged,
-                                onSubmit = onSubmitPrompt,
+                                onSubmit = {
+                                    dismissKeyboard()
+                                    onSubmitPrompt()
+                                },
                                 onStopSending = onStopSending,
-                                onToggleVoice = onToggleVoice,
-                                onOpenAttach = { onAttachSheetOpenChange(true) },
+                                onToggleVoice = {
+                                    dismissKeyboard()
+                                    onToggleVoice()
+                                },
+                                onOpenAttach = {
+                                    dismissKeyboard()
+                                    onAttachSheetOpenChange(true)
+                                },
                             )
                         }
                     }
@@ -652,9 +683,6 @@ fun AssistSheetScreen(
 private fun OgChatHeader(
     isExpanded: Boolean,
     isSensitiveScreen: Boolean,
-    activeContext: ActiveAppContext?,
-    onCycleContext: () -> Unit,
-    onOpenPhoneUseHud: () -> Unit,
     onToggleExpand: () -> Unit,
     onMinimize: () -> Unit,
     modifier: Modifier = Modifier,
@@ -674,7 +702,6 @@ private fun OgChatHeader(
             AlphaStarburstBadge(size = 34.dp)
             if (isSensitiveScreen) {
                 Surface(
-                    onClick = onCycleContext,
                     shape = CircleShape,
                     color = tokens.composerSurface,
                     border = BorderStroke(1.dp, tokens.border),
@@ -698,12 +725,6 @@ private fun OgChatHeader(
                         )
                     }
                 }
-            } else if (activeContext != null) {
-                ActiveContextPill(
-                    context = activeContext,
-                    onClick = onCycleContext,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
             }
         }
 
@@ -726,17 +747,6 @@ private fun OgChatHeader(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp, Alignment.End),
         ) {
-            IconButton(
-                onClick = onOpenPhoneUseHud,
-                modifier = Modifier.size(38.dp),
-            ) {
-                Icon(
-                    imageVector = AlphaLucideIcons.PictureInPicture2,
-                    contentDescription = "Open Phone Use HUD",
-                    tint = tokens.muted,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
             IconButton(
                 onClick = onToggleExpand,
                 modifier = Modifier.size(38.dp),
@@ -764,41 +774,48 @@ private fun OgChatHeader(
 }
 
 @Composable
-private fun ActiveContextPill(
-    context: ActiveAppContext,
-    onClick: () -> Unit,
+private fun AttachedPageChip(
+    label: String,
+    onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
     Surface(
-        onClick = onClick,
         modifier = modifier,
         shape = CircleShape,
         color = tokens.composerSurface,
         border = BorderStroke(width = 1.dp, color = tokens.border),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             Icon(
-                imageVector = if (context.usesAppFunctions) {
-                    AlphaLucideIcons.Waypoints
-                } else {
-                    AlphaLucideIcons.Eye
-                },
+                imageVector = AlphaLucideIcons.Globe,
                 contentDescription = null,
-                tint = tokens.accent,
+                tint = tokens.ink,
                 modifier = Modifier.size(15.dp),
             )
             Text(
-                text = context.pillLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = tokens.muted,
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.widthIn(max = 220.dp),
             )
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.size(24.dp),
+            ) {
+                Icon(
+                    imageVector = AlphaLucideIcons.Close,
+                    contentDescription = "Remove attached page",
+                    tint = tokens.muted,
+                    modifier = Modifier.size(14.dp),
+                )
+            }
         }
     }
 }
@@ -1625,93 +1642,66 @@ private fun AttachMediaOverlaySheet(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(statusColors.scrim)
+            .background(statusColors.scrim.copy(alpha = statusColors.scrim.alpha * 0.55f))
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 onClick = onDismiss,
             ),
-        contentAlignment = Alignment.BottomCenter,
+        contentAlignment = Alignment.BottomStart,
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 560.dp)
                 .navigationBarsPadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp)
+                .imePadding()
+                .padding(start = 16.dp, bottom = 78.dp)
+                .widthIn(min = 216.dp, max = 264.dp)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                     onClick = {},
                 ),
-            shape = RoundedCornerShape(26.dp),
+            shape = RoundedCornerShape(22.dp),
             color = tokens.sheetSurface,
             border = BorderStroke(1.dp, tokens.border),
-            shadowElevation = 18.dp,
+            shadowElevation = 16.dp,
         ) {
             Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text(
-                        text = "Actions",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = tokens.ink,
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.size(34.dp),
-                    ) {
-                        Icon(
-                            imageVector = AlphaLucideIcons.Close,
-                            contentDescription = "Close attach media",
-                            tint = tokens.muted,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
-
-                HorizontalDivider(color = tokens.border)
-
-                AttachMediaActionRow(
-                    icon = AlphaLucideIcons.Image,
-                    title = "Photo library",
-                    subtitle = "Choose photos from your device",
-                    enabled = true,
-                    onClick = onPhotoLibrary,
-                )
                 AttachMediaActionRow(
                     icon = AlphaLucideIcons.Camera,
-                    title = "Take photo",
-                    subtitle = "Capture a new image with camera",
+                    title = "Camera",
                     enabled = true,
                     onClick = onTakePhoto,
                 )
                 AttachMediaActionRow(
-                    icon = AlphaLucideIcons.FileText,
-                    title = "Files",
-                    subtitle = "PDF, TXT, CSV, Markdown, or JSON",
+                    icon = AlphaLucideIcons.Image,
+                    title = "Photos",
                     enabled = true,
-                    onClick = onFiles,
+                    onClick = onPhotoLibrary,
                 )
                 AttachMediaActionRow(
                     icon = AlphaLucideIcons.Scan,
-                    title = "Capture screenshot",
-                    subtitle = screenshotDisabledReason ?: "Attach a screenshot to this chat",
+                    title = "Screenshot",
+                    subtitle = if (canCaptureScreenshot) null else screenshotDisabledReason,
                     enabled = canCaptureScreenshot,
                     onClick = onCaptureScreenshot,
                 )
                 AttachMediaActionRow(
+                    icon = AlphaLucideIcons.FileText,
+                    title = "Files",
+                    enabled = true,
+                    onClick = onFiles,
+                )
+                HorizontalDivider(
+                    color = tokens.border,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+                AttachMediaActionRow(
                     icon = AlphaLucideIcons.Search,
                     title = "Search chat",
-                    subtitle = "Find messages in this conversation",
                     enabled = true,
                     onClick = onSearchChat,
                 )
@@ -1724,7 +1714,7 @@ private fun AttachMediaOverlaySheet(
 private fun AttachMediaActionRow(
     icon: ImageVector,
     title: String,
-    subtitle: String,
+    subtitle: String? = null,
     enabled: Boolean,
     onClick: () -> Unit,
 ) {
@@ -1732,42 +1722,36 @@ private fun AttachMediaActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .alpha(if (enabled) 1f else 0.45f)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(tokens.composerSurface),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (enabled) tokens.accent else tokens.muted,
-                modifier = Modifier.size(20.dp),
-            )
-        }
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = if (enabled) tokens.ink else tokens.muted,
+            modifier = Modifier.size(19.dp),
+        )
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
-                style = MaterialTheme.typography.titleSmall,
+                style = MaterialTheme.typography.bodyLarge,
                 color = tokens.ink,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                text = subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = tokens.muted,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.muted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
     }
 }

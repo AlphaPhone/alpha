@@ -8,6 +8,7 @@ import ai.alphacompute.nativeipc.LinuxCliBridgeState
 import ai.alphacompute.nativeipc.LocalAiMeteredPrompt
 import ai.alphacompute.nativeipc.LocalAiState
 import ai.alphacompute.nativeipc.ProfilePreviewState
+import ai.alphacompute.os.settings.device.DevicePrivacyRoute
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -25,14 +26,15 @@ internal enum class SettingsHubSection(
     val panel: NativeSettingsScreen.Panel? = null,
     val layer: String = panel?.layer ?: "settings-os-$route",
 ) {
-    ACCOUNT(AlphaSettingsRoute.ACCOUNT, "Account, Billing & Google"),
-    PASSWORDS(AlphaSettingsRoute.PASSWORDS, "Password vault & autofill"),
-    UPDATES(AlphaSettingsRoute.UPDATES, "System & app updates"),
+    ACCOUNT(AlphaSettingsRoute.ACCOUNT, "Account"),
+    PASSWORDS(AlphaSettingsRoute.PASSWORDS, "Passwords & autofill"),
+    UPDATES(AlphaSettingsRoute.UPDATES, "System updates"),
     PROVIDER_KEYS(AlphaSettingsRoute.PROVIDER_KEYS, "AI engine & API keys"),
     LOCAL_AI(AlphaSettingsRoute.LOCAL_AI, NativeSettingsScreen.LOCAL_AI_TITLE, layer = NativeSettingsScreen.LOCAL_AI_LAYER),
-    PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use & APK Control", NativeSettingsScreen.Panel.PHONE_USE),
+    PHONE_USE(AlphaSettingsRoute.PHONE_USE, "Phone Use", NativeSettingsScreen.Panel.PHONE_USE),
     NOTIFICATIONS(AlphaSettingsRoute.NOTIFICATIONS, NativeSettingsScreen.NOTIFICATION_SUMMARIES, NativeSettingsScreen.Panel.NOTIFICATIONS),
     SANDBOXED_PLAY(AlphaSettingsRoute.SANDBOXED_PLAY, "Sandboxed Google Play", NativeSettingsScreen.Panel.SANDBOXED_PLAY),
+    DEVICE_PRIVACY(DevicePrivacyRoute.ROUTE, "Device & privacy"),
     THEMES(AlphaSettingsRoute.THEMES, NativeSettingsScreen.Panel.THEMES.title, NativeSettingsScreen.Panel.THEMES),
     LINUX_TERMINAL(AlphaSettingsRoute.LINUX_TERMINAL, NativeSettingsScreen.LINUX_TERMINAL_BUTTON, layer = NativeSettingsScreen.LINUX_TERMINAL_LAYER),
 }
@@ -47,6 +49,7 @@ internal enum class SettingsHubLink(val destination: SettingsHubSection, val lab
     PHONE_USE(SettingsHubSection.PHONE_USE),
     NOTIFICATIONS(SettingsHubSection.NOTIFICATIONS),
     SANDBOXED_PLAY(SettingsHubSection.SANDBOXED_PLAY),
+    DEVICE_PRIVACY(SettingsHubSection.DEVICE_PRIVACY),
     THEMES(SettingsHubSection.THEMES),
     LINUX_TERMINAL(SettingsHubSection.LINUX_TERMINAL),
 }

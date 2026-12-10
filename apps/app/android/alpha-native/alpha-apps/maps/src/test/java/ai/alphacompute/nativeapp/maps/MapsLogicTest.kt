@@ -723,4 +723,131 @@ class MapsLogicTest {
         assertFalse(MapsAgentOpenHandler.apply(store, failingReroute) { GeoPoint(37.7810, -122.4100) })
         assertEquals("Unavailable", err)
     }
+
+    @Test
+    fun recenterWithoutLocationTracksLocatingStateAndSnapsToZoom155OnFirstFix() {
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome =
+                MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "")
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? = null
+        }
+        val store = MapsStore(remoteService = remote)
+        store.setLocationPermissionGranted(true)
+        store.focusCamera(GeoPoint(40.7128, -74.0060), zoom = 11.0)
+
+        assertFalse(store.recenterOnUserLocation())
+        assertTrue(store.uiState.value.isFollowingUser)
+        assertTrue(store.uiState.value.isLocatingUser)
+        assertEquals(MapsStore.FINDING_LOCATION_MESSAGE, store.uiState.value.statusMessage)
+
+        store.onLocationWaitSlow()
+        assertTrue(store.uiState.value.isFollowingUser)
+        assertTrue(store.uiState.value.isLocatingUser)
+        assertEquals(MapsStore.WAITING_FOR_GPS_MESSAGE, store.uiState.value.statusMessage)
+
+        val liveFix = GeoPoint(37.7749, -122.4194)
+        store.onUserLocationUpdated(liveFix, 6.0f, isApproximate = false)
+        assertEquals(liveFix, store.uiState.value.userLocation)
+        assertEquals(liveFix, store.uiState.value.cameraCenter)
+        assertEquals(MapsStore.RECENTER_ZOOM, store.uiState.value.zoom, 0.001)
+        assertTrue(store.uiState.value.isFollowingUser)
+        assertFalse(store.uiState.value.isLocatingUser)
+        assertNull(store.uiState.value.statusMessage)
+    }
+
+    @Test
+    fun recenterWithKnownLocationSnapsImmediatelyAndPanCancelsLocating() {
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome =
+                MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "")
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? = null
+        }
+        val store = MapsStore(remoteService = remote)
+        val sf = GeoPoint(37.7749, -122.4194)
+        store.onUserLocationUpdated(sf, 8.0f, isApproximate = false)
+        store.panAndZoom(deltaX = 180f, deltaY = -120f, zoomFactor = 0.5f)
+        assertFalse(store.uiState.value.isFollowingUser)
+
+        assertTrue(store.recenterOnUserLocation())
+        assertEquals(sf, store.uiState.value.cameraCenter)
+        assertTrue(store.uiState.value.zoom >= MapsStore.RECENTER_ZOOM)
+        assertTrue(store.uiState.value.isFollowingUser)
+        assertFalse(store.uiState.value.isLocatingUser)
+
+        val coldStore = MapsStore(remoteService = remote)
+        coldStore.recenterOnUserLocation()
+        assertTrue(coldStore.uiState.value.isLocatingUser)
+        coldStore.panAndZoom(deltaX = 50f, deltaY = 0f, zoomFactor = 1f)
+        assertFalse(coldStore.uiState.value.isLocatingUser)
+        assertFalse(coldStore.uiState.value.isFollowingUser)
+        assertNull(coldStore.uiState.value.statusMessage)
+
+        coldStore.onDeviceLocationDisabled()
+        assertEquals(MapsStore.DEVICE_LOCATION_OFF_MESSAGE, coldStore.uiState.value.statusMessage)
+        assertFalse(coldStore.uiState.value.isLocatingUser)
+    }
+
+    @Test
+    fun approximateFixSnapsAtCityZoomThenPreciseFixZoomsToStreetLevel() {
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome =
+                MapsSearchOutcome(emptyList(), MapsDataSource.OPENSTREETMAP, "")
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan? = null
+        }
+        val store = MapsStore(remoteService = remote)
+        store.focusCamera(GeoPoint(40.7128, -74.0060), zoom = 10.0)
+        assertFalse(store.recenterOnUserLocation())
+
+        val rough = GeoPoint(37.7750, -122.4190)
+        store.onUserLocationUpdated(rough, 1500f, isApproximate = true)
+        assertEquals(rough, store.uiState.value.cameraCenter)
+        assertEquals(MapsStore.APPROXIMATE_RECENTER_ZOOM, store.uiState.value.zoom, 0.001)
+        assertFalse(store.uiState.value.isLocatingUser)
+        assertNull(store.uiState.value.statusMessage)
+
+        val precise = GeoPoint(37.7749, -122.4194)
+        store.onUserLocationUpdated(precise, 5f, isApproximate = false)
+        assertEquals(precise, store.uiState.value.cameraCenter)
+        assertEquals(MapsStore.RECENTER_ZOOM, store.uiState.value.zoom, 0.001)
+    }
+
+    @Test
+    fun networkLocationCodecRespectsPrivacyFiltersAndParsesBeaconDbResponse() {
+        val builder = MapsNetworkLocationCodec.QueryBuilder()
+        assertFalse(builder.addWifi("02:11:22:33:44:55", "LocalAdmin", -50, 100))
+        assertFalse(builder.addWifi("00:00:00:00:00:00", "ZeroMac", -50, 100))
+        assertFalse(builder.addWifi("aa:bb:cc:dd:ee:01", "Private_nomap", -50, 100))
+        assertFalse(builder.addWifi("aa:bb:cc:dd:ee:02", "", -50, 100))
+        assertTrue(builder.addWifi("00:11:22:33:44:55", "CafeWifi", -62, 500))
+        assertFalse(builder.addWifi("00:11:22:33:44:55", "CafeWifi", -60, 400))
+        assertTrue(builder.addWifi("00:11:22:33:44:66", "OfficeWifi", -71, 600))
+        assertTrue(builder.addCell("lte", 310, 410, 12345, 67890, -88))
+        assertFalse(builder.addCell("nr", 310, 410, 12345, 67890, -88))
+        assertTrue(builder.hasRadioSignals())
+
+        val json = builder.buildJson()
+        assertTrue(json.contains(""""considerIp":true"""))
+        assertTrue(json.contains("00:11:22:33:44:55"))
+        assertTrue(json.contains(""""radioType":"lte""""))
+
+        val parsed = requireNotNull(
+            MapsNetworkLocationCodec.parseResponse(
+                """{"location":{"lat":37.7749,"lng":-122.4194},"accuracy":42.5}""",
+            ),
+        )
+        assertEquals(37.7749, parsed.point.latitude, 0.0001)
+        assertEquals(-122.4194, parsed.point.longitude, 0.0001)
+        assertEquals(42.5f, parsed.accuracyMeters!!, 0.01f)
+        assertTrue(parsed.isApproximate)
+
+        assertNull(MapsNetworkLocationCodec.parseResponse("""{"location":{"lat":95.0,"lng":0.0},"accuracy":10}"""))
+        assertNull(MapsNetworkLocationCodec.parseResponse("""{"location":{"lat":37.0,"lng":-122.0},"accuracy":0}"""))
+        assertTrue(MAPS_ASK_ALPHA_DOCK_CLEARANCE.value >= 96f)
+    }
 }

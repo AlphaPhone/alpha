@@ -2803,6 +2803,18 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(partnerLayout).not.toContain("AlphaSearchWidgetProvider");
     expect(launcherOverlayConfig).toContain('<bool name="config_alpha_qsb_ask_bar">false</bool>');
     expect(existsSync(join(output, "branding/overlay/frameworks/base/core/res/res/drawable-nodpi/default_wallpaper.png"))).toBe(true);
+    const brandingMk = readFileSync(join(output, "branding/branding.mk"), "utf8");
+    const audioMk = readFileSync(join(output, "branding/alpha-audio.mk"), "utf8");
+    expect(brandingMk).toContain("$(call inherit-product, $(alpha_branding_dir)/alpha-audio.mk)");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Ringtone.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/ringtones/Alpha_Ringtone.ogg");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Notification.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/notifications/Alpha_Notification.ogg");
+    expect(audioMk).toContain("$(alpha_audio_dir)/audio/Alpha_Alarm.ogg:$(TARGET_COPY_OUT_PRODUCT)/media/audio/alarms/Alpha_Alarm.ogg");
+    expect(audioMk).toContain("ro.config.ringtone=Alpha_Ringtone.ogg");
+    expect(audioMk).toContain("ro.config.notification_sound=Alpha_Notification.ogg");
+    expect(audioMk).toContain("ro.config.alarm_alert=Alpha_Alarm.ogg");
+    for (const tone of ["Alpha_Ringtone.ogg", "Alpha_Notification.ogg", "Alpha_Alarm.ogg"]) {
+      expect(readFileSync(join(output, "branding/audio", tone)).subarray(0, 4).toString("ascii")).toBe("OggS");
+    }
     expect(partnerGridConfig).toContain('<integer name="grid_num_rows">5</integer>');
     expect(partnerGridConfig).toContain('<integer name="grid_num_columns">5</integer>');
     expect(partnerGridConfig).toContain('<dimen name="grid_icon_size_dp">48dp</dimen>');
@@ -2941,7 +2953,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const fakeApksigner = join(directory, "fake-apksigner");
     writeFileSync(fakeApksigner, `#!${process.execPath}\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: ${sharedSigner}\\n");\n`, { mode: 0o755 });
 
-    const validated = await run("suite", "validate", "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui");
+    const validated = await run(
+      "suite", "validate", "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play",
+      "--with-themes", "--with-heliboard", "--with-seedvault", "--with-native-ui",
+    );
     expect(validated).toMatchObject({
       ok: true,
       value: {
@@ -2949,7 +2964,11 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
         thinAppCount: 0,
         nativeAppCount: 21,
         skippedThinAppIds: allThinIds,
-        modules: { nativeSuite: { enabled: true, present: true } },
+        modules: {
+          heliboard: { enabled: true, present: true },
+          seedvault: { enabled: true, present: true },
+          nativeSuite: { enabled: true, present: true },
+        },
       },
     });
     const releaseSignerSha256 = (validated.ok ? (validated.value as { signerSha256?: string }).signerSha256 : undefined) ?? "";
@@ -2959,7 +2978,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const staged = await run(
       "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
       "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner,
-      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui",
+      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes",
+      "--with-heliboard", "--with-seedvault", "--with-native-ui",
     );
     expect(staged).toMatchObject({
       ok: true,
@@ -2984,7 +3004,11 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       apps: { id: string; defaultRoles: string[] }[];
     };
 
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/heliboard/heliboard.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/seedvault/seedvault.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
+    expect(existsSync(join(output, "heliboard/heliboard-pin.json"))).toBe(true);
+    expect(existsSync(join(output, "seedvault/seedvault-pin.json"))).toBe(true);
     for (const skippedModule of ["AlphaPhoneApp", "AlphaMessagesApp", "AlphaNotesApp", "AlphaSettingsApp", "AlphaBrowserApp", "AlphaWalletApp"]) {
       expect(suiteMk).not.toContain(skippedModule);
       expect(bp).not.toContain(`name: "${skippedModule}"`);
@@ -2996,6 +3020,23 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(nativeBp).toContain('name: "AlphaNativePhone"');
     expect(nativeBp).toContain('name: "AlphaSignal"');
     expect(nativeBp).toContain('name: "AlphaWallet"');
+    expect(nativeBp).toContain('name: "AlphaNativeSuiteDefaultPermissions"');
+    const nativeDefaultPerms = readFileSync(join(output, "native-suite/default-permissions-alpha-native-suite.xml"), "utf8");
+    expect(nativeDefaultPerms).toContain('<exception package="ai.alphacompute.native.files">');
+    expect(nativeDefaultPerms).not.toContain('fixed="true"');
+    expect(nativeDefaultPerms).not.toContain("REQUEST_INSTALL_PACKAGES");
+    for (const [patchName, expectedProject, expectedCount] of [
+      ["provision-oobe", "packages/apps/Provision", 3],
+      ["provision-privapp", "frameworks/base", 1],
+    ] as const) {
+      const meta = JSON.parse(readFileSync(place(`aosp/native-suite/patches/${patchName}/manifest.json`), "utf8")) as {
+        project: string; patch: string; patchSha256: string; files: unknown[];
+      };
+      expect(meta.project).toBe(expectedProject);
+      expect(meta.files).toHaveLength(expectedCount);
+      expect(digestOf(readFileSync(place(`aosp/native-suite/patches/${patchName}/${meta.patch}`)))).toBe(meta.patchSha256);
+    }
+    if (existsSync("/usr/bin/xmllint")) execFileSync("/usr/bin/xmllint", ["--noout", join(output, "native-suite/default-permissions-alpha-native-suite.xml")]);
     for (const apkName of allNativeApkNames) {
       expect(existsSync(join(output, "native-suite/apks", apkName))).toBe(true);
     }
@@ -3003,8 +3044,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(existsSync(join(output, "launcher-features/telephony-defaults"))).toBe(false);
     expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
     expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    expect(rolesConfig).toContain('<bool name="config_enableDefaultNotes">true</bool>');
     expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
     expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
+    expect(rolesConfig).toContain('<string name="config_systemGallery" translatable="false">ai.alphacompute.native.photos</string>');
     const stagedSecureCamera = readFileSync(
       join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"),
       "utf8",
@@ -3031,7 +3074,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.browser"[\s\S]*?container="-101"[\s\S]*?screen="2"[\s\S]*?x="2"[\s\S]*?y="0"/);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.signal"[\s\S]*?container="-101"[\s\S]*?screen="3"[\s\S]*?x="3"[\s\S]*?y="0"/);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.camera"[\s\S]*?container="-101"[\s\S]*?screen="4"[\s\S]*?x="4"[\s\S]*?y="0"/);
-    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?screen="0"[\s\S]*?x="2"[\s\S]*?y="3"/);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?screen="0"[\s\S]*?x="2"[\s\S]*?y="2"/);
     for (const nativePkg of [
       'packageName="ai.alphacompute.native.phone"',
       'packageName="ai.alphacompute.native.messages"',

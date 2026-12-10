@@ -446,6 +446,8 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
     "fi",
     "",
     'python3 "${REPO_DIR}/apps/app/aosp/sandboxed-play/fetch-gmscompat.py" --aosp-root "${AOSP_ROOT}"',
+    'python3 "${REPO_DIR}/apps/app/aosp/heliboard/fetch-heliboard.py" --aosp-root "${AOSP_ROOT}"',
+    'python3 "${REPO_DIR}/apps/app/aosp/seedvault/fetch-seedvault.py" --aosp-root "${AOSP_ROOT}"',
     "",
     ...(isCuttlefish
       ? []
@@ -468,7 +470,9 @@ export function renderGcpBootstrapScript(plan: GcpAospPlan): string {
     "  --with-launcher3 \\",
     "  --with-control-bridge \\",
     "  --with-sandboxed-play \\",
-    "  --with-themes",
+    "  --with-themes \\",
+    "  --with-heliboard \\",
+    "  --with-seedvault",
     "",
     'export GOGC=100',
     `export GOMEMLIMIT="${String(Math.max(64, Math.floor(plan.machine.ramGb * 0.75)))}GiB"`,

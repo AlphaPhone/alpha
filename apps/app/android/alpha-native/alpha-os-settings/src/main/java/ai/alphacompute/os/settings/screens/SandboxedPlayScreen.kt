@@ -33,6 +33,7 @@ import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -43,9 +44,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
 private const val PLAY_HERO = "play_hero"
+private val PlayPrimaryBlue = Color(0xFF0000FF)
 
 /**
  * Screen 4: Sandboxed Google Play - GrapheneOS / Seeker-grade native Material 3 screen with
@@ -82,13 +85,13 @@ internal fun SandboxedPlayScreen(
                                 modifier = Modifier
                                     .size(44.dp)
                                     .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.tertiaryContainer),
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                                 contentAlignment = Alignment.Center,
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.VerifiedUser,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(22.dp),
                                 )
                             }
@@ -99,7 +102,7 @@ internal fun SandboxedPlayScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "GrapheneOS GmsCompat user-space layer",
+                                    text = "Sandboxed compatibility layer",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -107,7 +110,7 @@ internal fun SandboxedPlayScreen(
                         }
 
                         Text(
-                            text = "Installs unmodified Google-signed APKs strictly as regular user apps inside /data/app with zero system or privileged permissions.",
+                            text = "Installs official Google apps in an isolated user sandbox with no system or privileged permissions.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -121,7 +124,7 @@ internal fun SandboxedPlayScreen(
                                 Text(
                                     text = progressDetail,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
                                 val fraction = state.downloadProgressFraction
                                 if (fraction != null) {
@@ -156,6 +159,10 @@ internal fun SandboxedPlayScreen(
                             Button(
                                 onClick = onInstall,
                                 enabled = !state.isBusy && !state.isFullyInstalled,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = PlayPrimaryBlue,
+                                    contentColor = Color.White,
+                                ),
                                 modifier = Modifier.weight(1f),
                             ) {
                                 if (state.isBusy) {
@@ -192,7 +199,7 @@ internal fun SandboxedPlayScreen(
         }
 
         item(key = "steps_header") {
-            SettingsSectionHeader(title = "Install order (GSF → GMS → Play Store)")
+            SettingsSectionHeader(title = "Google Play components")
         }
 
         item(key = "steps_group") {
@@ -200,7 +207,7 @@ internal fun SandboxedPlayScreen(
                 state.steps.forEach { step ->
                     item {
                         val (pillLabel, pillTone) = when (step.status) {
-                            PlayStepStatus.PENDING -> "Pending" to StatusTone.Neutral
+                            PlayStepStatus.PENDING -> "Not installed" to StatusTone.Neutral
                             PlayStepStatus.IN_PROGRESS -> when (state.phase) {
                                 PlayInstallPhase.DOWNLOADING -> "Downloading" to StatusTone.Active
                                 PlayInstallPhase.VERIFYING -> "Verifying" to StatusTone.Active
@@ -213,10 +220,17 @@ internal fun SandboxedPlayScreen(
                             PlayStepStatus.INSTALLED -> Icons.Rounded.CheckCircle
                             else -> Icons.Rounded.RadioButtonUnchecked
                         }
-                        val stepSummary = buildString {
-                            append(step.packageName)
-                            append(" · ")
-                            append(step.liveDeviceStatus ?: step.roleSummary)
+                        val rawStatus = step.liveDeviceStatus.orEmpty()
+                        val stepSummary = when {
+                            rawStatus.contains("FLAG_SYSTEM", ignoreCase = true) ||
+                                rawStatus.contains("Stock ROM", ignoreCase = true) ||
+                                rawStatus.contains("/system", ignoreCase = true) ||
+                                rawStatus.contains("/product", ignoreCase = true) ->
+                                "Preinstalled by system"
+                            rawStatus.contains("/data/app", ignoreCase = true) ->
+                                "Installed in user sandbox"
+                            rawStatus.isNotBlank() -> rawStatus
+                            else -> step.roleSummary.ifBlank { "Sandboxed user component" }
                         }
                         SettingsActionRow(
                             title = "${step.stepIndex}. ${step.displayName}",
@@ -245,26 +259,36 @@ internal fun SandboxedPlayScreen(
         item(key = "verify_group") {
             SettingsCardGroup {
                 item {
+                    val auditSummary = state.liveDeviceAuditSummary.takeIf { raw ->
+                        raw.isNotBlank() &&
+                            !raw.contains("GmsCompat", ignoreCase = true) &&
+                            !raw.contains("/data/app") &&
+                            !raw.contains("ROM", ignoreCase = true)
+                    } ?: if (state.gmsCompatPresent) {
+                        "Isolated compatibility layer active"
+                    } else {
+                        "Compatibility layer not present on this device"
+                    }
                     SettingsActionRow(
-                        title = "Live PackageManager audit",
-                        summary = state.liveDeviceAuditSummary,
+                        title = "Sandbox status",
+                        summary = auditSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
                         trailingContent = {
                             StatusPill(
-                                label = if (state.gmsCompatPresent) "Alpha ROM" else "Stock ROM",
-                                tone = if (state.gmsCompatPresent) StatusTone.Ok else StatusTone.Active,
+                                label = if (state.gmsCompatPresent) "Supported" else "Unavailable",
+                                tone = if (state.gmsCompatPresent) StatusTone.Ok else StatusTone.Neutral,
                             )
                         },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = "Install partition",
-                        summary = "Unprivileged user application storage only (FLAG_SYSTEM=0)",
+                        title = "App storage",
+                        summary = "Standard user app storage only",
                         leadingIcon = Icons.Rounded.Folder,
                         trailingContent = {
                             StatusPill(
-                                label = state.installPartition,
+                                label = if (state.installPartition == "/data/app") "User sandbox" else "Custom",
                                 tone = if (state.installPartition == "/data/app") StatusTone.Ok else StatusTone.Error,
                             )
                         },
@@ -272,12 +296,12 @@ internal fun SandboxedPlayScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Privileged grants",
-                        summary = "Zero /system/priv-app permissions · ${state.installerBinderDescriptor}",
+                        title = "Permissions",
+                        summary = "Runs with standard app permissions only",
                         leadingIcon = Icons.Rounded.Lock,
                         trailingContent = {
                             StatusPill(
-                                label = "${state.privilegedGrantCount} privileged grants",
+                                label = if (state.privilegedGrantCount == 0) "Standard only" else "${state.privilegedGrantCount} elevated",
                                 tone = if (state.privilegedGrantCount == 0) StatusTone.Ok else StatusTone.Error,
                             )
                         },
@@ -286,11 +310,15 @@ internal fun SandboxedPlayScreen(
                 item {
                     SettingsActionRow(
                         title = "Google signing certificate",
-                        summary = "Pinned SHA-256 ${state.signerPinPrefix}",
+                        summary = if (state.officialGoogleSignerVerified) {
+                            "Verified against official Google signing keys"
+                        } else {
+                            "Signature check failed"
+                        },
                         leadingIcon = Icons.Rounded.GppGood,
                         trailingContent = {
                             StatusPill(
-                                label = if (state.officialGoogleSignerVerified) "Pinned" else "Mismatch",
+                                label = if (state.officialGoogleSignerVerified) "Verified" else "Mismatch",
                                 tone = if (state.officialGoogleSignerVerified) StatusTone.Ok else StatusTone.Error,
                             )
                         },

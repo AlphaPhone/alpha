@@ -348,11 +348,38 @@ class OgOverlayParityTest {
             AlphaLucideIcons.ArrowLeft,
             AlphaLucideIcons.FileText,
             AlphaLucideIcons.Scan,
+            AlphaLucideIcons.Globe,
         )
         for (icon in required) {
             assertTrue(icon.root.size > 0)
             assertEquals(24f, icon.viewportWidth, 0.01f)
             assertEquals(24f, icon.viewportHeight, 0.01f)
         }
+    }
+
+    @Test
+    fun clearActiveWebContextRemovesOnlyExplicitWebPageAttachment() {
+        val webContext = ActiveAppContext(
+            appName = "example.com",
+            packageName = "ai.alphacompute.native.browser",
+            pillLabel = "Reading page - example.com",
+            availableAppFunctions = 0,
+            usesAppFunctions = false,
+            webUri = "https://example.com/",
+        )
+        val screenContext = ActiveAppContext(
+            appName = "Calendar",
+            packageName = "ai.alphacompute.native.calendar",
+            pillLabel = "Reading screen - Calendar",
+            availableAppFunctions = 0,
+            usesAppFunctions = false,
+        )
+        val withScreen = AssistSheetReducer.withForegroundContext(AssistSheetState.defaultState(), screenContext)
+        assertEquals(screenContext, AssistSheetReducer.clearActiveWebContext(withScreen).activeContext)
+
+        val withWeb = AssistSheetReducer.withForegroundContext(withScreen, webContext)
+        assertEquals("https://example.com/", withWeb.activeContext?.webUri)
+        val cleared = AssistSheetReducer.clearActiveWebContext(withWeb)
+        assertEquals(screenContext, cleared.activeContext)
     }
 }

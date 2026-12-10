@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.messages
 
 import android.Manifest
 import android.app.Service
+import android.app.role.RoleManager
 import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
@@ -13,7 +14,11 @@ import android.os.IBinder
 import android.provider.ContactsContract
 import android.provider.Telephony
 import android.telephony.SmsManager
+import android.util.Log
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -177,6 +182,94 @@ class NoOpSmsSystemProvider : SmsSystemProvider {
     }
 }
 
+object SmsStoreChangeBus {
+    private val _events = MutableSharedFlow<Unit>(extraBufferCapacity = 8)
+    val events: SharedFlow<Unit> = _events.asSharedFlow()
+
+    fun notifyChanged() {
+        _events.tryEmit(Unit)
+    }
+}
+
+data class SmsPersistenceRecord(
+    val address: String,
+    val body: String,
+    val dateEpochMs: Long,
+    val type: Int,
+    val read: Int,
+    val seen: Int,
+)
+
+object SmsPersistencePlanner {
+    fun resolveDefaultSmsApp(
+        sdkInt: Int,
+        isRoleSmsHeld: () -> Boolean,
+        legacyDefaultSmsPackage: () -> String?,
+        ownPackageName: String,
+    ): Boolean {
+        if (sdkInt >= Build.VERSION_CODES.Q) {
+            val held = runCatching(isRoleSmsHeld).getOrDefault(false)
+            if (held) return true
+        }
+        return runCatching { legacyDefaultSmsPackage() == ownPackageName }.getOrDefault(false)
+    }
+
+    fun buildSentRecord(
+        destinationAddress: String,
+        body: String,
+        nowEpochMs: Long,
+    ): SmsPersistenceRecord? {
+        val dialable = destinationAddress.filter { it.isDigit() || it == '+' }
+        val trimmedBody = body.trim()
+        if (dialable.length < 3 || trimmedBody.isEmpty()) return null
+        return SmsPersistenceRecord(
+            address = dialable,
+            body = trimmedBody,
+            dateEpochMs = nowEpochMs,
+            type = SmsProviderMappers.MESSAGE_TYPE_SENT,
+            read = 1,
+            seen = 1,
+        )
+    }
+
+    fun buildInboxRecords(parts: List<IncomingSmsPart>): List<SmsPersistenceRecord> {
+        return IncomingSmsAssembler.assemble(parts).map { msg ->
+            SmsPersistenceRecord(
+                address = msg.address,
+                body = msg.body,
+                dateEpochMs = msg.timestampMs,
+                type = SmsProviderMappers.MESSAGE_TYPE_INBOX,
+                read = 0,
+                seen = 0,
+            )
+        }
+    }
+}
+
+internal fun isDefaultSmsApp(context: Context): Boolean = SmsPersistencePlanner.resolveDefaultSmsApp(
+    sdkInt = Build.VERSION.SDK_INT,
+    isRoleSmsHeld = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            context.getSystemService(RoleManager::class.java)?.isRoleHeld(RoleManager.ROLE_SMS) == true
+        } else {
+            false
+        }
+    },
+    legacyDefaultSmsPackage = { Telephony.Sms.getDefaultSmsPackage(context) },
+    ownPackageName = context.packageName,
+)
+
+private fun SmsPersistenceRecord.toContentValues(): ContentValues = ContentValues().apply {
+    put(Telephony.Sms.ADDRESS, address)
+    put(Telephony.Sms.BODY, body)
+    put(Telephony.Sms.DATE, dateEpochMs)
+    put(Telephony.Sms.TYPE, type)
+    put(Telephony.Sms.READ, read)
+    put(Telephony.Sms.SEEN, seen)
+}
+
+private const val SMS_REPO_LOG_TAG = "AlphaSmsRepository"
+
 /**
  * Production Android `Telephony.Sms` reader + strictly user-gated `SmsManager.sendTextMessage()` sender.
  */
@@ -261,28 +354,52 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
 
             SmsSendGateDecision.ALLOW_CARRIER_SEND -> {
                 val dialable = destinationAddress.filter { it.isDigit() || it == '+' }
+                val trimmedBody = body.trim()
                 val dispatched = runCatching {
                     val manager = resolveSmsManager() ?: return@runCatching false
-                    val parts = manager.divideMessage(body.trim())
+                    val parts = manager.divideMessage(trimmedBody)
                     if (parts.size > 1) {
                         manager.sendMultipartTextMessage(dialable, null, parts, null, null)
                     } else {
-                        manager.sendTextMessage(dialable, null, body.trim(), null, null)
+                        manager.sendTextMessage(dialable, null, trimmedBody, null, null)
                     }
                     true
+                }.onFailure { err ->
+                    Log.w(SMS_REPO_LOG_TAG, "Carrier SMS dispatch failed", err)
                 }.getOrDefault(false)
-                if (dispatched) SmsDispatchOutcome.SENT_VIA_CARRIER else SmsDispatchOutcome.FAILED_CARRIER_ERROR
+                if (dispatched) {
+                    persistSentSmsIfDefaultApp(dialable, trimmedBody)
+                    SmsDispatchOutcome.SENT_VIA_CARRIER
+                } else {
+                    SmsDispatchOutcome.FAILED_CARRIER_ERROR
+                }
             }
+        }
+    }
+
+    private fun persistSentSmsIfDefaultApp(address: String, body: String) {
+        if (!isDefaultSmsApp(appContext)) return
+        val record = SmsPersistencePlanner.buildSentRecord(
+            destinationAddress = address,
+            body = body,
+            nowEpochMs = System.currentTimeMillis(),
+        ) ?: return
+        val inserted = runCatching {
+            appContext.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, record.toContentValues())
+        }.onFailure { err ->
+            Log.w(SMS_REPO_LOG_TAG, "Failed to persist outgoing SMS into Telephony.Sms.Sent", err)
+        }.getOrNull()
+        if (inserted != null) {
+            SmsStoreChangeBus.notifyChanged()
+        } else {
+            Log.w(SMS_REPO_LOG_TAG, "Telephony.Sms.Sent insert returned null URI")
         }
     }
 
     override fun markThreadRead(threadId: String): Boolean {
         val rawThreadId = threadId.removePrefix("sys-thread-").takeIf { it.isNotBlank() && it.all(Char::isDigit) }
             ?: return false
-        val isDefaultSms = runCatching {
-            Telephony.Sms.getDefaultSmsPackage(appContext) == appContext.packageName
-        }.getOrDefault(false)
-        if (!isDefaultSms) return false
+        if (!isDefaultSmsApp(appContext)) return false
         val values = ContentValues().apply {
             put(Telephony.Sms.READ, 1)
         }
@@ -368,10 +485,6 @@ class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         val appContext = context?.applicationContext ?: return
         if (intent?.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
-        val isDefaultSms = runCatching {
-            Telephony.Sms.getDefaultSmsPackage(appContext) == appContext.packageName
-        }.getOrDefault(false)
-        if (!isDefaultSms) return
 
         val rawParts = runCatching {
             Telephony.Sms.Intents.getMessagesFromIntent(intent).orEmpty().map { sms ->
@@ -381,19 +494,25 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                     timestampMs = sms.timestampMillis.takeIf { it > 0L } ?: System.currentTimeMillis(),
                 )
             }
+        }.onFailure { err ->
+            Log.w(SMS_REPO_LOG_TAG, "Failed to decode incoming SMS_DELIVER PDUs", err)
         }.getOrDefault(emptyList())
 
-        for (message in IncomingSmsAssembler.assemble(rawParts)) {
-            val values = ContentValues().apply {
-                put(Telephony.Sms.ADDRESS, message.address)
-                put(Telephony.Sms.BODY, message.body)
-                put(Telephony.Sms.DATE, message.timestampMs)
-                put(Telephony.Sms.READ, 0)
-                put(Telephony.Sms.SEEN, 0)
+        var persistedAny = false
+        for (record in SmsPersistencePlanner.buildInboxRecords(rawParts)) {
+            val inserted = runCatching {
+                appContext.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, record.toContentValues())
+            }.onFailure { err ->
+                Log.w(SMS_REPO_LOG_TAG, "Failed to persist incoming SMS into Telephony.Sms.Inbox", err)
+            }.getOrNull()
+            if (inserted != null) {
+                persistedAny = true
+            } else {
+                Log.w(SMS_REPO_LOG_TAG, "Telephony.Sms.Inbox insert returned null URI")
             }
-            runCatching {
-                appContext.contentResolver.insert(Telephony.Sms.Inbox.CONTENT_URI, values)
-            }
+        }
+        if (persistedAny) {
+            SmsStoreChangeBus.notifyChanged()
         }
     }
 }

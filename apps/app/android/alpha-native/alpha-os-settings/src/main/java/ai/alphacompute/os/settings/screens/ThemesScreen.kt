@@ -107,7 +107,7 @@ internal fun ThemesScreen(
         }
 
         item(key = "curated_header") {
-            SettingsSectionHeader(title = "Curated full-OS OKLCH packs")
+            SettingsSectionHeader(title = "Curated themes")
         }
 
         item(key = CURATED_ROWS) {
@@ -138,7 +138,7 @@ internal fun ThemesScreen(
         }
 
         item(key = "rro_header") {
-            SettingsSectionHeader(title = "RRO overlay targets")
+            SettingsSectionHeader(title = "System overlays")
         }
 
         item(key = "rro_group") {
@@ -156,13 +156,13 @@ internal fun ThemesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Atomic system overlay bundle",
+                                text = "System appearance",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             StatusPill(
                                 label = if (state.osOverlaysSupported) {
-                                    "RRO ${state.activeSystemOverlayCount}/4"
+                                    "${state.activeSystemOverlayCount}/4 active"
                                 } else {
                                     "Saved locally"
                                 },
@@ -180,12 +180,11 @@ internal fun ThemesScreen(
                                 )
                             }
                         }
-                        val activeOverlaySample = state.rroTargets.firstOrNull()?.overlayPackage.orEmpty()
                         Text(
                             text = if (state.activeThemeMode == AlphaThemeMode.MaterialYou) {
-                                "Using Android 12+ Monet wallpaper palette across SystemUI, Launcher3, Settings, and framework-res."
+                                "Follows your wallpaper color palette across the system."
                             } else {
-                                "Overlay family: ${activeOverlaySample.substringBeforeLast('.')}.*"
+                                "Applied across Alpha apps and system surfaces."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -218,7 +217,7 @@ internal fun ThemesScreen(
         item(key = "themes_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Info,
-                text = "Full-OS RRO overlays apply atomically across SystemUI, Launcher3, Settings, and framework-res with automatic rollback on error.",
+                text = "System themes apply across apps, Home, and system surfaces with automatic fallback if unavailable.",
             )
         }
 

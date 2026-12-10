@@ -254,11 +254,46 @@ class AndroidCalendarSystemProvider(context: Context) : CalendarSystemProvider {
         }
         val primary = calendars.firstOrNull { it.writable && it.isPrimary }
             ?: calendars.firstOrNull { it.writable }
-        return primary?.id?.toLongOrNull()
+        if (primary != null) {
+            return primary.id.toLongOrNull()
+        }
+        return ensureLocalCalendarId()
+    }
+
+    private fun ensureLocalCalendarId(): Long? {
+        if (!isGranted(Manifest.permission.WRITE_CALENDAR)) return null
+        val syncUri = CalendarContract.Calendars.CONTENT_URI.buildUpon()
+            .appendQueryParameter(CalendarContract.CALLER_IS_SYNCADAPTER, "true")
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_NAME, LOCAL_ACCOUNT_NAME)
+            .appendQueryParameter(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+            .build()
+        val values = ContentValues().apply {
+            put(CalendarContract.Calendars.ACCOUNT_NAME, LOCAL_ACCOUNT_NAME)
+            put(CalendarContract.Calendars.ACCOUNT_TYPE, CalendarContract.ACCOUNT_TYPE_LOCAL)
+            put(CalendarContract.Calendars.NAME, LOCAL_CALENDAR_NAME)
+            put(CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, LOCAL_CALENDAR_DISPLAY_NAME)
+            put(CalendarContract.Calendars.OWNER_ACCOUNT, LOCAL_ACCOUNT_NAME)
+            put(CalendarContract.Calendars.CALENDAR_ACCESS_LEVEL, CalendarContract.Calendars.CAL_ACCESS_OWNER)
+            put(CalendarContract.Calendars.VISIBLE, 1)
+            put(CalendarContract.Calendars.SYNC_EVENTS, 1)
+            put(CalendarContract.Calendars.IS_PRIMARY, 1)
+            put(CalendarContract.Calendars.CALENDAR_COLOR, 0xFF0000FF.toInt())
+            put(CalendarContract.Calendars.CALENDAR_TIME_ZONE, ZoneId.systemDefault().id)
+        }
+        val inserted = runCatching {
+            appContext.contentResolver.insert(syncUri, values)
+        }.getOrNull() ?: return null
+        return runCatching { ContentUris.parseId(inserted) }.getOrNull()
     }
 
     private fun isGranted(permission: String): Boolean {
         return ContextCompat.checkSelfPermission(appContext, permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    companion object {
+        private const val LOCAL_ACCOUNT_NAME = "Alpha"
+        private const val LOCAL_CALENDAR_NAME = "alpha_phone_local"
+        private const val LOCAL_CALENDAR_DISPLAY_NAME = "Phone Calendar"
     }
 }
 

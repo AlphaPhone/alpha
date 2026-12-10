@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "project": "frameworks/base",
+  "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+  "patch": "alpha-provision-privapp.patch",
+  "patchSha256": "4230eda85f88cca1aecd1cc06e104c424c44276dadf850221fc28382a46f41d4",
+  "purpose": "Allowlist STATUS_BAR, CHANGE_OVERLAY_PACKAGES, and MODIFY_DAY_NIGHT_MODE for com.android.provision in frameworks/base/data/etc/com.android.provision.xml so the first-boot OOBE trampoline can lock SystemUI and apply first-boot navigation/theme presets.",
+  "files": [
+    {
+      "path": "data/etc/com.android.provision.xml",
+      "beforeSha256": "84acd1e425b17d5a0368b49eb21b1785d058b06a9f5509ae31568e603007d4a5",
+      "afterSha256": "a2bc0401cde65691edb8847a3c04611cfe9dcc359f90f9aa94e15b30d5cde14b"
+    }
+  ]
+}

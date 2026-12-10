@@ -11,7 +11,11 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import android.Manifest
 import android.content.Intent
+import android.database.ContentObserver
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Telephony
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -23,6 +27,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
@@ -33,6 +38,13 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: MessagesStore
     private var isActivityResumed by mutableStateOf(false)
+    private var smsObserverRegistered = false
+    private var smsChangeJob: Job? = null
+    private val smsContentObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) {
+            store.refreshFromSystemTelephony()
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
@@ -124,11 +136,19 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
         super.onStart()
         transport.connect()
         contextPublisher.connect()
+        registerSmsObserver()
+        smsChangeJob?.cancel()
+        smsChangeJob = lifecycleScope.launch {
+            SmsStoreChangeBus.events.collect {
+                store.refreshFromSystemTelephony()
+            }
+        }
     }
 
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        registerSmsObserver()
         store.refreshFromSystemTelephony()
     }
 
@@ -139,9 +159,32 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
     }
 
     override fun onStop() {
+        smsChangeJob?.cancel()
+        smsChangeJob = null
+        unregisterSmsObserver()
         contextPublisher.disconnect()
         transport.disconnect()
         super.onStop()
+    }
+
+    private fun registerSmsObserver() {
+        if (smsObserverRegistered) return
+        runCatching {
+            contentResolver.registerContentObserver(
+                Telephony.Sms.CONTENT_URI,
+                true,
+                smsContentObserver,
+            )
+            smsObserverRegistered = true
+        }
+    }
+
+    private fun unregisterSmsObserver() {
+        if (!smsObserverRegistered) return
+        runCatching {
+            contentResolver.unregisterContentObserver(smsContentObserver)
+        }
+        smsObserverRegistered = false
     }
 
     override fun onDestroy() {

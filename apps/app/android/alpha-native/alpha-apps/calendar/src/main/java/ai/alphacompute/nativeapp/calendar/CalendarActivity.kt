@@ -3,7 +3,6 @@ package ai.alphacompute.nativeapp.calendar
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -58,6 +57,7 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
             systemProvider = AndroidCalendarSystemProvider(applicationContext),
             remoteSyncClient = remoteSyncClient,
             widgetBroadcaster = AndroidDayWidgetBroadcaster(applicationContext),
+            localEventStore = AndroidLocalCalendarEventStore(applicationContext),
         )
         store.refreshLocalCalendar()
         handleIntent(intent)
@@ -123,7 +123,6 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
                     onConfirmDelete = { eventId ->
                         lifecycleScope.launch { store.confirmDeleteEvent(eventId) }
                     },
-                    onAskAlpha = { prompt -> AlphaCrossAppIntents.launchAskAlpha(this, initialPrompt = prompt) },
                     onRequestPermissions = {
                         permissionLauncher.launch(
                             arrayOf(
@@ -151,7 +150,9 @@ class CalendarActivity : ScreenActionActivity<CalendarUiState>() {
     override fun onStart() {
         super.onStart()
         transport.connect()
-        remoteSyncClient.connect()
+        remoteSyncClient.connect {
+            lifecycleScope.launch { store.syncRemoteSources() }
+        }
         contextPublisher.connect()
     }
 

@@ -321,6 +321,21 @@ class AlphaAgentTransportTest {
         assertEquals(AlphaBinderContract.ACTION_ASK_ALPHA, plainSpecs[0].action)
         assertEquals(null, plainSpecs[0].initialPrompt)
         assertFalse(plainSpecs[0].startVoice)
+
+        val mediaSpecs = AlphaCrossAppIntents.buildAskAlphaLaunchSpecs(
+            webUri = "https://example.com/",
+            webTitle = "Example Domain",
+            sourcePackage = "ai.alphacompute.native.browser",
+            attachmentUriStrings = listOf("content://media/external/images/media/42"),
+            attachmentMimeType = "image/jpeg",
+            startVoice = true,
+        )
+        assertEquals("https://example.com/", mediaSpecs[0].webUri)
+        assertEquals("Example Domain", mediaSpecs[0].webTitle)
+        assertEquals("ai.alphacompute.native.browser", mediaSpecs[0].sourcePackage)
+        assertEquals(listOf("content://media/external/images/media/42"), mediaSpecs[0].attachmentUriStrings)
+        assertEquals("image/jpeg", mediaSpecs[0].attachmentMimeType)
+        assertFalse(mediaSpecs[0].startVoice)
     }
 
     @Test

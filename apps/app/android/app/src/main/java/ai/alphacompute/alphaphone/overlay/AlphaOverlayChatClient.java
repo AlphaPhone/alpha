@@ -87,6 +87,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         "The AI provider could not reply right now. Try again, or check your AI engine in Alpha Settings.";
     static final String RATE_LIMIT_ERROR =
         "Too many requests right now. Wait a moment and try again.";
+    static final String OFFLINE_NETWORK_ERROR =
+        "No internet connection. Connect to Wi-Fi or mobile data and try again.";
     static final String TURN_TIMEOUT_ERROR =
         "Alpha timed out waiting for a reply. Try again.";
     static final String MISSING_CAPABILITY_ERROR =
@@ -391,6 +393,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
     private final Supplier<byte[]> screenJpeg;
     private volatile BooleanSupplier askBeforeActingSupplier;
+    private volatile BooleanSupplier aiEngineConfiguredSupplier;
     private volatile Supplier<AgentChannel> channelSupplier = AgentService::channel;
     private volatile Runnable ensureAgentStarted;
     private volatile Function<Runnable, AutoCloseable> readySubscriber = AlphaAgentService::onReady;
@@ -438,6 +441,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         };
         this.screenJpeg = screenJpeg != null ? screenJpeg : this::captureScreenJpeg;
         this.askBeforeActingSupplier = this::queryAskBeforeActingEnabled;
+        this.aiEngineConfiguredSupplier = () -> hasConfiguredAiEngine(this.appContext);
         this.ensureAgentStarted = () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
         this.deviceActionClient = new AlphaHeadlessDeviceActionClient(this.appContext);
         this.reviewCoordinator = new AlphaHeadlessReviewCoordinator(this.appContext);
@@ -515,6 +519,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         this.speechDispatchOverride = speechDispatchOverride;
     }
 
+    static boolean hasConfiguredAiEngine(Context context) {
+        if (context == null) return true;
+        return AlphaAgentService.hasCloudCredentials(context)
+            || AlphaAgentService.hasDirectLlmConfig(context)
+            || AlphaAgentService.isLocalLlmMode(context);
+    }
+
+    void setAiEngineConfiguredSupplierForTest(BooleanSupplier supplier) {
+        this.aiEngineConfiguredSupplier = supplier != null
+            ? supplier
+            : () -> hasConfiguredAiEngine(this.appContext);
+    }
+
     void configureAgentForTest(
         Supplier<AgentChannel> channelSupplier,
         Runnable ensureAgentStarted,
@@ -527,6 +544,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             ? ensureAgentStarted
             : () -> AlphaVoiceInteractionService.ensureResidentAgentStarted(this.appContext);
         this.readySubscriber = readySubscriber != null ? readySubscriber : AlphaAgentService::onReady;
+        if (channelSupplier != null || ensureAgentStarted != null) {
+            this.aiEngineConfiguredSupplier = () -> true;
+        } else if (readySubscriber == null) {
+            this.aiEngineConfiguredSupplier = () -> hasConfiguredAiEngine(this.appContext);
+        }
         this.agentReadyTimeoutMs = Math.max(1L, readyTimeoutMs);
         this.agentReadyPollMs = Math.max(1L, readyPollMs);
     }
@@ -1854,8 +1876,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
                 return;
             }
-            ensureAgentStarted.run();
             AgentChannel channel = channelSupplier.get();
+            boolean channelReady = channel != null && channel.policy().servingEpoch() > 0L;
+            if (!channelReady && !aiEngineConfiguredSupplier.getAsBoolean()) {
+                if (turnCurrent.getAsBoolean()) {
+                    notifyAssistantError(NO_AI_PROVIDER_ERROR);
+                }
+                return;
+            }
+            ensureAgentStarted.run();
+            channel = channelSupplier.get();
             long readyDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
             if (!awaitAgentChannelReady(turnGen, channel, readyDeadlineNanos)) {
                 if (turnCurrent.getAsBoolean()) {
@@ -3673,6 +3703,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return switch (status) {
             case 401 -> AUTH_REQUIRED_ERROR;
             case 402 -> OUT_OF_CREDITS_ERROR;
+            case 403 -> AUTH_REQUIRED_ERROR;
             case 429 -> RATE_LIMIT_ERROR;
             case 502, 503, 504 -> PROVIDER_ISSUE_ERROR;
             default -> "Alpha returned status " + status + ".";
@@ -3722,17 +3753,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if ("aborted".equals(primaryKey)) {
             return TURN_ABORTED_ERROR;
         }
-        if ("provider_issue".equals(primaryKey) || "provider_issue".equals(code)
-            || isTransientTransportCode(code) || isTransientTransportText(rawMessage)) {
-            String classified = classifyRawErrorText(rawMessage);
-            return classified != null ? classified : PROVIDER_ISSUE_ERROR;
-        }
-
         String classified = classifyRawErrorText(rawMessage);
         if (classified != null) {
             return classified;
         }
-        if (!rawMessage.isEmpty() && !rawMessage.equalsIgnoreCase("The turn did not complete")) {
+        if ("provider_issue".equals(primaryKey) || "provider_issue".equals(code)
+            || isTransientTransportCode(code) || isTransientTransportText(rawMessage)) {
+            return PROVIDER_ISSUE_ERROR;
+        }
+        if (!rawMessage.isEmpty()
+            && !rawMessage.equalsIgnoreCase("The turn did not complete")
+            && !looksLikeRawTechnicalError(rawMessage)) {
             return rawMessage;
         }
         return TURN_FAILED;
@@ -3751,6 +3782,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || "unauthorized".equals(key)
             || "unauthenticated".equals(key)
             || "auth_required".equals(key)
+            || "authentication_error".equals(key)
             || "missing_api_key".equals(key)
             || "invalid_api_key".equals(key)
             || "cloud_unauthorized".equals(key);
@@ -3758,13 +3790,41 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private static boolean isCreditsKey(String key) {
         return "insufficient_credits".equals(key)
+            || "insufficient_quota".equals(key)
+            || "billing_hard_limit_reached".equals(key)
             || "allowance_exhausted".equals(key)
             || "out_of_funds".equals(key);
+    }
+
+    private static boolean isOfflineErrorText(String lower) {
+        return lower.contains("no internet")
+            || lower.contains("network is unreachable")
+            || lower.contains("enetunreach")
+            || lower.contains("ehostunreach")
+            || lower.contains("no route to host")
+            || lower.contains("enotfound")
+            || lower.contains("eai_again")
+            || lower.contains("unknownhostexception")
+            || lower.contains("unable to resolve host")
+            || lower.contains("dns lookup failed")
+            || lower.contains("device is offline")
+            || lower.equals("offline");
+    }
+
+    private static boolean looksLikeRawTechnicalError(String rawMessage) {
+        String trimmed = rawMessage.trim();
+        if (trimmed.startsWith("{") || trimmed.startsWith("[")) return true;
+        if (trimmed.contains("\n\tat ") || trimmed.contains("Exception:") || trimmed.contains("TypeError:")) return true;
+        if (trimmed.startsWith("Error:") || trimmed.startsWith("FetchError:")) return true;
+        return false;
     }
 
     private static String classifyRawErrorText(String rawMessage) {
         if (rawMessage == null || rawMessage.isBlank()) return null;
         String lower = rawMessage.toLowerCase(Locale.ROOT);
+        if (isOfflineErrorText(lower)) {
+            return OFFLINE_NETWORK_ERROR;
+        }
         if (lower.contains("no ai provider")
             || lower.contains("no provider")
             || lower.contains("no model configured")
@@ -3776,10 +3836,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || lower.contains("unauthenticated")
             || lower.contains("not signed in")
             || lower.contains("invalid api key")
+            || lower.contains("incorrect api key")
+            || lower.contains("authentication_error")
             || lower.contains("credential_invalid")) {
             return AUTH_REQUIRED_ERROR;
         }
         if (lower.contains("insufficient_credits")
+            || lower.contains("insufficient_quota")
+            || lower.contains("billing_hard_limit_reached")
+            || lower.contains("exceeded your current quota")
             || lower.contains("out of credits")
             || lower.contains("allowance_exhausted")) {
             return OUT_OF_CREDITS_ERROR;

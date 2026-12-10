@@ -178,7 +178,7 @@ data class NotesUiState(
     val notes: List<NoteEntry> = emptyList(),
     val trashedNotes: List<TrashedNoteEntry> = emptyList(),
     val searchQuery: String = "",
-    val isGridMode: Boolean = true,
+    val isGridMode: Boolean = false,
     val editor: NotesEditor? = null,
     val recentlyDeletedNote: NoteEntry? = null,
     val voiceRecording: VoiceRecordingUiState? = null,
@@ -1107,7 +1107,7 @@ class NotesStore(
                     it.copy(
                         transcribingClipId = null,
                         voiceStatusMessage = if (outcome.local) {
-                            "Transcribed on device and added to note"
+                            "Transcribed and added to note"
                         } else {
                             "Transcript added to note"
                         },

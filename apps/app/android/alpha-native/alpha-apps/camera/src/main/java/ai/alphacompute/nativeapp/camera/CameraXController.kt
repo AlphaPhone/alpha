@@ -296,7 +296,10 @@ class CameraXController(
                 mainExecutor,
                 object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                        runCatching { stream.close() }
+                        runCatching {
+                            stream.flush()
+                            stream.close()
+                        }
                         val thumb = if (includeInlineThumbnail) {
                             decodeSmallThumbnail(context, externalOutputUri)
                         } else {
@@ -441,16 +444,23 @@ class CameraXController(
         FlashMode.OFF -> ImageCapture.FLASH_MODE_OFF
     }
 
-    private fun decodeSmallThumbnail(context: Context, uri: Uri): Bitmap? = runCatching {
+    private fun decodeSmallThumbnail(context: Context, uri: Uri): Bitmap? {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            context.contentResolver.loadThumbnail(uri, Size(256, 256), null)
-        } else {
+            val loaded = runCatching {
+                context.contentResolver.loadThumbnail(uri, Size(512, 512), null)
+            }.getOrNull()
+            if (loaded != null) return loaded
+        }
+        return runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 val bytes = ByteArrayOutputStream().apply { input.copyTo(this) }.toByteArray()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
                 val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-                val sample = (maxDim / 256).coerceAtLeast(1)
+                var sample = 1
+                while (maxDim / sample > 512) {
+                    sample *= 2
+                }
                 BitmapFactory.decodeByteArray(
                     bytes,
                     0,
@@ -458,8 +468,8 @@ class CameraXController(
                     BitmapFactory.Options().apply { inSampleSize = sample },
                 )
             }
-        }
-    }.getOrNull()
+        }.getOrNull()
+    }
 }
 
 data class LoadedLatestThumbnail(

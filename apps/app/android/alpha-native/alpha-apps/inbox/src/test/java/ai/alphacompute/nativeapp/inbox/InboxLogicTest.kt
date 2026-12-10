@@ -416,4 +416,24 @@ class InboxLogicTest {
         assertEquals("ai.alphacompute.os.settings.OPEN", InboxActivity.ACTION_OS_SETTINGS_OPEN)
         assertEquals("account", InboxActivity.OS_SETTINGS_ROUTE_ACCOUNT)
     }
+
+    @Test
+    fun decodeHtmlEntitiesDecodesNamedDecimalAndHexGmailEntities() {
+        assertEquals(
+            "Google Cloud Platform & APIs",
+            MailTextUtils.decodeHtmlEntities("Google Cloud Platform &amp; APIs"),
+        )
+        assertEquals(
+            "Don't miss \"Alpha\" <v2> today",
+            MailTextUtils.decodeHtmlEntities("Don&#39;t miss &quot;Alpha&quot; &lt;v2&gt;&nbsp;today"),
+        )
+        assertEquals(
+            "It's live",
+            MailTextUtils.decodeHtmlEntities("It&#x27;s live"),
+        )
+        assertEquals(
+            "Literal &lt;tag&gt;",
+            MailTextUtils.decodeHtmlEntities("Literal &amp;lt;tag&amp;gt;"),
+        )
+    }
 }

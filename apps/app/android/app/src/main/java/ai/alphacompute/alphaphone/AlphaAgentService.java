@@ -521,7 +521,65 @@ public final class AlphaAgentService extends AgentService {
         notifyRunningAgentModeAsync(resolvedMode, resolvedModel);
       } else if ("starting".equals(state)) {
         scheduleStartModeSyncLocked(appContext);
+      } else if (shouldStartCloudAgentOnPreferenceChange(state, hasCloudCredentials(appContext))) {
+        cancelPendingStartModeSyncLocked();
+        AlphaControlRuntimeBridge.attach(appContext);
+        try {
+          AgentService.start(appContext);
+        } catch (IllegalStateException ignored) {
+        }
       }
+    }
+  }
+
+  static boolean shouldStartCloudAgentOnPreferenceChange(String state, boolean hasCloudCredentials) {
+    if (!hasCloudCredentials) return false;
+    String normalized = state == null ? "" : state.trim().toLowerCase(java.util.Locale.ROOT);
+    return normalized.isEmpty() || "stopped".equals(normalized) || "failed".equals(normalized);
+  }
+
+  /**
+   * Synchronizes the resident agent after a Cloud credential custody change in {@link AlphaApplication}.
+   * Starts a stopped or failed Cloud agent when fresh credentials are announced and local runner is inactive.
+   */
+  public static void onCloudCredentialNotice(Context context, boolean announced) {
+    if (context == null) return;
+    Context appContext = context.getApplicationContext();
+    if (shouldUseLocalRunner(appContext)) {
+      AgentService.stop(appContext);
+      return;
+    }
+    AlphaLocalAgentRunner.shared(appContext).stop();
+    if (announced && isForegroundUser(appContext) && hasCloudCredentials(appContext)) {
+      String state = AgentService.status(appContext).optString("state");
+      if (shouldStartCloudAgentOnPreferenceChange(state, true)) {
+        AlphaControlRuntimeBridge.attach(appContext);
+        try {
+          AgentService.start(appContext);
+          return;
+        } catch (IllegalStateException ignored) {
+        }
+      }
+    }
+    AgentService.credentialChanged(appContext);
+  }
+
+  /**
+   * Synchronizes the resident agent when headless {@link AlphaCoreSignInHost} settles a Cloud sign-in
+   * or sign-out so Cloud sessions recover cleanly after updates or mode switches without a reboot.
+   */
+  public static void onCloudSignInSettled(Context context, String verdict) {
+    if (context == null) return;
+    Context appContext = context.getApplicationContext();
+    String normalized = verdict == null ? "" : verdict.trim().toLowerCase(java.util.Locale.ROOT);
+    if ("signed-out".equals(normalized)) {
+      if (!shouldUseLocalRunner(appContext)) {
+        AgentService.credentialChanged(appContext);
+      }
+      return;
+    }
+    if ("signed-in-as".equals(normalized) || (normalized.isEmpty() && hasCloudCredentials(appContext))) {
+      onCloudCredentialNotice(appContext, true);
     }
   }
 

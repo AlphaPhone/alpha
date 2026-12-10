@@ -207,18 +207,54 @@ object MailTextUtils {
         return stripHtmlToPlainText(html)
     }
 
+    private val htmlEntityRegex = Regex("""&(?:#(\d{1,7})|#[xX]([0-9a-fA-F]{1,6})|([a-zA-Z]{2,10}));""")
+
+    fun decodeHtmlEntities(raw: String): String {
+        if (!raw.contains('&')) return raw
+        return htmlEntityRegex.replace(raw) { match ->
+            val dec = match.groupValues[1]
+            val hex = match.groupValues[2]
+            val named = match.groupValues[3]
+            when {
+                dec.isNotEmpty() -> decodeCodePoint(dec.toIntOrNull(), match.value)
+                hex.isNotEmpty() -> decodeCodePoint(hex.toIntOrNull(16), match.value)
+                else -> when (named.lowercase(Locale.ROOT)) {
+                    "amp" -> "&"
+                    "lt" -> "<"
+                    "gt" -> ">"
+                    "quot" -> "\""
+                    "apos" -> "'"
+                    "nbsp" -> " "
+                    "ndash" -> "\u2013"
+                    "mdash" -> "\u2014"
+                    "hellip" -> "\u2026"
+                    "lsquo" -> "\u2018"
+                    "rsquo" -> "\u2019"
+                    "ldquo" -> "\u201C"
+                    "rdquo" -> "\u201D"
+                    else -> match.value
+                }
+            }
+        }
+    }
+
+    private fun decodeCodePoint(codePoint: Int?, fallback: String): String {
+        if (codePoint == null || codePoint !in 0x09..0x10FFFF || codePoint in 0xD800..0xDFFF) {
+            return fallback
+        }
+        if (codePoint == 0xA0) return " "
+        if (codePoint < 0x20 && codePoint != 0x09 && codePoint != 0x0A) return fallback
+        return runCatching { String(Character.toChars(codePoint)) }.getOrDefault(fallback)
+    }
+
     fun stripHtmlToPlainText(html: String): String {
-        val noScripts = html
-            .replace(Regex("""(?is)<(script|style)[^>]*>.*?</\1>"""), " ")
-            .replace(Regex("""(?i)<br\s*/?>"""), "\n")
-            .replace(Regex("""(?i)</(p|div|li|tr|h[1-6])>"""), "\n")
-            .replace(Regex("""<[^>]+>"""), " ")
-            .replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
+        val noScripts = decodeHtmlEntities(
+            html
+                .replace(Regex("""(?is)<(script|style)[^>]*>.*?</\1>"""), " ")
+                .replace(Regex("""(?i)<br\s*/?>"""), "\n")
+                .replace(Regex("""(?i)</(p|div|li|tr|h[1-6])>"""), "\n")
+                .replace(Regex("""<[^>]+>"""), " "),
+        )
         return noScripts.lines()
             .map { it.trim().replace(Regex("""\s+"""), " ") }
             .joinToString("\n")
@@ -381,11 +417,5 @@ object MailRemoteImageParser {
         return cleaned.toIntOrNull()
     }
 
-    private fun decodeHtmlEntities(raw: String): String = raw
-        .replace("&amp;", "&")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
+    private fun decodeHtmlEntities(raw: String): String = MailTextUtils.decodeHtmlEntities(raw)
 }

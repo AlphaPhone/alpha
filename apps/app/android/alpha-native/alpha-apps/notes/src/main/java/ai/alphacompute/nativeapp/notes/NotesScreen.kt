@@ -19,9 +19,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -31,10 +33,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.staggeredgrid.LazyVerticalStaggeredGrid
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridCells
 import androidx.compose.foundation.lazy.staggeredgrid.StaggeredGridItemSpan
-import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed
+import androidx.compose.foundation.lazy.staggeredgrid.itemsIndexed as staggeredItemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -43,36 +46,41 @@ import androidx.compose.material.icons.automirrored.outlined.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.CheckBox
 import androidx.compose.material.icons.outlined.CheckBoxOutlineBlank
+import androidx.compose.material.icons.outlined.Checklist
 import androidx.compose.material.icons.outlined.CreateNewFolder
 import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DeleteSweep
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.FolderOff
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.GridView
-import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ViewAgenda
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.StopCircle
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -81,8 +89,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -90,10 +101,9 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -105,31 +115,145 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
-private val NOTES_DOCK_CLEARANCE = 80.dp
+private val NOTES_DOCK_CLEARANCE = 104.dp
+
+@Immutable
+private data class NotesPalette(
+    val dark: Boolean,
+    val background: Color,
+    val elevated: Color,
+    val pillFill: Color,
+    val border: Color,
+    val divider: Color,
+    val foreground: Color,
+    val muted: Color,
+    val faint: Color,
+    val accent: Color,
+    val onAccent: Color,
+    val danger: Color,
+)
 
 @Composable
-private fun resolveTintColor(
-    tint: NoteTint,
-    darkTheme: Boolean = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme(),
-): Color {
-    return when (tint) {
-        NoteTint.DEFAULT -> MaterialTheme.colorScheme.surfaceContainerLow
-        NoteTint.SAGE -> if (darkTheme) Color(0xFF1E2D24) else Color(0xFFE6F4EA)
-        NoteTint.SAND -> if (darkTheme) Color(0xFF312A1C) else Color(0xFFFEF7E0)
-        NoteTint.MIST -> if (darkTheme) Color(0xFF1D2939) else Color(0xFFE8F0FE)
-        NoteTint.TERRACOTTA -> if (darkTheme) Color(0xFF352422) else Color(0xFFFCE8E6)
+private fun rememberNotesPalette(): NotesPalette {
+    val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    return remember(darkTheme) {
+        if (darkTheme) {
+            NotesPalette(
+                dark = true,
+                background = Color(0xFF000000),
+                elevated = Color(0xFF141414),
+                pillFill = Color(0xFF1A1A1A),
+                border = Color(0xFF262626),
+                divider = Color(0xFF1F1F1F),
+                foreground = Color(0xFFFFFFFF),
+                muted = Color(0xFF8F8F8F),
+                faint = Color(0xFF5A5A5A),
+                accent = Color(0xFF0000FF),
+                onAccent = Color(0xFFFFFFFF),
+                danger = Color(0xFFEF4444),
+            )
+        } else {
+            NotesPalette(
+                dark = false,
+                background = Color(0xFFFFFFFF),
+                elevated = Color(0xFFF7F7F7),
+                pillFill = Color(0xFFF2F2F2),
+                border = Color(0xFFE5E5E5),
+                divider = Color(0xFFEBEBEB),
+                foreground = Color(0xFF000000),
+                muted = Color(0xFF6B6B6B),
+                faint = Color(0xFFA3A3A3),
+                accent = Color(0xFF0000FF),
+                onAccent = Color(0xFFFFFFFF),
+                danger = Color(0xFFDC2626),
+            )
+        }
     }
+}
+
+private fun resolveTintColor(tint: NoteTint, palette: NotesPalette, forCard: Boolean = false): Color {
+    return when (tint) {
+        NoteTint.DEFAULT -> if (forCard) palette.elevated else palette.background
+        NoteTint.SAGE -> if (palette.dark) Color(0xFF15211B) else Color(0xFFEDF6F0)
+        NoteTint.SAND -> if (palette.dark) Color(0xFF211D14) else Color(0xFFFBF6E6)
+        NoteTint.MIST -> if (palette.dark) Color(0xFF141D28) else Color(0xFFEEF3FC)
+        NoteTint.TERRACOTTA -> if (palette.dark) Color(0xFF241817) else Color(0xFFFCEEEB)
+    }
+}
+
+private fun resolveTintSwatchDot(tint: NoteTint, palette: NotesPalette): Color {
+    return when (tint) {
+        NoteTint.DEFAULT -> if (palette.dark) Color(0xFF1C1C1E) else Color(0xFFFFFFFF)
+        NoteTint.SAGE -> if (palette.dark) Color(0xFF264032) else Color(0xFFCFEAD7)
+        NoteTint.SAND -> if (palette.dark) Color(0xFF42371F) else Color(0xFFF5E6B8)
+        NoteTint.MIST -> if (palette.dark) Color(0xFF22354D) else Color(0xFFCCE0FA)
+        NoteTint.TERRACOTTA -> if (palette.dark) Color(0xFF472926) else Color(0xFFF6CFCB)
+    }
+}
+
+private fun compactEditedLabel(raw: String): String {
+    val clean = raw.trim()
+    if (clean.isEmpty()) return "Just now"
+    return when {
+        clean.equals("Edited just now", ignoreCase = true) -> "Just now"
+        clean.startsWith("Edited ", ignoreCase = true) -> clean.removePrefix("Edited ").removePrefix("edited ")
+        else -> clean
+    }
+}
+
+private fun noteDisplayTitle(note: NoteEntry): String {
+    val cleanTitle = note.title.trim()
+    if (cleanTitle.isNotEmpty()) return cleanTitle
+    val firstBodyLine = note.body.lineSequence().map { it.trim() }.firstOrNull { it.isNotEmpty() }
+    if (!firstBodyLine.isNullOrBlank()) return firstBodyLine
+    val firstChecklist = note.checklist.firstOrNull { it.text.isNotBlank() }?.text?.trim()
+    if (!firstChecklist.isNullOrBlank()) return firstChecklist
+    val firstTranscript = note.voiceClips.firstOrNull { it.transcript.isNotBlank() }?.transcript?.trim()
+    if (!firstTranscript.isNullOrBlank()) return firstTranscript
+    if (note.voiceClips.isNotEmpty()) return "Voice note"
+    return "Untitled"
+}
+
+private fun notePreviewSnippet(note: NoteEntry): String {
+    val hasExplicitTitle = note.title.trim().isNotEmpty()
+    if (note.body.isNotBlank()) {
+        val lines = note.body.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }.toList()
+        val previewLines = if (hasExplicitTitle) lines else lines.drop(1)
+        val joined = previewLines.joinToString(" ")
+        if (joined.isNotBlank()) return joined
+    }
+    if (note.checklist.isNotEmpty()) {
+        val items = (note.uncheckedItems + note.checkedItems).map { it.text.trim() }.filter { it.isNotEmpty() }
+        val previewItems = if (hasExplicitTitle) items else items.drop(1)
+        if (previewItems.isNotEmpty()) return previewItems.joinToString(", ")
+    }
+    val transcript = note.voiceClips.firstOrNull { it.transcript.isNotBlank() }?.transcript?.trim()
+    if (!transcript.isNullOrBlank() && hasExplicitTitle) return transcript
+    if (note.voiceClips.isNotEmpty()) {
+        val totalMs = note.voiceClips.sumOf { it.durationMs }
+        val countLabel = if (note.voiceClips.size == 1) "Voice recording" else "${note.voiceClips.size} voice recordings"
+        return "$countLabel (${NotesTranscriptionCodec.formatDuration(totalMs)})"
+    }
+    return "No additional text"
 }
 
 @Composable
@@ -140,6 +264,7 @@ internal fun NotesScreen(
     onToggleLayoutMode: () -> Unit,
     onOpenNote: (String) -> Unit,
     onCreateNote: () -> Unit,
+    onCreateVoiceNote: () -> Unit = onCreateNote,
     onCloseEditor: () -> Unit,
     onEditorMenuChange: (Boolean) -> Unit,
     onControlPlaced: (NotesScreenControl, NotesEditorVisit?, LayoutCoordinates) -> Unit,
@@ -180,12 +305,14 @@ internal fun NotesScreen(
     onDeleteFolder: (String) -> Boolean = { false },
     onMoveNoteToFolder: (String, String?) -> Boolean = { _, _ -> false },
 ) {
+    val palette = rememberNotesPalette()
     val editingNote = uiState.editingNote
     val editor = uiState.editor
     val folderCounts = remember(uiState.notes) { NotesOrganizer.folderNoteCounts(uiState.notes) }
     if (editingNote == null || editor == null) {
         NotesHomeScreen(
             uiState = uiState,
+            palette = palette,
             folderCounts = folderCounts,
             onSearchChange = onSearchChange,
             onSearchPillPlaced = onSearchPillPlaced,
@@ -193,6 +320,8 @@ internal fun NotesScreen(
             onOpenNote = onOpenNote,
             onToggleChecklistItem = onToggleChecklistItem,
             onCreateNote = onCreateNote,
+            onCreateVoiceNote = onCreateVoiceNote,
+            onDeleteNote = onDeleteNote,
             onUndoDelete = onUndoDelete,
             onDismissUndoDelete = onDismissUndoDelete,
             onRestoreTrashedNote = onRestoreTrashedNote,
@@ -214,6 +343,7 @@ internal fun NotesScreen(
             NoteEditorScreen(
                 note = editingNote,
                 editor = editor,
+                palette = palette,
                 folders = uiState.folders,
                 folderCounts = folderCounts,
                 voiceRecording = uiState.voiceRecording,
@@ -270,6 +400,7 @@ private fun shareNoteText(context: Context, note: NoteEntry) {
 @Composable
 private fun NotesHomeScreen(
     uiState: NotesUiState,
+    palette: NotesPalette,
     folderCounts: Map<String, Int>,
     onSearchChange: (String) -> Unit,
     onSearchPillPlaced: (MountedSearchPill, Boolean) -> Unit,
@@ -277,6 +408,8 @@ private fun NotesHomeScreen(
     onOpenNote: (String) -> Unit,
     onToggleChecklistItem: (String, String) -> Unit,
     onCreateNote: () -> Unit,
+    onCreateVoiceNote: () -> Unit,
+    onDeleteNote: (String) -> Unit,
     onUndoDelete: () -> Unit,
     onDismissUndoDelete: () -> Unit,
     onRestoreTrashedNote: (String, String) -> Unit,
@@ -293,11 +426,17 @@ private fun NotesHomeScreen(
     onSavedCardPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    var overflowOpen by remember { mutableStateOf(false) }
+    var searchExpanded by remember { mutableStateOf(false) }
+    var isSelecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var showTrashSheet by remember { mutableStateOf(false) }
     var showCreateFolderDialog by remember { mutableStateOf(false) }
     var renamingFolder by remember { mutableStateOf<NoteFolder?>(null) }
     var deletingFolder by remember { mutableStateOf<NoteFolder?>(null) }
     var moveSheetNoteId by remember { mutableStateOf<String?>(null) }
+
+    val showSearchBar = searchExpanded || uiState.searchQuery.isNotEmpty()
     val recentlyDeleted = uiState.recentlyDeletedNote
     LaunchedEffect(recentlyDeleted?.id) {
         if (recentlyDeleted != null) {
@@ -321,9 +460,17 @@ private fun NotesHomeScreen(
     val partitions = remember(uiState.notes, uiState.searchQuery, uiState.selectedFolderId) {
         NotesOrganizer.filterAndPartition(uiState.notes, uiState.searchQuery, uiState.selectedFolderId)
     }
+    val hasVisibleNotes = partitions.pinned.isNotEmpty() || partitions.others.isNotEmpty()
+
+    LaunchedEffect(hasVisibleNotes) {
+        if (!hasVisibleNotes && isSelecting) {
+            isSelecting = false
+            selectedIds = emptySet()
+        }
+    }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = palette.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             SnackbarHost(
@@ -332,7 +479,15 @@ private fun NotesHomeScreen(
                     .navigationBarsPadding()
                     .padding(bottom = NOTES_DOCK_CLEARANCE)
                     .onGloballyPositioned(onSnackbarPlaced),
-            )
+            ) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    containerColor = palette.elevated,
+                    contentColor = palette.foreground,
+                    actionColor = palette.foreground,
+                    shape = RoundedCornerShape(14.dp),
+                )
+            }
         },
         topBar = {
             Column(
@@ -340,107 +495,620 @@ private fun NotesHomeScreen(
                     .fillMaxWidth()
                     .statusBarsPadding(),
             ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                ) {
-                    MaterialPillSearchBar(
-                        query = uiState.searchQuery,
-                        onQueryChange = onSearchChange,
-                        placeholder = NOTES_SEARCH_LABEL,
-                        onPlaced = onSearchPillPlaced,
-                        trailingContent = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                if (uiState.trashedNotes.isNotEmpty()) {
-                                    IconButton(onClick = { showTrashSheet = true }) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.DeleteSweep,
-                                            contentDescription = "Recently deleted",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        )
-                                    }
-                                }
-                                IconButton(onClick = onToggleLayoutMode) {
+                when {
+                    isSelecting -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = if (selectedIds.isEmpty()) {
+                                    "Select notes"
+                                } else {
+                                    "${selectedIds.size} selected"
+                                },
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.foreground,
+                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                IconButton(
+                                    enabled = selectedIds.isNotEmpty(),
+                                    onClick = {
+                                        val targets = selectedIds.toList()
+                                        selectedIds = emptySet()
+                                        isSelecting = false
+                                        targets.forEach(onDeleteNote)
+                                    },
+                                ) {
                                     Icon(
-                                        imageVector = if (uiState.isGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
-                                        contentDescription = notesLayoutLabel(uiState.isGridMode),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        imageVector = Icons.Outlined.Delete,
+                                        contentDescription = "Delete selected notes",
+                                        tint = if (selectedIds.isNotEmpty()) palette.danger else palette.faint,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+                                TextButton(
+                                    onClick = {
+                                        isSelecting = false
+                                        selectedIds = emptySet()
+                                    },
+                                ) {
+                                    Text(
+                                        text = "Done",
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.foreground,
                                     )
                                 }
                             }
-                        },
-                    )
+                        }
+                    }
+
+                    showSearchBar -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                        ) {
+                            MaterialPillSearchBar(
+                                query = uiState.searchQuery,
+                                onQueryChange = onSearchChange,
+                                placeholder = NOTES_SEARCH_LABEL,
+                                onPlaced = onSearchPillPlaced,
+                                leadingContent = {
+                                    IconButton(
+                                        onClick = {
+                                            if (uiState.searchQuery.isNotEmpty()) {
+                                                onSearchChange("")
+                                            }
+                                            searchExpanded = false
+                                        },
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                            contentDescription = "Close search",
+                                            tint = palette.foreground,
+                                            modifier = Modifier.size(21.dp),
+                                        )
+                                    }
+                                },
+                            )
+                        }
+                    }
+
+                    else -> {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = "Notes",
+                                fontFamily = FontFamily.Serif,
+                                fontWeight = FontWeight.Light,
+                                fontSize = 32.sp,
+                                lineHeight = 36.sp,
+                                letterSpacing = (-0.4).sp,
+                                color = palette.foreground,
+                            )
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (uiState.notes.isNotEmpty()) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .clickable { searchExpanded = true }
+                                            .semantics { contentDescription = "Search notes" },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Search,
+                                            contentDescription = null,
+                                            tint = palette.foreground,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.pillFill)
+                                        .clickable(onClick = onCreateVoiceNote)
+                                        .semantics { contentDescription = "Record voice note" },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Mic,
+                                        contentDescription = null,
+                                        tint = palette.foreground,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(42.dp)
+                                        .clip(CircleShape)
+                                        .background(palette.accent)
+                                        .clickable(onClick = onCreateNote)
+                                        .semantics { contentDescription = NotesScreenControl.NEW_NOTE.label }
+                                        .onGloballyPositioned(onNewNotePlaced),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = palette.onAccent,
+                                        modifier = Modifier.size(22.dp),
+                                    )
+                                }
+
+                                Box {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .clickable { overflowOpen = true }
+                                            .semantics { contentDescription = "Notes options" },
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreHoriz,
+                                            contentDescription = null,
+                                            tint = palette.foreground,
+                                            modifier = Modifier.size(22.dp),
+                                        )
+                                    }
+
+                                    DropdownMenu(
+                                        expanded = overflowOpen,
+                                        onDismissRequest = { overflowOpen = false },
+                                        containerColor = palette.elevated,
+                                        shape = RoundedCornerShape(16.dp),
+                                        border = BorderStroke(1.dp, palette.border),
+                                        shadowElevation = 6.dp,
+                                    ) {
+                                        if (hasVisibleNotes) {
+                                            NotesOverflowMenuItem(
+                                                label = "Select",
+                                                icon = Icons.Outlined.CheckBox,
+                                                palette = palette,
+                                                onClick = {
+                                                    overflowOpen = false
+                                                    isSelecting = true
+                                                    selectedIds = emptySet()
+                                                },
+                                            )
+                                        }
+                                        if (uiState.folders.size < NoteFolderRules.MAX_FOLDERS) {
+                                            NotesOverflowMenuItem(
+                                                label = "New folder",
+                                                icon = Icons.Outlined.CreateNewFolder,
+                                                palette = palette,
+                                                onClick = {
+                                                    overflowOpen = false
+                                                    showCreateFolderDialog = true
+                                                },
+                                            )
+                                        }
+                                        val trashedCount = uiState.trashedNotes.size
+                                        NotesOverflowMenuItem(
+                                            label = if (trashedCount > 0) {
+                                                "Recently deleted ($trashedCount)"
+                                            } else {
+                                                "Recently deleted"
+                                            },
+                                            icon = Icons.Outlined.DeleteOutline,
+                                            palette = palette,
+                                            onClick = {
+                                                overflowOpen = false
+                                                showTrashSheet = true
+                                            },
+                                        )
+                                        val activeFolder = uiState.selectedFolder
+                                        if (activeFolder != null) {
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = palette.divider,
+                                                modifier = Modifier.padding(vertical = 4.dp),
+                                            )
+                                            NotesOverflowMenuItem(
+                                                label = "Rename folder",
+                                                icon = Icons.Outlined.Edit,
+                                                palette = palette,
+                                                onClick = {
+                                                    overflowOpen = false
+                                                    renamingFolder = activeFolder
+                                                },
+                                            )
+                                            NotesOverflowMenuItem(
+                                                label = "Delete folder",
+                                                icon = Icons.Outlined.FolderOff,
+                                                palette = palette,
+                                                destructive = true,
+                                                onClick = {
+                                                    overflowOpen = false
+                                                    deletingFolder = activeFolder
+                                                },
+                                            )
+                                        }
+                                        if (hasVisibleNotes) {
+                                            HorizontalDivider(
+                                                thickness = 0.5.dp,
+                                                color = palette.divider,
+                                                modifier = Modifier.padding(vertical = 4.dp),
+                                            )
+                                            NotesOverflowMenuItem(
+                                                label = if (uiState.isGridMode) "List view" else "Grid view",
+                                                icon = if (uiState.isGridMode) Icons.Outlined.ViewAgenda else Icons.Outlined.GridView,
+                                                palette = palette,
+                                                onClick = {
+                                                    overflowOpen = false
+                                                    onToggleLayoutMode()
+                                                },
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                FolderFilterChipStrip(
-                    folders = uiState.folders,
-                    selectedFolderId = uiState.selectedFolderId,
-                    totalNoteCount = uiState.notes.size,
-                    folderCounts = folderCounts,
-                    onSelectAll = { onSelectFolder(null) },
-                    onSelectFolder = { folderId ->
-                        onSelectFolder(if (uiState.selectedFolderId == folderId) null else folderId)
-                    },
-                    onCreateFolderClick = { showCreateFolderDialog = true },
-                    onRenameFolderClick = { folder -> renamingFolder = folder },
-                    onDeleteFolderClick = { folder -> deletingFolder = folder },
-                )
-            }
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = onCreateNote,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .padding(bottom = NOTES_DOCK_CLEARANCE)
-                    .onGloballyPositioned(onNewNotePlaced),
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Add,
-                    contentDescription = NotesScreenControl.NEW_NOTE.label,
-                )
+
+                if (!isSelecting && uiState.folders.isNotEmpty()) {
+                    val activeFolder = uiState.selectedFolder
+                    if (activeFolder != null) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 20.dp, end = 20.dp, bottom = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = palette.pillFill,
+                                border = BorderStroke(0.5.dp, palette.border),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable { onSelectFolder(null) },
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Folder,
+                                        contentDescription = null,
+                                        tint = palette.foreground,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                    Text(
+                                        text = activeFolder.name,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.foreground,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "Clear folder filter",
+                                        tint = palette.muted,
+                                        modifier = Modifier.size(14.dp),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            items(uiState.folders, key = { "folder-pill-${it.id}" }) { folder ->
+                                val count = folderCounts[folder.id] ?: 0
+                                val label = if (count > 0) "${folder.name} ($count)" else folder.name
+                                Surface(
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = palette.pillFill,
+                                    border = BorderStroke(0.5.dp, palette.border),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .clickable { onSelectFolder(folder.id) },
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Folder,
+                                            contentDescription = null,
+                                            tint = palette.muted,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = label,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = palette.foreground,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         },
     ) { innerPadding ->
-        if (partitions.pinned.isEmpty() && partitions.others.isEmpty()) {
+        if (!hasVisibleNotes) {
             val activeFolder = uiState.selectedFolder
-            Box(
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
-                    .padding(horizontal = 24.dp),
-                contentAlignment = Alignment.Center,
+                    .navigationBarsPadding()
+                    .padding(bottom = NOTES_DOCK_CLEARANCE, start = 24.dp, end = 24.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = when {
-                            uiState.searchQuery.isNotBlank() -> "No matching notes"
-                            activeFolder != null -> "No notes in ${activeFolder.name}"
-                            else -> "No notes yet"
-                        },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (activeFolder != null && uiState.searchQuery.isBlank()) {
-                        TextButton(onClick = { onSelectFolder(null) }) {
-                            Text("Show all notes")
+                Spacer(modifier = Modifier.weight(0.38f))
+                Icon(
+                    imageVector = Icons.Outlined.Description,
+                    contentDescription = null,
+                    tint = palette.faint,
+                    modifier = Modifier.size(28.dp),
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = when {
+                        uiState.searchQuery.isNotBlank() -> "No matching notes"
+                        activeFolder != null -> "No notes in ${activeFolder.name}"
+                        else -> "No notes"
+                    },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = palette.muted,
+                )
+                Spacer(modifier = Modifier.height(22.dp))
+                when {
+                    uiState.searchQuery.isNotBlank() -> {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.pillFill,
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable {
+                                    onSearchChange("")
+                                    searchExpanded = false
+                                },
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Clear search",
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.foreground,
+                                )
+                            }
                         }
+                    }
+
+                    activeFolder != null -> {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = palette.pillFill,
+                            modifier = Modifier
+                                .height(44.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onSelectFolder(null) },
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(horizontal = 20.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "Show all notes",
+                                    fontSize = 14.5.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = palette.foreground,
+                                )
+                            }
+                        }
+                    }
+
+                    else -> {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = palette.accent,
+                                modifier = Modifier
+                                    .height(46.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onCreateNote),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 20.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = null,
+                                        tint = palette.onAccent,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "New note",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.onAccent,
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = palette.pillFill,
+                                modifier = Modifier
+                                    .height(46.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .clickable(onClick = onCreateVoiceNote),
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(horizontal = 20.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Mic,
+                                        contentDescription = null,
+                                        tint = palette.foreground,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                    Text(
+                                        text = "Record voice",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = palette.foreground,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.weight(0.62f))
+            }
+        } else if (!uiState.isGridMode) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+                    .navigationBarsPadding()
+                    .onGloballyPositioned(onListPlaced),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 2.dp,
+                    bottom = NOTES_DOCK_CLEARANCE + 24.dp,
+                ),
+            ) {
+                if (partitions.pinned.isNotEmpty()) {
+                    item(key = "section-pinned") {
+                        Text(
+                            text = "Pinned",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.muted,
+                            modifier = Modifier.padding(top = 8.dp, bottom = 6.dp),
+                        )
+                    }
+                    itemsIndexed(partitions.pinned, key = { _, note -> note.id }) { index, note ->
+                        val isSelected = note.id in selectedIds
+                        EditorialNoteRow(
+                            note = note,
+                            palette = palette,
+                            folderName = if (uiState.selectedFolderId == null) note.folderId?.let(folderNameById::get) else null,
+                            position = index + 1,
+                            isSelecting = isSelecting,
+                            isSelected = isSelected,
+                            showDivider = index < partitions.pinned.lastIndex,
+                            onPlaced = onSavedCardPlaced,
+                            onClick = {
+                                if (isSelecting) {
+                                    selectedIds = if (isSelected) selectedIds - note.id else selectedIds + note.id
+                                } else {
+                                    onOpenNote(note.id)
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelecting) {
+                                    moveSheetNoteId = note.id
+                                }
+                            },
+                        )
+                    }
+                }
+
+                if (partitions.others.isNotEmpty()) {
+                    if (partitions.pinned.isNotEmpty()) {
+                        item(key = "section-notes") {
+                            Text(
+                                text = "Notes",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.muted,
+                                modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
+                            )
+                        }
+                    }
+                    itemsIndexed(partitions.others, key = { _, note -> note.id }) { index, note ->
+                        val isSelected = note.id in selectedIds
+                        EditorialNoteRow(
+                            note = note,
+                            palette = palette,
+                            folderName = if (uiState.selectedFolderId == null) note.folderId?.let(folderNameById::get) else null,
+                            position = partitions.pinned.size + index + 1,
+                            isSelecting = isSelecting,
+                            isSelected = isSelected,
+                            showDivider = index < partitions.others.lastIndex,
+                            onPlaced = onSavedCardPlaced,
+                            onClick = {
+                                if (isSelecting) {
+                                    selectedIds = if (isSelected) selectedIds - note.id else selectedIds + note.id
+                                } else {
+                                    onOpenNote(note.id)
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelecting) {
+                                    moveSheetNoteId = note.id
+                                }
+                            },
+                        )
                     }
                 }
             }
         } else {
             LazyVerticalStaggeredGrid(
-                columns = StaggeredGridCells.Fixed(if (uiState.isGridMode) 2 else 1),
+                columns = StaggeredGridCells.Fixed(2),
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding)
+                    .navigationBarsPadding()
                     .onGloballyPositioned(onListPlaced),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 168.dp),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    top = 6.dp,
+                    bottom = NOTES_DOCK_CLEARANCE + 24.dp,
+                ),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalItemSpacing = 10.dp,
             ) {
@@ -448,19 +1116,34 @@ private fun NotesHomeScreen(
                     item(key = "section-pinned", span = StaggeredGridItemSpan.FullLine) {
                         Text(
                             text = "Pinned",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.muted,
                             modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 2.dp),
                         )
                     }
-                    itemsIndexed(partitions.pinned, key = { _, note -> note.id }) { index, note ->
+                    staggeredItemsIndexed(partitions.pinned, key = { _, note -> note.id }) { index, note ->
+                        val isSelected = note.id in selectedIds
                         NoteGridCard(
                             note = note,
+                            palette = palette,
                             folderName = if (uiState.selectedFolderId == null) note.folderId?.let(folderNameById::get) else null,
                             position = index + 1,
+                            isSelecting = isSelecting,
+                            isSelected = isSelected,
                             onPlaced = onSavedCardPlaced,
-                            onClick = { onOpenNote(note.id) },
-                            onLongClick = { moveSheetNoteId = note.id },
+                            onClick = {
+                                if (isSelecting) {
+                                    selectedIds = if (isSelected) selectedIds - note.id else selectedIds + note.id
+                                } else {
+                                    onOpenNote(note.id)
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelecting) {
+                                    moveSheetNoteId = note.id
+                                }
+                            },
                             onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
                         )
                     }
@@ -468,23 +1151,38 @@ private fun NotesHomeScreen(
 
                 if (partitions.others.isNotEmpty()) {
                     if (partitions.pinned.isNotEmpty()) {
-                        item(key = "section-others", span = StaggeredGridItemSpan.FullLine) {
+                        item(key = "section-notes", span = StaggeredGridItemSpan.FullLine) {
                             Text(
-                                text = "Others",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "Notes",
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.muted,
                                 modifier = Modifier.padding(start = 4.dp, top = 12.dp, bottom = 2.dp),
                             )
                         }
                     }
-                    itemsIndexed(partitions.others, key = { _, note -> note.id }) { index, note ->
+                    staggeredItemsIndexed(partitions.others, key = { _, note -> note.id }) { index, note ->
+                        val isSelected = note.id in selectedIds
                         NoteGridCard(
                             note = note,
+                            palette = palette,
                             folderName = if (uiState.selectedFolderId == null) note.folderId?.let(folderNameById::get) else null,
                             position = partitions.pinned.size + index + 1,
+                            isSelecting = isSelecting,
+                            isSelected = isSelected,
                             onPlaced = onSavedCardPlaced,
-                            onClick = { onOpenNote(note.id) },
-                            onLongClick = { moveSheetNoteId = note.id },
+                            onClick = {
+                                if (isSelecting) {
+                                    selectedIds = if (isSelected) selectedIds - note.id else selectedIds + note.id
+                                } else {
+                                    onOpenNote(note.id)
+                                }
+                            },
+                            onLongClick = {
+                                if (!isSelecting) {
+                                    moveSheetNoteId = note.id
+                                }
+                            },
                             onToggleItem = { itemId -> onToggleChecklistItem(note.id, itemId) },
                         )
                     }
@@ -497,6 +1195,7 @@ private fun NotesHomeScreen(
     if (moveTargetNote != null) {
         MoveToFolderBottomSheet(
             note = moveTargetNote,
+            palette = palette,
             folders = uiState.folders,
             folderCounts = folderCounts,
             onDismiss = { moveSheetNoteId = null },
@@ -522,6 +1221,7 @@ private fun NotesHomeScreen(
             title = "New folder",
             confirmLabel = "Create",
             initialName = "",
+            palette = palette,
             existingFolders = uiState.folders,
             excludingFolderId = null,
             onDismiss = { showCreateFolderDialog = false },
@@ -540,6 +1240,7 @@ private fun NotesHomeScreen(
             title = "Rename folder",
             confirmLabel = "Save",
             initialName = folderToRename.name,
+            palette = palette,
             existingFolders = uiState.folders,
             excludingFolderId = folderToRename.id,
             onDismiss = { renamingFolder = null },
@@ -556,6 +1257,7 @@ private fun NotesHomeScreen(
     if (folderToDelete != null) {
         DeleteFolderConfirmDialog(
             folder = folderToDelete,
+            palette = palette,
             onDismiss = { deletingFolder = null },
             onConfirmDelete = {
                 onDeleteFolder(folderToDelete.id)
@@ -567,7 +1269,7 @@ private fun NotesHomeScreen(
     if (showTrashSheet) {
         ModalBottomSheet(
             onDismissRequest = { showTrashSheet = false },
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            containerColor = palette.elevated,
         ) {
             Column(
                 modifier = Modifier
@@ -583,8 +1285,9 @@ private fun NotesHomeScreen(
                 ) {
                     Text(
                         text = "Recently deleted",
-                        style = MaterialTheme.typography.titleMedium,
+                        fontSize = 17.sp,
                         fontWeight = FontWeight.SemiBold,
+                        color = palette.foreground,
                     )
                     if (uiState.trashedNotes.isNotEmpty()) {
                         TextButton(
@@ -593,15 +1296,16 @@ private fun NotesHomeScreen(
                                 showTrashSheet = false
                             },
                         ) {
-                            Text("Empty trash")
+                            Text("Empty", color = palette.danger, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
                 if (uiState.trashedNotes.isEmpty()) {
                     Text(
                         text = "No recently deleted notes.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 14.5.sp,
+                        color = palette.muted,
+                        modifier = Modifier.padding(vertical = 12.dp),
                     )
                 } else {
                     LazyColumn(
@@ -611,8 +1315,8 @@ private fun NotesHomeScreen(
                         items(uiState.trashedNotes, key = { "${it.note.id}:${it.deletedAtIso}" }) { entry ->
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                color = palette.background,
+                                border = BorderStroke(0.5.dp, palette.border),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Row(
@@ -624,32 +1328,33 @@ private fun NotesHomeScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = entry.note.title.ifBlank { "Untitled note" },
-                                            style = MaterialTheme.typography.bodyLarge,
+                                            text = entry.note.title.ifBlank { "Untitled" },
+                                            fontSize = 15.sp,
                                             fontWeight = FontWeight.Medium,
+                                            color = palette.foreground,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
                                         if (entry.note.body.isNotBlank()) {
                                             Text(
                                                 text = entry.note.body,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontSize = 13.sp,
+                                                color = palette.muted,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
                                         }
                                     }
-                                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                                         TextButton(
                                             onClick = { onRestoreTrashedNote(entry.note.id, entry.deletedAtIso) },
                                         ) {
-                                            Text("Restore")
+                                            Text("Restore", color = palette.foreground)
                                         }
                                         TextButton(
                                             onClick = { onEraseTrashedNote(entry.note.id, entry.deletedAtIso) },
                                         ) {
-                                            Text("Erase", color = MaterialTheme.colorScheme.error)
+                                            Text("Erase", color = palette.danger)
                                         }
                                     }
                                 }
@@ -657,8 +1362,169 @@ private fun NotesHomeScreen(
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
+        }
+    }
+}
+
+@Composable
+private fun NotesOverflowMenuItem(
+    label: String,
+    icon: ImageVector,
+    palette: NotesPalette,
+    destructive: Boolean = false,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit,
+) {
+    val contentColor = if (destructive) palette.danger else palette.foreground
+    DropdownMenuItem(
+        modifier = modifier,
+        leadingIcon = {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = contentColor,
+                modifier = Modifier.size(19.dp),
+            )
+        },
+        text = {
+            Text(
+                text = label,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+                color = contentColor,
+            )
+        },
+        onClick = onClick,
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun EditorialNoteRow(
+    note: NoteEntry,
+    palette: NotesPalette,
+    folderName: String?,
+    position: Int,
+    isSelecting: Boolean,
+    isSelected: Boolean,
+    showDivider: Boolean,
+    onPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val mount = remember(note, position) { NotesScreenControl.SavedCard(note, position) }
+    DisposableEffect(mount) {
+        onDispose { onPlaced(mount, null) }
+    }
+    val displayTitle = remember(note) { noteDisplayTitle(note) }
+    val preview = remember(note) { notePreviewSnippet(note) }
+    val dateLabel = remember(note.editedLabel) { compactEditedLabel(note.editedLabel) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .onGloballyPositioned { onPlaced(mount, it) },
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                .padding(vertical = 14.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            if (isSelecting) {
+                Box(
+                    modifier = Modifier
+                        .padding(top = 2.dp)
+                        .size(22.dp)
+                        .clip(CircleShape)
+                        .background(if (isSelected) palette.accent else Color.Transparent)
+                        .border(
+                            width = 1.5.dp,
+                            color = if (isSelected) palette.accent else palette.faint,
+                            shape = CircleShape,
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isSelected) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = palette.onAccent,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                }
+            }
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (note.tint != NoteTint.DEFAULT) {
+                        Box(
+                            modifier = Modifier
+                                .size(7.dp)
+                                .clip(CircleShape)
+                                .background(resolveTintSwatchDot(note.tint, palette)),
+                        )
+                    }
+                    Text(
+                        text = displayTitle,
+                        fontSize = 16.sp,
+                        lineHeight = 21.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.foreground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (note.voiceClips.isNotEmpty()) {
+                        Icon(
+                            imageVector = Icons.Outlined.GraphicEq,
+                            contentDescription = "Voice note",
+                            tint = palette.muted,
+                            modifier = Modifier.size(15.dp),
+                        )
+                    }
+                    if (!folderName.isNullOrBlank()) {
+                        Text(
+                            text = folderName,
+                            fontSize = 12.sp,
+                            color = palette.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+
+                Text(
+                    text = buildAnnotatedString {
+                        withStyle(SpanStyle(color = palette.foreground.copy(alpha = 0.82f))) {
+                            append(dateLabel)
+                        }
+                        append("   ")
+                        withStyle(SpanStyle(color = palette.muted)) {
+                            append(preview)
+                        }
+                    },
+                    fontSize = 14.sp,
+                    lineHeight = 20.sp,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (showDivider) {
+            HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
         }
     }
 }
@@ -667,8 +1533,11 @@ private fun NotesHomeScreen(
 @Composable
 private fun NoteGridCard(
     note: NoteEntry,
+    palette: NotesPalette,
     folderName: String? = null,
     position: Int,
+    isSelecting: Boolean = false,
+    isSelected: Boolean = false,
     onPlaced: (NotesScreenControl.SavedCard, LayoutCoordinates?) -> Unit,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
@@ -678,20 +1547,20 @@ private fun NoteGridCard(
     DisposableEffect(mount) {
         onDispose { onPlaced(mount, null) }
     }
-    val cardColor = resolveTintColor(note.tint)
-    val borderColor = if (note.tint == NoteTint.DEFAULT) {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)
-    } else {
-        Color.Transparent
+    val cardColor = resolveTintColor(note.tint, palette, forCard = true)
+    val borderColor = when {
+        isSelected -> palette.accent
+        note.tint == NoteTint.DEFAULT -> palette.border
+        else -> Color.Transparent
     }
 
     Surface(
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(14.dp),
         color = cardColor,
-        border = BorderStroke(1.dp, borderColor),
+        border = BorderStroke(if (isSelected) 1.5.dp else 0.75.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(14.dp))
             .combinedClickable(onClick = onClick, onLongClick = onLongClick)
             .onGloballyPositioned { onPlaced(mount, it) },
     ) {
@@ -701,15 +1570,46 @@ private fun NoteGridCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (note.title.isNotBlank()) {
-                Text(
-                    text = note.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                val heading = note.title.trim()
+                if (heading.isNotEmpty()) {
+                    Text(
+                        text = heading,
+                        fontSize = 15.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.foreground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+                if (isSelecting) {
+                    Box(
+                        modifier = Modifier
+                            .size(20.dp)
+                            .clip(CircleShape)
+                            .background(if (isSelected) palette.accent else Color.Transparent)
+                            .border(
+                                width = 1.5.dp,
+                                color = if (isSelected) palette.accent else palette.faint,
+                                shape = CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = palette.onAccent,
+                                modifier = Modifier.size(13.dp),
+                            )
+                        }
+                    }
+                }
             }
 
             if (note.checklist.isNotEmpty()) {
@@ -729,14 +1629,14 @@ private fun NoteGridCard(
                             Icon(
                                 imageVector = Icons.Outlined.CheckBoxOutlineBlank,
                                 contentDescription = "Mark ${item.text} complete",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp),
+                                tint = palette.muted,
+                                modifier = Modifier.size(17.dp),
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = item.text.ifBlank { "Untitled item" },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 13.5.sp,
+                                color = palette.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -745,26 +1645,27 @@ private fun NoteGridCard(
 
                     if (unchecked.size > 5) {
                         Text(
-                            text = "+ ${unchecked.size - 5} more items",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "+ ${unchecked.size - 5} more",
+                            fontSize = 12.sp,
+                            color = palette.muted,
                         )
                     }
 
                     if (checkedCount > 0) {
                         Text(
                             text = "+ $checkedCount completed",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.sp,
+                            color = palette.muted,
                         )
                     }
                 }
             } else if (note.body.isNotBlank()) {
                 Text(
                     text = note.body,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 7,
+                    fontSize = 13.5.sp,
+                    lineHeight = 19.sp,
+                    color = palette.muted,
+                    maxLines = 6,
                     overflow = TextOverflow.Ellipsis,
                 )
             } else {
@@ -772,67 +1673,48 @@ private fun NoteGridCard(
                 if (!firstTranscript.isNullOrBlank()) {
                     Text(
                         text = firstTranscript,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                        color = palette.muted,
                         maxLines = 4,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            if (!folderName.isNullOrBlank()) {
+            if (!folderName.isNullOrBlank() || note.voiceClips.isNotEmpty()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f))
-                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Folder,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(13.dp),
-                    )
-                    Text(
-                        text = folderName,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-
-            if (note.voiceClips.isNotEmpty()) {
-                val totalDuration = note.voiceClips.sumOf { it.durationMs }
-                val countLabel = if (note.voiceClips.size == 1) {
-                    "1 voice note"
-                } else {
-                    "${note.voiceClips.size} voice notes"
-                }
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.GraphicEq,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp),
-                    )
-                    Text(
-                        text = "$countLabel | ${NotesTranscriptionCodec.formatDuration(totalDuration)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (note.voiceClips.isNotEmpty()) {
+                        val totalDuration = note.voiceClips.sumOf { it.durationMs }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.GraphicEq,
+                                contentDescription = null,
+                                tint = palette.muted,
+                                modifier = Modifier.size(13.dp),
+                            )
+                            Text(
+                                text = NotesTranscriptionCodec.formatDuration(totalDuration),
+                                fontSize = 11.5.sp,
+                                color = palette.muted,
+                            )
+                        }
+                    }
+                    if (!folderName.isNullOrBlank()) {
+                        Text(
+                            text = folderName,
+                            fontSize = 11.5.sp,
+                            color = palette.muted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -844,6 +1726,7 @@ private fun NoteGridCard(
 private fun NoteEditorScreen(
     note: NoteEntry,
     editor: NotesEditor,
+    palette: NotesPalette,
     folders: List<NoteFolder>,
     folderCounts: Map<String, Int>,
     voiceRecording: VoiceRecordingUiState?,
@@ -880,132 +1763,152 @@ private fun NoteEditorScreen(
     onDismissVoiceStatus: () -> Unit,
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val isImeVisible = WindowInsets.ime.getBottom(density) > 0
     var showMoveSheet by remember(note.id) { mutableStateOf(false) }
     val currentFolder = remember(note.folderId, folders) {
         note.folderId?.let { id -> folders.firstOrNull { it.id == id } }
     }
     val isRecordingThisNote = voiceRecording?.isRecording == true && voiceRecording.noteId == note.id
-    val surfaceColor = if (note.tint == NoteTint.DEFAULT) {
-        MaterialTheme.colorScheme.surface
-    } else {
-        resolveTintColor(note.tint)
-    }
+    val surfaceColor = resolveTintColor(note.tint, palette, forCard = false)
 
     Scaffold(
         containerColor = surfaceColor,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
-            Column(modifier = Modifier.fillMaxWidth()) {
-                TopAppBar(
-                    colors = TopAppBarDefaults.topAppBarColors(containerColor = surfaceColor),
-                    navigationIcon = {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.BACK, it) },
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = NotesScreenControl.BACK.label,
-                            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding(),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(54.dp)
+                        .padding(start = 8.dp, end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.BACK, it) },
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronLeft,
+                            contentDescription = NotesScreenControl.BACK.label,
+                            tint = palette.foreground,
+                            modifier = Modifier.size(28.dp),
+                        )
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        if (isRecordingThisNote) {
+                            IconButton(onClick = onToggleVoiceRecording) {
+                                Icon(
+                                    imageVector = Icons.Rounded.StopCircle,
+                                    contentDescription = "Stop voice recording",
+                                    tint = palette.danger,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
                         }
-                    },
-                    title = {},
-                    actions = {
-                        IconButton(onClick = onToggleVoiceRecording) {
-                            Icon(
-                                imageVector = if (isRecordingThisNote) Icons.Rounded.StopCircle else Icons.Outlined.Mic,
-                                contentDescription = if (isRecordingThisNote) "Stop voice recording" else "Record voice note",
-                                tint = if (isRecordingThisNote) Color(0xFFEF4444) else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        IconButton(
-                            onClick = onTogglePin,
-                            modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.PIN, it) },
-                        ) {
-                            Icon(
-                                imageVector = if (note.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
-                                contentDescription = pinNoteLabel(note.isPinned),
-                                tint = if (note.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+
                         IconButton(
                             onClick = onAddToChecklist,
                             modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.CHECKLIST, it) },
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.CheckBox,
+                                imageVector = Icons.Outlined.Checklist,
                                 contentDescription = NotesScreenControl.CHECKLIST.label,
+                                tint = palette.foreground,
+                                modifier = Modifier.size(22.dp),
                             )
                         }
+
                         Box {
                             IconButton(
                                 onClick = { onOverflowChange(true) },
                                 modifier = Modifier.onGloballyPositioned { onControlPlaced(NotesScreenControl.MORE_OPTIONS, it) },
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
+                                    imageVector = Icons.Rounded.MoreHoriz,
                                     contentDescription = NotesScreenControl.MORE_OPTIONS.label,
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(22.dp),
                                 )
                             }
                             DropdownMenu(
                                 expanded = editor.menuOpen,
                                 onDismissRequest = { onOverflowChange(false) },
+                                containerColor = palette.elevated,
+                                shape = RoundedCornerShape(16.dp),
+                                border = BorderStroke(1.dp, palette.border),
+                                shadowElevation = 6.dp,
                             ) {
                                 val cover = remember(editor.visit) { NotesScreenCover.Options(editor.visit) }
                                 NotesCover(cover, onCoverChanged)
-                                DropdownMenuItem(
+                                NotesOverflowMenuItem(
+                                    label = pinNoteLabel(note.isPinned),
+                                    icon = if (note.isPinned) Icons.Rounded.PushPin else Icons.Outlined.PushPin,
+                                    palette = palette,
                                     modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
-                                    leadingIcon = { Icon(Icons.Rounded.Close, contentDescription = null) },
-                                    text = { Text(NotesScreenControl.CLOSE_OPTIONS.label) },
-                                    onClick = { onOverflowChange(false) },
-                                )
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Memory, contentDescription = null)
-                                    },
-                                    text = { Text("Ask Alpha") },
                                     onClick = {
                                         onOverflowChange(false)
-                                        onAskAlpha()
+                                        onTogglePin()
                                     },
                                 )
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(Icons.AutoMirrored.Outlined.DriveFileMove, contentDescription = null)
+                                NotesOverflowMenuItem(
+                                    label = if (isRecordingThisNote) "Stop recording" else "Record voice",
+                                    icon = if (isRecordingThisNote) Icons.Rounded.StopCircle else Icons.Outlined.Mic,
+                                    palette = palette,
+                                    destructive = isRecordingThisNote,
+                                    onClick = {
+                                        onOverflowChange(false)
+                                        onToggleVoiceRecording()
                                     },
-                                    text = { Text("Move to folder") },
+                                )
+                                NotesOverflowMenuItem(
+                                    label = "Move to folder",
+                                    icon = Icons.AutoMirrored.Outlined.DriveFileMove,
+                                    palette = palette,
                                     onClick = {
                                         onOverflowChange(false)
                                         showMoveSheet = true
                                     },
                                 )
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Share, contentDescription = null)
-                                    },
-                                    text = { Text("Share") },
+                                NotesOverflowMenuItem(
+                                    label = "Share",
+                                    icon = Icons.Outlined.Share,
+                                    palette = palette,
                                     onClick = {
                                         onOverflowChange(false)
                                         shareNoteText(context, note)
                                     },
                                 )
                                 if (note.checkedItems.isNotEmpty()) {
-                                    DropdownMenuItem(
-                                        leadingIcon = {
-                                            Icon(Icons.Outlined.DeleteSweep, contentDescription = null)
-                                        },
-                                        text = { Text("Clear completed") },
+                                    NotesOverflowMenuItem(
+                                        label = "Clear completed",
+                                        icon = Icons.Outlined.DeleteSweep,
+                                        palette = palette,
                                         onClick = {
                                             onOverflowChange(false)
                                             onClearCompletedChecklist()
                                         },
                                     )
                                 }
-                                DropdownMenuItem(
-                                    leadingIcon = {
-                                        Icon(Icons.Outlined.Delete, contentDescription = null)
-                                    },
-                                    text = { Text("Delete") },
+                                HorizontalDivider(
+                                    thickness = 0.5.dp,
+                                    color = palette.divider,
+                                    modifier = Modifier.padding(vertical = 4.dp),
+                                )
+                                NotesOverflowMenuItem(
+                                    label = "Delete",
+                                    icon = Icons.Outlined.Delete,
+                                    palette = palette,
+                                    destructive = true,
                                     onClick = {
                                         onOverflowChange(false)
                                         onDeleteNote()
@@ -1013,41 +1916,70 @@ private fun NoteEditorScreen(
                                 )
                             }
                         }
-                    },
-                )
+
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable(onClick = onBack)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = "Done",
+                                fontSize = 15.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = palette.foreground,
+                            )
+                        }
+                    }
+                }
+
                 if (editor.analysis is NotesAnalysis.Pending || transcribingClipId != null) {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(
+                        color = palette.accent,
+                        trackColor = palette.divider,
+                        modifier = Modifier.fillMaxWidth().height(2.dp),
+                    )
                 }
             }
         },
         bottomBar = {
-            Surface(
-                color = surfaceColor,
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .imePadding(),
+                    .background(surfaceColor)
+                    .imePadding()
+                    .then(
+                        if (isImeVisible) {
+                            Modifier
+                        } else {
+                            Modifier
+                                .navigationBarsPadding()
+                                .padding(bottom = NOTES_DOCK_CLEARANCE)
+                        },
+                    ),
             ) {
+                HorizontalDivider(thickness = 0.5.dp, color = palette.divider)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         NoteTint.entries.forEach { tintOption ->
                             val control = NotesScreenControl.Tint(tintOption)
-                            val swatch = resolveTintColor(tintOption)
+                            val swatch = resolveTintSwatchDot(tintOption, palette)
                             val chosen = note.tint == tintOption
                             Box(
                                 modifier = Modifier
-                                    .size(26.dp)
+                                    .size(22.dp)
                                     .clip(CircleShape)
                                     .background(swatch)
                                     .border(
-                                        width = if (chosen) 2.dp else 1.dp,
-                                        color = if (chosen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        width = if (chosen) 1.5.dp else 0.75.dp,
+                                        color = if (chosen) palette.foreground else palette.border,
                                         shape = CircleShape,
                                     )
                                     .clickable { onSetTint(tintOption) }
@@ -1062,8 +1994,8 @@ private fun NoteEditorScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Check,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(14.dp),
+                                        tint = palette.foreground,
+                                        modifier = Modifier.size(12.dp),
                                     )
                                 }
                             }
@@ -1071,9 +2003,9 @@ private fun NoteEditorScreen(
                     }
 
                     Text(
-                        text = note.editedLabel,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = compactEditedLabel(note.editedLabel),
+                        fontSize = 12.sp,
+                        color = palette.muted,
                     )
                 }
             }
@@ -1087,24 +2019,29 @@ private fun NoteEditorScreen(
                 .fillMaxSize()
                 .padding(innerPadding),
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             item(key = "title") {
                 Box(modifier = Modifier.fillMaxWidth()) {
+                    val titleStyle = TextStyle(
+                        fontFamily = FontFamily.Serif,
+                        fontWeight = FontWeight.Light,
+                        fontSize = 30.sp,
+                        lineHeight = 36.sp,
+                        letterSpacing = (-0.3).sp,
+                        color = palette.foreground,
+                    )
                     if (note.title.isEmpty()) {
                         Text(
                             text = NotesScreenControl.TITLE.label,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                            style = titleStyle.copy(color = palette.faint),
                         )
                     }
                     BasicTextField(
                         value = note.title,
                         onValueChange = onUpdateTitle,
-                        textStyle = MaterialTheme.typography.headlineSmall.copy(
-                            color = MaterialTheme.colorScheme.onSurface,
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                        textStyle = titleStyle,
+                        cursorBrush = SolidColor(palette.accent),
                         modifier = Modifier
                             .fillMaxWidth()
                             .semantics { contentDescription = NotesScreenControl.TITLE.label }
@@ -1117,8 +2054,8 @@ private fun NoteEditorScreen(
                 item(key = "note-folder-pill") {
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+                        color = palette.pillFill,
+                        border = BorderStroke(0.5.dp, palette.border),
                         modifier = Modifier
                             .clip(RoundedCornerShape(999.dp))
                             .clickable { showMoveSheet = true },
@@ -1131,13 +2068,14 @@ private fun NoteEditorScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Folder,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp),
+                                tint = palette.muted,
+                                modifier = Modifier.size(14.dp),
                             )
                             Text(
                                 text = currentFolder.name,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.foreground,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1151,6 +2089,7 @@ private fun NoteEditorScreen(
                     ChecklistEditorRow(
                         item = item,
                         index = checklistOrder.getValue(item.id),
+                        palette = palette,
                         onControlPlaced = onControlPlaced,
                         onToggle = { onToggleChecklistItem(item.id) },
                         onTextChange = { onUpdateChecklistItemText(item.id, it) },
@@ -1166,19 +2105,19 @@ private fun NoteEditorScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .clickable(onClick = onAddChecklistItem)
                             .onGloballyPositioned { onControlPlaced(NotesScreenControl.ADD_ITEM, it) }
-                            .padding(horizontal = 4.dp, vertical = 10.dp),
+                            .padding(horizontal = 4.dp, vertical = 8.dp),
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = palette.muted,
                             modifier = Modifier.size(20.dp),
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
                             text = NotesScreenControl.ADD_ITEM.label,
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 16.sp,
+                            color = palette.muted,
                         )
                     }
                 }
@@ -1186,13 +2125,15 @@ private fun NoteEditorScreen(
                 if (note.checkedItems.isNotEmpty()) {
                     item(key = "completed-divider") {
                         HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                            thickness = 0.5.dp,
+                            color = palette.divider,
                             modifier = Modifier.padding(vertical = 4.dp),
                         )
                         Text(
                             text = "Completed (${note.checkedItems.size})",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = palette.muted,
                             modifier = Modifier.padding(top = 6.dp),
                         )
                     }
@@ -1200,6 +2141,7 @@ private fun NoteEditorScreen(
                         ChecklistEditorRow(
                             item = item,
                             index = checklistOrder.getValue(item.id),
+                            palette = palette,
                             onControlPlaced = onControlPlaced,
                             onToggle = { onToggleChecklistItem(item.id) },
                             onTextChange = { onUpdateChecklistItemText(item.id, it) },
@@ -1214,6 +2156,7 @@ private fun NoteEditorScreen(
                 item(key = "voice-recording-banner") {
                     VoiceRecordingBanner(
                         recording = activeRecording,
+                        palette = palette,
                         onStopAndSave = onToggleVoiceRecording,
                         onCancel = onCancelVoiceRecording,
                     )
@@ -1224,6 +2167,7 @@ private fun NoteEditorScreen(
                 item(key = "voice-status-banner") {
                     VoiceStatusBanner(
                         message = voiceStatusMessage,
+                        palette = palette,
                         onDismiss = onDismissVoiceStatus,
                     )
                 }
@@ -1232,22 +2176,25 @@ private fun NoteEditorScreen(
             if (note.showsBodyEditor) {
                 item(key = "body") {
                     Box(modifier = Modifier.fillMaxWidth()) {
+                        val bodyStyle = TextStyle(
+                            fontSize = 17.sp,
+                            lineHeight = 26.sp,
+                            color = palette.foreground,
+                        )
                         if (note.body.isEmpty()) {
                             Text(
                                 text = NotesScreenControl.BODY.label,
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                                style = bodyStyle.copy(color = palette.faint),
                             )
                         }
                         BasicTextField(
                             value = note.body,
                             onValueChange = onUpdateBody,
-                            textStyle = MaterialTheme.typography.bodyLarge.copy(
-                                color = MaterialTheme.colorScheme.onSurface,
-                            ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            textStyle = bodyStyle,
+                            cursorBrush = SolidColor(palette.accent),
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .defaultMinSize(minHeight = 260.dp)
                                 .semantics { contentDescription = NotesScreenControl.BODY.label }
                                 .onGloballyPositioned { onControlPlaced(NotesScreenControl.BODY, it) },
                         )
@@ -1258,23 +2205,26 @@ private fun NoteEditorScreen(
             if (note.voiceClips.isNotEmpty()) {
                 item(key = "voice-clips-header") {
                     HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
+                        thickness = 0.5.dp,
+                        color = palette.divider,
                         modifier = Modifier.padding(top = 6.dp, bottom = 2.dp),
                     )
                     Text(
                         text = if (note.voiceClips.size == 1) {
-                            "Voice recording (1)"
+                            "Voice recording"
                         } else {
                             "Voice recordings (${note.voiceClips.size})"
                         },
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(top = 4.dp),
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.muted,
+                        modifier = Modifier.padding(top = 6.dp),
                     )
                 }
                 items(note.voiceClips, key = { "voice-${it.id}" }) { clip ->
                     VoiceClipCard(
                         clip = clip,
+                        palette = palette,
                         playback = voicePlayback,
                         isTranscribing = transcribingClipId == clip.id,
                         onTogglePlay = { onTogglePlayVoiceClip(clip) },
@@ -1292,7 +2242,7 @@ private fun NoteEditorScreen(
         val alphaAnalysis = ready.result
         ModalBottomSheet(
             onDismissRequest = onDismissAlphaAnalysis,
-            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            containerColor = palette.elevated,
         ) {
             val cover = remember(editor.visit, ready) { NotesScreenCover.Analysis(editor.visit, ready) }
             NotesCover(cover, onCoverChanged)
@@ -1309,34 +2259,42 @@ private fun NoteEditorScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.Memory,
+                        imageVector = Icons.Outlined.GraphicEq,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        text = "Alpha · ${alphaAnalysis.modelLabel}",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "Alpha",
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = palette.foreground,
                         modifier = Modifier.weight(1f),
                     )
                     IconButton(
                         onClick = onDismissAlphaAnalysis,
                         modifier = Modifier.onGloballyPositioned { onCoverControlPlaced(cover, it) },
                     ) {
-                        Icon(Icons.Rounded.Close, contentDescription = cover.close.label)
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = cover.close.label,
+                            tint = palette.muted,
+                        )
                     }
                 }
                 Text(
                     text = alphaAnalysis.summary,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    fontSize = 15.5.sp,
+                    lineHeight = 23.sp,
+                    color = palette.foreground,
                 )
                 if (alphaAnalysis.actionItems.isNotEmpty()) {
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         alphaAnalysis.actionItems.forEach { item ->
                             Text(
-                                text = "• $item",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = "- $item",
+                                fontSize = 14.5.sp,
+                                color = palette.muted,
                             )
                         }
                     }
@@ -1345,11 +2303,18 @@ private fun NoteEditorScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    FilledTonalButton(onClick = onAppendAlphaAnalysis) {
+                    Button(
+                        onClick = onAppendAlphaAnalysis,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accent,
+                            contentColor = palette.onAccent,
+                        ),
+                        shape = RoundedCornerShape(999.dp),
+                    ) {
                         Text("Append to note")
                     }
                 }
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
         }
     }
@@ -1357,6 +2322,7 @@ private fun NoteEditorScreen(
     if (showMoveSheet) {
         MoveToFolderBottomSheet(
             note = note,
+            palette = palette,
             folders = folders,
             folderCounts = folderCounts,
             onDismiss = { showMoveSheet = false },
@@ -1378,171 +2344,11 @@ private fun NoteEditorScreen(
     }
 }
 
-@Composable
-private fun FolderFilterChipStrip(
-    folders: List<NoteFolder>,
-    selectedFolderId: String?,
-    totalNoteCount: Int,
-    folderCounts: Map<String, Int>,
-    onSelectAll: () -> Unit,
-    onSelectFolder: (String) -> Unit,
-    onCreateFolderClick: () -> Unit,
-    onRenameFolderClick: (NoteFolder) -> Unit,
-    onDeleteFolderClick: (NoteFolder) -> Unit,
-) {
-    LazyRow(
-        modifier = Modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        item(key = "folder-chip-all") {
-            val allSelected = selectedFolderId == null
-            FolderPillChip(
-                label = if (folders.isNotEmpty() && totalNoteCount > 0) "All ($totalNoteCount)" else "All",
-                selected = allSelected,
-                leadingIcon = null,
-                onClick = onSelectAll,
-            )
-        }
-        items(folders, key = { "folder-chip-${it.id}" }) { folder ->
-            val selected = selectedFolderId == folder.id
-            val count = folderCounts[folder.id] ?: 0
-            val label = if (count > 0) "${folder.name} ($count)" else folder.name
-            var manageMenuOpen by remember(folder.id) { mutableStateOf(false) }
-            Box {
-                FolderPillChip(
-                    label = label,
-                    selected = selected,
-                    leadingIcon = if (selected) Icons.Rounded.Folder else Icons.Outlined.Folder,
-                    onClick = { onSelectFolder(folder.id) },
-                    trailingAction = if (selected) {
-                        {
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .clickable { manageMenuOpen = true }
-                                    .semantics { contentDescription = "Manage ${folder.name} folder" },
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(15.dp),
-                                )
-                            }
-                        }
-                    } else {
-                        null
-                    },
-                )
-                DropdownMenu(
-                    expanded = manageMenuOpen,
-                    onDismissRequest = { manageMenuOpen = false },
-                ) {
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                        text = { Text("Rename folder") },
-                        onClick = {
-                            manageMenuOpen = false
-                            onRenameFolderClick(folder)
-                        },
-                    )
-                    DropdownMenuItem(
-                        leadingIcon = { Icon(Icons.Outlined.Delete, contentDescription = null) },
-                        text = { Text("Delete folder") },
-                        onClick = {
-                            manageMenuOpen = false
-                            onDeleteFolderClick(folder)
-                        },
-                    )
-                }
-            }
-        }
-        if (folders.size < NoteFolderRules.MAX_FOLDERS) {
-            item(key = "folder-chip-new") {
-                FolderPillChip(
-                    label = "New folder",
-                    selected = false,
-                    leadingIcon = Icons.Outlined.CreateNewFolder,
-                    onClick = onCreateFolderClick,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun FolderPillChip(
-    label: String,
-    selected: Boolean,
-    leadingIcon: androidx.compose.ui.graphics.vector.ImageVector?,
-    onClick: () -> Unit,
-    trailingAction: (@Composable () -> Unit)? = null,
-) {
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val contentColor = if (selected) {
-        MaterialTheme.colorScheme.onPrimaryContainer
-    } else {
-        MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
-    }
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = containerColor,
-        contentColor = contentColor,
-        border = BorderStroke(1.dp, borderColor),
-        modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
-            .clickable(onClick = onClick)
-            .semantics { this.selected = selected },
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(
-                start = 12.dp,
-                end = if (trailingAction != null) 8.dp else 12.dp,
-                top = 7.dp,
-                bottom = 7.dp,
-            ),
-        ) {
-            if (leadingIcon != null) {
-                Icon(
-                    imageVector = leadingIcon,
-                    contentDescription = null,
-                    tint = contentColor,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelLarge,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (trailingAction != null) {
-                trailingAction()
-            }
-        }
-    }
-}
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun MoveToFolderBottomSheet(
     note: NoteEntry,
+    palette: NotesPalette,
     folders: List<NoteFolder>,
     folderCounts: Map<String, Int>,
     onDismiss: () -> Unit,
@@ -1553,7 +2359,7 @@ private fun MoveToFolderBottomSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        containerColor = palette.elevated,
     ) {
         Column(
             modifier = Modifier
@@ -1569,18 +2375,20 @@ private fun MoveToFolderBottomSheet(
             ) {
                 Text(
                     text = "Move to folder",
-                    style = MaterialTheme.typography.titleMedium,
+                    fontSize = 17.sp,
                     fontWeight = FontWeight.SemiBold,
+                    color = palette.foreground,
                 )
                 if (folders.size < NoteFolderRules.MAX_FOLDERS) {
                     TextButton(onClick = { showInlineCreate = true }) {
                         Icon(
                             imageVector = Icons.Outlined.CreateNewFolder,
                             contentDescription = null,
+                            tint = palette.foreground,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("New folder")
+                        Text("New folder", color = palette.foreground)
                     }
                 }
             }
@@ -1596,6 +2404,7 @@ private fun MoveToFolderBottomSheet(
                         countLabel = null,
                         selected = isSelected,
                         icon = Icons.Outlined.FolderOff,
+                        palette = palette,
                         onClick = { onSelectDestination(null) },
                     )
                 }
@@ -1608,6 +2417,7 @@ private fun MoveToFolderBottomSheet(
                         countLabel = countLabel,
                         selected = isSelected,
                         icon = if (isSelected) Icons.Rounded.Folder else Icons.Outlined.Folder,
+                        palette = palette,
                         onClick = { onSelectDestination(folder.id) },
                     )
                 }
@@ -1616,20 +2426,21 @@ private fun MoveToFolderBottomSheet(
             if (folders.isEmpty()) {
                 Text(
                     text = "Create a folder to organize your notes.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp,
+                    color = palette.muted,
                     modifier = Modifier.padding(top = 4.dp),
                 )
             }
-            Spacer(modifier = Modifier.height(8.dp))
+            Spacer(modifier = Modifier.height(10.dp))
         }
     }
 
     if (showInlineCreate) {
         FolderNameDialog(
             title = "New folder",
-            confirmLabel = "Create & move",
+            confirmLabel = "Create and move",
             initialName = "",
+            palette = palette,
             existingFolders = folders,
             excludingFolderId = null,
             onDismiss = { showInlineCreate = false },
@@ -1647,23 +2458,17 @@ private fun MoveFolderDestinationRow(
     label: String,
     countLabel: String?,
     selected: Boolean,
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    icon: ImageVector,
+    palette: NotesPalette,
     onClick: () -> Unit,
 ) {
-    val containerColor = if (selected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val borderColor = if (selected) {
-        MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
-    } else {
-        MaterialTheme.colorScheme.outlineVariant
-    }
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, borderColor),
+        color = if (selected) palette.pillFill else palette.background,
+        border = BorderStroke(
+            width = if (selected) 1.dp else 0.5.dp,
+            color = if (selected) palette.foreground else palette.border,
+        ),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
@@ -1679,23 +2484,23 @@ private fun MoveFolderDestinationRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.size(20.dp),
+                tint = if (selected) palette.foreground else palette.muted,
+                modifier = Modifier.size(19.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.bodyLarge,
+                    fontSize = 15.sp,
                     fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    color = palette.foreground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 if (!countLabel.isNullOrBlank()) {
                     Text(
                         text = countLabel,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 12.5.sp,
+                        color = palette.muted,
                     )
                 }
             }
@@ -1703,8 +2508,8 @@ private fun MoveFolderDestinationRow(
                 Icon(
                     imageVector = Icons.Rounded.Check,
                     contentDescription = "Current folder",
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(20.dp),
+                    tint = palette.foreground,
+                    modifier = Modifier.size(18.dp),
                 )
             }
         }
@@ -1716,6 +2521,7 @@ private fun FolderNameDialog(
     title: String,
     confirmLabel: String,
     initialName: String,
+    palette: NotesPalette,
     existingFolders: List<NoteFolder>,
     excludingFolderId: String?,
     onDismiss: () -> Unit,
@@ -1737,8 +2543,16 @@ private fun FolderNameDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text(title) },
+        containerColor = palette.elevated,
+        titleContentColor = palette.foreground,
+        textContentColor = palette.foreground,
+        title = {
+            Text(
+                text = title,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedTextField(
@@ -1750,25 +2564,40 @@ private fun FolderNameDialog(
                     },
                     singleLine = true,
                     isError = errorText != null,
-                    placeholder = { Text("Folder name") },
+                    placeholder = { Text("Folder name", color = palette.faint) },
                     supportingText = {
-                        Text(errorText ?: "${draft.trim().length}/${NoteFolderRules.MAX_NAME_LENGTH}")
+                        Text(
+                            text = errorText ?: "${draft.trim().length}/${NoteFolderRules.MAX_NAME_LENGTH}",
+                            color = if (errorText != null) palette.danger else palette.muted,
+                        )
                     },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = palette.foreground,
+                        unfocusedTextColor = palette.foreground,
+                        focusedBorderColor = palette.foreground,
+                        unfocusedBorderColor = palette.border,
+                        cursorColor = palette.accent,
+                    ),
                     modifier = Modifier.fillMaxWidth(),
                 )
             }
         },
         confirmButton = {
-            FilledTonalButton(
+            Button(
                 onClick = { if (canSubmit) onConfirm(draft) },
                 enabled = canSubmit,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent,
+                    contentColor = palette.onAccent,
+                ),
+                shape = RoundedCornerShape(999.dp),
             ) {
                 Text(confirmLabel)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text("Cancel", color = palette.muted)
             }
         },
     )
@@ -1777,24 +2606,33 @@ private fun FolderNameDialog(
 @Composable
 private fun DeleteFolderConfirmDialog(
     folder: NoteFolder,
+    palette: NotesPalette,
     onDismiss: () -> Unit,
     onConfirmDelete: () -> Unit,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-        title = { Text("Delete \"${folder.name}\"?") },
+        containerColor = palette.elevated,
+        titleContentColor = palette.foreground,
+        textContentColor = palette.muted,
+        title = {
+            Text(
+                text = "Delete \"${folder.name}\"?",
+                fontSize = 18.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        },
         text = {
-            Text("Notes in this folder will stay in All notes.")
+            Text("Notes in this folder stay in your notes list.")
         },
         confirmButton = {
             TextButton(onClick = onConfirmDelete) {
-                Text("Delete", color = MaterialTheme.colorScheme.error)
+                Text("Delete", color = palette.danger, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel")
+                Text("Cancel", color = palette.muted)
             }
         },
     )
@@ -1812,6 +2650,7 @@ private fun NotesCover(cover: NotesScreenCover, onCoverChanged: (NotesScreenCove
 private fun ChecklistEditorRow(
     item: ChecklistItem,
     index: Int,
+    palette: NotesPalette,
     onControlPlaced: (NotesScreenControl, LayoutCoordinates) -> Unit,
     onToggle: () -> Unit,
     onTextChange: (String) -> Unit,
@@ -1824,6 +2663,11 @@ private fun ChecklistEditorRow(
         Checkbox(
             checked = item.checked,
             onCheckedChange = { onToggle() },
+            colors = CheckboxDefaults.colors(
+                checkedColor = palette.foreground,
+                uncheckedColor = palette.faint,
+                checkmarkColor = palette.background,
+            ),
             modifier = Modifier
                 .semantics { contentDescription = checklistToggleLabel(index, item.checked) }
                 .onGloballyPositioned { onControlPlaced(NotesScreenControl.ChecklistToggle(item.id, item.checked), it) },
@@ -1832,18 +2676,20 @@ private fun ChecklistEditorRow(
             if (item.text.isEmpty()) {
                 Text(
                     text = "List item",
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    fontSize = 16.5.sp,
+                    color = palette.faint,
                 )
             }
             BasicTextField(
                 value = item.text,
                 onValueChange = onTextChange,
-                textStyle = MaterialTheme.typography.bodyLarge.copy(
-                    color = if (item.checked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                textStyle = TextStyle(
+                    fontSize = 16.5.sp,
+                    lineHeight = 23.sp,
+                    color = if (item.checked) palette.muted else palette.foreground,
                     textDecoration = if (item.checked) TextDecoration.LineThrough else TextDecoration.None,
                 ),
-                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                cursorBrush = SolidColor(palette.accent),
                 modifier = Modifier
                     .fillMaxWidth()
                     .semantics { contentDescription = checklistItemLabel(index) }
@@ -1854,7 +2700,7 @@ private fun ChecklistEditorRow(
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Remove item",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                tint = palette.muted,
                 modifier = Modifier.size(18.dp),
             )
         }
@@ -1864,14 +2710,14 @@ private fun ChecklistEditorRow(
 @Composable
 private fun VoiceRecordingBanner(
     recording: VoiceRecordingUiState,
+    palette: NotesPalette,
     onStopAndSave: () -> Unit,
     onCancel: () -> Unit,
 ) {
-    val activeRed = Color(0xFFEF4444)
     Surface(
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        border = BorderStroke(1.dp, activeRed.copy(alpha = 0.55f)),
+        shape = RoundedCornerShape(14.dp),
+        color = palette.elevated,
+        border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.55f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -1893,28 +2739,29 @@ private fun VoiceRecordingBanner(
                         modifier = Modifier
                             .size(9.dp)
                             .clip(CircleShape)
-                            .background(activeRed),
+                            .background(palette.danger),
                     )
                     Text(
-                        text = "Recording voice note",
-                        style = MaterialTheme.typography.titleSmall,
+                        text = "Recording",
+                        fontSize = 14.5.sp,
                         fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
+                        color = palette.foreground,
                     )
                 }
                 Text(
                     text = NotesTranscriptionCodec.formatDuration(recording.elapsedMs),
-                    style = MaterialTheme.typography.labelLarge,
+                    fontSize = 14.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = activeRed,
+                    color = palette.danger,
                 )
             }
 
             VoiceWaveformStrip(
                 levels = recording.levels,
+                palette = palette,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(36.dp),
+                    .height(34.dp),
             )
 
             Row(
@@ -1923,14 +2770,21 @@ private fun VoiceRecordingBanner(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 TextButton(onClick = onCancel) {
-                    Text("Discard")
+                    Text("Discard", color = palette.muted)
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                FilledTonalButton(onClick = onStopAndSave) {
+                Button(
+                    onClick = onStopAndSave,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = palette.accent,
+                        contentColor = palette.onAccent,
+                    ),
+                    shape = RoundedCornerShape(999.dp),
+                ) {
                     Icon(
                         imageVector = Icons.Rounded.StopCircle,
                         contentDescription = null,
-                        modifier = Modifier.size(18.dp),
+                        modifier = Modifier.size(17.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Save clip")
@@ -1943,6 +2797,7 @@ private fun VoiceRecordingBanner(
 @Composable
 private fun VoiceWaveformStrip(
     levels: List<Float>,
+    palette: NotesPalette,
     modifier: Modifier = Modifier,
 ) {
     val barCount = 32
@@ -1956,7 +2811,7 @@ private fun VoiceWaveformStrip(
     Row(
         modifier = modifier
             .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .background(palette.background)
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1966,9 +2821,9 @@ private fun VoiceWaveformStrip(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height((24f * heightFraction).dp)
+                    .height((22f * heightFraction).dp)
                     .clip(RoundedCornerShape(2.dp))
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.35f + 0.65f * heightFraction)),
+                    .background(palette.foreground.copy(alpha = 0.25f + 0.75f * heightFraction)),
             )
         }
     }
@@ -1977,12 +2832,13 @@ private fun VoiceWaveformStrip(
 @Composable
 private fun VoiceStatusBanner(
     message: String,
+    palette: NotesPalette,
     onDismiss: () -> Unit,
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
+        color = palette.elevated,
+        border = BorderStroke(0.5.dp, palette.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Row(
@@ -1994,15 +2850,15 @@ private fun VoiceStatusBanner(
         ) {
             Text(
                 text = message,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                color = palette.muted,
                 modifier = Modifier.weight(1f),
             )
             IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Dismiss status",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = palette.muted,
                     modifier = Modifier.size(16.dp),
                 )
             }
@@ -2013,6 +2869,7 @@ private fun VoiceStatusBanner(
 @Composable
 private fun VoiceClipCard(
     clip: VoiceNoteClip,
+    palette: NotesPalette,
     playback: VoicePlaybackUiState,
     isTranscribing: Boolean,
     onTogglePlay: () -> Unit,
@@ -2028,8 +2885,8 @@ private fun VoiceClipCard(
 
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f)),
+        color = palette.elevated,
+        border = BorderStroke(0.75.dp, palette.border),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
@@ -2045,10 +2902,10 @@ private fun VoiceClipCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    color = palette.accent,
+                    contentColor = palette.onAccent,
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(38.dp)
                         .clip(CircleShape)
                         .clickable(onClick = onTogglePlay),
                 ) {
@@ -2056,7 +2913,7 @@ private fun VoiceClipCard(
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "Pause voice note" else "Play voice note",
-                            modifier = Modifier.size(22.dp),
+                            modifier = Modifier.size(20.dp),
                         )
                     }
                 }
@@ -2067,6 +2924,11 @@ private fun VoiceClipCard(
                         onValueChange = { fraction ->
                             onSeek((fraction * effectiveDuration.coerceAtLeast(1L)).toLong())
                         },
+                        colors = SliderDefaults.colors(
+                            thumbColor = palette.foreground,
+                            activeTrackColor = palette.foreground,
+                            inactiveTrackColor = palette.border,
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(28.dp),
@@ -2077,13 +2939,13 @@ private fun VoiceClipCard(
                     ) {
                         Text(
                             text = NotesTranscriptionCodec.formatDuration(currentPosition),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.5.sp,
+                            color = palette.muted,
                         )
                         Text(
                             text = NotesTranscriptionCodec.formatDuration(effectiveDuration),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 11.5.sp,
+                            color = palette.muted,
                         )
                     }
                 }
@@ -2092,7 +2954,7 @@ private fun VoiceClipCard(
                     Icon(
                         imageVector = Icons.Outlined.Delete,
                         contentDescription = "Delete voice note",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = palette.muted,
                         modifier = Modifier.size(18.dp),
                     )
                 }
@@ -2101,7 +2963,8 @@ private fun VoiceClipCard(
             if (clip.transcript.isNotBlank()) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    color = palette.background,
+                    border = BorderStroke(0.5.dp, palette.divider),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(
@@ -2110,14 +2973,15 @@ private fun VoiceClipCard(
                     ) {
                         Text(
                             text = "Transcript",
-                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary,
+                            color = palette.muted,
                         )
                         Text(
                             text = clip.transcript,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 13.5.sp,
+                            lineHeight = 19.sp,
+                            color = palette.foreground,
                         )
                     }
                 }
@@ -2131,22 +2995,29 @@ private fun VoiceClipCard(
                 OutlinedButton(
                     onClick = onTranscribe,
                     enabled = !isTranscribing,
+                    border = BorderStroke(0.75.dp, palette.border),
+                    shape = RoundedCornerShape(999.dp),
                 ) {
                     if (isTranscribing) {
                         CircularProgressIndicator(
                             strokeWidth = 2.dp,
+                            color = palette.foreground,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Transcribing...")
+                        Text("Transcribing...", color = palette.foreground)
                     } else {
                         Icon(
                             imageVector = Icons.Outlined.GraphicEq,
                             contentDescription = null,
+                            tint = palette.foreground,
                             modifier = Modifier.size(16.dp),
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (clip.transcript.isBlank()) "Transcribe" else "Re-transcribe")
+                        Text(
+                            text = if (clip.transcript.isBlank()) "Transcribe" else "Re-transcribe",
+                            color = palette.foreground,
+                        )
                     }
                 }
             }

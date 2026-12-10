@@ -14,6 +14,39 @@ enum class ReminderTab(val label: String) {
     COMPLETED("Completed"),
 }
 
+enum class ReminderSmartView(val label: String) {
+    TODAY("Today"),
+    SCHEDULED("Scheduled"),
+    ALL("All"),
+    OVERDUE("Overdue"),
+    COMPLETED("Completed"),
+}
+
+sealed interface ReminderNavView {
+    data object Overview : ReminderNavView
+    data class Smart(val view: ReminderSmartView) : ReminderNavView
+    data class CustomList(val listId: String) : ReminderNavView
+}
+
+enum class ReminderSortKey(val label: String, val defaultAscending: Boolean) {
+    DUE("Due date", true),
+    PRIORITY("Priority", false),
+    TITLE("Title", true),
+    CREATED("Created", false),
+}
+
+enum class ListDeleteMode {
+    REASSIGN_TO_DEFAULT,
+    CASCADE_ITEMS,
+}
+
+enum class ScheduledBucket(val label: String) {
+    OVERDUE("Overdue"),
+    TODAY("Today"),
+    TOMORROW("Tomorrow"),
+    UPCOMING("Upcoming"),
+}
+
 enum class ReminderPriority(val wire: String, val label: String) {
     NONE("none", "None"),
     LOW("low", "Low"),
@@ -27,17 +60,17 @@ enum class ReminderPriority(val wire: String, val label: String) {
     }
 }
 
-enum class ReminderRecurrence(val wire: String, val label: String) {
-    NONE("none", "Does not repeat"),
-    DAILY("daily", "Daily"),
-    WEEKDAYS("weekdays", "Weekdays"),
-    WEEKENDS("weekends", "Weekends"),
-    WEEKLY("weekly", "Weekly"),
-    BIWEEKLY("biweekly", "Every 2 weeks"),
-    MONTHLY("monthly", "Monthly"),
-    QUARTERLY("quarterly", "Quarterly"),
-    HALFYEARLY("halfyearly", "Every 6 months"),
-    YEARLY("yearly", "Yearly"),
+enum class ReminderRecurrence(val wire: String, val label: String, val ogLabel: String) {
+    NONE("none", "Does not repeat", "Never"),
+    DAILY("daily", "Daily", "Daily"),
+    WEEKDAYS("weekdays", "Weekdays", "Weekdays"),
+    WEEKENDS("weekends", "Weekends", "Weekends"),
+    WEEKLY("weekly", "Weekly", "Weekly"),
+    BIWEEKLY("biweekly", "Every 2 weeks", "Biweekly"),
+    MONTHLY("monthly", "Monthly", "Monthly"),
+    QUARTERLY("quarterly", "Quarterly", "Every 3 months"),
+    HALFYEARLY("halfyearly", "Every 6 months", "Every 6 months"),
+    YEARLY("yearly", "Yearly", "Yearly"),
     ;
 
     companion object {
@@ -127,11 +160,38 @@ data class RemindersTabCounts(
     val completed: Int = 0,
 )
 
+data class RemindersSmartCounts(
+    val today: Int = 0,
+    val scheduled: Int = 0,
+    val all: Int = 0,
+    val overdue: Int = 0,
+    val completed: Int = 0,
+) {
+    fun countFor(view: ReminderSmartView): Int = when (view) {
+        ReminderSmartView.TODAY -> today
+        ReminderSmartView.SCHEDULED -> scheduled
+        ReminderSmartView.ALL -> all
+        ReminderSmartView.OVERDUE -> overdue
+        ReminderSmartView.COMPLETED -> completed
+    }
+}
+
+data class ReminderItemsGroup(
+    val key: String,
+    val heading: String? = null,
+    val items: List<ReminderItem>,
+)
+
 data class RemindersUiState(
     val lists: List<ReminderList> = emptyList(),
     val items: List<ReminderItem> = emptyList(),
     val activeTab: ReminderTab = ReminderTab.TODAY,
     val selectedListId: String? = null,
+    val navView: ReminderNavView = ReminderNavView.Overview,
+    val sortKey: ReminderSortKey = ReminderSortKey.DUE,
+    val sortAscending: Boolean = ReminderSortKey.DUE.defaultAscending,
+    val showCompleted: Boolean = false,
+    val priorityFilter: ReminderPriority = ReminderPriority.NONE,
     val searchQuery: String = "",
     val quickTitle: String = "",
     val editorDraft: ReminderEditorDraft? = null,
@@ -141,6 +201,7 @@ data class RemindersUiState(
     val statusNotice: String? = null,
     val recentlyDeleted: ReminderItem? = null,
     val tabCounts: RemindersTabCounts = RemindersTabCounts(),
+    val smartCounts: RemindersSmartCounts = RemindersSmartCounts(),
 )
 
 const val DEFAULT_REMINDER_LIST_ID = "default"
@@ -377,6 +438,192 @@ object RemindersOrganizer {
                     .thenByDescending { priorityRank(it.priority) }
                     .thenByDescending { it.updatedAtMs },
             )
+        }
+    }
+
+    fun computeSmartCounts(
+        items: List<ReminderItem>,
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): RemindersSmartCounts {
+        val today = ReminderTimeMath.todayCivilDate(nowMs, zone)
+        var todayCount = 0
+        var scheduledCount = 0
+        var allCount = 0
+        var overdueCount = 0
+        var completedCount = 0
+        for (item in items) {
+            if (item.completed) {
+                completedCount += 1
+            } else {
+                allCount += 1
+                val due = item.dueDate
+                if (due != null) {
+                    scheduledCount += 1
+                    if (due <= today) {
+                        todayCount += 1
+                    }
+                    if (isOgOverdue(item, nowMs, zone)) {
+                        overdueCount += 1
+                    }
+                }
+            }
+        }
+        return RemindersSmartCounts(
+            today = todayCount,
+            scheduled = scheduledCount,
+            all = allCount,
+            overdue = overdueCount,
+            completed = completedCount,
+        )
+    }
+
+    fun isOgOverdue(
+        item: ReminderItem,
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Boolean {
+        if (item.completed) return false
+        val snoozed = item.snoozedUntilMs
+        if (snoozed != null && snoozed > nowMs) return false
+        val dueDate = item.dueDate ?: return false
+        val today = ReminderTimeMath.todayCivilDate(nowMs, zone)
+        if (dueDate < today) return true
+        if (dueDate > today) return false
+        if (item.dueMinute == null) return false
+        val dueMs = ReminderTimeMath.dueEpochMs(item, zone) ?: return false
+        return dueMs <= nowMs
+    }
+
+    fun inSmartView(
+        item: ReminderItem,
+        view: ReminderSmartView,
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): Boolean = when (view) {
+        ReminderSmartView.OVERDUE -> isOgOverdue(item, nowMs, zone)
+        ReminderSmartView.TODAY -> !item.completed && item.dueDate != null && item.dueDate <= ReminderTimeMath.todayCivilDate(nowMs, zone)
+        ReminderSmartView.SCHEDULED -> !item.completed && item.dueDate != null
+        ReminderSmartView.ALL -> !item.completed
+        ReminderSmartView.COMPLETED -> item.completed
+    }
+
+    fun listActiveCount(items: List<ReminderItem>, listId: String): Int =
+        items.count { !it.completed && it.listId == listId }
+
+    fun searchItems(
+        items: List<ReminderItem>,
+        query: String,
+        sortKey: ReminderSortKey,
+        sortAscending: Boolean = sortKey.defaultAscending,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<ReminderItem> {
+        val needle = query.trim().lowercase(Locale.ROOT)
+        if (needle.isEmpty()) return emptyList()
+        val matches = items.filter { item ->
+            item.title.lowercase(Locale.ROOT).contains(needle) ||
+                item.notes.lowercase(Locale.ROOT).contains(needle) ||
+                item.subtasks.any { it.title.lowercase(Locale.ROOT).contains(needle) }
+        }
+        return sortItems(matches, sortKey, sortAscending, zone)
+    }
+
+    fun selectViewItems(
+        items: List<ReminderItem>,
+        navView: ReminderNavView,
+        showCompleted: Boolean,
+        priorityFilter: ReminderPriority,
+        sortKey: ReminderSortKey,
+        nowMs: Long,
+        sortAscending: Boolean = sortKey.defaultAscending,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<ReminderItem> {
+        val matching = items.filter { item ->
+            val inView = when (navView) {
+                ReminderNavView.Overview -> false
+                is ReminderNavView.Smart -> {
+                    val shownCompleted = navView.view == ReminderSmartView.ALL && item.completed && showCompleted
+                    shownCompleted || inSmartView(item, navView.view, nowMs, zone)
+                }
+                is ReminderNavView.CustomList -> {
+                    item.listId == navView.listId && (!item.completed || showCompleted)
+                }
+            }
+            if (!inView) return@filter false
+            if (priorityFilter != ReminderPriority.NONE && item.priority != priorityFilter) return@filter false
+            true
+        }
+        return sortItems(matching, sortKey, sortAscending, zone)
+    }
+
+    fun sortItems(
+        items: List<ReminderItem>,
+        sortKey: ReminderSortKey,
+        sortAscending: Boolean = sortKey.defaultAscending,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<ReminderItem> = items.sortedWith(
+        compareBy<ReminderItem> { it.completed }.thenComparator { a, b ->
+            val raw = when (sortKey) {
+                ReminderSortKey.DUE -> {
+                    val aDue = ReminderTimeMath.dueEpochMs(a, zone)
+                    val bDue = ReminderTimeMath.dueEpochMs(b, zone)
+                    when {
+                        aDue == null && bDue == null -> 0
+                        aDue == null -> return@thenComparator 1
+                        bDue == null -> return@thenComparator -1
+                        else -> aDue.compareTo(bDue)
+                    }
+                }
+                ReminderSortKey.PRIORITY -> priorityRank(a.priority).compareTo(priorityRank(b.priority))
+                ReminderSortKey.TITLE -> a.title.compareTo(b.title, ignoreCase = true)
+                ReminderSortKey.CREATED -> a.createdAtMs.compareTo(b.createdAtMs)
+            }
+            val directed = if (sortAscending) raw else -raw
+            if (directed != 0) directed
+            else a.title.compareTo(b.title, ignoreCase = true)
+        },
+    )
+
+    fun groupItemsForView(
+        items: List<ReminderItem>,
+        navView: ReminderNavView,
+        lists: List<ReminderList>,
+        nowMs: Long,
+        zone: ZoneId = ZoneId.systemDefault(),
+    ): List<ReminderItemsGroup> {
+        if (items.isEmpty()) return emptyList()
+        return when (navView) {
+            is ReminderNavView.Smart -> when (navView.view) {
+                ReminderSmartView.SCHEDULED -> {
+                    val today = ReminderTimeMath.todayCivilDate(nowMs, zone)
+                    val tomorrow = ReminderTimeMath.addDays(today, 1)
+                    val buckets = LinkedHashMap<ScheduledBucket, MutableList<ReminderItem>>()
+                    ScheduledBucket.entries.forEach { buckets[it] = mutableListOf() }
+                    for (item in items) {
+                        val bucket = when {
+                            isOgOverdue(item, nowMs, zone) -> ScheduledBucket.OVERDUE
+                            (item.dueDate ?: today) <= today -> ScheduledBucket.TODAY
+                            item.dueDate == tomorrow -> ScheduledBucket.TOMORROW
+                            else -> ScheduledBucket.UPCOMING
+                        }
+                        buckets[bucket]?.add(item)
+                    }
+                    buckets.entries
+                        .filter { it.value.isNotEmpty() }
+                        .map { (bucket, entries) ->
+                            ReminderItemsGroup(key = bucket.name, heading = bucket.label, items = entries)
+                        }
+                }
+                ReminderSmartView.ALL -> {
+                    lists.mapNotNull { list ->
+                        val matching = items.filter { it.listId == list.id }
+                        if (matching.isEmpty()) null
+                        else ReminderItemsGroup(key = list.id, heading = list.name, items = matching)
+                    }
+                }
+                else -> listOf(ReminderItemsGroup(key = "list", heading = null, items = items))
+            }
+            else -> listOf(ReminderItemsGroup(key = "list", heading = null, items = items))
         }
     }
 

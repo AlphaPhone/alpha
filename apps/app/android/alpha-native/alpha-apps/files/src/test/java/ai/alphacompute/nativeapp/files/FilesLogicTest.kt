@@ -145,9 +145,11 @@ class FilesLogicTest {
         store.applyRenamedEntry("file:notes", renamed)
         assertTrue(store.uiState.value.entries.any { it.name == "guide.md" })
         assertFalse(store.uiState.value.entries.any { it.name == "readme.md" })
+        assertNull(store.uiState.value.statusMessage)
 
         store.removeEntry("file:guide")
         assertFalse(store.uiState.value.entries.any { it.id == "file:guide" })
+        assertNull(store.uiState.value.statusMessage)
     }
 
     @Test
@@ -333,5 +335,46 @@ class FilesLogicTest {
         )
         assertTrue(FilesAgentOpenHandler.apply(store, aliasOpen))
         assertEquals(FilesSection.TRASH, store.uiState.value.section)
+    }
+
+    @Test
+    fun homeNavigationLayoutSortExplicitAndFreeSpaceFormattingWork() {
+        val store = FilesStore()
+        assertTrue(store.uiState.value.isHomeScreen)
+        assertEquals(FilesLayoutMode.LIST, store.uiState.value.layoutMode)
+
+        store.applyHomeOverview(
+            FilesHomeOverview(
+                categoryCounts = mapOf(FilesSection.DOCUMENTS to 3, FilesSection.DOWNLOADS to 2),
+                trashCount = 1,
+                recentFiles = sampleEntries.drop(1),
+            ),
+        )
+        assertEquals(3, store.uiState.value.categoryCounts[FilesSection.DOCUMENTS])
+        assertEquals(1, store.uiState.value.trashCount)
+        assertEquals(3, store.uiState.value.recentFiles.size)
+
+        store.selectSection(FilesSection.DOCUMENTS)
+        assertFalse(store.uiState.value.isHomeScreen)
+
+        store.toggleLayoutMode()
+        assertEquals(FilesLayoutMode.GRID, store.uiState.value.layoutMode)
+        store.toggleLayoutMode()
+        assertEquals(FilesLayoutMode.LIST, store.uiState.value.layoutMode)
+
+        store.setSort(FileSortField.SIZE, SortDirection.ASC)
+        assertEquals(FileSortField.SIZE, store.uiState.value.sortField)
+        assertEquals(SortDirection.ASC, store.uiState.value.sortDirection)
+
+        store.returnToHome()
+        assertTrue(store.uiState.value.isHomeScreen)
+
+        store.openNewFolderFromHome()
+        assertFalse(store.uiState.value.isHomeScreen)
+        assertEquals(FilesSection.BROWSE, store.uiState.value.section)
+        assertTrue(store.uiState.value.isNewFolderDialogOpen)
+
+        val summary = StorageSummary(totalBytes = 64_000_000_000L, availableBytes = 48_000_000_000L)
+        assertTrue(FilesOrganizer.formatFreeSpace(summary).contains("free of"))
     }
 }

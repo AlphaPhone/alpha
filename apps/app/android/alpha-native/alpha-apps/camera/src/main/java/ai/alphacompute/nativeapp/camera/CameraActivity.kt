@@ -588,6 +588,8 @@ class CameraActivity : ScreenActionActivity<CameraUiState>() {
                 if (state.launchMode == CameraLaunchMode.IMAGE_CAPTURE) {
                     val resultIntent = Intent().apply {
                         data = outcome.uri
+                        clipData = ClipData.newRawUri("Captured photo", outcome.uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         if (needsInlineThumb && outcome.thumbnail != null) {
                             putExtra("data", outcome.thumbnail)
                         }

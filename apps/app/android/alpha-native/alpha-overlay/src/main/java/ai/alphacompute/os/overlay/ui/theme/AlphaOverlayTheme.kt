@@ -54,7 +54,7 @@ data class AlphaOverlayStatusColors(
 /**
  * Canonical OG Alpha dock and voice tokens derived from packages/design-system/tokens.json.
  * Guarantees true Ink Dark (#0B0B0B / #111114, #262626 hairline, #FFFFFF ink, #8F8F8F muted,
- * #0000FF Alpha Blue identity fill, #8A93FF dark-surface accent) and Crisp Light parity.
+ * #0000FF Alpha Blue identity fill, #FFFFFF dark-surface accent) and Crisp Light parity.
  */
 @Immutable
 data class AlphaOverlayDockTokens(
@@ -78,7 +78,7 @@ data class AlphaOverlayDockTokens(
 )
 
 val AlphaBlue = Color(0xFF0000FF)
-val AlphaDarkAccent = Color(0xFF8A93FF)
+val AlphaDarkAccent = Color(0xFFFFFFFF)
 
 private val DarkDockTokens = AlphaOverlayDockTokens(
     dockSurface = Color(0xFF111114),

@@ -37,7 +37,7 @@
         x="4"
         y="0" />
 
-    <!-- Page 0: Top-down 5x5 layout; Alpha Day widget at y=0..1 + 10 daily drivers at y=2..3, leaving y=4 open above the lifted hotseat. -->
+    <!-- Page 0: Top-down 5x5 layout; 1-row Alpha Day widget at y=0 + 10 daily drivers at y=1..2, leaving y=3..4 open above the lifted hotseat. -->
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
@@ -45,71 +45,71 @@
         x="0"
         y="0"
         spanX="5"
-        spanY="2" />
+        spanY="1" />
 
     <favorite
         className="ai.alphacompute.nativeapp.notes.NotesActivity"
         packageName="ai.alphacompute.native.notes"
         screen="0"
         x="0"
-        y="2" />
+        y="1" />
     <favorite
         className="ai.alphacompute.nativeapp.calendar.CalendarActivity"
         packageName="ai.alphacompute.native.calendar"
         screen="0"
         x="1"
-        y="2" />
+        y="1" />
     <favorite
         className="ai.alphacompute.nativeapp.inbox.InboxActivity"
         packageName="ai.alphacompute.native.inbox"
         screen="0"
         x="2"
-        y="2" />
+        y="1" />
     <favorite
         className="ai.alphacompute.nativeapp.maps.MapsActivity"
         packageName="ai.alphacompute.native.maps"
         screen="0"
         x="3"
-        y="2" />
+        y="1" />
     <favorite
         className="ai.alphacompute.nativeapp.photos.PhotosActivity"
         packageName="ai.alphacompute.native.photos"
         screen="0"
         x="4"
-        y="2" />
+        y="1" />
 
     <favorite
         className="ai.alphacompute.nativeapp.telegram.TelegramActivity"
         packageName="ai.alphacompute.native.telegram"
         screen="0"
         x="0"
-        y="3" />
+        y="2" />
     <favorite
         className="ai.alphacompute.nativeapp.slack.SlackActivity"
         packageName="ai.alphacompute.native.slack"
         screen="0"
         x="1"
-        y="3" />
+        y="2" />
     <favorite
         className="ai.alphacompute.nativeapp.assistant.AssistantActivity"
         packageName="ai.alphacompute.native.assistant"
         screen="0"
         x="2"
-        y="3" />
+        y="2" />
     <favorite
         className="ai.alphacompute.nativeapp.clock.ClockActivity"
         packageName="ai.alphacompute.native.clock"
         screen="0"
         x="3"
-        y="3" />
+        y="2" />
     <favorite
         className="ai.alphacompute.os.settings.AlphaSettingsHubActivity"
         packageName="ai.alphacompute.os.settings"
         screen="0"
         x="4"
-        y="3" />
+        y="2" />
 
-    <!-- Page 1: Native Comms and Mail widgets + everyday utilities (Contacts stays in App Drawer). -->
+    <!-- Page 1: 1-row Native Comms and Mail widgets + everyday utilities (Contacts stays in App Drawer). -->
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
@@ -117,30 +117,30 @@
         x="0"
         y="0"
         spanX="5"
-        spanY="2" />
+        spanY="1" />
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
         screen="1"
         x="0"
-        y="2"
+        y="1"
         spanX="5"
-        spanY="2" />
+        spanY="1" />
 
     <favorite
         className="ai.alphacompute.nativeapp.reminders.RemindersActivity"
         packageName="ai.alphacompute.native.reminders"
         screen="1"
         x="0"
-        y="4" />
+        y="2" />
     <favorite
         className="ai.alphacompute.nativeapp.files.FilesActivity"
         packageName="ai.alphacompute.native.files"
         screen="1"
         x="1"
-        y="4" />
+        y="2" />
 
-    <!-- Page 2: Native Clock and Brief widgets + remaining suite apps (Wallet stays in App Drawer). -->
+    <!-- Page 2: 1-row Native Clock and Brief widgets + remaining suite apps (Wallet stays in App Drawer). -->
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
@@ -148,20 +148,20 @@
         x="0"
         y="0"
         spanX="5"
-        spanY="2" />
+        spanY="1" />
     <appwidget
         className="ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider"
         packageName="ai.alphacompute.alphaphone"
         screen="2"
         x="0"
-        y="2"
+        y="1"
         spanX="5"
-        spanY="2" />
+        spanY="1" />
 
     <favorite
         className="ai.alphacompute.nativeapp.workflows.WorkflowsActivity"
         packageName="ai.alphacompute.native.workflows"
         screen="2"
         x="0"
-        y="4" />
+        y="2" />
 </favorites>

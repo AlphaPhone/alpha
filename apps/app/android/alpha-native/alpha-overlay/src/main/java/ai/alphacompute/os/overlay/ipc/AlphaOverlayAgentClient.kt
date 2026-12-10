@@ -115,6 +115,7 @@ class AlphaOverlayAgentClient internal constructor(
     @Volatile
     private var cachedConversationId: String? = null
     private var startFreshConversation: Boolean = false
+    private var connectSignal: CompletableDeferred<IBinder?> = CompletableDeferred()
 
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected.asStateFlow()
@@ -125,6 +126,9 @@ class AlphaOverlayAgentClient internal constructor(
                 if (bound.get() && service != null) {
                     remoteBroker = service
                     _connected.value = true
+                    if (!connectSignal.isCompleted) {
+                        connectSignal.complete(service)
+                    }
                 } else {
                     remoteBroker = null
                     _connected.value = false
@@ -137,30 +141,52 @@ class AlphaOverlayAgentClient internal constructor(
                 remoteBroker = null
                 cachedConversationId = null
                 _connected.value = false
+                if (connectSignal.isCompleted) {
+                    connectSignal = CompletableDeferred()
+                }
             }
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            releaseDeadBinding()
+            val shouldRebind: Boolean
+            synchronized(bindLock) {
+                releaseDeadBindingLocked()
+                shouldRebind = wantsBinding.get()
+            }
+            if (shouldRebind) {
+                bind()
+            }
         }
 
         override fun onNullBinding(name: ComponentName?) {
-            releaseDeadBinding()
+            synchronized(bindLock) {
+                releaseDeadBindingLocked()
+                if (!connectSignal.isCompleted) {
+                    connectSignal.complete(null)
+                }
+            }
         }
     }
 
     private fun releaseDeadBinding() {
         synchronized(bindLock) {
-            if (bound.compareAndSet(true, false)) {
-                try {
-                    binderTransport.unbindService(connection)
-                } catch (_: IllegalArgumentException) {
-                } catch (_: RuntimeException) {
-                }
+            releaseDeadBindingLocked()
+        }
+    }
+
+    private fun releaseDeadBindingLocked() {
+        if (bound.compareAndSet(true, false)) {
+            try {
+                binderTransport.unbindService(connection)
+            } catch (_: IllegalArgumentException) {
+            } catch (_: RuntimeException) {
             }
-            remoteBroker = null
-            cachedConversationId = null
-            _connected.value = false
+        }
+        remoteBroker = null
+        cachedConversationId = null
+        _connected.value = false
+        if (connectSignal.isCompleted) {
+            connectSignal = CompletableDeferred()
         }
     }
 
@@ -168,16 +194,7 @@ class AlphaOverlayAgentClient internal constructor(
         val shouldRebind: Boolean
         synchronized(bindLock) {
             if (remoteBroker !== deadBroker) return
-            if (bound.compareAndSet(true, false)) {
-                try {
-                    binderTransport.unbindService(connection)
-                } catch (_: IllegalArgumentException) {
-                } catch (_: RuntimeException) {
-                }
-            }
-            remoteBroker = null
-            cachedConversationId = null
-            _connected.value = false
+            releaseDeadBindingLocked()
             shouldRebind = wantsBinding.get()
         }
         if (shouldRebind) {
@@ -185,32 +202,88 @@ class AlphaOverlayAgentClient internal constructor(
         }
     }
 
+    private suspend fun ensureConnected(waitTimeoutMs: Long = REBIND_WAIT_TIMEOUT_MS): IBinder? {
+        val existing = remoteBroker
+        if (existing != null && existing.isBinderAlive) {
+            return existing
+        }
+        val signal: CompletableDeferred<IBinder?>?
+        synchronized(bindLock) {
+            val current = remoteBroker
+            if (current != null && current.isBinderAlive) {
+                return current
+            }
+            if (current != null && !current.isBinderAlive) {
+                releaseDeadBindingLocked()
+            }
+            if (!wantsBinding.get()) {
+                signal = null
+            } else {
+                if (!bound.get()) {
+                    if (!bindLocked()) {
+                        signal = null
+                    } else {
+                        signal = connectSignal
+                    }
+                } else {
+                    signal = connectSignal
+                }
+            }
+        }
+        val pending = signal ?: return null
+        val reconnected = withTimeoutOrNull(waitTimeoutMs) { pending.await() }
+        return reconnected?.takeIf { it.isBinderAlive }
+    }
+
+    private fun bindLocked(): Boolean {
+        if (connectSignal.isCompleted) {
+            connectSignal = CompletableDeferred()
+        }
+        if (!bound.compareAndSet(false, true)) {
+            return _connected.value || bound.get()
+        }
+        return try {
+            val ok = binderTransport.bindService(connection)
+            if (!ok) {
+                bound.set(false)
+                remoteBroker = null
+                _connected.value = false
+                if (!connectSignal.isCompleted) {
+                    connectSignal.complete(null)
+                }
+            }
+            ok
+        } catch (_: SecurityException) {
+            bound.set(false)
+            remoteBroker = null
+            _connected.value = false
+            if (!connectSignal.isCompleted) {
+                connectSignal.complete(null)
+            }
+            false
+        } catch (_: RuntimeException) {
+            bound.set(false)
+            remoteBroker = null
+            _connected.value = false
+            if (!connectSignal.isCompleted) {
+                connectSignal.complete(null)
+            }
+            false
+        }
+    }
+
     /** Attempts to bind to the resident `IAlphaAgentBroker` service; silent no-op if unavailable. */
     fun bind(): Boolean {
         synchronized(bindLock) {
             wantsBinding.set(true)
-            if (!bound.compareAndSet(false, true)) {
+            val existing = remoteBroker
+            if (bound.get() && existing != null && !existing.isBinderAlive) {
+                releaseDeadBindingLocked()
+            }
+            if (bound.get()) {
                 return _connected.value
             }
-            return try {
-                val ok = binderTransport.bindService(connection)
-                if (!ok) {
-                    bound.set(false)
-                    remoteBroker = null
-                    _connected.value = false
-                }
-                ok
-            } catch (_: SecurityException) {
-                bound.set(false)
-                remoteBroker = null
-                _connected.value = false
-                false
-            } catch (_: RuntimeException) {
-                bound.set(false)
-                remoteBroker = null
-                _connected.value = false
-                false
-            }
+            return bindLocked()
         }
     }
 
@@ -244,13 +317,21 @@ class AlphaOverlayAgentClient internal constructor(
         reason: String,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome {
-        if (remoteBroker == null) {
+        val current = remoteBroker
+        if (current == null) {
+            if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
+                return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
+                    "Alpha Core is not connected.",
+                )
+            }
+        } else if (!current.isBinderAlive) {
+            recoverDeadBinding(current)
             return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
-                "Alpha Core is not connected.",
+                "Alpha Core connection reset. Try Stop again.",
             )
         }
         val stopFrame = AlphaOverlayBrokerProtocol.buildControlStopRequest(nextCallId("stop"), reason)
-        val response = executeRequest(stopFrame, timeoutMs)
+        val response = executeRequest(stopFrame, timeoutMs, allowDeadRebindRetry = false)
             ?: return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
                 "Alpha Core did not acknowledge Stop before timing out.",
             )
@@ -281,13 +362,21 @@ class AlphaOverlayAgentClient internal constructor(
     override suspend fun sendControlResume(
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerControlActionOutcome {
-        if (remoteBroker == null) {
+        val current = remoteBroker
+        if (current == null) {
+            if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
+                return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
+                    "Alpha Core is not connected. Cannot resume session.",
+                )
+            }
+        } else if (!current.isBinderAlive) {
+            recoverDeadBinding(current)
             return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
-                "Alpha Core is not connected. Cannot resume session.",
+                "Alpha Core connection reset. Try Resume again.",
             )
         }
         val frame = AlphaOverlayBrokerProtocol.buildControlResumeRequest(nextCallId("resume"))
-        val response = executeRequest(frame, timeoutMs)
+        val response = executeRequest(frame, timeoutMs, allowDeadRebindRetry = false)
             ?: return AlphaOverlayBrokerProtocol.BrokerControlActionOutcome.Unavailable(
                 "Alpha Core did not respond to Resume before timing out.",
             )
@@ -335,7 +424,7 @@ class AlphaOverlayAgentClient internal constructor(
         nextSnapId: Int,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome {
-        if (remoteBroker == null) {
+        if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
             return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
                 "Alpha Core is not connected. Open Alpha Phone to chat.",
             )
@@ -564,7 +653,7 @@ class AlphaOverlayAgentClient internal constructor(
         limit: Int,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome {
-        if (remoteBroker == null) {
+        if (ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) == null) {
             return AlphaOverlayBrokerProtocol.BrokerNotificationsFeedOutcome.Unavailable(
                 "Alpha Core is not connected.",
             )
@@ -630,12 +719,9 @@ class AlphaOverlayAgentClient internal constructor(
     private suspend fun executeRequest(
         frame: AlphaOverlayBrokerProtocol.BrokerRequestFrame,
         timeoutMs: Long,
+        allowDeadRebindRetry: Boolean = true,
     ): BinderHttpResponse? = withContext(Dispatchers.IO) {
-        val broker = remoteBroker ?: return@withContext null
-        if (!broker.isBinderAlive) {
-            recoverDeadBinding(broker)
-            return@withContext null
-        }
+        val broker = ensureConnected(minOf(timeoutMs, REBIND_WAIT_TIMEOUT_MS)) ?: return@withContext null
         val payload = frame.inlineBody
         if (payload != null && payload.size > AlphaOverlayBrokerProtocol.MAX_PFD_BODY_BYTES) {
             return@withContext BinderHttpResponse(
@@ -655,6 +741,9 @@ class AlphaOverlayAgentClient internal constructor(
             }
         } catch (_: DeadObjectException) {
             recoverDeadBinding(broker)
+            if (allowDeadRebindRetry && wantsBinding.get()) {
+                return@withContext executeRequest(frame, timeoutMs, allowDeadRebindRetry = false)
+            }
             return@withContext null
         } catch (_: RemoteException) {
             return@withContext null
@@ -840,6 +929,7 @@ class AlphaOverlayAgentClient internal constructor(
         const val DEFAULT_TIMEOUT_MS: Long = AlphaOverlayBrokerProtocol.DEFAULT_TIMEOUT_MS
         const val CHAT_TIMEOUT_MS: Long = AlphaOverlayBrokerProtocol.CHAT_TIMEOUT_MS
         internal const val DEFAULT_TRANSIENT_RETRY_BACKOFF_MS: Long = 1_500L
+        internal const val REBIND_WAIT_TIMEOUT_MS: Long = 3_000L
         internal const val MAX_READ_BYTES: Int = 512 * 1024
 
         internal fun readResponsePayload(

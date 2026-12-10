@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "project": "packages/apps/Provision",
+  "revision": "b371531cac22752f5135471688e5924ce225414b",
+  "patch": "alpha-provision-oobe.patch",
+  "patchSha256": "b2964fd040dd7f00a59d8981c18e697d232ec205df4caf07b49faec5996a9add",
+  "purpose": "Turn com.android.provision/.DefaultActivity into a privileged first-boot OOBE trampoline that launches preinstalled ai.alphacompute.os.settings/.AlphaWelcomeActivity before Home, locks SystemUI chrome during setup, preserves enterprise/managed/secondary-user bypasses, fails safe after 2 attempts, and atomically applies first-boot theme, navigation, assistant context, and keyboard defaults on completion.",
+  "files": [
+    {
+      "path": "AndroidManifest.xml",
+      "beforeSha256": "ea03bb26f032ccc06f162f6ffa023ae6b1b448d4759085b4f2b03e9d74f8e628",
+      "afterSha256": "042afe39e2c73690139ea6a909282deb02a980046803a5c5add550ff1667c4c6"
+    },
+    {
+      "path": "src/com/android/provision/AlphaProvisionOobePolicy.java",
+      "beforeSha256": null,
+      "afterSha256": "2068bd90a5e2902b057da5b20e526ba1c6676a8b74a1d31b420cba9f4db8de8a"
+    },
+    {
+      "path": "src/com/android/provision/DefaultActivity.java",
+      "beforeSha256": "c2278e0da3efb59c89806c0c66b29ba0075e3957952ec35d806ae4cc61cb3938",
+      "afterSha256": "afcfb69636b73af427c11db690b4cbd30b5d6639c7e48877e5631f71f2dd5f47"
+    }
+  ]
+}

@@ -14,19 +14,19 @@ import ai.alphacompute.os.settings.MountedSettingsHubLink
 import ai.alphacompute.os.settings.SettingsHubLink
 import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.device.DevicePrivacyUiState
 import ai.alphacompute.os.settings.updates.SystemUpdatesUiState
 import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Key
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
-import androidx.compose.material.icons.rounded.SettingsSuggest
-import androidx.compose.material.icons.rounded.Smartphone
+import androidx.compose.material.icons.rounded.PhonelinkSetup
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.TouchApp
@@ -53,8 +53,8 @@ private fun Modifier.trackLink(
 }
 
 /**
- * Screen 1: Alpha OS Hub - Seeker / GrapheneOS-grade native Android 16 Settings homepage showing
- * the Resident Agent status and the 4 core OS subsystem entries.
+ * Screen 1: Alpha OS Hub - clean native Android 16 Settings homepage organized around Account,
+ * AI & security, Device controls, and System shortcuts.
  */
 @Composable
 internal fun HubScreen(
@@ -63,6 +63,7 @@ internal fun HubScreen(
     updatesState: SystemUpdatesUiState = SystemUpdatesUiState(),
     vaultState: PasswordVaultUiState = PasswordVaultUiState(),
     providerKeysState: ProviderKeysUiState = ProviderKeysUiState(),
+    devicePrivacyState: DevicePrivacyUiState = DevicePrivacyUiState(),
     onNavigate: (SettingsHubLink) -> Unit,
     onLinkPlaced: (MountedSettingsHubLink, LayoutCoordinates) -> Unit,
     onLinkRemoved: (MountedSettingsHubLink) -> Unit,
@@ -74,89 +75,50 @@ internal fun HubScreen(
         if (activeProfile != null) {
             append("${activeProfile.displayName} active")
         } else if (state.phoneUse.executionMode == PhoneUseExecutionMode.VIRTUAL_DISPLAY) {
-            append("VirtualDisplay sandbox")
+            append("Background sandbox")
         } else {
-            append("Foreground display")
+            append("On-screen control")
         }
-        append(" · AppFunctions & profiles")
     }
 
     val notificationsSummary = if (state.notifications.shadeSummariesEnabled) {
-        "Shade summaries on · Zero-GMS Privacy Shield"
+        "Summaries on - Sensitive alerts excluded"
     } else {
-        "Shade summaries paused · Privacy Shield enforced"
+        "Summaries paused"
     }
 
     val playSummary = when {
-        state.sandboxedPlay.isFullyInstalled -> "Installed in /data/app · 0 privileged grants"
-        state.sandboxedPlay.isBusy -> "Installing sandboxed Google Play packages…"
-        else -> "GmsCompat ready · /data/app · 0 privileged grants"
+        state.sandboxedPlay.isFullyInstalled -> "Installed in user sandbox"
+        state.sandboxedPlay.isBusy -> "Installing Google Play..."
+        else -> "Optional sandboxed Google services"
     }
 
-    val themesSummary = "${state.themes.activeThemeMode.displayName} · ${state.themes.activeNavMode.title}"
+    val themesSummary = "${state.themes.activeThemeMode.displayName} - ${state.themes.activeNavMode.title}"
 
-    val localAiTone = when {
-        !state.localAi.brokerConnected -> StatusTone.Warn
-        state.localAi.loaded && state.localAi.mode == LocalAiMode.LOCAL && state.localAi.activeStatus == "ready" -> StatusTone.Ok
-        state.localAi.loaded -> StatusTone.Active
+    val accountTone = when {
+        !accountState.loaded && accountState.loading -> StatusTone.Active
+        accountState.isSignedIn -> StatusTone.Ok
         else -> StatusTone.Neutral
     }
-    val localAiPill = when {
-        !state.localAi.brokerConnected -> "Offline"
-        !state.localAi.loaded && state.localAi.busy -> "Loading"
-        !state.localAi.loaded -> "Retry"
-        state.localAi.mode == LocalAiMode.LOCAL -> "Local"
-        state.localAi.mode == LocalAiMode.CLOUD -> "Cloud"
-        state.localAi.mode == LocalAiMode.OWN_KEY -> "Your key"
-        else -> "Standby"
+    val vaultTone = when {
+        !vaultState.autofill.deviceSecure -> StatusTone.Warn
+        vaultState.autofill.autofillSelection == "this-app" ||
+            (vaultState.protonPass.selection == "proton" && vaultState.protonPass.isVerifiedInstalled) -> StatusTone.Ok
+        else -> StatusTone.Neutral
+    }
+    val updatesTone = when {
+        updatesState.coordinatorState.pending || updatesState.availableOffer != null -> StatusTone.Active
+        updatesState.rebootRecommended -> StatusTone.Warn
+        else -> StatusTone.Ok
+    }
+    val byokTone = when {
+        providerKeysState.activeMode == LocalAiMode.OWN_KEY && providerKeysState.hasSavedLlmKey -> StatusTone.Ok
+        providerKeysState.activeMode == LocalAiMode.OWN_KEY -> StatusTone.Warn
+        else -> StatusTone.Active
     }
 
     AndroidSettingsScaffold(title = NativeSettingsScreen.HUB_TITLE) {
-        item(key = "agent_card") {
-            SettingsCardGroup {
-                item {
-                    SettingsActionRow(
-                        title = SettingsHubLink.RESIDENT_AGENT.label,
-                        modifier = Modifier.trackLink(SettingsHubLink.RESIDENT_AGENT, onLinkPlaced, onLinkRemoved),
-                        summary = state.agent.summaryLine,
-                        leadingIcon = Icons.Rounded.Memory,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        showChevron = true,
-                        onClick = { onNavigate(SettingsHubLink.RESIDENT_AGENT) },
-                        trailingContent = {
-                            StatusPill(
-                                label = state.agent.runtimeStatusLabel,
-                                tone = StatusTone.Ok,
-                            )
-                        },
-                    )
-                }
-            }
-        }
-
-        item(key = "account_security_header") {
-            SettingsSectionHeader(title = "Account, security & updates")
-        }
-
-        item(key = "account_security_group") {
-            val accountTone = when {
-                !accountState.loaded && accountState.loading -> StatusTone.Active
-                accountState.isSignedIn -> StatusTone.Ok
-                else -> StatusTone.Neutral
-            }
-            val vaultTone = when {
-                !vaultState.autofill.deviceSecure -> StatusTone.Warn
-                vaultState.autofill.autofillSelection == "this-app" ||
-                    (vaultState.protonPass.selection == "proton" && vaultState.protonPass.isVerifiedInstalled) -> StatusTone.Ok
-                else -> StatusTone.Neutral
-            }
-            val updatesTone = when {
-                updatesState.coordinatorState.pending || updatesState.availableOffer != null -> StatusTone.Active
-                updatesState.rebootRecommended -> StatusTone.Warn
-                else -> StatusTone.Ok
-            }
+        item(key = "account_card") {
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
@@ -164,9 +126,7 @@ internal fun HubScreen(
                         modifier = Modifier.trackLink(SettingsHubLink.ACCOUNT, onLinkPlaced, onLinkRemoved),
                         summary = accountState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.AccountCircle,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        iconTint = MaterialTheme.colorScheme.onSurface,
                         showChevron = true,
                         onClick = { onNavigate(SettingsHubLink.ACCOUNT) },
                         trailingContent = {
@@ -177,15 +137,37 @@ internal fun HubScreen(
                         },
                     )
                 }
+            }
+        }
+
+        item(key = "ai_security_header") {
+            SettingsSectionHeader(title = "AI & security")
+        }
+
+        item(key = "ai_security_group") {
+            SettingsCardGroup {
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubLink.PROVIDER_KEYS.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.PROVIDER_KEYS, onLinkPlaced, onLinkRemoved),
+                        summary = providerKeysState.hubSummaryLine,
+                        leadingIcon = Icons.Rounded.Tune,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubLink.PROVIDER_KEYS) },
+                        trailingContent = {
+                            StatusPill(
+                                label = providerKeysState.hubStatusPill,
+                                tone = byokTone,
+                            )
+                        },
+                    )
+                }
                 item {
                     SettingsActionRow(
                         title = SettingsHubLink.PASSWORDS.label,
                         modifier = Modifier.trackLink(SettingsHubLink.PASSWORDS, onLinkPlaced, onLinkRemoved),
                         summary = vaultState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.Key,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                         showChevron = true,
                         onClick = { onNavigate(SettingsHubLink.PASSWORDS) },
                         trailingContent = {
@@ -202,9 +184,6 @@ internal fun HubScreen(
                         modifier = Modifier.trackLink(SettingsHubLink.UPDATES, onLinkPlaced, onLinkRemoved),
                         summary = updatesState.hubSummaryLine,
                         leadingIcon = Icons.Rounded.SystemUpdate,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
                         showChevron = true,
                         onClick = { onNavigate(SettingsHubLink.UPDATES) },
                         trailingContent = {
@@ -218,92 +197,30 @@ internal fun HubScreen(
             }
         }
 
-        item(key = "subsystems_header") {
-            SettingsSectionHeader(title = "OS controls")
+        item(key = "device_header") {
+            SettingsSectionHeader(title = "Device")
         }
 
-        item(key = "subsystems_group") {
-            val byokTone = when {
-                providerKeysState.activeMode == LocalAiMode.OWN_KEY && providerKeysState.hasSavedLlmKey -> StatusTone.Ok
-                providerKeysState.activeMode == LocalAiMode.OWN_KEY -> StatusTone.Warn
-                else -> StatusTone.Active
-            }
+        item(key = "device_group") {
             SettingsCardGroup {
-                item {
-                    SettingsActionRow(
-                        title = SettingsHubLink.PROVIDER_KEYS.label,
-                        modifier = Modifier.trackLink(SettingsHubLink.PROVIDER_KEYS, onLinkPlaced, onLinkRemoved),
-                        summary = providerKeysState.hubSummaryLine,
-                        leadingIcon = Icons.Rounded.Tune,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
-                        showChevron = true,
-                        onClick = { onNavigate(SettingsHubLink.PROVIDER_KEYS) },
-                        trailingContent = {
-                            StatusPill(
-                                label = providerKeysState.hubStatusPill,
-                                tone = byokTone,
-                            )
-                        },
-                    )
-                }
-                item {
-                    SettingsActionRow(
-                        title = SettingsHubLink.LOCAL_AI.label,
-                        modifier = Modifier.trackLink(SettingsHubLink.LOCAL_AI, onLinkPlaced, onLinkRemoved),
-                        summary = state.localAi.summaryLine,
-                        leadingIcon = Icons.Rounded.Memory,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
-                        showChevron = true,
-                        onClick = { onNavigate(SettingsHubLink.LOCAL_AI) },
-                        trailingContent = {
-                            StatusPill(
-                                label = localAiPill,
-                                tone = localAiTone,
-                            )
-                        },
-                    )
-                }
                 item {
                     SettingsActionRow(
                         title = SettingsHubLink.PHONE_USE.label,
                         modifier = Modifier.trackLink(SettingsHubLink.PHONE_USE, onLinkPlaced, onLinkRemoved),
                         summary = phoneUseSummary,
                         leadingIcon = Icons.Rounded.TouchApp,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
                         onClick = { onNavigate(SettingsHubLink.PHONE_USE) },
                     )
                 }
                 item {
                     SettingsActionRow(
-                        title = SettingsHubLink.NOTIFICATIONS.label,
+                        title = "Notifications",
                         modifier = Modifier.trackLink(SettingsHubLink.NOTIFICATIONS, onLinkPlaced, onLinkRemoved),
                         summary = notificationsSummary,
                         leadingIcon = Icons.Rounded.NotificationsActive,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onSecondaryContainer,
                         showChevron = true,
                         onClick = { onNavigate(SettingsHubLink.NOTIFICATIONS) },
-                    )
-                }
-                item {
-                    SettingsActionRow(
-                        title = SettingsHubLink.SANDBOXED_PLAY.label,
-                        modifier = Modifier.trackLink(SettingsHubLink.SANDBOXED_PLAY, onLinkPlaced, onLinkRemoved),
-                        summary = playSummary,
-                        leadingIcon = Icons.Rounded.VerifiedUser,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onTertiaryContainer,
-                        showChevron = true,
-                        onClick = { onNavigate(SettingsHubLink.SANDBOXED_PLAY) },
                     )
                 }
                 item {
@@ -312,45 +229,52 @@ internal fun HubScreen(
                         modifier = Modifier.trackLink(SettingsHubLink.THEMES, onLinkPlaced, onLinkRemoved),
                         summary = themesSummary,
                         leadingIcon = Icons.Rounded.Palette,
-                        useTonalIconBadge = true,
-                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                        iconTint = MaterialTheme.colorScheme.onPrimaryContainer,
                         showChevron = true,
                         onClick = { onNavigate(SettingsHubLink.THEMES) },
+                    )
+                }
+                item {
+                    val privacyPill = devicePrivacyState.hubStatusPill
+                    SettingsActionRow(
+                        title = SettingsHubLink.DEVICE_PRIVACY.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.DEVICE_PRIVACY, onLinkPlaced, onLinkRemoved),
+                        summary = devicePrivacyState.hubSummaryLine.ifBlank { "Display, USB-C, battery limit, and auto-reboot" },
+                        leadingIcon = Icons.Rounded.Security,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubLink.DEVICE_PRIVACY) },
+                        trailingContent = if (privacyPill != null) {
+                            { StatusPill(label = privacyPill, tone = StatusTone.Ok) }
+                        } else {
+                            null
+                        },
+                    )
+                }
+                item {
+                    SettingsActionRow(
+                        title = SettingsHubLink.SANDBOXED_PLAY.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.SANDBOXED_PLAY, onLinkPlaced, onLinkRemoved),
+                        summary = playSummary,
+                        leadingIcon = Icons.Rounded.VerifiedUser,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubLink.SANDBOXED_PLAY) },
                     )
                 }
             }
         }
 
         item(key = "system_header") {
-            SettingsSectionHeader(title = "System integration")
+            SettingsSectionHeader(title = "System")
         }
 
         item(key = "system_group") {
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Android Settings homepage",
-                        summary = "Open Android system settings (Wi-Fi, Bluetooth, Display, Security)",
-                        leadingIcon = Icons.Rounded.SettingsSuggest,
+                        title = "Android Settings",
+                        summary = "Wi-Fi, Bluetooth, Display, and Security",
+                        leadingIcon = Icons.Rounded.Settings,
                         showChevron = true,
                         onClick = onOpenAndroidSettings,
-                        trailingContent = {
-                            StatusPill(label = "System", tone = StatusTone.Neutral)
-                        },
-                    )
-                }
-                item {
-                    SettingsActionRow(
-                        title = "On-device memory",
-                        summary = "${state.agent.deviceRamGb} GB detected · 8 GB local model guardrail",
-                        leadingIcon = Icons.Rounded.Smartphone,
-                        trailingContent = {
-                            StatusPill(
-                                label = if (state.agent.meetsLocalRamGuardrail) "Local ready" else "Hybrid",
-                                tone = if (state.agent.meetsLocalRamGuardrail) StatusTone.Ok else StatusTone.Active,
-                            )
-                        },
                     )
                 }
                 item {
@@ -362,17 +286,18 @@ internal fun HubScreen(
                         else -> StatusTone.Neutral
                     }
                     val avfPill = if (bridgeRunning) {
-                        "CLI :${state.linuxBridge.port}"
+                        "Active"
                     } else {
                         resolveAvfStatusBadgeLabel(state.avfTerminal)
                     }
-                    val avfSummary = if (bridgeRunning) {
-                        "${state.avfTerminal.statusLabel} - alpha CLI bridge on 127.0.0.1:${state.linuxBridge.port}"
-                    } else {
-                        state.avfTerminal.lastLaunchMessage ?: state.avfTerminal.summaryLine
+                    val avfSummary = when {
+                        bridgeRunning -> "CLI bridge active on port ${state.linuxBridge.port}"
+                        state.avfTerminal.availability == "ready" -> "Debian terminal ready"
+                        state.avfTerminal.availability == "needs_enable" -> "Enable in Developer options"
+                        else -> "Debian terminal environment"
                     }
                     SettingsActionRow(
-                        title = SettingsHubLink.LINUX_TERMINAL.label,
+                        title = "Linux Terminal",
                         modifier = Modifier.trackLink(SettingsHubLink.LINUX_TERMINAL, onLinkPlaced, onLinkRemoved),
                         summary = avfSummary,
                         leadingIcon = Icons.Rounded.Terminal,
@@ -388,14 +313,11 @@ internal fun HubScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Run Welcome Setup",
-                        summary = "Preview the Alpha first-boot onboarding wizard",
-                        leadingIcon = Icons.Rounded.AutoAwesome,
+                        title = "Welcome Setup",
+                        summary = "Revisit initial Alpha setup",
+                        leadingIcon = Icons.Rounded.PhonelinkSetup,
                         showChevron = true,
                         onClick = onOpenWelcomeSetup,
-                        trailingContent = {
-                            StatusPill(label = "OOBE", tone = StatusTone.Active)
-                        },
                     )
                 }
             }

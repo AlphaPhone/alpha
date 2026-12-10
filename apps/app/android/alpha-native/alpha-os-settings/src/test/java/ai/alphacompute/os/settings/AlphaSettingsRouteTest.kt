@@ -602,6 +602,7 @@ class AlphaSettingsRouteTest {
             SettingsHubLink.PASSWORDS to "settings-os-passwords",
             SettingsHubLink.UPDATES to "settings-os-updates",
             SettingsHubLink.PROVIDER_KEYS to "settings-os-provider-keys",
+            SettingsHubLink.DEVICE_PRIVACY to "settings-os-device-privacy",
         )
         for ((link, expectedLayer) in paritySections) {
             val section = link.destination
