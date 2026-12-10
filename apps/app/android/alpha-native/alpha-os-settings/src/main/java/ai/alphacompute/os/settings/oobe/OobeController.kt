@@ -9,15 +9,40 @@ import kotlinx.coroutines.flow.update
 
 enum class OobeStep(val index: Int, val title: String) {
     WELCOME(0, "Welcome"),
-    SIGN_IN(1, "Sign In"),
-    POWER_AI(2, "Power Your AI"),
-    CONNECT_ESSENTIALS(3, "Connect Essentials"),
-    ALL_SET(4, "All Set"),
+    SCREEN_LOCK(1, "Security"),
+    SIGN_IN(2, "Sign In"),
+    POWER_AI(3, "Power Your AI"),
+    CONNECT_ESSENTIALS(4, "Essentials"),
+    ALL_SET(5, "All Set"),
     ;
 
     fun next(): OobeStep = entries.getOrElse(index + 1) { ALL_SET }
 
     fun previous(): OobeStep = entries.getOrElse(index - 1) { WELCOME }
+}
+
+enum class OobeNavigationMode(
+    val wireValue: String,
+    val displayName: String,
+    val description: String,
+) {
+    GESTURAL(
+        wireValue = AlphaOobeContract.NAV_MODE_GESTURAL,
+        displayName = "Gesture navigation",
+        description = "Swipe up for Home and from either edge to go back.",
+    ),
+    THREE_BUTTON(
+        wireValue = AlphaOobeContract.NAV_MODE_THREE_BUTTON,
+        displayName = "3-button navigation",
+        description = "Classic Back, Home, and Overview buttons at the bottom.",
+    ),
+    ;
+
+    companion object {
+        fun fromWireValue(raw: String?): OobeNavigationMode =
+            entries.firstOrNull { it.wireValue.equals(raw?.trim(), ignoreCase = true) }
+                ?: GESTURAL
+    }
 }
 
 enum class OobeAiOption(val id: String, val label: String) {
@@ -39,6 +64,18 @@ data class OobeWifiSnapshot(
     val wifiLimited: Boolean = false,
 )
 
+data class OobeSimSnapshot(
+    val statusLabel: String,
+    val simActive: Boolean,
+    val esimSupported: Boolean = false,
+)
+
+data class OobeSecurityStatus(
+    val deviceSecure: Boolean = false,
+    val biometricHardwarePresent: Boolean = false,
+    val biometricEnrolled: Boolean = false,
+)
+
 data class OobeDeviceBasics(
     val languageLabel: String = "System default",
     val timeZoneLabel: String = "System time",
@@ -46,6 +83,9 @@ data class OobeDeviceBasics(
     val wifiConnected: Boolean = false,
     val networkConnected: Boolean = false,
     val wifiLimited: Boolean = false,
+    val simStatusLabel: String = "No SIM detected",
+    val simActive: Boolean = false,
+    val esimSupported: Boolean = false,
 )
 
 data class OobeCorePermissionFacts(
@@ -129,6 +169,46 @@ object OobeDeviceBasicsFormatter {
             networkConnected = false,
         )
     }
+
+    fun formatSimStatus(
+        activeCarrierName: String?,
+        simReady: Boolean,
+        simLocked: Boolean,
+        esimSupported: Boolean,
+    ): OobeSimSnapshot {
+        val cleanCarrier = activeCarrierName?.trim()?.takeIf { it.isNotEmpty() }
+        if (simLocked) {
+            return OobeSimSnapshot(
+                statusLabel = "SIM locked",
+                simActive = false,
+                esimSupported = esimSupported,
+            )
+        }
+        if (simReady) {
+            val label = if (cleanCarrier != null) {
+                "$cleanCarrier (Active)"
+            } else {
+                "SIM active"
+            }
+            return OobeSimSnapshot(
+                statusLabel = label,
+                simActive = true,
+                esimSupported = esimSupported,
+            )
+        }
+        if (esimSupported) {
+            return OobeSimSnapshot(
+                statusLabel = "eSIM ready to add",
+                simActive = false,
+                esimSupported = true,
+            )
+        }
+        return OobeSimSnapshot(
+            statusLabel = "No SIM detected",
+            simActive = false,
+            esimSupported = false,
+        )
+    }
 }
 
 data class OobeUiState(
@@ -139,7 +219,10 @@ data class OobeUiState(
     val hasMicPermission: Boolean = false,
     val hasOverlayPermission: Boolean = false,
     val selectedTheme: AlphaThemeMode = AlphaThemeMode.InkDark,
+    val selectedNavMode: OobeNavigationMode = OobeNavigationMode.GESTURAL,
     val deviceBasics: OobeDeviceBasics = OobeDeviceBasics(),
+    val securityStatus: OobeSecurityStatus = OobeSecurityStatus(),
+    val provisionMode: Boolean = false,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {
@@ -164,6 +247,7 @@ class OobeController(
 
     fun start(initialTheme: AlphaThemeMode = AlphaThemeMode.InkDark) {
         val preferred = OobeAiOption.fromId(preferences.preferredEngineId()) ?: OobeAiOption.ALPHA_CLOUD
+        val preferredNav = OobeNavigationMode.fromWireValue(preferences.preferredNavMode())
         val savedStep = OobeStep.entries.firstOrNull { it.name == preferences.activeStepName() }
         _state.update { current ->
             current.copy(
@@ -173,9 +257,15 @@ class OobeController(
                 hasMicPermission = systemAdapter.hasRecordAudioPermission(),
                 hasOverlayPermission = systemAdapter.canDrawOverlays(),
                 selectedTheme = initialTheme,
+                selectedNavMode = preferredNav,
                 deviceBasics = systemAdapter.readDeviceBasics(),
+                securityStatus = systemAdapter.readSecurityStatus(),
             )
         }
+    }
+
+    fun setProvisionMode(enabled: Boolean) {
+        _state.update { it.copy(provisionMode = enabled) }
     }
 
     fun resetToWelcomePreview() {
@@ -187,12 +277,25 @@ class OobeController(
                 hasMicPermission = systemAdapter.hasRecordAudioPermission(),
                 hasOverlayPermission = systemAdapter.canDrawOverlays(),
                 deviceBasics = systemAdapter.readDeviceBasics(),
+                securityStatus = systemAdapter.readSecurityStatus(),
             )
         }
         persistActiveStep()
     }
 
     fun beginSetup() {
+        _state.update {
+            it.copy(
+                step = OobeStep.SCREEN_LOCK,
+                securityStatus = systemAdapter.readSecurityStatus(),
+                statusMessage = null,
+                errorMessage = null,
+            )
+        }
+        persistActiveStep()
+    }
+
+    fun skipScreenLock() {
         _state.update {
             it.copy(
                 step = OobeStep.SIGN_IN,
@@ -289,13 +392,25 @@ class OobeController(
         _state.update { it.copy(selectedTheme = mode) }
     }
 
+    fun selectNavigationMode(mode: OobeNavigationMode) {
+        preferences.setPreferredNavMode(mode.wireValue)
+        _state.update { it.copy(selectedNavMode = mode) }
+    }
+
     fun refreshPermissions() {
         _state.update { current ->
             current.copy(
                 hasMicPermission = systemAdapter.hasRecordAudioPermission(),
                 hasOverlayPermission = systemAdapter.canDrawOverlays(),
                 deviceBasics = systemAdapter.readDeviceBasics(),
+                securityStatus = systemAdapter.readSecurityStatus(),
             )
+        }
+    }
+
+    fun refreshSecurityStatus() {
+        _state.update { current ->
+            current.copy(securityStatus = systemAdapter.readSecurityStatus())
         }
     }
 
@@ -346,6 +461,46 @@ class OobeController(
         return opened
     }
 
+    fun openAccessibilitySettings(): Boolean {
+        val opened = systemAdapter.openAccessibilitySettings()
+        _state.update {
+            it.copy(
+                errorMessage = if (opened) null else "Could not open Android accessibility settings.",
+            )
+        }
+        return opened
+    }
+
+    fun openSimSettings(): Boolean {
+        val opened = systemAdapter.openSimSettings()
+        _state.update {
+            it.copy(
+                errorMessage = if (opened) null else "Could not open mobile network settings.",
+            )
+        }
+        return opened
+    }
+
+    fun openScreenLockSetup(): Boolean {
+        val opened = systemAdapter.openScreenLockSetup()
+        _state.update {
+            it.copy(
+                errorMessage = if (opened) null else "Could not open Android screen lock setup.",
+            )
+        }
+        return opened
+    }
+
+    fun openBiometricEnroll(): Boolean {
+        val opened = systemAdapter.openBiometricEnroll()
+        _state.update {
+            it.copy(
+                errorMessage = if (opened) null else "Could not open fingerprint setup.",
+            )
+        }
+        return opened
+    }
+
     fun openOverlayPermissionSettings(): Boolean {
         val opened = systemAdapter.openOverlayPermissionSettings()
         if (!opened) {
@@ -356,15 +511,33 @@ class OobeController(
         return opened
     }
 
-    fun completeOnboarding(): Boolean {
-        val selectedEngine = _state.value.selectedAiOption.id
+    fun buildProvisionResultExtras(): Pair<String, String> {
+        val snapshot = _state.value
+        return AlphaOobeContract.normalizeThemeWireId(snapshot.selectedTheme.id) to snapshot.selectedNavMode.wireValue
+    }
+
+    fun completeOnboarding(launchHome: Boolean = true): Boolean {
+        val snapshot = _state.value
+        val selectedEngine = snapshot.selectedAiOption.id
+        preferences.setPreferredNavMode(snapshot.selectedNavMode.wireValue)
         preferences.setOobeCompleted(
             completed = true,
             completedAtMs = clockMs(),
             preferredEngineId = selectedEngine,
         )
         preferences.setDeviceConfiguredFlag(true)
+        preferences.setUpgradePromptedV1(true)
         systemAdapter.disableFirstBootReceiver()
+        if (!launchHome) {
+            _state.update { current ->
+                current.copy(
+                    oobeCompleted = true,
+                    statusMessage = "Alpha setup complete.",
+                    errorMessage = null,
+                )
+            }
+            return true
+        }
         val launchedHome = systemAdapter.launchHome()
         _state.update { current ->
             current.copy(
