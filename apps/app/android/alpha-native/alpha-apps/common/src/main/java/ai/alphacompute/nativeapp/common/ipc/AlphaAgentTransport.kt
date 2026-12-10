@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
 import android.os.Binder
+import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.Parcel
 import android.os.ParcelFileDescriptor
@@ -895,31 +896,106 @@ class ResilientAlphaAgentTransport(
  * is absent or denies binding.
  */
 class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe {
+    private val bindLock = Any()
     private var connection: ServiceConnection? = null
     @Volatile
     private var remoteBinder: IBinder? = null
     @Volatile
     private var isBound: Boolean = false
+    @Volatile
+    private var wantsBinding: Boolean = false
+    @Volatile
+    private var onConnectedCallback: ((String?) -> Unit)? = null
+    @Volatile
+    private var onDisconnectedCallback: (() -> Unit)? = null
+    private var connectSignal: CompletableDeferred<IBinder?> = CompletableDeferred()
 
     override val isConnected: Boolean
         get() = isBound && remoteBinder?.isBinderAlive == true
 
     override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
-        if (isBound && connection != null) return true
+        synchronized(bindLock) {
+            wantsBinding = true
+            onConnectedCallback = onConnected
+            onDisconnectedCallback = onDisconnected
+            if (isBound && connection != null && remoteBinder?.isBinderAlive == true) {
+                return true
+            }
+            if (isBound && connection != null && remoteBinder == null) {
+                return true
+            }
+            if (isBound && connection != null && remoteBinder?.isBinderAlive == false) {
+                releaseDeadBindingLocked()
+            }
+            return bindInternalLocked()
+        }
+    }
+
+    private fun bindInternalLocked(): Boolean {
+        if (connectSignal.isCompleted) {
+            connectSignal = CompletableDeferred()
+        }
         val intent = Intent(AlphaBinderContract.ACTION_AGENT_BROKER).apply {
             setPackage(AlphaBinderContract.CORE_PACKAGE)
         }
         val serviceConnection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                remoteBinder = service
+                val callback: ((String?) -> Unit)?
+                synchronized(bindLock) {
+                    if (!isBound || connection !== this) {
+                        return
+                    }
+                    remoteBinder = service
+                    callback = onConnectedCallback
+                    if (!connectSignal.isCompleted) {
+                        connectSignal.complete(service)
+                    }
+                }
                 val statusJson = service?.let { queryStatusJson(it) }
-                onConnected(statusJson)
+                callback?.invoke(statusJson)
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                remoteBinder = null
-                isBound = false
-                onDisconnected()
+                val callback: (() -> Unit)?
+                synchronized(bindLock) {
+                    if (connection !== this) return
+                    remoteBinder = null
+                    connectSignal = CompletableDeferred()
+                    callback = onDisconnectedCallback
+                }
+                callback?.invoke()
+            }
+
+            override fun onBindingDied(name: ComponentName?) {
+                val callback: (() -> Unit)?
+                val shouldRebind: Boolean
+                synchronized(bindLock) {
+                    if (connection !== this) return
+                    releaseDeadBindingLocked()
+                    callback = onDisconnectedCallback
+                    shouldRebind = wantsBinding
+                }
+                callback?.invoke()
+                if (shouldRebind) {
+                    synchronized(bindLock) {
+                        if (wantsBinding && !isBound) {
+                            bindInternalLocked()
+                        }
+                    }
+                }
+            }
+
+            override fun onNullBinding(name: ComponentName?) {
+                val callback: (() -> Unit)?
+                synchronized(bindLock) {
+                    if (connection !== this) return
+                    releaseDeadBindingLocked()
+                    if (!connectSignal.isCompleted) {
+                        connectSignal.complete(null)
+                    }
+                    callback = onDisconnectedCallback
+                }
+                callback?.invoke()
             }
         }
         return try {
@@ -933,28 +1009,121 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                 isBound = true
             } else {
                 runCatching { context.applicationContext.unbindService(serviceConnection) }
+                if (!connectSignal.isCompleted) {
+                    connectSignal.complete(null)
+                }
             }
             bound
         } catch (_: SecurityException) {
+            if (!connectSignal.isCompleted) {
+                connectSignal.complete(null)
+            }
             false
         } catch (_: IllegalArgumentException) {
+            if (!connectSignal.isCompleted) {
+                connectSignal.complete(null)
+            }
             false
+        }
+    }
+
+    private fun releaseDeadBindingLocked() {
+        val conn = connection
+        connection = null
+        isBound = false
+        remoteBinder = null
+        if (conn != null) {
+            runCatching { context.applicationContext.unbindService(conn) }
+        }
+        if (connectSignal.isCompleted) {
+            connectSignal = CompletableDeferred()
+        }
+    }
+
+    private suspend fun awaitLiveBinder(waitTimeoutMs: Long = 2_000L): IBinder? {
+        val current = remoteBinder
+        if (current != null && current.isBinderAlive) {
+            return current
+        }
+        val signal: CompletableDeferred<IBinder?>?
+        val callback: (() -> Unit)?
+        synchronized(bindLock) {
+            val fresh = remoteBinder
+            if (fresh != null && fresh.isBinderAlive) {
+                return fresh
+            }
+            if (fresh != null && !fresh.isBinderAlive) {
+                releaseDeadBindingLocked()
+                callback = onDisconnectedCallback
+            } else {
+                callback = null
+            }
+            if (!wantsBinding) {
+                signal = null
+            } else {
+                if (!isBound && !bindInternalLocked()) {
+                    signal = null
+                } else {
+                    signal = connectSignal
+                }
+            }
+        }
+        callback?.invoke()
+        val pending = signal ?: return null
+        val boundBinder = withTimeoutOrNull(waitTimeoutMs) { pending.await() }
+        return boundBinder?.takeIf { it.isBinderAlive }
+    }
+
+    private fun recoverDeadBinder(deadBinder: IBinder) {
+        val callback: (() -> Unit)?
+        val shouldRebind: Boolean
+        synchronized(bindLock) {
+            if (remoteBinder !== deadBinder) return
+            releaseDeadBindingLocked()
+            callback = onDisconnectedCallback
+            shouldRebind = wantsBinding
+        }
+        callback?.invoke()
+        if (shouldRebind) {
+            synchronized(bindLock) {
+                if (wantsBinding && !isBound) {
+                    bindInternalLocked()
+                }
+            }
         }
     }
 
     override fun unbind() {
-        val conn = connection ?: return
-        if (isBound) {
-            runCatching { context.applicationContext.unbindService(conn) }
+        synchronized(bindLock) {
+            wantsBinding = false
+            onConnectedCallback = null
+            onDisconnectedCallback = null
+            releaseDeadBindingLocked()
         }
-        remoteBinder = null
-        isBound = false
-        connection = null
     }
 
     override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame? {
-        val binder = remoteBinder ?: return null
-        if (!binder.isBinderAlive) return null
+        val binder = awaitLiveBinder(minOf(timeoutMs, 2_000L)) ?: return null
+        val firstAttempt = executeTransact(binder, frame, timeoutMs)
+        if (firstAttempt != null || !wantsBinding) {
+            return firstAttempt
+        }
+        if (binder.isBinderAlive) {
+            return null
+        }
+        val rebound = awaitLiveBinder(minOf(timeoutMs, 2_000L)) ?: return null
+        return executeTransact(rebound, frame, timeoutMs)
+    }
+
+    private suspend fun executeTransact(
+        binder: IBinder,
+        frame: BrokerRequestFrame,
+        timeoutMs: Long,
+    ): BrokerResponseFrame? {
+        if (!binder.isBinderAlive) {
+            recoverDeadBinder(binder)
+            return null
+        }
 
         val deferred = CompletableDeferred<BrokerResponseFrame?>()
         val callbackStub = object : Binder() {
@@ -1051,6 +1220,9 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                 val ok = binder.transact(AlphaBinderContract.TRANSACTION_REQUEST, data, reply, 0)
                 if (ok) reply.readException()
                 ok
+            } catch (_: DeadObjectException) {
+                recoverDeadBinder(binder)
+                false
             } catch (_: RemoteException) {
                 false
             } catch (_: SecurityException) {
