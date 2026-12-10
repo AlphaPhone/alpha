@@ -4067,9 +4067,9 @@
         "4ed4cebc7a11",
         "6046d9d640f9"
       ],
-      "Story: Move between Home and the apps / On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises": [
-        "e4ba533de251",
-        "bbb9854711cd",
+      "Story: Move between Home and the apps / On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises": [
+        "1fe52d33264d",
+        "7a07211fd80f",
         "6046d9d640f9"
       ],
       "Story: Move between Home and the apps / Back closes one layer: Ask Alpha by a step, then the app on top": [
@@ -4268,8 +4268,8 @@
         "66e9edd30bc6"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields": [
-        "03f3d94183ae",
-        "ae07c5d92831",
+        "3136486471d9",
+        "06e7b52aca4f",
         "2445c513751c"
       ],
       "Story: Tell my agent what my screen shows, and nothing more / A turn an agent refuses whole for a direct-request mode it does not know is sent once more without it": [
@@ -4356,13 +4356,13 @@
     },
     "spec/app/assistant/dock.md": {
       "@document": [
-        "20a7462d09cc"
+        "5b21ca554dff"
       ],
       "## Story: Drag Ask Alpha where I want it": [
-        "dcb407717b58"
+        "7b90ffd8ed8b"
       ],
       "Story: Drag Ask Alpha where I want it / A released drag lands on the bar, a sheet at a height, or the full screen": [
-        "17ef3ff1762b",
+        "a839b9a9cd85",
         "09787e8e9731",
         "6046d9d640f9"
       ],
@@ -4382,9 +4382,9 @@
         "00a731a2764f"
       ],
       "Story: Drag Ask Alpha where I want it / Pulled down from the bar or from typing, Ask Alpha rests on the bar": [
-        "7ebc35bf413c",
-        "a384c150f25c",
-        "00a731a2764f"
+        "e9f3593d7edd",
+        "3b251c0a1738",
+        "1dbba2235624"
       ],
       "Story: Drag Ask Alpha where I want it / A sheet keeps the height it was left at only between the two zones": [
         "e3b0c44298fc",
@@ -4394,7 +4394,7 @@
       "Story: Drag Ask Alpha where I want it / A short, slow pull of the bar or the pill leaves Ask Alpha where it was": [
         "1618bdfaa61a",
         "2d05f8dc93d9",
-        "1a1960fd009b"
+        "dfa3c083e483"
       ],
       "Story: Drag Ask Alpha where I want it / A sheet keeps the share of the screen it was left at": [
         "b71e50587d8e",
@@ -4405,9 +4405,9 @@
         "73364d22471e",
         "154f51adbf6d"
       ],
-      "Story: Drag Ask Alpha where I want it / The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether a resting bar was tucked to the pill, and whether a drag left the bar or pill in place": [
-        "bba19703e268",
-        "df7a48b11078",
+      "Story: Drag Ask Alpha where I want it / The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether the owner stowed Ask Alpha, and whether a drag left the bar or pill in place": [
+        "3168c5cb11d6",
+        "f5df503b2582",
         "b8fdae999acf"
       ],
       "Story: Drag Ask Alpha where I want it / What the simulator tries": [
@@ -4417,67 +4417,72 @@
       "Story: Drag Ask Alpha where I want it / A press starts one gesture, on Ask Alpha as it stands": [
         "e3b0c44298fc",
         "3d23ba8c6a34",
-        "29a7c56ff9a3"
+        "b6163f0787f6"
       ],
       "Story: Drag Ask Alpha where I want it / A drag released asks the shell once for where it landed, and keeps a sheet's height": [
         "a56e14f1e90a",
-        "e085cab49111",
-        "31c68adf9d09"
+        "246a93c13ad4",
+        "fab668414df6"
       ],
       "Story: Drag Ask Alpha where I want it / A press that did not move taps its control once": [
-        "e3b0c44298fc",
-        "4b26e5655187",
-        "29a7c56ff9a3"
+        "cc8c33e6e74d",
+        "2b3bb50cf836",
+        "b6163f0787f6"
       ],
       "Story: Drag Ask Alpha where I want it / An empty Browser composer can start a drag without taking focus": [
         "43674e6a5640",
         "3f089f13adaf",
-        "77945b02c677"
+        "28ffe9b71830"
       ],
       "Story: Drag Ask Alpha where I want it / A click of a control taps it, unless it is the late click of a gesture just ended": [
-        "e3b0c44298fc",
-        "42be5d70bfc0",
-        "29a7c56ff9a3"
+        "7af6edb6f0bd",
+        "a258f7f12118",
+        "b6163f0787f6"
+      ],
+      "Story: Drag Ask Alpha where I want it / A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet": [
+        "fd4ebe5fb5bc",
+        "e6ca4d017474",
+        "b6163f0787f6"
       ],
       "Story: Drag Ask Alpha where I want it / A gesture under the finger is dropped when the shell changes beneath it": [
-        "96d66b9651ba",
-        "a78afabdbfee",
-        "5f5b2f54d14e"
+        "b27e3c88c3ae",
+        "3212eeaf987d",
+        "76f2bb9d1799"
       ],
       "Story: Drag Ask Alpha where I want it / A bar or pill a drag left in place changes between them without an entrance until the sheet next opens": [
-        "aa659dab5f35",
+        "1e372af0e434",
         "38ad1abcb47b",
-        "a823abdbdf52"
+        "94518ed5c91a"
       ],
       "Story: Drag Ask Alpha where I want it / While voice owns Ask Alpha nothing drags it, a drag under way is let go, and it is dragged again once voice ends": [
-        "0c4817c81f48",
-        "103d7f086de8",
-        "5f5b2f54d14e"
+        "5a532a64c1a5",
+        "27f389781673",
+        "76f2bb9d1799"
       ],
       "Story: Drag Ask Alpha where I want it / Ask Alpha put away forgets the height its sheet was left at": [
-        "06aecbcee2b9",
-        "587547887bba",
-        "29a7c56ff9a3"
+        "2fd0e87bd27b",
+        "63cbde205490",
+        "b6163f0787f6"
       ],
       "Story: Drag Ask Alpha where I want it / One gesture asks the shell once, and only a drag released asks it to move": [
         "e3b0c44298fc",
         "34a40c4d21f9",
-        "29a7c56ff9a3"
+        "b6163f0787f6"
       ],
       "Story: Drag Ask Alpha where I want it / A press does one thing: a tap is never also a drag, and a late click never taps": [
         "26747c67079d",
         "a2335b50616f",
-        "29a7c56ff9a3"
+        "b6163f0787f6"
       ],
       "Story: Drag Ask Alpha where I want it / The dock's clock never goes back": [
         "6957a6c05354",
         "f40232852abb",
-        "31c68adf9d09"
+        "fab668414df6"
       ],
       "Story: Drag Ask Alpha where I want it / A drag can be under way, a sheet can keep its height, and a click can be ignored": [
-        "81b725f76848",
-        "94274f69afbb",
-        "29a7c56ff9a3"
+        "bfffe8341a72",
+        "8a80339a7e76",
+        "b6163f0787f6"
       ],
       "## Story: Type without losing the composer": [
         "b6e2bae2cd9e"
@@ -4512,12 +4517,17 @@
         "b8fdae999acf"
       ],
       "## Story: Keep the app's screen while Ask Alpha rests": [
-        "e901057598da"
+        "a0d39d9d4468"
       ],
       "Story: Keep the app's screen while Ask Alpha rests / Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet": [
-        "bfa22a7958b1",
-        "12cc6631f3b7",
-        "4fde675328e0"
+        "f8f414143013",
+        "b4d6252b4472",
+        "2770b71c5e41"
+      ],
+      "Story: Keep the app's screen while Ask Alpha rests / Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed": [
+        "b755488344b9",
+        "8f0eadf4819e",
+        "fe0dd9f744d9"
       ]
     },
     "spec/app/assistant/entry.md": {
