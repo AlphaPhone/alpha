@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
+import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentChannel;
@@ -255,8 +256,35 @@ public final class AlphaHeadlessDeviceActionClient {
         NotesRestoreOperation,
         SystemVolumeOperation,
         SystemAppearanceOperation,
-        SystemTextSizeOperation {
+        SystemTextSizeOperation,
+        ScreenPressOperation,
+        ScreenFillOperation {
         String type();
+    }
+
+    /** Parsed {@code screen_press} operation targeting a visible screen control by label. */
+    public record ScreenPressOperation(String label) implements DeviceOperation {
+        @Override public String type() {
+            return "screen_press";
+        }
+    }
+
+    /** Parsed {@code screen_fill} operation targeting a visible editable field by label. */
+    public record ScreenFillOperation(String label, String value) implements DeviceOperation {
+        @Override public String type() {
+            return "screen_fill";
+        }
+    }
+
+    /** Deterministic outcome for {@code screen_press} and {@code screen_fill} execution. */
+    public enum ScreenControlOutcome {
+        APPLIED,
+        NOT_FOUND,
+        AMBIGUOUS,
+        DISABLED,
+        PROTECTED,
+        UNCONFIRMED,
+        UNAVAILABLE
     }
 
     /** Parsed {@code sms_compose} operation from a pending client-device proposal. */
@@ -920,6 +948,14 @@ public final class AlphaHeadlessDeviceActionClient {
         default SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op) {
             return SystemTextSizeResult.unavailable();
         }
+
+        default ScreenControlOutcome pressScreenControl(String label) {
+            return ScreenControlOutcome.UNAVAILABLE;
+        }
+
+        default ScreenControlOutcome fillScreenControl(String label, String value) {
+            return ScreenControlOutcome.UNAVAILABLE;
+        }
     }
 
     private final KeyProvider keyProvider;
@@ -1491,6 +1527,8 @@ public final class AlphaHeadlessDeviceActionClient {
             case "system_volume" -> parseSystemVolumeOperation(operation);
             case "system_appearance" -> parseSystemAppearanceOperation(operation);
             case "system_text_size" -> parseSystemTextSizeOperation(operation);
+            case "screen_press" -> parseScreenPressOperation(operation);
+            case "screen_fill" -> parseScreenFillOperation(operation);
             default -> null;
         };
     }
@@ -1827,6 +1865,44 @@ public final class AlphaHeadlessDeviceActionClient {
         return new SystemTextSizeOperation(change, percent);
     }
 
+    private static ScreenPressOperation parseScreenPressOperation(JSONObject operation) {
+        String label = optTrimmedString(operation, "label");
+        if (label == null || label.length() > 200 || hasDisallowedControlChars(label, false)) {
+            return null;
+        }
+        return new ScreenPressOperation(label);
+    }
+
+    private static ScreenFillOperation parseScreenFillOperation(JSONObject operation) {
+        String label = optTrimmedString(operation, "label");
+        if (label == null || label.length() > 200 || hasDisallowedControlChars(label, false)) {
+            return null;
+        }
+        if (!operation.has("value") || operation.isNull("value")) {
+            return null;
+        }
+        Object rawValue = operation.opt("value");
+        if (!(rawValue instanceof String value) || value.length() > 4000 || hasDisallowedControlChars(value, true)) {
+            return null;
+        }
+        return new ScreenFillOperation(label, value);
+    }
+
+    private static boolean hasDisallowedControlChars(String text, boolean allowNewlineAndTab) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\u2028' || c == '\u2029' || c == 0x7F) {
+                return true;
+            }
+            if (c < 0x20) {
+                if (!allowNewlineAndTab || (c != '\n' && c != '\t')) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Surfaces the mandatory owner-review card for an SMS {@code proposal} and settles only after owner decision. */
     public CompletableFuture<ExecutionOutcome> reviewAndExecuteProposal(
         Rpc rpc,
@@ -2143,6 +2219,25 @@ public final class AlphaHeadlessDeviceActionClient {
             String target = size.percent() != null ? (size.percent() + "%") : size.change();
             return new ReviewPrompt("Change text size?", "Adjust text size (" + target + ").", "Apply", "Cancel");
         }
+        if (op instanceof ScreenPressOperation press) {
+            return new ReviewPrompt(
+                "Press on screen?",
+                "Press \"" + press.label() + "\" on the current screen.",
+                "Press",
+                "Cancel"
+            );
+        }
+        if (op instanceof ScreenFillOperation fill) {
+            String preview = fill.value().length() > 80
+                ? fill.value().substring(0, 80) + "..."
+                : fill.value();
+            return new ReviewPrompt(
+                "Fill screen field?",
+                "Enter text into \"" + fill.label() + "\":\n" + preview,
+                "Fill",
+                "Cancel"
+            );
+        }
         CalendarAvailabilityOperation avail = (CalendarAvailabilityOperation) op;
         return new ReviewPrompt(
             "Share calendar availability?",
@@ -2417,8 +2512,38 @@ public final class AlphaHeadlessDeviceActionClient {
                 new JSONObject().put("kind", "system_text_size").put("percent", res.percent()));
             return ExecutionOutcome.APPLIED;
         }
+        if (op instanceof ScreenPressOperation press) {
+            return executeScreenControl(rpc, state, id, digest, attemptId, "screen_press", press.label(),
+                actionExecutor.pressScreenControl(press.label()));
+        }
+        if (op instanceof ScreenFillOperation fill) {
+            return executeScreenControl(rpc, state, id, digest, attemptId, "screen_fill", fill.label(),
+                actionExecutor.fillScreenControl(fill.label(), fill.value()));
+        }
         postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
         return ExecutionOutcome.UNAVAILABLE;
+    }
+
+    private ExecutionOutcome executeScreenControl(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        String kind,
+        String label,
+        ScreenControlOutcome outcome
+    ) throws Exception {
+        ScreenControlOutcome resolved = outcome == null ? ScreenControlOutcome.UNAVAILABLE : outcome;
+        if (resolved == ScreenControlOutcome.APPLIED) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", kind).put("status", "applied").put("label", label));
+            return ExecutionOutcome.APPLIED;
+        }
+        String status = resolved.name().toLowerCase(Locale.ROOT);
+        postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+            new JSONObject().put("kind", kind).put("status", status).put("label", label));
+        return resolved == ScreenControlOutcome.NOT_FOUND ? ExecutionOutcome.NOT_FOUND : ExecutionOutcome.UNAVAILABLE;
     }
 
     private ExecutionOutcome executeSmsCompose(
@@ -3782,6 +3907,31 @@ public final class AlphaHeadlessDeviceActionClient {
             @Override public SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op) {
                 return applyAndroidSystemTextSize(appContext, op);
             }
+
+            @Override public ScreenControlOutcome pressScreenControl(String label) {
+                AlphaAccessibilityService service = AlphaAccessibilityService.live();
+                if (service == null) return ScreenControlOutcome.UNAVAILABLE;
+                return mapScreenControlOutcome(service.pressControlByLabel(label));
+            }
+
+            @Override public ScreenControlOutcome fillScreenControl(String label, String value) {
+                AlphaAccessibilityService service = AlphaAccessibilityService.live();
+                if (service == null) return ScreenControlOutcome.UNAVAILABLE;
+                return mapScreenControlOutcome(service.fillControlByLabel(label, value));
+            }
+        };
+    }
+
+    private static ScreenControlOutcome mapScreenControlOutcome(AlphaAccessibilityService.NamedControlOutcome outcome) {
+        if (outcome == null) return ScreenControlOutcome.UNAVAILABLE;
+        return switch (outcome) {
+            case APPLIED -> ScreenControlOutcome.APPLIED;
+            case NOT_FOUND -> ScreenControlOutcome.NOT_FOUND;
+            case AMBIGUOUS -> ScreenControlOutcome.AMBIGUOUS;
+            case DISABLED -> ScreenControlOutcome.DISABLED;
+            case PROTECTED -> ScreenControlOutcome.PROTECTED;
+            case UNCONFIRMED -> ScreenControlOutcome.UNCONFIRMED;
+            case UNAVAILABLE -> ScreenControlOutcome.UNAVAILABLE;
         };
     }
 

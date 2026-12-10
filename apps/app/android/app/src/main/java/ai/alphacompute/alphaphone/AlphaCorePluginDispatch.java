@@ -1141,6 +1141,41 @@ public final class AlphaCorePluginDispatch {
                     resolve.accept(out);
                 }
                 case "crossAppStatus" -> resolve.accept(AlphaNotificationsPlugin.MIRROR.status(context));
+                case "notificationApps" -> resolve.accept(
+                    new JSONObject().put("apps", AlphaNotificationsPlugin.MIRROR.apps(context))
+                );
+                case "setNotificationPolicy" -> resolve.accept(
+                    AlphaNotificationsPlugin.MIRROR.update(context, options != null ? options : new JSONObject())
+                );
+                case "resumeCrossApp" -> resolve.accept(
+                    AlphaNotificationsPlugin.MIRROR.resumeAt(
+                        context,
+                        options != null ? options.optString("expectedRevision", "") : ""
+                    )
+                );
+                case "pauseCrossApp" -> {
+                    boolean paused = options == null || options.optBoolean("paused", true);
+                    AlphaNotificationsPlugin.MIRROR.pause(context, paused);
+                    resolve.accept(AlphaNotificationsPlugin.MIRROR.status(context));
+                }
+                case "clearNotificationHistory" -> {
+                    String expectedRevision = options != null ? options.optString("expectedRevision", "") : "";
+                    AlphaNotificationsPlugin.MIRROR.clearHistoryBoundary(context, expectedRevision);
+                    resolve.accept(AlphaNotificationsPlugin.MIRROR.status(context));
+                }
+                case "openNotificationAccess" -> {
+                    Intent intent = new Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    boolean opened = false;
+                    try {
+                        if (intent.resolveActivity(context.getPackageManager()) != null) {
+                            context.startActivity(intent);
+                            opened = true;
+                        }
+                    } catch (RuntimeException ignored) {
+                    }
+                    resolve.accept(jsonPair("opened", opened));
+                }
                 case "list" -> {
                     JSONArray items = new JSONArray();
                     boolean locked = !AlphaAssistActivity.unlocked(context);

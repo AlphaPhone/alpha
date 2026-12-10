@@ -869,6 +869,149 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return observedText != null && requestedText.contentEquals(observedText);
     }
 
+    /** Outcome of executing a named screen_press or screen_fill control action. */
+    public enum NamedControlOutcome {
+        APPLIED,
+        NOT_FOUND,
+        AMBIGUOUS,
+        DISABLED,
+        PROTECTED,
+        UNCONFIRMED,
+        UNAVAILABLE
+    }
+
+    /** Result of resolving a unique foreground control node by visible label. */
+    public static final class ControlMatchResult {
+        public final NamedControlOutcome outcome;
+        public final String nodeId;
+
+        ControlMatchResult(NamedControlOutcome outcome, String nodeId) {
+            this.outcome = outcome;
+            this.nodeId = nodeId;
+        }
+    }
+
+    /** Resolves a unique visible non-sensitive control node matching {@code rawLabel}. */
+    public static ControlMatchResult matchControlByLabel(
+        List<SerializedNode> nodes,
+        String rawLabel,
+        boolean requireEditable
+    ) {
+        String target = normalizeControlLabel(rawLabel);
+        if (target.isEmpty() || nodes == null || nodes.isEmpty()) {
+            return new ControlMatchResult(NamedControlOutcome.NOT_FOUND, null);
+        }
+        String eligibleNodeId = null;
+        int eligibleCount = 0;
+        int ineligibleCount = 0;
+        for (SerializedNode node : nodes) {
+            if (node == null || node.sensitive || node.nodeId == null || node.nodeId.isEmpty()) {
+                continue;
+            }
+            if (!matchesNodeLabel(node, target, requireEditable)) {
+                continue;
+            }
+            boolean eligible = requireEditable ? node.editable : node.clickable;
+            if (eligible) {
+                eligibleCount++;
+                eligibleNodeId = node.nodeId;
+            } else {
+                ineligibleCount++;
+            }
+        }
+        if (eligibleCount == 1) {
+            return new ControlMatchResult(NamedControlOutcome.APPLIED, eligibleNodeId);
+        }
+        if (eligibleCount > 1) {
+            return new ControlMatchResult(NamedControlOutcome.AMBIGUOUS, null);
+        }
+        if (ineligibleCount > 0) {
+            return new ControlMatchResult(NamedControlOutcome.DISABLED, null);
+        }
+        return new ControlMatchResult(NamedControlOutcome.NOT_FOUND, null);
+    }
+
+    private static boolean matchesNodeLabel(SerializedNode node, String normalizedTarget, boolean requireEditable) {
+        if (normalizedTarget.equals(normalizeControlLabel(node.text))) {
+            return true;
+        }
+        if (normalizedTarget.equals(normalizeControlLabel(node.contentDescription))) {
+            return true;
+        }
+        if (requireEditable || (normalizeControlLabel(node.text).isEmpty() && normalizeControlLabel(node.contentDescription).isEmpty())) {
+            return normalizedTarget.equals(normalizeControlLabel(node.hintText));
+        }
+        return false;
+    }
+
+    private static String normalizeControlLabel(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(trimmed.length());
+        boolean prevSpace = false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (Character.isWhitespace(c)) {
+                if (!prevSpace) {
+                    sb.append(' ');
+                    prevSpace = true;
+                }
+            } else {
+                sb.append(Character.toLowerCase(c));
+                prevSpace = false;
+            }
+        }
+        return sb.toString();
+    }
+
+    /** Presses one unique visible clickable control matching {@code label} on a clear foreground screen. */
+    public NamedControlOutcome pressControlByLabel(String label) {
+        CapturedObservation obs = captureObservation(false, 80);
+        if (obs == null || obs.packageName == null || obs.packageName.isEmpty()) {
+            return NamedControlOutcome.UNAVAILABLE;
+        }
+        if (obs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear
+            || AlphaControlPolicy.isBlockedTarget(obs.packageName, obs.activityName)) {
+            return NamedControlOutcome.PROTECTED;
+        }
+        ControlMatchResult match = matchControlByLabel(obs.nodes, label, false);
+        if (match.nodeId == null) {
+            return match.outcome;
+        }
+        NamedPressOutcome outcome = clickNode(match.nodeId, false, obs.packageName, obs.localRevision, () -> false);
+        return switch (outcome) {
+            case ACCEPTED -> NamedControlOutcome.APPLIED;
+            case REFUSED -> NamedControlOutcome.DISABLED;
+            case UNCONFIRMED -> NamedControlOutcome.UNCONFIRMED;
+        };
+    }
+
+    /** Fills one unique visible editable field matching {@code label} on a clear foreground screen. */
+    public NamedControlOutcome fillControlByLabel(String label, String value) {
+        if (value == null) {
+            return NamedControlOutcome.DISABLED;
+        }
+        CapturedObservation obs = captureObservation(false, 80);
+        if (obs == null || obs.packageName == null || obs.packageName.isEmpty()) {
+            return NamedControlOutcome.UNAVAILABLE;
+        }
+        if (obs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear
+            || AlphaControlPolicy.isBlockedTarget(obs.packageName, obs.activityName)) {
+            return NamedControlOutcome.PROTECTED;
+        }
+        ControlMatchResult match = matchControlByLabel(obs.nodes, label, true);
+        if (match.nodeId == null) {
+            return match.outcome;
+        }
+        TextFillOutcome outcome = setNodeText(match.nodeId, value, obs.packageName, obs.localRevision, () -> false);
+        return switch (outcome) {
+            case VERIFIED -> NamedControlOutcome.APPLIED;
+            case REFUSED -> NamedControlOutcome.DISABLED;
+            case UNCONFIRMED -> NamedControlOutcome.UNCONFIRMED;
+        };
+    }
+
     /** Scroll a cached container node or the active viewport along the requested direction. */
     public boolean scrollNode(String nodeId, String direction) {
         int action = ("up".equals(direction) || "left".equals(direction))
