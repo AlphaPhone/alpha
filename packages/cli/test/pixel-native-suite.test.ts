@@ -412,11 +412,11 @@ describe("pixel-native-suite", () => {
     ]);
 
     expect(widgets.map((entry) => [entry.screen, entry.x, entry.y, entry.spanX, entry.spanY, entry.className])).toEqual([
-      ["0", "0", "0", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
-      ["1", "0", "0", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
-      ["1", "0", "2", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
-      ["2", "0", "0", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
-      ["2", "0", "2", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider"],
+      ["0", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
+      ["1", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
+      ["1", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
+      ["2", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
+      ["2", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider"],
     ]);
 
     const occupied = new Set<string>();
@@ -450,31 +450,31 @@ describe("pixel-native-suite", () => {
       .filter((entry) => entry.container !== "-101" && entry.screen === "0")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page0Apps).toEqual([
-      ["2", "0", "ai.alphacompute.native.notes"],
-      ["2", "1", "ai.alphacompute.native.calendar"],
-      ["2", "2", "ai.alphacompute.native.inbox"],
-      ["2", "3", "ai.alphacompute.native.maps"],
-      ["2", "4", "ai.alphacompute.native.photos"],
-      ["3", "0", "ai.alphacompute.native.telegram"],
-      ["3", "1", "ai.alphacompute.native.slack"],
-      ["3", "2", "ai.alphacompute.native.assistant"],
-      ["3", "3", "ai.alphacompute.native.clock"],
-      ["3", "4", "ai.alphacompute.os.settings"],
+      ["1", "0", "ai.alphacompute.native.notes"],
+      ["1", "1", "ai.alphacompute.native.calendar"],
+      ["1", "2", "ai.alphacompute.native.inbox"],
+      ["1", "3", "ai.alphacompute.native.maps"],
+      ["1", "4", "ai.alphacompute.native.photos"],
+      ["2", "0", "ai.alphacompute.native.telegram"],
+      ["2", "1", "ai.alphacompute.native.slack"],
+      ["2", "2", "ai.alphacompute.native.assistant"],
+      ["2", "3", "ai.alphacompute.native.clock"],
+      ["2", "4", "ai.alphacompute.os.settings"],
     ]);
 
     const page1Apps = favorites
       .filter((entry) => entry.container !== "-101" && entry.screen === "1")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page1Apps).toEqual([
-      ["4", "0", "ai.alphacompute.native.reminders"],
-      ["4", "1", "ai.alphacompute.native.files"],
+      ["2", "0", "ai.alphacompute.native.reminders"],
+      ["2", "1", "ai.alphacompute.native.files"],
     ]);
 
     const page2Apps = favorites
       .filter((entry) => entry.container !== "-101" && entry.screen === "2")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page2Apps).toEqual([
-      ["4", "0", "ai.alphacompute.native.workflows"],
+      ["2", "0", "ai.alphacompute.native.workflows"],
     ]);
 
     const launcherOverlayConfig = readFileSync(

@@ -966,7 +966,7 @@ class NativeSuitePlanTest(unittest.TestCase):
         )
         self.assertEqual(
             widgets["ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
-            (0, 0, 0, 5, 2),
+            (0, 0, 0, 5, 1),
         )
         for col in range(cols):
             self.assertNotIn((0, col, 4), occupied_desktop, f"page 0 row 4 col {col} must stay clear above hotseat")

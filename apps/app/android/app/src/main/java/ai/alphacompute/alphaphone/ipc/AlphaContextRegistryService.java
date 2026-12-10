@@ -263,11 +263,19 @@ public final class AlphaContextRegistryService extends Service {
 
     /** Whether the current Core registry has a live signed app that keeps its own bottom bar. */
     public static boolean hasForegroundAppBarOwner() {
+        return !currentForegroundAppBarOwnerPackage().isEmpty();
+    }
+
+    /** Package name of the live signed app that owns a foreground bottom bar, or empty string if none. */
+    public static String currentForegroundAppBarOwnerPackage() {
         AlphaContextRegistryService instance = liveInstance;
-        if (instance == null) return false;
+        if (instance == null) return "";
         synchronized (instance.appBarLock) {
             ForegroundAppBarOwner owner = instance.foregroundAppBarOwner;
-            return liveInstance == instance && owner != null && owner.token().isBinderAlive();
+            if (liveInstance != instance || owner == null || !owner.token().isBinderAlive()) {
+                return "";
+            }
+            return owner.packageName() == null ? "" : owner.packageName();
         }
     }
 
