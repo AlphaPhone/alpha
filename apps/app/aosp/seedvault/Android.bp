@@ -1,0 +1,28 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+runtime_resource_overlay {
+    name: "AlphaSeedvaultBackupOverlay",
+    manifest: "manifests/AlphaSeedvaultBackupOverlay.xml",
+    resource_dirs: ["overlay/frameworks/base/packages/SettingsProvider/res"],
+    system_ext_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+prebuilt_etc {
+    name: "AlphaSeedvaultPrivappPermissions",
+    src: "privapp-permissions-seedvault.xml",
+    sub_dir: "permissions",
+    filename_from_src: true,
+    system_ext_specific: true,
+}
+
+prebuilt_etc {
+    name: "AlphaSeedvaultSysconfig",
+    src: "sysconfig-seedvault.xml",
+    sub_dir: "sysconfig",
+    filename_from_src: true,
+    system_ext_specific: true,
+}

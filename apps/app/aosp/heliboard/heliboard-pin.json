@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "description": "Pinned GPL-3.0 official HeliBoard release APK and fail-closed verification metadata for Alpha OS Android 17 OLED default keyboard integration. Zero APK binaries are stored in Git.",
+  "androidRelease": "17",
+  "aospTag": "android-17.0.0_r1",
+  "license": "GPL-3.0",
+  "licenseUrl": "https://github.com/HeliBorg/HeliBoard/blob/v4.2/LICENSE",
+  "sourceUrl": "https://github.com/HeliBorg/HeliBoard",
+  "sourceTag": "v4.2",
+  "sourceCommit": "0c60dffb03a4e2e7a37cb82210f5299f93c03979",
+  "failClosed": true,
+  "binariesInRepo": false,
+  "release": {
+    "version": "4.2",
+    "versionCode": 4201,
+    "minSdkVersion": 21,
+    "targetSdkVersion": 37,
+    "packageName": "helium314.keyboard",
+    "imeServiceClass": "helium314.keyboard.latin.LatinIME",
+    "imeComponent": "helium314.keyboard/helium314.keyboard.latin.LatinIME",
+    "spellCheckerComponent": "helium314.keyboard/helium314.keyboard.latin.spellcheck.AndroidSpellCheckerService",
+    "fallbackImePackage": "com.android.inputmethod.latin",
+    "fallbackImeComponent": "com.android.inputmethod.latin/.LatinIME",
+    "apkFileName": "HeliBoard_4.2-release.apk",
+    "url": "https://github.com/HeliBorg/HeliBoard/releases/download/v4.2/HeliBoard_4.2-release.apk",
+    "sizeBytes": 22431797,
+    "apkSha256": "69b2b2fb349934371b1ed2d3569541cc0bda987f8aaf5eb5f5b157961f76de86",
+    "signingCertSha256": "5ec0a5313aa43558ee75b20b58ccd8194cdbf066df94a43ba288d933d60b86ce",
+    "signingSubjectDn": "CN=Helium314, OU=Unknown, O=HeliBoard, L=Unknown, ST=Unknown, C=Unknown",
+    "targetPath": "external/heliboard",
+    "targetApkName": "HeliBoard.apk",
+    "expectedModule": "HeliBoard"
+  },
+  "verificationPolicy": {
+    "failClosed": true,
+    "allowUnverifiedFallback": false,
+    "categoryHomeForbidden": true,
+    "internetPermissionForbidden": true,
+    "preserveLatinImeFallback": true,
+    "requireSingleSigner": true,
+    "targetPartition": "/product/app"
+  }
+}

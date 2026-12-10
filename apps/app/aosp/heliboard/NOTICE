@@ -1,0 +1,16 @@
+HeliBoard (helium314.keyboard)
+Upstream Project: https://github.com/HeliBorg/HeliBoard
+Pinned Release Tag: v4.2
+Pinned Source Commit: 0c60dffb03a4e2e7a37cb82210f5299f93c03979
+Release APK: HeliBoard_4.2-release.apk
+APK SHA-256: 69b2b2fb349934371b1ed2d3569541cc0bda987f8aaf5eb5f5b157961f76de86
+Signing Certificate SHA-256: 5ec0a5313aa43558ee75b20b58ccd8194cdbf066df94a43ba288d933d60b86ce
+
+License: GNU General Public License v3.0 (GPL-3.0)
+Full license text: https://github.com/HeliBorg/HeliBoard/blob/v4.2/LICENSE
+
+This Alpha OS image includes the unmodified official upstream HeliBoard APK
+signed by the upstream HeliBoard maintainer and verified against its pinned
+SHA-256 digest and signing certificate at image build time. Corresponding
+source code for version 4.2 is available at the upstream repository and tag
+listed above under the terms of GPL-3.0.

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="keyboard_background_dark">#FF000000</color>
+    <color name="keyboard_background_lxx_dark_border">#FF000000</color>
+    <color name="key_background_normal_lxx_dark_border">#FF1A1A1A</color>
+    <color name="key_background_functional_lxx_dark_border">#FF121212</color>
+    <color name="highlight_color_lxx_dark">#FF0000FF</color>
+    <color name="gesture_trail_color_lxx_dark">#FF0000FF</color>
+    <color name="highlight_color_lxx_light">#FF0000FF</color>
+    <color name="gesture_trail_color_lxx_light">#FF0000FF</color>
+</resources>

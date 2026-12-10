@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="ai.alphacompute.alpha.overlay.heliboard.oled">
+    <application android:hasCode="false"/>
+    <overlay android:targetPackage="helium314.keyboard" android:isStatic="true" android:priority="1000"/>
+</manifest>

@@ -1,0 +1,29 @@
+package {
+    default_applicable_licenses: ["Android-Apache-2.0"],
+}
+
+runtime_resource_overlay {
+    name: "AlphaHeliBoardImeOverlay",
+    manifest: "manifests/AlphaHeliBoardImeOverlay.xml",
+    resource_dirs: ["overlay/frameworks/base/core/res/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+runtime_resource_overlay {
+    name: "AlphaHeliBoardOledOverlay",
+    manifest: "manifests/AlphaHeliBoardOledOverlay.xml",
+    resource_dirs: ["overlay/helium314/keyboard/res"],
+    product_specific: true,
+    certificate: "platform",
+    sdk_version: "current",
+}
+
+prebuilt_etc {
+    name: "AlphaHeliBoardLicenseNotice",
+    src: "NOTICE",
+    sub_dir: "legal/heliboard",
+    filename_from_src: true,
+    product_specific: true,
+}
