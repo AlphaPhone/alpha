@@ -20,7 +20,13 @@ export const SYSTEMUI_SECURE_CAMERA_OVERLAY_REL = "branding/overlay/frameworks/b
 export const NATIVE_CAMERA_PACKAGE = "ai.alphacompute.native.camera";
 
 /** Alpha OS platform modules staged alongside Launcher3 and the native app suite on Pixel 10a. */
-export const PIXEL_NATIVE_PLATFORM_MODULES = ["control-bridge", "sandboxed-play", "themes"] as const;
+export const PIXEL_NATIVE_PLATFORM_MODULES = [
+  "control-bridge",
+  "sandboxed-play",
+  "themes",
+  "heliboard",
+  "seedvault",
+] as const;
 
 /** Pure-native Alpha NEXT APK descriptor for production Pixel 10a suite staging. */
 export interface NativeSuiteEntry {
@@ -796,6 +802,8 @@ function writeSuiteMakefile(suiteOut: string, thinApps: readonly ThinSuiteApp[],
     "$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)",
+    "$(call inherit-product, $(alpha_next_suite_dir)/heliboard/heliboard.mk)",
+    "$(call inherit-product, $(alpha_next_suite_dir)/seedvault/seedvault.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/native-suite/native-suite.mk)",
     "",
   ];
@@ -856,7 +864,7 @@ export function applyVerifiedSourcePatch(
 }
 
 /** Platform modules whose sources are checked before they are staged into an image. */
-export type CheckedPlatformModule = "control-bridge" | "sandboxed-play";
+export type CheckedPlatformModule = "control-bridge" | "sandboxed-play" | "heliboard" | "seedvault";
 
 const PLATFORM_MODULE_FILES: Readonly<Record<CheckedPlatformModule, readonly string[]>> = {
   "control-bridge": [
@@ -879,6 +887,28 @@ const PLATFORM_MODULE_FILES: Readonly<Record<CheckedPlatformModule, readonly str
     "installer/AndroidManifest.xml",
     "installer/src/ai/alphacompute/playinstaller/PlayPackageVerifier.java",
     "installer/src/ai/alphacompute/playinstaller/AlphaPlayInstallerService.java",
+  ],
+  heliboard: [
+    "Android.bp",
+    "heliboard.mk",
+    "heliboard-pin.json",
+    "fetch-heliboard.py",
+    "NOTICE",
+    "manifests/AlphaHeliBoardImeOverlay.xml",
+    "manifests/AlphaHeliBoardOledOverlay.xml",
+    "overlay/frameworks/base/core/res/res/values/config.xml",
+    "overlay/helium314/keyboard/res/values/colors.xml",
+    "overlay/helium314/keyboard/res/values-night/colors.xml",
+  ],
+  seedvault: [
+    "Android.bp",
+    "seedvault.mk",
+    "seedvault-pin.json",
+    "fetch-seedvault.py",
+    "privapp-permissions-seedvault.xml",
+    "sysconfig-seedvault.xml",
+    "manifests/AlphaSeedvaultBackupOverlay.xml",
+    "overlay/frameworks/base/packages/SettingsProvider/res/values/defaults.xml",
   ],
 };
 
@@ -946,20 +976,123 @@ function sandboxedPlayProblems(moduleDir: string): string[] {
   ];
 }
 
-/** Checks a control-bridge or sandboxed-play source directory: its files are all there, and it keeps the image's network, signer and Google-privilege refusals. */
+function heliboardPinProblems(pin: unknown): string[] {
+  const problems = placeholderCount(pin) > 0 ? ["heliboard-pin.json contains placeholder values"] : [];
+  if (!isRecord(pin) || pin.schemaVersion !== 1 || pin.failClosed !== true || pin.binariesInRepo !== false) {
+    return [...problems, "heliboard-pin.json must declare schemaVersion 1, failClosed true, binariesInRepo false"];
+  }
+  if (typeof pin.sourceCommit !== "string" || !HEX_40.test(pin.sourceCommit)) {
+    problems.push("heliboard-pin.json must pin a 40-char sourceCommit");
+  }
+  if (!isRecord(pin.release)) return [...problems, "heliboard-pin.json must declare release"];
+  const rel = pin.release;
+  if (rel.packageName !== "helium314.keyboard") {
+    problems.push("heliboard-pin.json release.packageName must be helium314.keyboard");
+  }
+  if (rel.imeComponent !== "helium314.keyboard/helium314.keyboard.latin.LatinIME") {
+    problems.push("heliboard-pin.json release.imeComponent mismatch");
+  }
+  if (typeof rel.url !== "string" || !rel.url.startsWith("https://github.com/HeliBorg/HeliBoard/releases/download/")) {
+    problems.push("heliboard-pin.json release.url must point to official HeliBoard GitHub releases");
+  }
+  if (typeof rel.apkSha256 !== "string" || !SHA256_RE.test(rel.apkSha256)) {
+    problems.push("heliboard-pin.json release.apkSha256 must be a 64-char hex sha256");
+  }
+  if (typeof rel.signingCertSha256 !== "string" || !SHA256_RE.test(rel.signingCertSha256)) {
+    problems.push("heliboard-pin.json release.signingCertSha256 must be a 64-char hex sha256");
+  }
+  if (!isRecord(pin.verificationPolicy) || pin.verificationPolicy.categoryHomeForbidden !== true
+    || pin.verificationPolicy.internetPermissionForbidden !== true
+    || pin.verificationPolicy.preserveLatinImeFallback !== true) {
+    problems.push("heliboard-pin.json verificationPolicy must forbid CATEGORY_HOME and INTERNET and preserve LatinIME fallback");
+  }
+  return problems;
+}
+
+function heliboardProblems(moduleDir: string): string[] {
+  const bp = readFileSync(path.join(moduleDir, "Android.bp"), "utf8");
+  const problems: string[] = [];
+  if (bp.includes("LatinIME")) {
+    problems.push("heliboard Android.bp must preserve LatinIME fallback without overriding it");
+  }
+  const notice = readFileSync(path.join(moduleDir, "NOTICE"), "utf8");
+  if (!notice.includes("GPL-3.0")) {
+    problems.push("heliboard NOTICE must include GPL-3.0 license attribution");
+  }
+  return [
+    ...problems,
+    ...heliboardPinProblems(JSON.parse(readFileSync(path.join(moduleDir, "heliboard-pin.json"), "utf8")) as unknown),
+  ];
+}
+
+function seedvaultPinProblems(pin: unknown): string[] {
+  const problems = placeholderCount(pin) > 0 ? ["seedvault-pin.json contains placeholder values"] : [];
+  if (!isRecord(pin) || pin.schemaVersion !== 1 || pin.failClosed !== true || pin.proprietaryBinariesInRepo !== false) {
+    return [...problems, "seedvault-pin.json must declare schemaVersion 1, failClosed true, proprietaryBinariesInRepo false"];
+  }
+  if (pin.packageName !== "com.stevesoltys.seedvault") {
+    problems.push("seedvault-pin.json packageName must be com.stevesoltys.seedvault");
+  }
+  if (pin.backupTransportService !== "com.stevesoltys.seedvault/.transport.ConfigurableBackupTransportService") {
+    problems.push("seedvault-pin.json backupTransportService mismatch");
+  }
+  if (!isRecord(pin.repositories)) return [...problems, "seedvault-pin.json must declare repositories"];
+  const entry = pin.repositories.Seedvault;
+  if (!isRecord(entry) || typeof entry.commit !== "string" || !HEX_40.test(entry.commit)
+    || !Array.isArray(entry.verifiedFiles) || entry.verifiedFiles.length === 0) {
+    problems.push("seedvault-pin.json repository Seedvault must pin a 40-char commit and verifiedFiles");
+    return problems;
+  }
+  for (const verified of entry.verifiedFiles as readonly unknown[]) {
+    if (!isRecord(verified) || typeof verified.sha256 !== "string" || !SHA256_RE.test(verified.sha256)) {
+      problems.push("seedvault-pin.json repository Seedvault has invalid verifiedFiles sha256");
+    }
+  }
+  return problems;
+}
+
+function seedvaultProblems(moduleDir: string): string[] {
+  const privapp = readFileSync(path.join(moduleDir, "privapp-permissions-seedvault.xml"), "utf8");
+  const sysconfig = readFileSync(path.join(moduleDir, "sysconfig-seedvault.xml"), "utf8");
+  const problems: string[] = [];
+  if (privapp.includes("com.google.android") || privapp.includes("com.android.vending")) {
+    problems.push("seedvault privapp-permissions must never grant privileges to Google packages");
+  }
+  if (!privapp.includes('package="com.stevesoltys.seedvault"')) {
+    problems.push("seedvault privapp-permissions must declare com.stevesoltys.seedvault");
+  }
+  if (!sysconfig.includes("com.stevesoltys.seedvault/.transport.ConfigurableBackupTransportService")) {
+    problems.push("seedvault sysconfig must whitelist ConfigurableBackupTransportService");
+  }
+  return [
+    ...problems,
+    ...seedvaultPinProblems(JSON.parse(readFileSync(path.join(moduleDir, "seedvault-pin.json"), "utf8")) as unknown),
+  ];
+}
+
+/** Checks a platform module source directory: its files are all there, zero binaries in repo, and security invariants hold. */
 export function checkPlatformModule(
   module: CheckedPlatformModule,
   moduleDir: string,
   signerSha256: string,
 ): { readonly present: boolean; readonly problems: readonly string[] } {
   const missing = PLATFORM_MODULE_FILES[module].filter((relative) => !existsSync(path.join(moduleDir, relative)));
-  const binaries = module === "sandboxed-play" && existsSync(moduleDir)
+  const forbidBinaries = module === "sandboxed-play" || module === "heliboard" || module === "seedvault";
+  const binaries = forbidBinaries && existsSync(moduleDir)
     ? readdirSync(moduleDir, { recursive: true, withFileTypes: true })
       .filter((entry) => entry.isFile() && FORBIDDEN_BINARY_EXTENSIONS.some((suffix) => entry.name.toLowerCase().endsWith(suffix)))
-      .map((entry) => `sandboxed-play must not contain binary artifact ${path.join(entry.parentPath, entry.name)}`)
+      .map((entry) => `${module} must not contain binary artifact ${path.join(entry.parentPath, entry.name)}`)
     : [];
   const present = missing.length === 0;
-  const content = !present ? [] : module === "control-bridge" ? controlBridgeProblems(moduleDir, signerSha256) : sandboxedPlayProblems(moduleDir);
+  const content = !present
+    ? []
+    : module === "control-bridge"
+      ? controlBridgeProblems(moduleDir, signerSha256)
+      : module === "sandboxed-play"
+        ? sandboxedPlayProblems(moduleDir)
+        : module === "heliboard"
+          ? heliboardProblems(moduleDir)
+          : seedvaultProblems(moduleDir);
   return { present, problems: [...missing.map((relative) => `${module} missing ${relative}`), ...binaries, ...content] };
 }
 
@@ -971,7 +1104,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     throw new Error("Invalid signerSha256 in release-signer.json");
   }
   const signerSha256 = expectedSigner.toLowerCase();
-  const moduleProblems = (["control-bridge", "sandboxed-play"] as const)
+  const moduleProblems = (["control-bridge", "sandboxed-play", "heliboard", "seedvault"] as const)
     .flatMap((module) => checkPlatformModule(module, path.join(options.repoRoot, "apps/app/aosp", module), signerSha256).problems);
   if (moduleProblems.length > 0) throw new Error(`Refusing Pixel platform modules: ${moduleProblems.join("; ")}`);
   const { active: thinApps, skippedIds } = readThinSuiteApps(options.repoRoot);

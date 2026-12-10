@@ -274,6 +274,8 @@ describe("pixel-native-suite", () => {
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/heliboard/heliboard.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/seedvault/seedvault.mk)");
     expect(suiteMk).not.toContain("overlay/config/config.xml");
     expect(existsSync(path.join(stagedDir, "alpha-next-suite/overlay-config/config.xml"))).toBe(false);
     for (const platformModule of PIXEL_NATIVE_PLATFORM_MODULES) {
@@ -373,6 +375,19 @@ describe("pixel-native-suite", () => {
     expect(checkPlatformModule("control-bridge", controlBridge, signerSha256).problems).toEqual(["control-bridge manifest must not request INTERNET"]);
     expect(checkPlatformModule("sandboxed-play", sandboxedPlay, signerSha256).problems)
       .toEqual([`sandboxed-play must not contain binary artifact ${path.join(sandboxedPlay, "GmsCore.apk")}`]);
+
+    const heliboard = path.join(root, "heliboard");
+    const seedvault = path.join(root, "seedvault");
+    cpSync(path.join(repoRoot, "apps/app/aosp/heliboard"), heliboard, { recursive: true });
+    cpSync(path.join(repoRoot, "apps/app/aosp/seedvault"), seedvault, { recursive: true });
+    expect(checkPlatformModule("heliboard", heliboard, signerSha256).problems).toEqual([]);
+    expect(checkPlatformModule("seedvault", seedvault, signerSha256).problems).toEqual([]);
+    writeFileSync(path.join(heliboard, "HeliBoard.apk"), "");
+    expect(checkPlatformModule("heliboard", heliboard, signerSha256).problems)
+      .toEqual([`heliboard must not contain binary artifact ${path.join(heliboard, "HeliBoard.apk")}`]);
+    writeFileSync(path.join(seedvault, "Seedvault.apk"), "");
+    expect(checkPlatformModule("seedvault", seedvault, signerSha256).problems)
+      .toEqual([`seedvault must not contain binary artifact ${path.join(seedvault, "Seedvault.apk")}`]);
   });
 
   it("curates the 5-column Launcher3 hotseat, pre-placed native widgets, top-down page 0 layout, disabled discovery bounce, and Ink Dark framework defaults", () => {

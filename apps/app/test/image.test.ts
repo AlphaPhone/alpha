@@ -2941,7 +2941,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const fakeApksigner = join(directory, "fake-apksigner");
     writeFileSync(fakeApksigner, `#!${process.execPath}\nprocess.stdout.write("Signer #1 certificate SHA-256 digest: ${sharedSigner}\\n");\n`, { mode: 0o755 });
 
-    const validated = await run("suite", "validate", "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui");
+    const validated = await run(
+      "suite", "validate", "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play",
+      "--with-themes", "--with-heliboard", "--with-seedvault", "--with-native-ui",
+    );
     expect(validated).toMatchObject({
       ok: true,
       value: {
@@ -2949,7 +2952,11 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
         thinAppCount: 0,
         nativeAppCount: 21,
         skippedThinAppIds: allThinIds,
-        modules: { nativeSuite: { enabled: true, present: true } },
+        modules: {
+          heliboard: { enabled: true, present: true },
+          seedvault: { enabled: true, present: true },
+          nativeSuite: { enabled: true, present: true },
+        },
       },
     });
     const releaseSignerSha256 = (validated.ok ? (validated.value as { signerSha256?: string }).signerSha256 : undefined) ?? "";
@@ -2959,7 +2966,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const staged = await run(
       "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
       "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner,
-      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes", "--with-native-ui",
+      "--with-launcher3", "--with-control-bridge", "--with-sandboxed-play", "--with-themes",
+      "--with-heliboard", "--with-seedvault", "--with-native-ui",
     );
     expect(staged).toMatchObject({
       ok: true,
@@ -2984,7 +2992,11 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       apps: { id: string; defaultRoles: string[] }[];
     };
 
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/heliboard/heliboard.mk)");
+    expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/seedvault/seedvault.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
+    expect(existsSync(join(output, "heliboard/heliboard-pin.json"))).toBe(true);
+    expect(existsSync(join(output, "seedvault/seedvault-pin.json"))).toBe(true);
     for (const skippedModule of ["AlphaPhoneApp", "AlphaMessagesApp", "AlphaNotesApp", "AlphaSettingsApp", "AlphaBrowserApp", "AlphaWalletApp"]) {
       expect(suiteMk).not.toContain(skippedModule);
       expect(bp).not.toContain(`name: "${skippedModule}"`);

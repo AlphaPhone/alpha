@@ -1,0 +1,63 @@
+{
+  "schemaVersion": 1,
+  "description": "Pinned Apache-2.0 upstream Seedvault Android 17 encrypted backup repository and fail-closed verification metadata. Zero binaries are stored in Git.",
+  "androidRelease": "17",
+  "aospTag": "android-17.0.0_r1",
+  "license": "Apache-2.0",
+  "failClosed": true,
+  "proprietaryBinariesInRepo": false,
+  "packageName": "com.stevesoltys.seedvault",
+  "backupTransportName": "com.stevesoltys.seedvault.transport.ConfigurableBackupTransport",
+  "backupTransportService": "com.stevesoltys.seedvault/.transport.ConfigurableBackupTransportService",
+  "verificationPolicy": {
+    "failClosed": true,
+    "allowUnverifiedFallback": false,
+    "requireExactCommitMatch": true,
+    "categoryHomeForbidden": true,
+    "requireZeroPrivAppGrantsForGoogle": true,
+    "targetPartition": "/system_ext/priv-app"
+  },
+  "repositories": {
+    "Seedvault": {
+      "url": "https://github.com/seedvault-app/seedvault.git",
+      "branch": "android17",
+      "commit": "a5e321fe18ded8142c97dcfd23cb9ef5f657e549",
+      "targetPath": "external/seedvault",
+      "license": "Apache-2.0",
+      "expectedModules": [
+        "Seedvault",
+        "LocalContactsBackup"
+      ],
+      "verifiedFiles": [
+        {
+          "path": "Android.bp",
+          "sha256": "cea56edbecec39d26cd109ee4884b1e1f398005350b583c47465d5c8c9576ed2"
+        },
+        {
+          "path": "permissions_com.stevesoltys.seedvault.xml",
+          "sha256": "1d73dfacbbb9a61ef6cac478f6f434013282de2aff9aa745961a4eddc347e4ff"
+        },
+        {
+          "path": "allowlist_com.stevesoltys.seedvault.xml",
+          "sha256": "f8504e5245c36bdb3c92e00673223389f0e682001d0e566ea75cbef492fe60b6"
+        },
+        {
+          "path": "default-permissions_com.stevesoltys.seedvault.xml",
+          "sha256": "71990ea92b64466254b59f8ebf9de3d61b7b3cc94f4d2e64d03b1bb1b3ef9b52"
+        },
+        {
+          "path": "contactsbackup/Android.bp",
+          "sha256": "7f02995c7d11921cd6fd724879ccdf82d6c8278784e2c5de7702641305853813"
+        },
+        {
+          "path": "app/src/main/AndroidManifest.xml",
+          "sha256": "988628603420cc880898ae4614133fb68fd3f2390f64c57661ed34cbac16be0a"
+        },
+        {
+          "path": "LICENSES/Apache-2.0.txt",
+          "sha256": "074e6e32c86a4c0ef8b3ed25b721ca23aca83df277cd88106ef7177c354615ff"
+        }
+      ]
+    }
+  }
+}

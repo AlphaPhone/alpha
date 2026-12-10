@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="keyboard_background">#FF000000</color>
+    <color name="accent">#FF0000FF</color>
+    <color name="action_bar_color">#FF000000</color>
+    <color name="navigation_bar_color">#FF000000</color>
+    <color name="setup_background">#FF000000</color>
+    <color name="setup_step_background">#FF151515</color>
+    <color name="setup_text_title">#FFFFFFFF</color>
+    <color name="toast_background">#FF1A1A1A</color>
+</resources>

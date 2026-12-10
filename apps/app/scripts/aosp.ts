@@ -51,6 +51,8 @@ const SUITE_CONTROL_BRIDGE_DIR = "aosp/control-bridge";
 const SUITE_SANDBOXED_PLAY_DIR = "aosp/sandboxed-play";
 const SUITE_LAUNCHER3_DIR = "aosp/launcher3";
 const SUITE_THEMES_DIR = "aosp/themes";
+const SUITE_HELIBOARD_DIR = "aosp/heliboard";
+const SUITE_SEEDVAULT_DIR = "aosp/seedvault";
 const SUITE_NATIVE_DIR = "aosp/native-suite";
 const SUITE_BRANDING_DIR = "aosp/branding";
 const SUITE_BRANDING_MAKEFILE = "aosp/branding/branding.mk";
@@ -433,8 +435,8 @@ const USAGE = [
   "pnpm aosp qualification-check",
   "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
-  "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--with-native-ui]",
-  "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR --apks-dir DIR --aosp-source DIR [--registry FILE] [--native-apks-dir DIR] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--with-native-ui] [--require-release-signer] [--aapt PATH] [--apksigner PATH]",
+  "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--with-heliboard] [--with-seedvault] [--with-native-ui]",
+  "pnpm aosp suite stage --target cuttlefish|pixel10a --output NEW_DIR --apks-dir DIR --aosp-source DIR [--registry FILE] [--native-apks-dir DIR] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--with-heliboard] [--with-seedvault] [--with-native-ui] [--require-release-signer] [--aapt PATH] [--apksigner PATH]",
   "pnpm aosp launcher-check --staged DIR --apk FILE --aosp-source DIR [--out PRODUCT_OUT] [--aapt PATH] [--aapt2 PATH]",
 ].join("\n");
 
@@ -1416,6 +1418,8 @@ export interface SuiteModuleSelection {
   readonly controlBridge: boolean;
   readonly sandboxedPlay: boolean;
   readonly themes: boolean;
+  readonly heliboard?: boolean;
+  readonly seedvault?: boolean;
   readonly nativeSuite?: boolean;
 }
 
@@ -1635,13 +1639,23 @@ function validateLauncher3Module(enabled: boolean): ModuleCheck {
 }
 
 function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelection {
-  const explicit = ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes", "with-native-ui"].some((name) => switches.has(name));
+  const explicit = [
+    "with-launcher3",
+    "with-control-bridge",
+    "with-sandboxed-play",
+    "with-themes",
+    "with-heliboard",
+    "with-seedvault",
+    "with-native-ui",
+  ].some((name) => switches.has(name));
   if (explicit) {
     return {
       launcher3: switches.has("with-launcher3"),
       controlBridge: switches.has("with-control-bridge"),
       sandboxedPlay: switches.has("with-sandboxed-play"),
       themes: switches.has("with-themes"),
+      heliboard: switches.has("with-heliboard"),
+      seedvault: switches.has("with-seedvault"),
       nativeSuite: switches.has("with-native-ui"),
     };
   }
@@ -1650,6 +1664,8 @@ function suiteModuleSelection(switches: ReadonlySet<string>): SuiteModuleSelecti
     controlBridge: true,
     sandboxedPlay: true,
     themes: existsSync(place(`${SUITE_THEMES_DIR}/Android.bp`)),
+    heliboard: existsSync(place(`${SUITE_HELIBOARD_DIR}/Android.bp`)),
+    seedvault: existsSync(place(`${SUITE_SEEDVAULT_DIR}/Android.bp`)),
     nativeSuite: false,
   };
 }
@@ -1854,7 +1870,15 @@ function writeSuiteOverlayConfig(
 function renderSuiteMakefile(
   target: Target,
   apps: readonly SuiteAppEntry[],
-  modules: { readonly launcher3: SuiteModuleStatus; readonly controlBridge: SuiteModuleStatus; readonly sandboxedPlay: SuiteModuleStatus; readonly themes: SuiteModuleStatus; readonly nativeSuite: SuiteModuleStatus },
+  modules: {
+    readonly launcher3: SuiteModuleStatus;
+    readonly controlBridge: SuiteModuleStatus;
+    readonly sandboxedPlay: SuiteModuleStatus;
+    readonly themes: SuiteModuleStatus;
+    readonly heliboard: SuiteModuleStatus;
+    readonly seedvault: SuiteModuleStatus;
+    readonly nativeSuite: SuiteModuleStatus;
+  },
   hasNatives: boolean,
 ): string {
   const own = suiteOwnApps(apps);
@@ -1896,6 +1920,12 @@ function renderSuiteMakefile(
   }
   if (modules.themes.enabled && modules.themes.makefile !== null) {
     lines.push("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
+  }
+  if (modules.heliboard.enabled && modules.heliboard.makefile !== null) {
+    lines.push("$(call inherit-product, $(alpha_suite_dir)/heliboard/heliboard.mk)");
+  }
+  if (modules.seedvault.enabled && modules.seedvault.makefile !== null) {
+    lines.push("$(call inherit-product, $(alpha_suite_dir)/seedvault/seedvault.mk)");
   }
   if (modules.nativeSuite.enabled && modules.nativeSuite.makefile !== null) {
     lines.push("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
@@ -2181,8 +2211,19 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
   const controlBridge = validatePlatformModule(options.selection.controlBridge, "control-bridge", signerHex);
   const sandboxedPlay = validatePlatformModule(options.selection.sandboxedPlay, "sandboxed-play", signerHex);
   const themes = validateThemesModule(options.selection.themes);
+  const heliboard = validatePlatformModule(options.selection.heliboard === true, "heliboard", signerHex);
+  const seedvault = validatePlatformModule(options.selection.seedvault === true, "seedvault", signerHex);
   const nativeSuite = validateNativeSuiteModule(options.selection.nativeSuite === true);
-  const problems = [...parsed.problems, ...launcher3.problems, ...controlBridge.problems, ...sandboxedPlay.problems, ...themes.problems, ...nativeSuite.problems];
+  const problems = [
+    ...parsed.problems,
+    ...launcher3.problems,
+    ...controlBridge.problems,
+    ...sandboxedPlay.problems,
+    ...themes.problems,
+    ...heliboard.problems,
+    ...seedvault.problems,
+    ...nativeSuite.problems,
+  ];
   if (problems.length > 0 || parsed.registry === undefined) {
     throw new StageRefused({ problems, message: `Refusing Alpha suite: ${problems.join("; ")}` });
   }
@@ -2191,7 +2232,15 @@ export function validateSuiteState(options: { readonly registryFile?: string; re
     registrySha256: sha256File(registryPath),
     signerSha256: signerHex,
     registry: parsed.registry,
-    modules: { launcher3: launcher3.status, controlBridge: controlBridge.status, sandboxedPlay: sandboxedPlay.status, themes: themes.status, nativeSuite: nativeSuite.status },
+    modules: {
+      launcher3: launcher3.status,
+      controlBridge: controlBridge.status,
+      sandboxedPlay: sandboxedPlay.status,
+      themes: themes.status,
+      heliboard: heliboard.status,
+      seedvault: seedvault.status,
+      nativeSuite: nativeSuite.status,
+    },
   };
 }
 
@@ -2430,7 +2479,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
     case "validate": {
       const found = yield* attempt(() => flags(rest, {
         valued: ["registry"],
-        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes", "with-native-ui"],
+        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes", "with-heliboard", "with-seedvault", "with-native-ui"],
       }));
       const checked = yield* attempt(() => validateSuiteFor(found.switches, found.values.registry));
       const withNativeUi = checked.modules.nativeSuite.enabled;
@@ -2457,7 +2506,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
     case "stage": {
       const found = yield* attempt(() => flags(rest, {
         valued: ["target", "output", "registry", "apks-dir", "native-apks-dir", "aosp-source", "aapt", "apksigner"],
-        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes", "with-native-ui", "require-release-signer"],
+        switches: ["with-launcher3", "with-control-bridge", "with-sandboxed-play", "with-themes", "with-heliboard", "with-seedvault", "with-native-ui", "require-release-signer"],
       }));
       const [targetName = "", output = "", apksDir = "", aospSource = ""] = yield* attempt(() => required(found, "target", "output", "apks-dir", "aosp-source"));
       const nativeApksDir = found.values["native-apks-dir"] ?? apksDir;
@@ -2591,6 +2640,14 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
         if (checked.modules.themes.enabled && existsSync(place(SUITE_THEMES_DIR))) {
           copyDirectoryTreeClean(place(SUITE_THEMES_DIR), join(output, "themes"));
           stagedDirs.push("themes");
+        }
+        if (checked.modules.heliboard.enabled && existsSync(place(SUITE_HELIBOARD_DIR))) {
+          copyDirectoryTreeClean(place(SUITE_HELIBOARD_DIR), join(output, "heliboard"));
+          stagedDirs.push("heliboard");
+        }
+        if (checked.modules.seedvault.enabled && existsSync(place(SUITE_SEEDVAULT_DIR))) {
+          copyDirectoryTreeClean(place(SUITE_SEEDVAULT_DIR), join(output, "seedvault"));
+          stagedDirs.push("seedvault");
         }
         if (withNativeUi && stageNativeSuiteDirectory(output, resolvedNativeApks)) {
           stagedDirs.push("native-suite");
