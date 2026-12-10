@@ -112,6 +112,18 @@ public final class AlphaWidgetTheme {
             return isDark ? R.drawable.alpha_widget_tile_dark : R.drawable.alpha_widget_tile_light;
         }
 
+        public int agendaBackgroundRes() {
+            return isAlphaDefaultPalette() ? R.drawable.alpha_agenda_widget_bg_alpha : dayBackgroundRes();
+        }
+
+        public int agendaPrimaryColor() {
+            return isAlphaDefaultPalette() ? 0xFFFFFFFF : foregroundColor;
+        }
+
+        public int agendaSecondaryColor() {
+            return isAlphaDefaultPalette() ? 0xD9FFFFFF : mutedColor;
+        }
+
         public int dayTilePrimaryColor() {
             return isAlphaDefaultPalette() ? 0xFFFFFFFF : foregroundColor;
         }

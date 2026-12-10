@@ -68,14 +68,14 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
     static RemoteViews buildViews(Context context) {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_day_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
-        views.setInt(R.id.alpha_day_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
+        views.setInt(R.id.alpha_day_widget_root, "setBackgroundResource", palette.agendaBackgroundRes());
         views.setInt(R.id.alpha_day_date_tile, "setBackgroundResource", palette.dayTileBackgroundRes());
         views.setTextColor(R.id.alpha_day_badge_dow, palette.dayTileSecondaryColor());
         views.setTextColor(R.id.alpha_day_badge_num, palette.dayTilePrimaryColor());
-        views.setTextColor(R.id.alpha_day_weekday, palette.foregroundColor());
-        views.setTextColor(R.id.alpha_day_date, palette.mutedColor());
-        views.setTextColor(R.id.alpha_day_summary, palette.foregroundColor());
-        views.setTextColor(R.id.alpha_day_meta, palette.mutedColor());
+        views.setTextColor(R.id.alpha_day_weekday, palette.agendaSecondaryColor());
+        views.setTextColor(R.id.alpha_day_date, palette.agendaSecondaryColor());
+        views.setTextColor(R.id.alpha_day_summary, palette.agendaPrimaryColor());
+        views.setTextColor(R.id.alpha_day_meta, palette.agendaSecondaryColor());
 
         Date now = new Date();
         Locale locale = Locale.getDefault();
@@ -102,6 +102,8 @@ public final class AlphaDayWidgetProvider extends AppWidgetProvider {
             )
         );
         String meta = cache.getString(KEY_SUMMARY_SUBTITLE, null);
+        views.setViewVisibility(R.id.alpha_day_weekday, View.GONE);
+        views.setViewVisibility(R.id.alpha_day_date, View.GONE);
         if (meta != null && !meta.isBlank()) {
             views.setTextViewText(R.id.alpha_day_meta, meta);
             views.setViewVisibility(R.id.alpha_day_meta, View.VISIBLE);

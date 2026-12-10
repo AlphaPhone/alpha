@@ -1801,6 +1801,13 @@ public final class AlphaOverlayChatClientVoiceTest {
             drainOverlayFrame();
             assertTrue(controller.isRootVisible() && controller.isPillStowed());
 
+            controller.unstowDockForTest();
+            drainOverlayFrame();
+            assertFalse(controller.isPillStowed());
+            contactsBar.report(registry, true);
+            drainOverlayFrame();
+            assertFalse(controller.isPillStowed());
+
             contactsBar.report(registry, false);
             drainOverlayFrame();
             assertTrue(controller.isRootVisible());

@@ -76,7 +76,7 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
         views.setInt(R.id.alpha_mail_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
         views.setInt(R.id.alpha_mail_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
         views.setInt(R.id.alpha_mail_widget_icon, "setColorFilter", palette.iconTintColor());
-        views.setTextColor(R.id.alpha_mail_eyebrow, palette.foregroundColor());
+        views.setTextColor(R.id.alpha_mail_eyebrow, palette.mutedColor());
         views.setTextColor(R.id.alpha_mail_status, palette.mutedColor());
         views.setTextColor(R.id.alpha_mail_subject, palette.foregroundColor());
         views.setTextColor(R.id.alpha_mail_sender, palette.mutedColor());
@@ -99,6 +99,7 @@ public final class AlphaMailWidgetProvider extends AppWidgetProvider {
                 AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_mail_widget_default_subject, "Inbox clear")
             )
         );
+        views.setViewVisibility(R.id.alpha_mail_eyebrow, View.GONE);
         String sender = cache.getString(KEY_SENDER, null);
         if (sender != null && !sender.isBlank()) {
             views.setTextViewText(R.id.alpha_mail_sender, sender);

@@ -76,7 +76,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
         views.setInt(R.id.alpha_comms_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
         views.setInt(R.id.alpha_comms_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
         views.setInt(R.id.alpha_comms_widget_icon, "setColorFilter", palette.iconTintColor());
-        views.setTextColor(R.id.alpha_comms_eyebrow, palette.foregroundColor());
+        views.setTextColor(R.id.alpha_comms_eyebrow, palette.mutedColor());
         views.setTextColor(R.id.alpha_comms_status, palette.mutedColor());
         views.setTextColor(R.id.alpha_comms_headline, palette.foregroundColor());
         views.setTextColor(R.id.alpha_comms_detail, palette.mutedColor());
@@ -99,6 +99,7 @@ public final class AlphaCommsWidgetProvider extends AppWidgetProvider {
                 AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_comms_widget_default_headline, "No new messages")
             )
         );
+        views.setViewVisibility(R.id.alpha_comms_eyebrow, View.GONE);
         String detail = cache.getString(KEY_DETAIL, null);
         if (detail != null && !detail.isBlank()) {
             views.setTextViewText(R.id.alpha_comms_detail, detail);

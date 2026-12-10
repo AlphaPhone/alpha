@@ -68,7 +68,7 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
         views.setInt(R.id.alpha_brief_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
         views.setInt(R.id.alpha_brief_icon_plate, "setBackgroundResource", palette.iconPlateBackgroundRes());
         views.setInt(R.id.alpha_brief_widget_icon, "setColorFilter", palette.iconTintColor());
-        views.setTextColor(R.id.alpha_brief_eyebrow, palette.foregroundColor());
+        views.setTextColor(R.id.alpha_brief_eyebrow, palette.mutedColor());
         views.setTextColor(R.id.alpha_brief_status, palette.mutedColor());
         views.setTextColor(R.id.alpha_brief_summary, palette.foregroundColor());
         views.setTextColor(R.id.alpha_brief_detail, palette.mutedColor());
@@ -90,6 +90,7 @@ public final class AlphaBriefWidgetProvider extends AppWidgetProvider {
                 AlphaWidgetTheme.stringOrFallback(context, R.string.alpha_brief_widget_default_summary, "No brief yet")
             )
         );
+        views.setViewVisibility(R.id.alpha_brief_eyebrow, View.GONE);
         String detail = cache.getString(KEY_DETAIL, null);
         if (detail != null && !detail.isBlank()) {
             views.setTextViewText(R.id.alpha_brief_detail, detail);

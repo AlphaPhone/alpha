@@ -108,7 +108,7 @@ public final class AlphaClockWidgetProvider extends AppWidgetProvider {
         RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.alpha_clock_widget);
         AlphaWidgetTheme.WidgetPalette palette = AlphaWidgetTheme.resolve(context);
         views.setInt(R.id.alpha_clock_widget_root, "setBackgroundResource", palette.dayBackgroundRes());
-        views.setTextColor(R.id.alpha_clock_date, palette.mutedColor());
+        views.setTextColor(R.id.alpha_clock_date, palette.foregroundColor());
         views.setTextColor(R.id.alpha_clock_time, palette.foregroundColor());
 
         SharedPreferences cache = context.getSharedPreferences(AlphaWidgetTheme.CACHE_PREFS, Context.MODE_PRIVATE);

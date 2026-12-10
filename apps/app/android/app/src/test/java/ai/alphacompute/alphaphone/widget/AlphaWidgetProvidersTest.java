@@ -179,6 +179,8 @@ public final class AlphaWidgetProvidersTest {
         assertFalse(dayNum.getText().toString().isBlank());
         assertEquals("Nothing scheduled", daySummary.getText().toString());
         assertEquals(View.GONE, dayMeta.getVisibility());
+        assertEquals(View.GONE, dayDefault.findViewById(R.id.alpha_day_weekday).getVisibility());
+        assertEquals(View.GONE, dayDefault.findViewById(R.id.alpha_day_date).getVisibility());
 
         AlphaDayWidgetProvider.updateSummary(app, "Product review", "2:30 PM - Studio B");
         View dayLive = AlphaDayWidgetProvider.buildViews(app).apply(app, parent);
@@ -188,6 +190,7 @@ public final class AlphaWidgetProvidersTest {
 
         View commsEmpty = AlphaCommsWidgetProvider.buildViews(app).apply(app, parent);
         assertEquals("No new messages", ((TextView) commsEmpty.findViewById(R.id.alpha_comms_headline)).getText().toString());
+        assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_eyebrow).getVisibility());
         assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_detail).getVisibility());
         assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_status).getVisibility());
         assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_badge).getVisibility());
@@ -205,6 +208,7 @@ public final class AlphaWidgetProvidersTest {
 
         View mailEmpty = AlphaMailWidgetProvider.buildViews(app).apply(app, parent);
         assertEquals("Inbox clear", ((TextView) mailEmpty.findViewById(R.id.alpha_mail_subject)).getText().toString());
+        assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_eyebrow).getVisibility());
         assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_sender).getVisibility());
         assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_status).getVisibility());
 
@@ -218,6 +222,7 @@ public final class AlphaWidgetProvidersTest {
 
         View clockEmpty = AlphaClockWidgetProvider.buildViews(app).apply(app, parent);
         assertNotNull(clockEmpty.findViewById(R.id.alpha_clock_date));
+        assertEquals(View.GONE, clockEmpty.findViewById(R.id.alpha_clock_date).getVisibility());
         assertNotNull(clockEmpty.findViewById(R.id.alpha_clock_time));
         assertEquals("No alarms", ((TextView) clockEmpty.findViewById(R.id.alpha_clock_status)).getText().toString());
 
@@ -227,6 +232,7 @@ public final class AlphaWidgetProvidersTest {
 
         View briefEmpty = AlphaBriefWidgetProvider.buildViews(app).apply(app, parent);
         assertEquals("No brief yet", ((TextView) briefEmpty.findViewById(R.id.alpha_brief_summary)).getText().toString());
+        assertEquals(View.GONE, briefEmpty.findViewById(R.id.alpha_brief_eyebrow).getVisibility());
         assertEquals(View.GONE, briefEmpty.findViewById(R.id.alpha_brief_detail).getVisibility());
         assertEquals(View.GONE, briefEmpty.findViewById(R.id.alpha_brief_status).getVisibility());
 

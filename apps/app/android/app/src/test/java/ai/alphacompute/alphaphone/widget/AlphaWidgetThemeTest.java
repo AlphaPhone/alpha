@@ -38,6 +38,9 @@ public final class AlphaWidgetThemeTest {
         assertEquals(0xFF9A9A9A, inkDark.mutedColor());
         assertEquals(0xFFFFFFFF, inkDark.accentColor());
         assertTrue(inkDark.isAlphaDefaultPalette());
+        assertEquals(R.drawable.alpha_agenda_widget_bg_alpha, inkDark.agendaBackgroundRes());
+        assertEquals(0xFFFFFFFF, inkDark.agendaPrimaryColor());
+        assertEquals(0xD9FFFFFF, inkDark.agendaSecondaryColor());
         assertEquals(R.drawable.alpha_widget_tile_alpha, inkDark.dayTileBackgroundRes());
         assertEquals(0xFFFFFFFF, inkDark.dayTilePrimaryColor());
         assertEquals(0xCCFFFFFF, inkDark.dayTileSecondaryColor());
