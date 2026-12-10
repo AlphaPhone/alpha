@@ -549,7 +549,7 @@ public final class AlphaFloatingOverlayController implements
     private WindowManager.LayoutParams layoutParams;
     private FrameLayout sheetWindowRoot;
     private WindowManager.LayoutParams sheetLayoutParams;
-    private boolean sheetWindowAttached;
+    private volatile boolean sheetWindowAttached;
     private long windowHandoverGeneration;
     private View pendingWindowHandoverTarget;
     private ViewTreeObserver.OnPreDrawListener pendingWindowHandoverPreDraw;
@@ -1304,7 +1304,7 @@ public final class AlphaFloatingOverlayController implements
 
     private void endAssist() {
         cancelAssistEntry();
-        chatClient.retireSheetVoiceCapture();
+        chatClient.carrySheetVoiceCapture(this::deliverAmbientVoice);
         externalScreenReveal = null;
         if (screenFocusYield != null) {
             screenFocusYield = null;
@@ -1330,8 +1330,11 @@ public final class AlphaFloatingOverlayController implements
         return mode;
     }
 
-    /** Continues an active voice session handed off from a native Activity without tearing down the dock. */
-    public void continueVoiceFromHandoff(String source) {
+    /**
+     * Continues a voice conversation handed off from a native Activity without tearing down the dock: the next
+     * turn joins {@code conversation}, and the words that app had heard so far open what the owner says next.
+     */
+    public void continueVoiceFromHandoff(String source, String conversation, String heardBefore) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
         mainHandler.post(() -> {
             if (isDeviceLocked() || sensitiveHidden) return;
@@ -1341,9 +1344,7 @@ public final class AlphaFloatingOverlayController implements
             if (rootView != null && mode != Mode.SHEET) {
                 setMode(Mode.VOICE_ACTIVE);
             }
-            if (!voiceListening) {
-                chatClient.toggleAmbientVoiceInput(this::deliverAmbientVoice);
-            }
+            chatClient.continueHandedOffVoice(conversation, heardBefore, this::deliverAmbientVoice);
         });
     }
 
@@ -1957,6 +1958,10 @@ public final class AlphaFloatingOverlayController implements
                 chatClient.refreshControlState();
             }
         });
+    }
+
+    @Override public boolean coversScreen() {
+        return sheetWindowAttached;
     }
 
     @Override public void onDodgeCoordinates(float x, float y, long durationMs) {
@@ -2578,28 +2583,59 @@ public final class AlphaFloatingOverlayController implements
             voicePartialText = "";
             clearVoiceInterimBubble();
             updateSheetComposerMode();
-            if (transcript == null || transcript.isBlank()) return;
-            if (mode != Mode.SHEET) {
-                expandSheet(transcript, PillAction.OPEN);
-            } else if (inputField != null) {
-                inputField.setText(transcript);
-                inputField.setSelection(transcript.length());
-            }
-            submitCurrentInput(true);
+            deliverAmbientVoice(transcript);
         });
     }
 
+    /**
+     * Sends what the owner said as the next voice turn. Words said while Alpha is still thinking about a spoken turn
+     * give up that reply and become the next turn; words that cannot be sent now are kept in the message box, and the owner is told.
+     */
     private void deliverAmbientVoice(String transcript) {
         voiceTranscribing = false;
         voicePartialText = "";
-        if (sensitiveHidden || isDeviceLocked() || turnInFlight || pendingScreenReviewRequiresCoreVisit
-            || transcript == null || transcript.isBlank() || inputField == null || inputField.length() != 0) return;
-        if (mode != Mode.SHEET) expandSheet(null, PillAction.OPEN, null);
+        if (sensitiveHidden || isDeviceLocked() || transcript == null || transcript.isBlank()) return;
+        if (rootView == null) ensureWindowAttached(true);
+        if (rootView == null || inputField == null) {
+            expandFromAssist(transcript, PillAction.OPEN, null);
+            return;
+        }
+        boolean opening = mode != Mode.SHEET;
+        boolean typed = inputField.length() != 0;
+        if (opening) expandSheet(null, PillAction.OPEN, null);
+        boolean held = pendingScreenReviewRequiresCoreVisit || pendingLease != null || screenFocusYield != null
+            || (turnInFlight && !chatClient.isSpokenTurnPending());
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
-        if (!currentComposer(visit)) return;
-        visit.field().setText(transcript);
-        visit.field().setSelection(visit.field().length());
+        if (typed || held || !(opening || currentComposer(visit))) {
+            keepSpokenWords(transcript);
+            return;
+        }
+        if (turnInFlight) cancelActiveTurnAndResetUi();
+        inputField.setText(transcript);
+        inputField.setSelection(inputField.length());
         submitCurrentInput(true);
+    }
+
+    private void keepSpokenWords(String transcript) {
+        String typed = inputField.getText() == null ? "" : inputField.getText().toString().trim();
+        String kept = typed.isEmpty() ? transcript.trim() : typed + " " + transcript.trim();
+        inputField.setText(kept);
+        inputField.setSelection(inputField.length());
+        showVoiceNotice(pendingScreenReviewRequiresCoreVisit
+            ? "Answer the review first. What you said is in the message box."
+            : "What you said is in the message box. Send it when you’re ready.");
+    }
+
+    /** Tells the owner that Android would not let Alpha keep the microphone while another app is in front. */
+    void onMicrophoneKeepRefused() {
+        mainHandler.post(() -> showVoiceNotice("Android won’t let Alpha listen behind other apps right now. Keep Ask Alpha open while you talk."));
+    }
+
+    private void showVoiceNotice(String notice) {
+        if (voiceStatusView == null) return;
+        voiceStatusView.setText(notice);
+        voiceStatusView.setShimmerActive(false, false);
+        voiceStatusView.setVisibility(View.VISIBLE);
     }
 
     @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
@@ -5387,7 +5423,10 @@ public final class AlphaFloatingOverlayController implements
         long revision = composerRevision;
         chatClient.toggleVoiceInput(transcript -> {
             if (!currentComposer(visit, true) || composer.getWindowToken() != window
-                || composerRevision != revision || composer.length() != 0) return;
+                || composerRevision != revision || composer.length() != 0) {
+                deliverAmbientVoice(transcript);
+                return;
+            }
             composer.setText(transcript);
             composer.setSelection(composer.length());
             submitCurrentInput(true);

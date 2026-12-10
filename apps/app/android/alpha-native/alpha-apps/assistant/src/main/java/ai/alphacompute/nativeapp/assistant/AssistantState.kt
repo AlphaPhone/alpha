@@ -45,6 +45,9 @@ data class AssistantThread(
 
 data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "")
 
+/** A voice session this app hands to Ask Alpha: the words heard so far, and whether its reply is still to be spoken here first. */
+data class AssistantVoiceHandoff(val heard: String, val replyPending: Boolean)
+
 data class AssistantUiState(
     val threads: List<AssistantThread> = emptyList(),
     val activeThreadId: String = "",
@@ -244,6 +247,7 @@ class AssistantStore(
     private var threadCounter = 10
     private var epochClock = System.currentTimeMillis() / 1_000L
     private var voiceAutoSubmitCallback: ((Long, String) -> Unit)? = null
+    private var handedOffReply: (() -> Unit)? = null
 
     init {
         val loaded = persistence.loadThreads().ifEmpty { initialThreads }
@@ -646,6 +650,34 @@ class AssistantStore(
         return true
     }
 
+    /**
+     * Ends this app's voice session so Ask Alpha can continue it. A reply still being thought about or spoken is
+     * still spoken here, and [onReplySpoken] runs once it has been; otherwise the session is handed over at once.
+     */
+    fun handOffVoice(onReplySpoken: () -> Unit): AssistantVoiceHandoff? {
+        val state = _uiState.value
+        if (!state.isVoiceSheetOpen) return null
+        val replyPending = state.isSending || state.voicePhase == VoiceUiPhase.SPEAKING
+        handedOffReply = if (replyPending) onReplySpoken else null
+        voiceAutoSubmitCallback = null
+        voiceBridge.endCapture()
+        _uiState.update {
+            it.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
+        }
+        return AssistantVoiceHandoff(state.voiceInput?.transcript.orEmpty().trim(), replyPending)
+    }
+
+    /** The owner came back before a handed-off reply was spoken: it is still spoken here, and nothing is handed over. */
+    fun keepHandedOffReply() {
+        if (handedOffReply != null) handedOffReply = {}
+    }
+
+    private fun settleVoiceReply() {
+        val handedOff = handedOffReply
+        handedOffReply = null
+        if (handedOff != null) handedOff() else resumeVoiceListeningIfActive()
+    }
+
     fun updateVoiceTranscript(visit: Long, transcript: String, expectedManualVoice: AssistantUiState? = null): Boolean {
         fun AssistantUiState.acceptsTranscript() = voiceVisit == visit && voiceInput != null &&
             (expectedManualVoice == null || this === expectedManualVoice && canFillVoicePrompt)
@@ -842,6 +874,7 @@ class AssistantStore(
             }
         } catch (e: CancellationException) {
             cancelSending()
+            handedOffReply?.let { settleVoiceReply() }
             throw e
         } catch (t: Throwable) {
             val message = t.message?.trim()?.takeIf { it.isNotEmpty() } ?: "Could not reach Alpha right now."
@@ -858,6 +891,7 @@ class AssistantStore(
                     retryableAttachments = pendingScreenshots,
                 )
             }
+            handedOffReply?.let { settleVoiceReply() }
             return
         }
 
@@ -875,7 +909,8 @@ class AssistantStore(
         )
         persistence.appendTurn(threadId, assistantTurn, assistantSeq)
 
-        val shouldSpeakVoiceReply = keepVoiceOpen && _uiState.value.isVoiceSheetOpen && !_uiState.value.isSpeakerMuted && reply.text.isNotBlank()
+        val voiceStillHere = _uiState.value.isVoiceSheetOpen || handedOffReply != null
+        val shouldSpeakVoiceReply = keepVoiceOpen && voiceStillHere && !_uiState.value.isSpeakerMuted && reply.text.isNotBlank()
         _uiState.update { state ->
             val updatedThreads = state.threads.map { thread ->
                 if (thread.id == threadId) {
@@ -907,11 +942,11 @@ class AssistantStore(
             speechOutput.speak(
                 utteranceId = assistantTurn.id,
                 text = spokenReply,
-                onDone = { resumeVoiceListeningIfActive() },
-                onError = { resumeVoiceListeningIfActive() },
+                onDone = { settleVoiceReply() },
+                onError = { settleVoiceReply() },
             )
-        } else if (keepVoiceOpen && _uiState.value.isVoiceSheetOpen && !_uiState.value.isVoiceMicMuted) {
-            resumeVoiceListeningIfActive()
+        } else if (keepVoiceOpen && voiceStillHere) {
+            settleVoiceReply()
         }
     }
 

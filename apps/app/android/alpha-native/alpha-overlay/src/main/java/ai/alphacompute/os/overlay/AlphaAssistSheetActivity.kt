@@ -28,6 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import ai.alphacompute.os.overlay.ipc.AlphaOverlayAgentClient
@@ -330,7 +331,6 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         seeScreenObserver = null
         connectionObserverJob?.cancel()
         connectionObserverJob = null
-        cancelInFlightTurn("Request cancelled when Ask Alpha closed.")
         stopReadAloud()
         attachmentDecodeJobs.toList().forEach { it.cancel() }
         attachmentDecodeJobs.clear()
@@ -343,7 +343,12 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         if (shouldHandoffVoice) {
             handoffVoiceToPersistentOverlay()
         }
-        agentClient.unbind()
+        val turn = activeChatJob
+        if (turn?.isActive == true) {
+            turn.invokeOnCompletion { mainHandler.post { if (!lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) agentClient.unbind() } }
+        } else {
+            agentClient.unbind()
+        }
         super.onStop()
     }
 

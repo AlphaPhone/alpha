@@ -218,7 +218,7 @@ public final class AppFunctionsBridgeTest {
     public void testAppFunctionExecuteTriggersPostActuationReadbackReceipt() throws Exception {
         check(
             AlphaUiControlExecutor.shouldRefreshPostActuation("app_function_execute"),
-            "app_function_execute must trigger post-actuation readback refresh so receipts include postSnapshotId"
+            "app_function_execute must trigger a post-actuation readback that completes it"
         );
         check(
             !AlphaUiControlExecutor.shouldRefreshPostActuation("app_functions_discover"),
@@ -243,6 +243,7 @@ public final class AppFunctionsBridgeTest {
                     .put("parameters", new JSONObject().put("url", "https://example.org"))));
 
         java.util.concurrent.atomic.AtomicReference<JSONObject> postedReceipt = new java.util.concurrent.atomic.AtomicReference<>();
+        java.util.concurrent.atomic.AtomicReference<AlphaUiControlExecutor.Readback> readBack = new java.util.concurrent.atomic.AtomicReference<>();
         AlphaUiControlExecutor executor = new AlphaUiControlExecutor(
             null,
             (method, path, body) -> {
@@ -275,7 +276,10 @@ public final class AppFunctionsBridgeTest {
                     ? new AlphaUiControlExecutor.StepOutcome("done", null, out.result)
                     : new AlphaUiControlExecutor.StepOutcome("refused", out.refusalCode, null);
             },
-            (includeNonInteractive, maxNodes, shot) -> 4,
+            (includeNonInteractive, maxNodes, shot, readback) -> {
+                readBack.set(readback);
+                return 4;
+            },
             () -> true,
             0L,
             bridge,
@@ -284,12 +288,10 @@ public final class AppFunctionsBridgeTest {
         );
 
         executor.pollOnce();
-        JSONObject receipt = postedReceipt.get();
-        check(receipt != null, "pollOnce submitted receipt for app_function_execute");
-        check(receipt.getInt("opId") == 7, "receipt carries matching opId");
-        check("done".equals(receipt.getString("outcome")), "receipt outcome is done");
-        check(receipt.getInt("postSnapshotId") == 4, "receipt carries post-actuation postSnapshotId > boundSnapId");
-        check("t-99".equals(receipt.getJSONObject("result").getString("tabId")), "receipt preserves AppFunction structured result");
+        AlphaUiControlExecutor.Readback readback = readBack.get();
+        check(readback != null && readback.opId() == 7, "the post-actuation observation reads back op 7");
+        check("t-99".equals(readback.result().getString("tabId")), "the readback carries the AppFunction's structured result");
+        check(postedReceipt.get() == null, "an operation completed by its readback posts no second receipt");
     }
 
     private static final class MapDocumentView implements AppFunctionsBridge.DocumentView {
