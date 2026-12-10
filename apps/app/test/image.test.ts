@@ -3020,8 +3020,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(existsSync(join(output, "launcher-features/telephony-defaults"))).toBe(false);
     expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
     expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    expect(rolesConfig).toContain('<bool name="config_enableDefaultNotes">true</bool>');
     expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
     expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
+    expect(rolesConfig).toContain('<string name="config_systemGallery" translatable="false">ai.alphacompute.native.photos</string>');
     const stagedSecureCamera = readFileSync(
       join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"),
       "utf8",
@@ -3048,7 +3050,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.browser"[\s\S]*?container="-101"[\s\S]*?screen="2"[\s\S]*?x="2"[\s\S]*?y="0"/);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.signal"[\s\S]*?container="-101"[\s\S]*?screen="3"[\s\S]*?x="3"[\s\S]*?y="0"/);
     expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.camera"[\s\S]*?container="-101"[\s\S]*?screen="4"[\s\S]*?x="4"[\s\S]*?y="0"/);
-    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?screen="0"[\s\S]*?x="2"[\s\S]*?y="3"/);
+    expect(partnerLayout).toMatch(/packageName="ai\.alphacompute\.native\.assistant"[\s\S]*?screen="0"[\s\S]*?x="2"[\s\S]*?y="2"/);
     for (const nativePkg of [
       'packageName="ai.alphacompute.native.phone"',
       'packageName="ai.alphacompute.native.messages"',

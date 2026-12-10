@@ -14,11 +14,13 @@ import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import ai.alphacompute.os.settings.oobe.OobeAiOption
 import ai.alphacompute.os.settings.oobe.OobeDeviceBasics
+import ai.alphacompute.os.settings.oobe.OobeNavigationMode
 import ai.alphacompute.os.settings.oobe.OobeStep
 import ai.alphacompute.os.settings.oobe.OobeUiState
 import ai.alphacompute.os.settings.screens.ByokLlmKeyEditorContent
 import ai.alphacompute.os.settings.screens.ByokVoiceKeyEditorContent
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
@@ -55,14 +57,17 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
+import androidx.compose.material.icons.rounded.AccessibilityNew
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Fingerprint
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mail
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
@@ -70,6 +75,8 @@ import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Redeem
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.SimCard
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.Button
@@ -115,6 +122,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
     private val viewModel: AlphaOsSettingsViewModel by viewModels()
     private var autoLaunched by mutableStateOf(false)
     private var resumedFromBrowserReturn by mutableStateOf(false)
+    private var provisionMode by mutableStateOf(false)
 
     private val micPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -130,6 +138,9 @@ class AlphaWelcomeActivity : ComponentActivity() {
         )
         autoLaunched = intent?.getBooleanExtra(AlphaOobeContract.EXTRA_AUTO_LAUNCH, false) == true
         resumedFromBrowserReturn = intent?.getBooleanExtra(AlphaOobeContract.EXTRA_RESUME_RETURN, false) == true
+        provisionMode = savedInstanceState?.getBoolean(STATE_PROVISION_MODE, false) == true ||
+            intent?.getBooleanExtra(AlphaOobeContract.EXTRA_PROVISION_MODE, false) == true
+        viewModel.setOobeProvisionMode(provisionMode)
         if (savedInstanceState == null) {
             if (!resumedFromBrowserReturn) {
                 viewModel.resetOobeToWelcomePreview()
@@ -146,6 +157,7 @@ class AlphaWelcomeActivity : ComponentActivity() {
 
             LaunchedEffect(
                 autoLaunched,
+                provisionMode,
                 resumedFromBrowserReturn,
                 accountState.loaded,
                 accountState.isSignedIn,
@@ -156,14 +168,16 @@ class AlphaWelcomeActivity : ComponentActivity() {
                 val alreadyConfigured = accountState.isSignedIn ||
                     osState.localAi.installedCount > 0 ||
                     providerKeysState.hasSavedLlmKey
-                if (autoLaunched && !resumedFromBrowserReturn && alreadyConfigured && oobeState.step == OobeStep.WELCOME) {
+                if (autoLaunched && !provisionMode && !resumedFromBrowserReturn && alreadyConfigured && oobeState.step == OobeStep.WELCOME) {
                     viewModel.markAlreadyConfiguredAndSuppressFirstBoot()
                     finish()
                 }
             }
 
-            BackHandler(enabled = oobeState.step != OobeStep.WELCOME) {
-                viewModel.previousOobeStep()
+            BackHandler(enabled = provisionMode || oobeState.step != OobeStep.WELCOME) {
+                if (oobeState.step != OobeStep.WELCOME) {
+                    viewModel.previousOobeStep()
+                }
             }
 
             AlphaNativeTheme(
@@ -179,6 +193,11 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onOpenLanguageSettings = { viewModel.openOobeLanguageSettings() },
                     onOpenDateTimeSettings = { viewModel.openOobeDateTimeSettings() },
                     onOpenWifiSettings = { viewModel.openOobeWifiSettings() },
+                    onOpenSimSettings = { viewModel.openOobeSimSettings() },
+                    onOpenAccessibilitySettings = { viewModel.openOobeAccessibilitySettings() },
+                    onOpenScreenLockSetup = { viewModel.openOobeScreenLockSetup() },
+                    onOpenBiometricEnroll = { viewModel.openOobeBiometricEnroll() },
+                    onSkipScreenLock = viewModel::skipOobeScreenLock,
                     onNextStep = viewModel::nextOobeStep,
                     onPreviousStep = viewModel::previousOobeStep,
                     onGoToStep = viewModel::goToOobeStep,
@@ -233,13 +252,31 @@ class AlphaWelcomeActivity : ComponentActivity() {
                     onSelectTheme = { mode ->
                         viewModel.selectOobeTheme(mode)
                     },
+                    onSelectNavigationMode = { navMode ->
+                        viewModel.selectOobeNavigationMode(navMode)
+                    },
                     onFinishAndGoHome = {
-                        viewModel.completeOobeAndGoHome()
-                        finish()
+                        if (provisionMode) {
+                            viewModel.completeOobeForProvision()
+                            val (themeWireId, navWireId) = viewModel.buildOobeProvisionResultExtras()
+                            val resultIntent = Intent()
+                                .putExtra(AlphaOobeContract.EXTRA_RESULT_THEME_MODE, themeWireId)
+                                .putExtra(AlphaOobeContract.EXTRA_RESULT_NAV_MODE, navWireId)
+                            setResult(Activity.RESULT_OK, resultIntent)
+                            finish()
+                        } else {
+                            viewModel.completeOobeAndGoHome()
+                            finish()
+                        }
                     },
                 )
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_PROVISION_MODE, provisionMode)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -247,7 +284,13 @@ class AlphaWelcomeActivity : ComponentActivity() {
         setIntent(intent)
         autoLaunched = intent.getBooleanExtra(AlphaOobeContract.EXTRA_AUTO_LAUNCH, false)
         resumedFromBrowserReturn = intent.getBooleanExtra(AlphaOobeContract.EXTRA_RESUME_RETURN, false)
-        if (!autoLaunched && !resumedFromBrowserReturn) {
+        if (intent.getBooleanExtra(AlphaOobeContract.EXTRA_PROVISION_MODE, false)) {
+            provisionMode = true
+        } else if (!resumedFromBrowserReturn) {
+            provisionMode = false
+        }
+        viewModel.setOobeProvisionMode(provisionMode)
+        if (!autoLaunched && !resumedFromBrowserReturn && !provisionMode) {
             viewModel.resetOobeToWelcomePreview()
         }
     }
@@ -256,7 +299,12 @@ class AlphaWelcomeActivity : ComponentActivity() {
         super.onResume()
         viewModel.refreshOobePermissions()
         viewModel.refreshOobeDeviceBasics()
+        viewModel.refreshOobeSecurityStatus()
         viewModel.onSettingsResumed()
+    }
+
+    companion object {
+        private const val STATE_PROVISION_MODE = "alpha_oobe_provision_mode"
     }
 }
 
@@ -270,6 +318,11 @@ private fun AlphaWelcomeWizardScreen(
     onOpenLanguageSettings: () -> Unit,
     onOpenDateTimeSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
+    onOpenSimSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
+    onOpenScreenLockSetup: () -> Unit,
+    onOpenBiometricEnroll: () -> Unit,
+    onSkipScreenLock: () -> Unit,
     onNextStep: () -> Unit,
     onPreviousStep: () -> Unit,
     onGoToStep: (OobeStep) -> Unit,
@@ -306,6 +359,7 @@ private fun AlphaWelcomeWizardScreen(
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onSelectTheme: (AlphaThemeMode) -> Unit,
+    onSelectNavigationMode: (OobeNavigationMode) -> Unit,
     onFinishAndGoHome: () -> Unit,
 ) {
     Surface(
@@ -334,7 +388,17 @@ private fun AlphaWelcomeWizardScreen(
                         onOpenLanguageSettings = onOpenLanguageSettings,
                         onOpenDateTimeSettings = onOpenDateTimeSettings,
                         onOpenWifiSettings = onOpenWifiSettings,
+                        onOpenSimSettings = onOpenSimSettings,
+                        onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                         onGetStarted = onBeginSetup,
+                    )
+                    OobeStep.SCREEN_LOCK -> ScreenLockStepContent(
+                        oobeState = oobeState,
+                        onOpenScreenLockSetup = onOpenScreenLockSetup,
+                        onOpenBiometricEnroll = onOpenBiometricEnroll,
+                        onContinue = onNextStep,
+                        onSkip = onSkipScreenLock,
+                        onBack = onPreviousStep,
                     )
                     OobeStep.SIGN_IN -> SignInStepContent(
                         oobeState = oobeState,
@@ -388,6 +452,7 @@ private fun AlphaWelcomeWizardScreen(
                         onRequestMicPermission = onRequestMicPermission,
                         onRequestOverlayPermission = onRequestOverlayPermission,
                         onSelectTheme = onSelectTheme,
+                        onSelectNavigationMode = onSelectNavigationMode,
                         onBack = onPreviousStep,
                         onContinue = onNextStep,
                     )
@@ -458,26 +523,28 @@ private fun WelcomeStepContent(
     onOpenLanguageSettings: () -> Unit,
     onOpenDateTimeSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
+    onOpenSimSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
     onGetStarted: () -> Unit,
 ) {
     Column(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.weight(1f),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 12.dp),
+                        .padding(top = 8.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(108.dp)
+                            .size(96.dp)
                             .clip(CircleShape)
                             .background(ObsidianSurface)
                             .border(1.dp, HairlineBorder, CircleShape),
@@ -486,7 +553,7 @@ private fun WelcomeStepContent(
                         Image(
                             painter = painterResource(id = ai.alphacompute.nativeui.R.drawable.ic_alpha_splash_starburst),
                             contentDescription = "Alpha Compute Starburst",
-                            modifier = Modifier.size(92.dp),
+                            modifier = Modifier.size(82.dp),
                         )
                     }
 
@@ -513,6 +580,8 @@ private fun WelcomeStepContent(
                     onOpenLanguageSettings = onOpenLanguageSettings,
                     onOpenDateTimeSettings = onOpenDateTimeSettings,
                     onOpenWifiSettings = onOpenWifiSettings,
+                    onOpenSimSettings = onOpenSimSettings,
+                    onOpenAccessibilitySettings = onOpenAccessibilitySettings,
                 )
             }
 
@@ -527,7 +596,7 @@ private fun WelcomeStepContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(OledBlack)
-                .padding(horizontal = 24.dp, vertical = 20.dp),
+                .padding(horizontal = 24.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Button(
@@ -557,6 +626,8 @@ private fun DeviceBasicsCard(
     onOpenLanguageSettings: () -> Unit,
     onOpenDateTimeSettings: () -> Unit,
     onOpenWifiSettings: () -> Unit,
+    onOpenSimSettings: () -> Unit,
+    onOpenAccessibilitySettings: () -> Unit,
 ) {
     val wifiBadgeLabel = when {
         basics.wifiConnected && !basics.wifiLimited -> "Connected"
@@ -569,6 +640,12 @@ private fun DeviceBasicsCard(
         basics.networkConnected -> StatusTone.Ok
         else -> StatusTone.Warn
     }
+    val simBadgeLabel = when {
+        basics.simActive -> "Active"
+        basics.esimSupported -> "Add eSIM"
+        else -> null
+    }
+    val simBadgeTone = if (basics.simActive) StatusTone.Ok else StatusTone.Neutral
 
     ObsidianCardContainer {
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -614,7 +691,208 @@ private fun DeviceBasicsCard(
                 badgeTone = wifiBadgeTone,
                 onClick = onOpenWifiSettings,
             )
+            HorizontalDivider(color = HairlineBorder)
+            DeviceBasicsQuickRow(
+                icon = Icons.Rounded.SimCard,
+                title = if (basics.esimSupported) "SIM & eSIM" else "Mobile network",
+                value = basics.simStatusLabel.ifBlank { "No SIM detected" },
+                badgeLabel = simBadgeLabel,
+                badgeTone = simBadgeTone,
+                onClick = onOpenSimSettings,
+            )
+            HorizontalDivider(color = HairlineBorder)
+            DeviceBasicsQuickRow(
+                icon = Icons.Rounded.AccessibilityNew,
+                title = "Accessibility",
+                value = "Vision, display size, and screen reader",
+                onClick = onOpenAccessibilitySettings,
+            )
         }
+    }
+}
+
+@Composable
+private fun ScreenLockStepContent(
+    oobeState: OobeUiState,
+    onOpenScreenLockSetup: () -> Unit,
+    onOpenBiometricEnroll: () -> Unit,
+    onContinue: () -> Unit,
+    onSkip: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val security = oobeState.securityStatus
+    Column(modifier = Modifier.fillMaxSize()) {
+        LazyColumn(
+            modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Protect your phone",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = ComposeColor.White,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        text = "Set a PIN, password, or pattern to protect your encrypted data and unlock with fingerprint.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MutedText,
+                    )
+                }
+            }
+
+            if (!oobeState.errorMessage.isNullOrBlank()) {
+                item {
+                    WizardNoticeCard(text = oobeState.errorMessage.orEmpty(), isError = true)
+                }
+            }
+
+            item {
+                ObsidianCardContainer(selected = security.deviceSecure) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(ObsidianSurface)
+                                    .border(1.dp, HairlineBorder, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Lock,
+                                    contentDescription = null,
+                                    tint = AlphaAccent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Screen lock",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ComposeColor.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    text = if (security.deviceSecure) {
+                                        "PIN, password, or pattern is active"
+                                    } else {
+                                        "Recommended for encryption and app vault security"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                )
+                            }
+                            StatusPill(
+                                label = if (security.deviceSecure) "Protected" else "Not set",
+                                tone = if (security.deviceSecure) StatusTone.Ok else StatusTone.Warn,
+                            )
+                        }
+
+                        if (security.deviceSecure) {
+                            OutlinedButton(
+                                onClick = onOpenScreenLockSetup,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text("Change screen lock")
+                            }
+                        } else {
+                            Button(
+                                onClick = onOpenScreenLockSetup,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = ComposeColor.White,
+                                    contentColor = OledBlack,
+                                ),
+                            ) {
+                                Text("Set PIN, password, or pattern", fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (security.biometricHardwarePresent) {
+                item {
+                    ObsidianCardContainer(selected = security.biometricEnrolled) {
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(ObsidianSurface)
+                                        .border(1.dp, HairlineBorder, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Fingerprint,
+                                        contentDescription = null,
+                                        tint = AlphaAccent,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Fingerprint unlock",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = ComposeColor.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                    )
+                                    Text(
+                                        text = if (security.biometricEnrolled) {
+                                            "Fingerprint is enrolled for quick unlock and approvals"
+                                        } else {
+                                            "Unlock your phone and approve sensitive actions with a touch"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MutedText,
+                                    )
+                                }
+                                StatusPill(
+                                    label = if (security.biometricEnrolled) "Enrolled" else "Optional",
+                                    tone = if (security.biometricEnrolled) StatusTone.Ok else StatusTone.Neutral,
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onOpenBiometricEnroll,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(14.dp),
+                            ) {
+                                Text(
+                                    if (security.biometricEnrolled) "Manage fingerprints" else "Enroll fingerprint",
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        WizardBottomBar(
+            primaryLabel = if (security.deviceSecure) "Continue" else "Skip for now",
+            onPrimary = if (security.deviceSecure) onContinue else onSkip,
+            secondaryLabel = "Back",
+            onSecondary = onBack,
+            primaryIsQuiet = !security.deviceSecure,
+        )
     }
 }
 
@@ -1265,6 +1543,7 @@ private fun ConnectEssentialsStepContent(
     onRequestMicPermission: () -> Unit,
     onRequestOverlayPermission: () -> Unit,
     onSelectTheme: (AlphaThemeMode) -> Unit,
+    onSelectNavigationMode: (OobeNavigationMode) -> Unit,
     onBack: () -> Unit,
     onContinue: () -> Unit,
 ) {
@@ -1283,7 +1562,7 @@ private fun ConnectEssentialsStepContent(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Optional setup for Gmail, Calendar, voice wake, floating Ask Alpha overlay, and your system theme.",
+                        text = "Optional setup for Gmail, Calendar, permissions, system theme, and navigation style.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedText,
                     )
@@ -1461,6 +1740,77 @@ private fun ConnectEssentialsStepContent(
                     }
                 }
             }
+
+            item {
+                ObsidianCardContainer {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.TouchApp,
+                                contentDescription = null,
+                                tint = AlphaAccent,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "System navigation",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ComposeColor.White,
+                                )
+                                Text(
+                                    text = oobeState.selectedNavMode.displayName,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MutedText,
+                                )
+                            }
+                        }
+
+                        OobeNavigationMode.entries.forEach { navMode ->
+                            val isSelected = oobeState.selectedNavMode == navMode
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .clickable { onSelectNavigationMode(navMode) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = ObsidianSurface,
+                                border = BorderStroke(
+                                    if (isSelected) 1.5.dp else 1.dp,
+                                    if (isSelected) AlphaAccent else HairlineBorder,
+                                ),
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = navMode.displayName,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = ComposeColor.White,
+                                            fontWeight = FontWeight.Medium,
+                                        )
+                                        Text(
+                                            text = navMode.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MutedText,
+                                        )
+                                    }
+                                    if (isSelected) {
+                                        StatusPill(label = "Selected", tone = StatusTone.Ok)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         WizardBottomBar(
@@ -1532,6 +1882,11 @@ private fun AllSetStepContent(
 
             ObsidianCardContainer(selected = true) {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    SummaryKeyValueRow(
+                        "Screen lock",
+                        if (oobeState.securityStatus.deviceSecure) "Protected" else "Not set",
+                    )
+                    HorizontalDivider(color = HairlineBorder)
                     SummaryKeyValueRow("AI engine", engineSummary)
                     HorizontalDivider(color = HairlineBorder)
                     SummaryKeyValueRow(
@@ -1544,6 +1899,8 @@ private fun AllSetStepContent(
                     )
                     HorizontalDivider(color = HairlineBorder)
                     SummaryKeyValueRow("Theme", oobeState.selectedTheme.displayName)
+                    HorizontalDivider(color = HairlineBorder)
+                    SummaryKeyValueRow("Navigation", oobeState.selectedNavMode.displayName)
                 }
             }
         }

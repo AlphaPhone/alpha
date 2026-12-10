@@ -110,7 +110,7 @@ public final class AlphaWidgetProvidersTest {
         RemoteViews defaultViews = AlphaClockWidgetProvider.buildViews(app);
         assertNotNull(defaultViews);
         assertEquals(R.layout.alpha_clock_widget, defaultViews.getLayoutId());
-        assertEquals("No alarms set", AlphaClockWidgetProvider.resolveStatusLine(app));
+        assertEquals("No alarms", AlphaClockWidgetProvider.resolveStatusLine(app));
 
         AlarmManager alarms = app.getSystemService(AlarmManager.class);
         assertNotNull(alarms);
@@ -166,49 +166,82 @@ public final class AlphaWidgetProvidersTest {
     }
 
     @Test
-    public void allSixRedesignedWidgetsInflateCleanlyThroughRemoteViewsAndBindStructuredFields() {
+    public void allSixMinimalWidgetsInflateCleanlyThroughRemoteViewsAndBindStructuredFields() {
         FrameLayout parent = new FrameLayout(app);
 
         View dayDefault = AlphaDayWidgetProvider.buildViews(app).apply(app, parent);
         assertNotNull(dayDefault.findViewById(R.id.alpha_day_date_tile));
-        assertNotNull(dayDefault.findViewById(R.id.alpha_day_ask_chip));
         TextView dayDow = dayDefault.findViewById(R.id.alpha_day_badge_dow);
         TextView dayNum = dayDefault.findViewById(R.id.alpha_day_badge_num);
-        TextView dayStatus = dayDefault.findViewById(R.id.alpha_day_status_label);
         TextView daySummary = dayDefault.findViewById(R.id.alpha_day_summary);
+        TextView dayMeta = dayDefault.findViewById(R.id.alpha_day_meta);
         assertFalse(dayDow.getText().toString().isBlank());
         assertFalse(dayNum.getText().toString().isBlank());
-        assertEquals("Today", dayStatus.getText().toString());
-        assertEquals("Your day at a glance", daySummary.getText().toString());
+        assertEquals("Nothing scheduled", daySummary.getText().toString());
+        assertEquals(View.GONE, dayMeta.getVisibility());
+        assertEquals(View.GONE, dayDefault.findViewById(R.id.alpha_day_weekday).getVisibility());
+        assertEquals(View.GONE, dayDefault.findViewById(R.id.alpha_day_date).getVisibility());
 
-        AlphaDayWidgetProvider.updateSummary(app, "Product review", "2:30 PM - 1 reminder");
+        AlphaDayWidgetProvider.updateSummary(app, "Product review", "2:30 PM - Studio B");
         View dayLive = AlphaDayWidgetProvider.buildViews(app).apply(app, parent);
-        assertEquals("Live", ((TextView) dayLive.findViewById(R.id.alpha_day_status_label)).getText().toString());
         assertEquals("Product review", ((TextView) dayLive.findViewById(R.id.alpha_day_summary)).getText().toString());
-        assertEquals("2:30 PM - 1 reminder", ((TextView) dayLive.findViewById(R.id.alpha_day_meta)).getText().toString());
+        assertEquals("2:30 PM - Studio B", ((TextView) dayLive.findViewById(R.id.alpha_day_meta)).getText().toString());
+        assertEquals(View.VISIBLE, dayLive.findViewById(R.id.alpha_day_meta).getVisibility());
+
+        View commsEmpty = AlphaCommsWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals("No new messages", ((TextView) commsEmpty.findViewById(R.id.alpha_comms_headline)).getText().toString());
+        assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_eyebrow).getVisibility());
+        assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_detail).getVisibility());
+        assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_status).getVisibility());
+        assertEquals(View.GONE, commsEmpty.findViewById(R.id.alpha_comms_badge).getVisibility());
 
         AlphaCommsWidgetProvider.updateSummary(app, "Nubs", "Meet at 5", 3, "Signal");
         View commsView = AlphaCommsWidgetProvider.buildViews(app).apply(app, parent);
         assertNotNull(commsView.findViewById(R.id.alpha_comms_icon_plate));
         assertEquals("3", ((TextView) commsView.findViewById(R.id.alpha_comms_badge)).getText().toString());
         assertEquals(View.VISIBLE, commsView.findViewById(R.id.alpha_comms_badge).getVisibility());
+        assertEquals("Signal", ((TextView) commsView.findViewById(R.id.alpha_comms_status)).getText().toString());
+        assertEquals(View.VISIBLE, commsView.findViewById(R.id.alpha_comms_status).getVisibility());
         assertEquals("Nubs", ((TextView) commsView.findViewById(R.id.alpha_comms_headline)).getText().toString());
+        assertEquals("Meet at 5", ((TextView) commsView.findViewById(R.id.alpha_comms_detail)).getText().toString());
+        assertEquals(View.VISIBLE, commsView.findViewById(R.id.alpha_comms_detail).getVisibility());
 
-        AlphaMailWidgetProvider.updateSummary(app, "Release cut ready", "ops@alphacompute.ai", 5, "Synced");
+        View mailEmpty = AlphaMailWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals("Inbox clear", ((TextView) mailEmpty.findViewById(R.id.alpha_mail_subject)).getText().toString());
+        assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_eyebrow).getVisibility());
+        assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_sender).getVisibility());
+        assertEquals(View.GONE, mailEmpty.findViewById(R.id.alpha_mail_status).getVisibility());
+
+        AlphaMailWidgetProvider.updateSummary(app, "Release cut ready", "ops@alphacompute.ai", 5, "2m ago");
         View mailView = AlphaMailWidgetProvider.buildViews(app).apply(app, parent);
         assertNotNull(mailView.findViewById(R.id.alpha_mail_icon_plate));
         assertEquals("5", ((TextView) mailView.findViewById(R.id.alpha_mail_badge)).getText().toString());
         assertEquals("Release cut ready", ((TextView) mailView.findViewById(R.id.alpha_mail_subject)).getText().toString());
+        assertEquals("ops@alphacompute.ai", ((TextView) mailView.findViewById(R.id.alpha_mail_sender)).getText().toString());
+        assertEquals(View.VISIBLE, mailView.findViewById(R.id.alpha_mail_sender).getVisibility());
+
+        View clockEmpty = AlphaClockWidgetProvider.buildViews(app).apply(app, parent);
+        assertNotNull(clockEmpty.findViewById(R.id.alpha_clock_date));
+        assertEquals(View.GONE, clockEmpty.findViewById(R.id.alpha_clock_date).getVisibility());
+        assertNotNull(clockEmpty.findViewById(R.id.alpha_clock_time));
+        assertEquals("No alarms", ((TextView) clockEmpty.findViewById(R.id.alpha_clock_status)).getText().toString());
 
         AlphaClockWidgetProvider.updateSummary(app, "08:15 left", "Espresso timer");
         View clockView = AlphaClockWidgetProvider.buildViews(app).apply(app, parent);
-        assertNotNull(clockView.findViewById(R.id.alpha_clock_status_chip));
         assertEquals("08:15 left - Espresso timer", ((TextView) clockView.findViewById(R.id.alpha_clock_status)).getText().toString());
 
-        AlphaBriefWidgetProvider.updateSummary(app, "2 meetings, 1 reminder", "Review Pixel 10a notes", "Synced");
+        View briefEmpty = AlphaBriefWidgetProvider.buildViews(app).apply(app, parent);
+        assertEquals("No brief yet", ((TextView) briefEmpty.findViewById(R.id.alpha_brief_summary)).getText().toString());
+        assertEquals(View.GONE, briefEmpty.findViewById(R.id.alpha_brief_eyebrow).getVisibility());
+        assertEquals(View.GONE, briefEmpty.findViewById(R.id.alpha_brief_detail).getVisibility());
+        assertEquals(View.GONE, briefEmpty.findViewById(R.id.alpha_brief_status).getVisibility());
+
+        AlphaBriefWidgetProvider.updateSummary(app, "2 meetings, 1 reminder", "Review Pixel 10a notes", "Ran 7:00 AM");
         View briefView = AlphaBriefWidgetProvider.buildViews(app).apply(app, parent);
         assertNotNull(briefView.findViewById(R.id.alpha_brief_icon_plate));
         assertEquals("2 meetings, 1 reminder", ((TextView) briefView.findViewById(R.id.alpha_brief_summary)).getText().toString());
+        assertEquals("Ran 7:00 AM", ((TextView) briefView.findViewById(R.id.alpha_brief_status)).getText().toString());
+        assertEquals(View.VISIBLE, briefView.findViewById(R.id.alpha_brief_status).getVisibility());
 
         View searchView = AlphaSearchWidgetProvider.buildViews(app).apply(app, parent);
         assertNotNull(searchView.findViewById(R.id.alpha_search_mark_plate));

@@ -287,10 +287,24 @@ describe("pixel-native-suite", () => {
     expect(stagedSecureCamera).not.toContain(">ai.alphacompute.camera<");
 
     const rolesConfig = readFileSync(path.join(stagedDir, "alpha-next-suite/roles/res/values/config.xml"), "utf8");
-    expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
-    expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
-    expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
-    expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
+    for (const [roleKey, rolePkg] of [
+      ["config_defaultBrowser", "ai.alphacompute.native.browser"],
+      ["config_defaultNotes", "ai.alphacompute.native.notes"],
+      ["config_defaultDialer", "ai.alphacompute.native.phone"],
+      ["config_defaultSms", "ai.alphacompute.native.messages"],
+      ["config_systemGallery", "ai.alphacompute.native.photos"],
+    ] as const) {
+      expect(rolesConfig).toContain(`<string name="${roleKey}" translatable="false">${rolePkg}</string>`);
+    }
+    expect(rolesConfig).toContain('<bool name="config_enableDefaultNotes">true</bool>');
+    const stagedQs = readFileSync(
+      path.join(stagedDir, "alpha-next-suite/branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-quick-settings.xml"),
+      "utf8",
+    );
+    expect(stagedQs).toContain("custom(ai.alphacompute.os.overlay/.AlphaQuickSettingsTileService)");
+    expect(stagedQs).not.toContain(",cast,");
+    expect(stagedQs).not.toContain(",wallet,");
+    expect(stagedQs).not.toContain(",controls,");
 
     const layout = readFileSync(path.join(stagedDir, "alpha-next-suite/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     expect(layout).toContain("ai.alphacompute.native.assistant");
@@ -327,6 +341,7 @@ describe("pixel-native-suite", () => {
     const suiteManifest = JSON.parse(readFileSync(result.suiteManifestFile, "utf8")) as {
       readonly launcherNoBouncePatch: string;
       readonly launcherHotseatPatch: string;
+      readonly launcherHiddenHandlePatch: string;
       readonly nativeAppOpsPatch: string;
       readonly provisionOobePatch: string;
       readonly provisionPrivappPatch: string;
@@ -342,6 +357,7 @@ describe("pixel-native-suite", () => {
     };
     expect(suiteManifest.launcherNoBouncePatch).toBe("skipped");
     expect(suiteManifest.launcherHotseatPatch).toBe("skipped");
+    expect(suiteManifest.launcherHiddenHandlePatch).toBe("skipped");
     expect(suiteManifest.nativeAppOpsPatch).toBe("skipped");
     expect(suiteManifest.provisionOobePatch).toBe("skipped");
     expect(suiteManifest.provisionPrivappPatch).toBe("skipped");
@@ -418,11 +434,11 @@ describe("pixel-native-suite", () => {
     ]);
 
     expect(widgets.map((entry) => [entry.screen, entry.x, entry.y, entry.spanX, entry.spanY, entry.className])).toEqual([
-      ["0", "0", "0", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
-      ["1", "0", "0", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
-      ["1", "0", "2", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
-      ["2", "0", "0", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
-      ["2", "0", "2", "5", "2", "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider"],
+      ["0", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
+      ["1", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
+      ["1", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
+      ["2", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
+      ["2", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider"],
     ]);
 
     const occupied = new Set<string>();
@@ -456,31 +472,31 @@ describe("pixel-native-suite", () => {
       .filter((entry) => entry.container !== "-101" && entry.screen === "0")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page0Apps).toEqual([
-      ["2", "0", "ai.alphacompute.native.notes"],
-      ["2", "1", "ai.alphacompute.native.calendar"],
-      ["2", "2", "ai.alphacompute.native.inbox"],
-      ["2", "3", "ai.alphacompute.native.maps"],
-      ["2", "4", "ai.alphacompute.native.photos"],
-      ["3", "0", "ai.alphacompute.native.telegram"],
-      ["3", "1", "ai.alphacompute.native.slack"],
-      ["3", "2", "ai.alphacompute.native.assistant"],
-      ["3", "3", "ai.alphacompute.native.clock"],
-      ["3", "4", "ai.alphacompute.os.settings"],
+      ["1", "0", "ai.alphacompute.native.notes"],
+      ["1", "1", "ai.alphacompute.native.calendar"],
+      ["1", "2", "ai.alphacompute.native.inbox"],
+      ["1", "3", "ai.alphacompute.native.maps"],
+      ["1", "4", "ai.alphacompute.native.photos"],
+      ["2", "0", "ai.alphacompute.native.telegram"],
+      ["2", "1", "ai.alphacompute.native.slack"],
+      ["2", "2", "ai.alphacompute.native.assistant"],
+      ["2", "3", "ai.alphacompute.native.clock"],
+      ["2", "4", "ai.alphacompute.os.settings"],
     ]);
 
     const page1Apps = favorites
       .filter((entry) => entry.container !== "-101" && entry.screen === "1")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page1Apps).toEqual([
-      ["4", "0", "ai.alphacompute.native.reminders"],
-      ["4", "1", "ai.alphacompute.native.files"],
+      ["2", "0", "ai.alphacompute.native.reminders"],
+      ["2", "1", "ai.alphacompute.native.files"],
     ]);
 
     const page2Apps = favorites
       .filter((entry) => entry.container !== "-101" && entry.screen === "2")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page2Apps).toEqual([
-      ["4", "0", "ai.alphacompute.native.workflows"],
+      ["2", "0", "ai.alphacompute.native.workflows"],
     ]);
 
     const launcherOverlayConfig = readFileSync(

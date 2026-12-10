@@ -14,6 +14,7 @@ import ai.alphacompute.os.settings.MountedSettingsHubLink
 import ai.alphacompute.os.settings.SettingsHubLink
 import ai.alphacompute.os.settings.account.AccountBillingUiState
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
+import ai.alphacompute.os.settings.device.DevicePrivacyUiState
 import ai.alphacompute.os.settings.updates.SystemUpdatesUiState
 import ai.alphacompute.os.settings.vault.PasswordVaultUiState
 import androidx.compose.foundation.layout.Spacer
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhonelinkSetup
+import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.Terminal
@@ -61,6 +63,7 @@ internal fun HubScreen(
     updatesState: SystemUpdatesUiState = SystemUpdatesUiState(),
     vaultState: PasswordVaultUiState = PasswordVaultUiState(),
     providerKeysState: ProviderKeysUiState = ProviderKeysUiState(),
+    devicePrivacyState: DevicePrivacyUiState = DevicePrivacyUiState(),
     onNavigate: (SettingsHubLink) -> Unit,
     onLinkPlaced: (MountedSettingsHubLink, LayoutCoordinates) -> Unit,
     onLinkRemoved: (MountedSettingsHubLink) -> Unit,
@@ -228,6 +231,22 @@ internal fun HubScreen(
                         leadingIcon = Icons.Rounded.Palette,
                         showChevron = true,
                         onClick = { onNavigate(SettingsHubLink.THEMES) },
+                    )
+                }
+                item {
+                    val privacyPill = devicePrivacyState.hubStatusPill
+                    SettingsActionRow(
+                        title = SettingsHubLink.DEVICE_PRIVACY.label,
+                        modifier = Modifier.trackLink(SettingsHubLink.DEVICE_PRIVACY, onLinkPlaced, onLinkRemoved),
+                        summary = devicePrivacyState.hubSummaryLine.ifBlank { "Display, USB-C, battery limit, and auto-reboot" },
+                        leadingIcon = Icons.Rounded.Security,
+                        showChevron = true,
+                        onClick = { onNavigate(SettingsHubLink.DEVICE_PRIVACY) },
+                        trailingContent = if (privacyPill != null) {
+                            { StatusPill(label = privacyPill, tone = StatusTone.Ok) }
+                        } else {
+                            null
+                        },
                     )
                 }
                 item {

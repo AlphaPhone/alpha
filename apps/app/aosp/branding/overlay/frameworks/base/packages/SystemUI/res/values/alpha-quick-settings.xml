@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="quick_settings_tiles_default" translatable="false">custom(ai.alphacompute.os.overlay/.AlphaQuickSettingsTileService),internet,bt,flashlight,dnd,dark,hotspot,location,rotation,airplane,battery,screenrecord</string>
+    <string name="quick_settings_tiles_default_split" translatable="false">custom(ai.alphacompute.os.overlay/.AlphaQuickSettingsTileService),wifi,cell,bt,flashlight,dnd,dark,hotspot,location,rotation,airplane,battery,screenrecord</string>
+    <string name="quick_settings_tiles_stock" translatable="false">custom(ai.alphacompute.os.overlay/.AlphaQuickSettingsTileService),internet,wifi,cell,bt,flashlight,dnd,dark,hotspot,location,rotation,airplane,battery,screenrecord,alarm,inversion,saver,night,nfc,cameratoggle,mictoggle,reduce_brightness,color_correction,onehanded</string>
+</resources>

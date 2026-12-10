@@ -221,6 +221,59 @@ public final class AlphaOverlayErrorUxTest {
     }
 
     @Test
+    public void signedOutUnconfiguredTurnImmediatelySurfacesNoAiProviderAndOpenSettingsPill() throws Exception {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        AgentChannel closedChannel = newControlledChannel(prompt -> new TurnResponse(200, ""));
+        AtomicInteger startCalls = new AtomicInteger();
+
+        try {
+            controller.chatClientForTest().configureAgentForTest(
+                () -> closedChannel,
+                startCalls::incrementAndGet,
+                cb -> () -> {},
+                15_000L,
+                200L
+            );
+            controller.chatClientForTest().setAiEngineConfiguredSupplierForTest(null);
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            drainFrame();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            drainFrame();
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+
+            View root = controller.debugRootView();
+            EditText input = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+            input.setText("Open notes");
+            send.performClick();
+
+            waitForMainCondition(() -> findTextView(root, AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR) != null);
+
+            assertEquals(0, startCalls.get());
+            TextView notice = findTextView(root, AlphaOverlayChatClient.NO_AI_PROVIDER_ERROR);
+            assertNotNull(notice);
+            assertEquals(controller.activeSecondaryColorForTest(), notice.getCurrentTextColor());
+            assertNotNull(findByContentDescription(root, "Try again"));
+            assertNotNull(findByContentDescription(root, "Open Settings"));
+        } finally {
+            controller.chatClientForTest().configureAgentForTest(null, null, null, 15_000L, 200L);
+            controller.chatClientForTest().setAiEngineConfiguredSupplierForTest(null);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            drainFrame();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    @Test
     public void buildSettingsIntentTargetsAlphaSettingsRoutesWithSystemFallback() {
         Intent fallback = AlphaFloatingOverlayController.buildSettingsIntent(
             app,
