@@ -98,9 +98,30 @@ function makeFakeTools(binDir: string, options: { readonly signer?: string; read
 function makeBasePixelStage(stagedDir: string): void {
   mkdirSync(path.join(stagedDir, "provisioning/preferred-apps"), { recursive: true });
   mkdirSync(path.join(stagedDir, "provisioning/overlay/frameworks/base/core/res/res/values"), { recursive: true });
+  mkdirSync(path.join(stagedDir, "brand/image-features/telephony-defaults/overlay/frameworks/base/core/res/res/values"), { recursive: true });
   mkdirSync(path.join(stagedDir, "native-arm64"), { recursive: true });
   writeFileSync(path.join(stagedDir, "Launcher.apk"), "monolith-apk");
   writeFileSync(path.join(stagedDir, "native-arm64/libold.so"), "old-so");
+  writeFileSync(
+    path.join(stagedDir, "brand/image-features/product.mk"),
+    [
+      "PRODUCT_PACKAGES += AlphaImageCapabilityOverlay",
+      "alpha_telephony_defaults_dir := $(patsubst %/,%,$(dir $(lastword $(filter %/product.mk,$(MAKEFILE_LIST)))))/telephony-defaults",
+      "PRODUCT_PACKAGE_OVERLAYS += $(alpha_telephony_defaults_dir)/overlay",
+      "",
+    ].join("\n"),
+  );
+  writeFileSync(
+    path.join(stagedDir, "brand/image-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml"),
+    [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      "<resources>",
+      '    <string name="config_defaultDialer" translatable="false">ai.alphacompute.alphaphone</string>',
+      '    <string name="config_defaultSms" translatable="false">ai.alphacompute.alphaphone</string>',
+      "</resources>",
+      "",
+    ].join("\n"),
+  );
   writeFileSync(
     path.join(stagedDir, "Android.bp"),
     [
@@ -225,6 +246,10 @@ describe("pixel-native-suite", () => {
     expect([...result.skippedThinIds].sort()).toEqual([...replacedThinIds].sort());
     expect(existsSync(path.join(stagedDir, "provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
     expect(readFileSync(path.join(stagedDir, "product.mk"), "utf8")).not.toContain("launcher-home.xml");
+    expect(existsSync(path.join(stagedDir, "brand/image-features/telephony-defaults"))).toBe(false);
+    const imageFeaturesMk = readFileSync(path.join(stagedDir, "brand/image-features/product.mk"), "utf8");
+    expect(imageFeaturesMk).toContain("PRODUCT_PACKAGES += AlphaImageCapabilityOverlay");
+    expect(imageFeaturesMk).not.toContain("alpha_telephony_defaults_dir");
     expect(existsSync(path.join(stagedDir, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"))).toBe(true);
     expect(existsSync(path.join(stagedDir, "native-arm64/libeliza_node.so"))).toBe(true);
     expect(existsSync(path.join(stagedDir, "native-arm64/libold.so"))).toBe(false);
@@ -259,6 +284,8 @@ describe("pixel-native-suite", () => {
     const rolesConfig = readFileSync(path.join(stagedDir, "alpha-next-suite/roles/res/values/config.xml"), "utf8");
     expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
     expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
+    expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
 
     const layout = readFileSync(path.join(stagedDir, "alpha-next-suite/launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     expect(layout).toContain("ai.alphacompute.native.assistant");
