@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.notes
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.ui.AlphaSearchTriggerPill
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.content.Context
@@ -587,67 +588,48 @@ private fun NotesHomeScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 20.dp, end = 12.dp, top = 14.dp, bottom = 10.dp),
+                                .padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "Notes",
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.Light,
-                                fontSize = 32.sp,
-                                lineHeight = 36.sp,
-                                letterSpacing = (-0.4).sp,
-                                color = palette.foreground,
-                            )
+                            if (uiState.notes.isNotEmpty()) {
+                                AlphaSearchTriggerPill(
+                                    placeholder = NOTES_SEARCH_LABEL,
+                                    containerColor = palette.pillFill,
+                                    contentColor = palette.muted,
+                                    onClick = { searchExpanded = true },
+                                    accessibilityLabel = "Search notes",
+                                    modifier = Modifier.weight(1f),
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.pillFill)
+                                    .clickable(onClick = onCreateVoiceNote)
+                                    .semantics { contentDescription = "Record voice note" },
+                                contentAlignment = Alignment.Center,
                             ) {
-                                if (uiState.notes.isNotEmpty()) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(40.dp)
-                                            .clip(CircleShape)
-                                            .clickable { searchExpanded = true }
-                                            .semantics { contentDescription = "Search notes" },
-                                        contentAlignment = Alignment.Center,
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.Search,
-                                            contentDescription = null,
-                                            tint = palette.foreground,
-                                            modifier = Modifier.size(22.dp),
-                                        )
-                                    }
-                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.Mic,
+                                    contentDescription = null,
+                                    tint = palette.foreground,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
 
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.pillFill)
-                                        .clickable(onClick = onCreateVoiceNote)
-                                        .semantics { contentDescription = "Record voice note" },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Mic,
-                                        contentDescription = null,
-                                        tint = palette.foreground,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-
-                                Box(
-                                    modifier = Modifier
-                                        .size(42.dp)
-                                        .clip(CircleShape)
-                                        .background(palette.accent)
-                                        .clickable(onClick = onCreateNote)
-                                        .semantics { contentDescription = NotesScreenControl.NEW_NOTE.label }
-                                        .onGloballyPositioned(onNewNotePlaced),
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(CircleShape)
+                                    .background(palette.accent)
+                                    .clickable(onClick = onCreateNote)
+                                    .semantics { contentDescription = NotesScreenControl.NEW_NOTE.label }
+                                    .onGloballyPositioned(onNewNotePlaced),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
@@ -765,7 +747,6 @@ private fun NotesHomeScreen(
                                         }
                                     }
                                 }
-                            }
                         }
                     }
                 }
@@ -2024,11 +2005,11 @@ private fun NoteEditorScreen(
             item(key = "title") {
                 Box(modifier = Modifier.fillMaxWidth()) {
                     val titleStyle = TextStyle(
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Light,
-                        fontSize = 30.sp,
-                        lineHeight = 36.sp,
-                        letterSpacing = (-0.3).sp,
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 22.sp,
+                        lineHeight = 28.sp,
+                        letterSpacing = (-0.25).sp,
                         color = palette.foreground,
                     )
                     if (note.title.isEmpty()) {

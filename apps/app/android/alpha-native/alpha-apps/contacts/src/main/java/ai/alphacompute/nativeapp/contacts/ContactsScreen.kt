@@ -484,38 +484,64 @@ private fun ContactsDirectoryScreen(
                 .padding(innerPadding)
                 .statusBarsPadding(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                AlphaEditorialTitle(
-                    text = if (uiState.isPickerMode) "Pick contact" else "Contacts",
-                    modifier = Modifier.weight(1f),
-                )
-                if (!uiState.isPickerMode) {
-                    IconButton(onClick = onNewContact) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = NEW_CONTACT_LABEL,
-                            tint = MaterialTheme.colorScheme.onBackground,
-                            modifier = Modifier.size(25.dp),
-                        )
+            val showSearchRow = uiState.dataSource != ContactsDataSource.PERMISSION_REQUIRED || uiState.contacts.isNotEmpty()
+            if (uiState.isPickerMode || !showSearchRow) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AlphaEditorialTitle(
+                        text = if (uiState.isPickerMode) "Pick contact" else "Contacts",
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!uiState.isPickerMode) {
+                        IconButton(onClick = onNewContact) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = NEW_CONTACT_LABEL,
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
                     }
                 }
             }
 
-            if (uiState.dataSource != ContactsDataSource.PERMISSION_REQUIRED || uiState.contacts.isNotEmpty()) {
-                MaterialPillSearchBar(
-                    query = uiState.searchQuery,
-                    onQueryChange = onSearchChange,
-                    placeholder = CONTACTS_SEARCH_LABEL,
-                    modifier = Modifier.padding(horizontal = 16.dp),
-                )
+            if (showSearchRow) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            start = 16.dp,
+                            end = if (uiState.isPickerMode) 16.dp else 8.dp,
+                            top = if (uiState.isPickerMode) 2.dp else 8.dp,
+                            bottom = 4.dp,
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    MaterialPillSearchBar(
+                        query = uiState.searchQuery,
+                        onQueryChange = onSearchChange,
+                        placeholder = CONTACTS_SEARCH_LABEL,
+                        modifier = Modifier.weight(1f),
+                    )
+                    if (!uiState.isPickerMode) {
+                        IconButton(onClick = onNewContact) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = NEW_CONTACT_LABEL,
+                                tint = MaterialTheme.colorScheme.onBackground,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                    }
+                }
 
                 if (uiState.favoriteContacts.isNotEmpty() || uiState.filter == ContactsFilter.FAVORITES) {
-                    Spacer(modifier = Modifier.height(10.dp))
+                    Spacer(modifier = Modifier.height(8.dp))
                     AlphaSegmentedFilterRail(
                         items = ContactsFilter.entries,
                         selected = uiState.filter,
@@ -528,7 +554,7 @@ private fun ContactsDirectoryScreen(
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
             }
 
             when {
@@ -976,10 +1002,11 @@ private fun ContactDetailScreen(
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = contact.displayName,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 30.sp,
-                    lineHeight = 36.sp,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 24.sp,
+                    lineHeight = 30.sp,
+                    letterSpacing = (-0.25).sp,
                     color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center,
                 )

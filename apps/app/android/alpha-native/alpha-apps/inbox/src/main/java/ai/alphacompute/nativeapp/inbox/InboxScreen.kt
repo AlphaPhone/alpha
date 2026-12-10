@@ -231,13 +231,30 @@ private fun InboxListView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(start = 20.dp, end = 10.dp, top = 8.dp, bottom = 6.dp),
+                    .padding(
+                        start = if (isDisconnected) 20.dp else 16.dp,
+                        end = 8.dp,
+                        top = 8.dp,
+                        bottom = 6.dp,
+                    ),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(if (isDisconnected) 0.dp else 4.dp),
             ) {
-                AlphaEditorialTitle(
-                    text = "Inbox",
-                    modifier = Modifier.weight(1f),
-                )
+                if (isDisconnected) {
+                    AlphaEditorialTitle(
+                        text = "Inbox",
+                        modifier = Modifier.weight(1f),
+                    )
+                } else {
+                    AlphaSegmentedFilterRail(
+                        items = MailFolder.entries,
+                        selected = uiState.folder,
+                        labelOf = { it.label },
+                        badgeOf = { folder -> if (folder == MailFolder.INBOX) uiState.unreadCount else 0 },
+                        onSelect = onSelectFolder,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 IconButton(
                     onClick = {
                         if (showSearchField) {
@@ -247,27 +264,32 @@ private fun InboxListView(
                             searchOpen = true
                         }
                     },
+                    modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
                         imageVector = if (showSearchField) Icons.Rounded.Close else Icons.Rounded.Search,
                         contentDescription = if (showSearchField) "Close search" else INBOX_SEARCH_LABEL,
                         tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(23.dp),
+                        modifier = Modifier.size(21.dp),
                     )
                 }
                 IconButton(
                     onClick = if (isDisconnected) onConnectGoogle else onOpenCompose,
+                    modifier = Modifier.size(40.dp),
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.Add,
                         contentDescription = "New email",
                         tint = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.size(25.dp),
+                        modifier = Modifier.size(23.dp),
                     )
                 }
                 if (!isDisconnected) {
                     Box {
-                        IconButton(onClick = { menuOpen = true }) {
+                        IconButton(
+                            onClick = { menuOpen = true },
+                            modifier = Modifier.size(40.dp),
+                        ) {
                             Icon(
                                 imageVector = Icons.Rounded.MoreHoriz,
                                 contentDescription = "More mail options",
@@ -363,23 +385,6 @@ private fun InboxListView(
                         },
                     )
                 }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                AlphaSegmentedFilterRail(
-                    items = MailFolder.entries,
-                    selected = uiState.folder,
-                    labelOf = { it.label },
-                    badgeOf = { folder -> if (folder == MailFolder.INBOX) uiState.unreadCount else 0 },
-                    onSelect = onSelectFolder,
-                    modifier = Modifier.weight(1f),
-                )
             }
 
             if (uiState.unreadOnly) {
@@ -792,10 +797,11 @@ private fun InboxMessageViewer(
                             text = remember(activeSummary.subject) {
                                 MailTextUtils.decodeHtmlEntities(activeSummary.subject)
                             },
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Light,
-                            fontSize = 24.sp,
-                            lineHeight = 30.sp,
+                            fontFamily = FontFamily.Default,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 20.sp,
+                            lineHeight = 26.sp,
+                            letterSpacing = (-0.2).sp,
                             color = MaterialTheme.colorScheme.onBackground,
                         )
                     }

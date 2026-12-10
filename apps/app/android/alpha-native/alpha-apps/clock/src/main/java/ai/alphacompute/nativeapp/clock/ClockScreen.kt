@@ -384,25 +384,6 @@ private fun ClockMainShell(
                 .padding(innerPadding)
                 .statusBarsPadding(),
         ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(start = 20.dp, end = 16.dp, top = 8.dp, bottom = 10.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(
-                    text = "Clock",
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 32.sp,
-                    lineHeight = 36.sp,
-                    letterSpacing = (-0.32).sp,
-                    color = palette.foreground,
-                    maxLines = 1,
-                )
-            }
-
             if (!uiState.canScheduleExactAlarms && uiState.selectedTab == ClockTab.ALARMS) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -442,7 +423,7 @@ private fun ClockMainShell(
                 onSelectTab = onSelectTab,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 4.dp),
             )
 
             Spacer(modifier = Modifier.height(12.dp))
@@ -1468,9 +1449,10 @@ private fun NewTimerPage(
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
                     text = "New timer",
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 26.sp,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    letterSpacing = (-0.2).sp,
                     color = palette.foreground,
                     modifier = Modifier.weight(1f),
                     maxLines = 1,
@@ -1940,10 +1922,11 @@ private fun AlarmEditorSheetOverlay(
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = if (draft.isEditing) "Edit alarm" else "New alarm",
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Light,
-                            fontSize = 26.sp,
-                            lineHeight = 30.sp,
+                            fontFamily = FontFamily.Default,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 19.sp,
+                            lineHeight = 24.sp,
+                            letterSpacing = (-0.2).sp,
                             color = palette.foreground,
                         )
                         Text(
@@ -2399,9 +2382,10 @@ private fun AddWorldCitySheetOverlay(
                 ) {
                     Text(
                         text = ADD_CITY_LABEL,
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Light,
-                        fontSize = 26.sp,
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 19.sp,
+                        letterSpacing = (-0.2).sp,
                         color = palette.foreground,
                         modifier = Modifier.weight(1f),
                     )
@@ -2555,9 +2539,10 @@ private fun RingingAlertScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = alert.title,
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 26.sp,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 20.sp,
+                    letterSpacing = (-0.2).sp,
                     color = Color(0xFF9A9A9A),
                 )
             }

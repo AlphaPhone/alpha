@@ -487,11 +487,11 @@ private fun OgCalendarHeader(
         ) {
             Text(
                 text = CalendarDateMath.monthHeaderLabel(visibleMonth, today),
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Light,
-                fontSize = 36.sp,
-                lineHeight = 40.sp,
-                letterSpacing = (-0.8).sp,
+                fontFamily = FontFamily.Default,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 20.sp,
+                lineHeight = 26.sp,
+                letterSpacing = (-0.25).sp,
                 color = palette.foreground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -1622,10 +1622,11 @@ private fun CalendarEventPage(
                     )
                     Text(
                         text = event.title,
-                        fontFamily = FontFamily.Serif,
-                        fontWeight = FontWeight.Light,
-                        fontSize = 32.sp,
-                        lineHeight = 36.sp,
+                        fontFamily = FontFamily.Default,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 22.sp,
+                        lineHeight = 28.sp,
+                        letterSpacing = (-0.2).sp,
                         color = palette.foreground,
                     )
                 }
@@ -1811,9 +1812,10 @@ private fun CalendarFormPage(
                     if (draft.title.isEmpty()) {
                         Text(
                             text = "Title",
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Light,
-                            fontSize = 34.sp,
+                            fontFamily = FontFamily.Default,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 22.sp,
+                            letterSpacing = (-0.2).sp,
                             color = palette.muted,
                         )
                     }
@@ -1823,9 +1825,10 @@ private fun CalendarFormPage(
                         singleLine = true,
                         cursorBrush = SolidColor(palette.alphaBlue),
                         textStyle = TextStyle(
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Light,
-                            fontSize = 34.sp,
+                            fontFamily = FontFamily.Default,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 22.sp,
+                            letterSpacing = (-0.2).sp,
                             color = palette.foreground,
                         ),
                         modifier = Modifier.fillMaxWidth(),

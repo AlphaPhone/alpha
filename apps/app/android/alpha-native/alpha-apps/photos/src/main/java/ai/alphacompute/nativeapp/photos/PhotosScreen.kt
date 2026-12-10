@@ -158,19 +158,19 @@ private fun rememberPhotosPalette(): PhotosOgPalette {
 }
 
 private val PhotosEditorialTitleStyle = TextStyle(
-    fontFamily = FontFamily.Serif,
-    fontWeight = FontWeight.Light,
-    fontSize = 32.sp,
-    lineHeight = 36.sp,
-    letterSpacing = (-0.32).sp,
+    fontFamily = FontFamily.Default,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 19.sp,
+    lineHeight = 24.sp,
+    letterSpacing = (-0.2).sp,
 )
 
 private val PhotosDetailTitleStyle = TextStyle(
-    fontFamily = FontFamily.Serif,
-    fontWeight = FontWeight.Light,
-    fontSize = 26.sp,
-    lineHeight = 30.sp,
-    letterSpacing = (-0.25).sp,
+    fontFamily = FontFamily.Default,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 19.sp,
+    lineHeight = 24.sp,
+    letterSpacing = (-0.2).sp,
 )
 
 @Suppress("UNUSED_PARAMETER")
@@ -249,9 +249,10 @@ fun PhotosScreen(
             title = {
                 Text(
                     text = "Delete item?",
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 22.sp,
+                    fontFamily = FontFamily.Default,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 19.sp,
+                    letterSpacing = (-0.2).sp,
                 )
             },
             text = {
@@ -305,15 +306,22 @@ private fun PhotosGallerySurface(
             .background(palette.bg)
             .statusBarsPadding(),
     ) {
+        val showInlineTabsInTopRow = !isDenied && !uiState.isPickMode && !isDetail
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
                 .padding(
-                    start = if (isDetail) 4.dp else 20.dp,
+                    start = when {
+                        isDetail -> 4.dp
+                        showInlineTabsInTopRow -> 16.dp
+                        else -> 20.dp
+                    },
                     end = 8.dp,
+                    top = 8.dp,
+                    bottom = if (showInlineTabsInTopRow) 10.dp else 6.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(if (showInlineTabsInTopRow) 6.dp else 0.dp),
         ) {
             if (isDetail) {
                 IconButton(
@@ -329,14 +337,23 @@ private fun PhotosGallerySurface(
                 }
             }
 
-            Text(
-                text = headerTitle,
-                style = if (isDetail) PhotosDetailTitleStyle else PhotosEditorialTitleStyle,
-                color = palette.fg,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            if (showInlineTabsInTopRow) {
+                PhotosOgSegmentedTabs(
+                    selectedTab = uiState.selectedTab,
+                    palette = palette,
+                    onSelectTab = onSelectTab,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Text(
+                    text = headerTitle,
+                    style = if (isDetail) PhotosDetailTitleStyle else PhotosEditorialTitleStyle,
+                    color = palette.fg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
             if (!uiState.isPickMode) {
                 Box {
@@ -436,18 +453,6 @@ private fun PhotosGallerySurface(
                     }
                 }
             }
-        }
-
-        if (!isDenied && !uiState.isPickMode && !isDetail) {
-            PhotosOgSegmentedTabs(
-                selectedTab = uiState.selectedTab,
-                palette = palette,
-                onSelectTab = onSelectTab,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp)
-                    .padding(top = 2.dp, bottom = 10.dp),
-            )
         }
 
         if (showSearchField && !isDenied) {
@@ -1509,9 +1514,10 @@ private fun PhotoInfoSheetContent(
         Text(
             text = "Details",
             style = TextStyle(
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Light,
-                fontSize = 24.sp,
+                fontFamily = FontFamily.Default,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 19.sp,
+                letterSpacing = (-0.2).sp,
             ),
             color = ViewerForeground,
         )
