@@ -1,5 +1,5 @@
 lemma openView_ensures(s: Shell, view: View)
-  ensures (inv(s) ==> canOpenView(s, view) ==> alwaysHomeDrawsAskAlpha(openView(s, view)))
+  ensures (inv(s) ==> canOpenView(s, view) ==> alwaysHomeKeepsAskAlphasOwnBar(openView(s, view)))
   ensures (inv(s) ==> canOpenView(s, view) ==> alwaysTrailIsBounded(openView(s, view)))
   ensures (inv(s) ==> canOpenView(s, view) ==> alwaysTrailIsAdmitted(openView(s, view)))
   ensures (inv(s) ==> canOpenView(s, view) ==> alwaysTextAskIsFull(openView(s, view)))
@@ -27,7 +27,7 @@ lemma openView_ensures(s: Shell, view: View)
 }
 
 lemma agentOpenView_ensures(s: Shell, view: View)
-  ensures (inv(s) ==> canAgentOpenView(s, view) ==> alwaysHomeDrawsAskAlpha(agentOpenView(s, view)))
+  ensures (inv(s) ==> canAgentOpenView(s, view) ==> alwaysHomeKeepsAskAlphasOwnBar(agentOpenView(s, view)))
   ensures (inv(s) ==> canAgentOpenView(s, view) ==> alwaysTrailIsBounded(agentOpenView(s, view)))
   ensures (inv(s) ==> canAgentOpenView(s, view) ==> alwaysTrailIsAdmitted(agentOpenView(s, view)))
   ensures (inv(s) ==> canAgentOpenView(s, view) ==> alwaysTextAskIsFull(agentOpenView(s, view)))
@@ -55,7 +55,7 @@ lemma agentOpenView_ensures(s: Shell, view: View)
 }
 
 lemma agentShowView_ensures(s: Shell, view: View)
-  ensures (inv(s) ==> canAgentShowView(s, view) ==> alwaysHomeDrawsAskAlpha(agentShowView(s, view)))
+  ensures (inv(s) ==> canAgentShowView(s, view) ==> alwaysHomeKeepsAskAlphasOwnBar(agentShowView(s, view)))
   ensures (inv(s) ==> canAgentShowView(s, view) ==> alwaysTrailIsBounded(agentShowView(s, view)))
   ensures (inv(s) ==> canAgentShowView(s, view) ==> alwaysTrailIsAdmitted(agentShowView(s, view)))
   ensures (inv(s) ==> canAgentShowView(s, view) ==> alwaysTextAskIsFull(agentShowView(s, view)))
@@ -87,7 +87,7 @@ lemma agentShowView_ensures(s: Shell, view: View)
 }
 
 lemma agentOpenSpoken_ensures(s: Shell, view: View, route: int)
-  ensures (inv(s) ==> canAgentOpenSpoken(s, view, route) ==> alwaysHomeDrawsAskAlpha(agentOpenSpoken(s, view, route)))
+  ensures (inv(s) ==> canAgentOpenSpoken(s, view, route) ==> alwaysHomeKeepsAskAlphasOwnBar(agentOpenSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentOpenSpoken(s, view, route) ==> alwaysTrailIsBounded(agentOpenSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentOpenSpoken(s, view, route) ==> alwaysTrailIsAdmitted(agentOpenSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentOpenSpoken(s, view, route) ==> alwaysTextAskIsFull(agentOpenSpoken(s, view, route)))
@@ -108,7 +108,7 @@ lemma agentOpenSpoken_ensures(s: Shell, view: View, route: int)
 }
 
 lemma agentShowSpoken_ensures(s: Shell, view: View, route: int)
-  ensures (inv(s) ==> canAgentShowSpoken(s, view, route) ==> alwaysHomeDrawsAskAlpha(agentShowSpoken(s, view, route)))
+  ensures (inv(s) ==> canAgentShowSpoken(s, view, route) ==> alwaysHomeKeepsAskAlphasOwnBar(agentShowSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentShowSpoken(s, view, route) ==> alwaysTrailIsBounded(agentShowSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentShowSpoken(s, view, route) ==> alwaysTrailIsAdmitted(agentShowSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentShowSpoken(s, view, route) ==> alwaysTextAskIsFull(agentShowSpoken(s, view, route)))
@@ -129,7 +129,7 @@ lemma agentShowSpoken_ensures(s: Shell, view: View, route: int)
 }
 
 lemma goBack_ensures(s: Shell)
-  ensures (inv(s) ==> canGoBack(s) ==> alwaysHomeDrawsAskAlpha(goBack(s)))
+  ensures (inv(s) ==> canGoBack(s) ==> alwaysHomeKeepsAskAlphasOwnBar(goBack(s)))
   ensures (inv(s) ==> canGoBack(s) ==> alwaysTrailIsBounded(goBack(s)))
   ensures (inv(s) ==> canGoBack(s) ==> alwaysTrailIsAdmitted(goBack(s)))
   ensures (inv(s) ==> canGoBack(s) ==> alwaysTextAskIsFull(goBack(s)))
@@ -156,7 +156,7 @@ lemma goBack_ensures(s: Shell)
 }
 
 lemma returnCommsView_ensures(s: Shell, previous: View)
-  ensures (inv(s) ==> canReturnCommsView(s, previous) ==> alwaysHomeDrawsAskAlpha(returnCommsView(s, previous)))
+  ensures (inv(s) ==> canReturnCommsView(s, previous) ==> alwaysHomeKeepsAskAlphasOwnBar(returnCommsView(s, previous)))
   ensures (inv(s) ==> canReturnCommsView(s, previous) ==> alwaysTrailIsBounded(returnCommsView(s, previous)))
   ensures (inv(s) ==> canReturnCommsView(s, previous) ==> alwaysTrailIsAdmitted(returnCommsView(s, previous)))
   ensures (inv(s) ==> canReturnCommsView(s, previous) ==> alwaysTextAskIsFull(returnCommsView(s, previous)))
@@ -183,7 +183,7 @@ lemma returnCommsView_ensures(s: Shell, previous: View)
 }
 
 lemma openCommsView_ensures(s: Shell, view: View)
-  ensures (inv(s) ==> canOpenCommsView(s, view) ==> alwaysHomeDrawsAskAlpha(openCommsView(s, view)))
+  ensures (inv(s) ==> canOpenCommsView(s, view) ==> alwaysHomeKeepsAskAlphasOwnBar(openCommsView(s, view)))
   ensures (inv(s) ==> canOpenCommsView(s, view) ==> alwaysTrailIsBounded(openCommsView(s, view)))
   ensures (inv(s) ==> canOpenCommsView(s, view) ==> alwaysTrailIsAdmitted(openCommsView(s, view)))
   ensures (inv(s) ==> canOpenCommsView(s, view) ==> alwaysTextAskIsFull(openCommsView(s, view)))
@@ -211,7 +211,7 @@ lemma openCommsView_ensures(s: Shell, view: View)
 }
 
 lemma agentOpenFilesFrom_ensures(s: Shell, source: seq<View>, panel: Detent, route: int, spoken: bool)
-  ensures (inv(s) ==> canAgentOpenFilesFrom(s, source, panel, route, spoken) ==> alwaysHomeDrawsAskAlpha(agentOpenFilesFrom(s, source, panel, route, spoken)))
+  ensures (inv(s) ==> canAgentOpenFilesFrom(s, source, panel, route, spoken) ==> alwaysHomeKeepsAskAlphasOwnBar(agentOpenFilesFrom(s, source, panel, route, spoken)))
   ensures (inv(s) ==> canAgentOpenFilesFrom(s, source, panel, route, spoken) ==> alwaysTrailIsBounded(agentOpenFilesFrom(s, source, panel, route, spoken)))
   ensures (inv(s) ==> canAgentOpenFilesFrom(s, source, panel, route, spoken) ==> alwaysTrailIsAdmitted(agentOpenFilesFrom(s, source, panel, route, spoken)))
   ensures (inv(s) ==> canAgentOpenFilesFrom(s, source, panel, route, spoken) ==> alwaysTextAskIsFull(agentOpenFilesFrom(s, source, panel, route, spoken)))
@@ -234,7 +234,7 @@ lemma agentOpenFilesFrom_ensures(s: Shell, source: seq<View>, panel: Detent, rou
 }
 
 lemma agentShowInside_ensures(s: Shell, view: View)
-  ensures (inv(s) ==> canAgentShowInside(s, view) ==> alwaysHomeDrawsAskAlpha(agentShowInside(s, view)))
+  ensures (inv(s) ==> canAgentShowInside(s, view) ==> alwaysHomeKeepsAskAlphasOwnBar(agentShowInside(s, view)))
   ensures (inv(s) ==> canAgentShowInside(s, view) ==> alwaysTrailIsBounded(agentShowInside(s, view)))
   ensures (inv(s) ==> canAgentShowInside(s, view) ==> alwaysTrailIsAdmitted(agentShowInside(s, view)))
   ensures (inv(s) ==> canAgentShowInside(s, view) ==> alwaysTextAskIsFull(agentShowInside(s, view)))
@@ -262,7 +262,7 @@ lemma agentShowInside_ensures(s: Shell, view: View)
 }
 
 lemma agentShowInsideSpoken_ensures(s: Shell, view: View, route: int)
-  ensures (inv(s) ==> canAgentShowInsideSpoken(s, view, route) ==> alwaysHomeDrawsAskAlpha(agentShowInsideSpoken(s, view, route)))
+  ensures (inv(s) ==> canAgentShowInsideSpoken(s, view, route) ==> alwaysHomeKeepsAskAlphasOwnBar(agentShowInsideSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentShowInsideSpoken(s, view, route) ==> alwaysTrailIsBounded(agentShowInsideSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentShowInsideSpoken(s, view, route) ==> alwaysTrailIsAdmitted(agentShowInsideSpoken(s, view, route)))
   ensures (inv(s) ==> canAgentShowInsideSpoken(s, view, route) ==> alwaysTextAskIsFull(agentShowInsideSpoken(s, view, route)))
@@ -283,7 +283,7 @@ lemma agentShowInsideSpoken_ensures(s: Shell, view: View, route: int)
 }
 
 lemma appInFront_ensures(s: Shell, view: View)
-  ensures (inv(s) ==> canAppInFront(s, view) ==> alwaysHomeDrawsAskAlpha(appInFront(s, view)))
+  ensures (inv(s) ==> canAppInFront(s, view) ==> alwaysHomeKeepsAskAlphasOwnBar(appInFront(s, view)))
   ensures (inv(s) ==> canAppInFront(s, view) ==> alwaysTrailIsBounded(appInFront(s, view)))
   ensures (inv(s) ==> canAppInFront(s, view) ==> alwaysTrailIsAdmitted(appInFront(s, view)))
   ensures (inv(s) ==> canAppInFront(s, view) ==> alwaysTextAskIsFull(appInFront(s, view)))
