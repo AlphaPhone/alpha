@@ -272,7 +272,7 @@ export function useSheetFollow({ send, kept, canvas, detent, pill, comms, voice,
   const ghostRef = useRef<HTMLElement | undefined>(undefined);
   const paintedBarRef = useRef<HTMLElement | null>(null);
   /**
-   * A bar pulled down to tuck keeps the finger's paint until the commit that draws it as something else, the pill, clears
+   * A bar pulled down to stow keeps the finger's paint until the commit that draws it as something else, the white pill, clears
    * it, as v119's bar left with the drag (COA:640-648), so it never shows at rest for a frame first. The watch runs
    * before the next frame is painted; a refused release drops the paint, and a new press takes it back.
    */

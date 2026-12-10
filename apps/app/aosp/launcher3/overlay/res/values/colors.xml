@@ -38,6 +38,8 @@
   <color name="alpha_color_status_error">#D93025</color>
   <color name="alpha_color_status_ok">#1E8E3E</color>
   <color name="alpha_color_status_warn">#E8A200</color>
+  <color name="alpha_color_stowed">#FFFFFF</color>
+  <color name="alpha_color_stowed_edge">#000000</color>
   <color name="alpha_color_voice_paused">#3B3BAE</color>
   <color name="alpha_color_voice_processing">#0000B8</color>
   <color name="alpha_color_voice_speaking">#0719FF</color>

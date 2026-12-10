@@ -147,8 +147,11 @@ pure def raise(s: Shell, detent: Detent): Shell = recordRoute({ before: s, after
 ### On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises
 
 These apps draw one bar that addresses the person on screen or Alpha, so
-Ask Alpha's bar is not drawn over them; raised, Ask Alpha is drawn above
-the app again. On Home and every other app Ask Alpha's bar is always drawn.
+Ask Alpha's bar is not drawn over them: Ask Alpha rests there as the small
+white pill the owner can stow it to anywhere ([Dock](../assistant/dock.md)),
+floating over the app below its bar, so it is always within reach; a tap
+on it shows the compact pill, and a drag up opens the sheet over the app. On Home and every other
+app Ask Alpha's bar or pill is drawn unless the owner stowed it.
 
 The signed standalone Phone, Messages and Contacts apps also keep their
 own bottom controls when Ask Alpha rests: over them Core draws no bar, only
@@ -166,12 +169,12 @@ ends. The bar and the pill work with Accessibility off.
 ```quint
 pure def barApp(view: View): bool = view == Phone or view == Messages or view == Contacts
 
-pure def askAlphaDrawn(s: Shell): bool =
-  s.assistant != Bar or s.trail.length() == 0 or not(barApp(s.trail.nthOr(s.trail.length() - 1, Settings)))
+pure def ownBarStandsIn(s: Shell): bool =
+  s.assistant == Bar and s.trail.length() > 0 and barApp(s.trail.nthOr(s.trail.length() - 1, Settings))
 
-pure def alwaysHomeDrawsAskAlpha(s: Shell): bool = s.trail.length() == 0 implies askAlphaDrawn(s)
+pure def alwaysHomeKeepsAskAlphasOwnBar(s: Shell): bool = s.trail.length() == 0 implies not(ownBarStandsIn(s))
 
-pure def sometimesAnAppsBarStandsInForAskAlpha(s: Shell): bool = not(askAlphaDrawn(s))
+pure def sometimesAnAppsBarStandsInForAskAlpha(s: Shell): bool = ownBarStandsIn(s)
 
 pure def coreStowed(s: Shell, reported: bool, unstowed: bool, swiped: bool): bool =
   s.assistant == Bar and (swiped or (reported and not(unstowed)))
