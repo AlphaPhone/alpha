@@ -508,12 +508,45 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (prepared != null) {
             return summarizeExternalScreen(prepared, label, activeContextJson);
         }
+        return snapshotFromUnpreparedObservation(obs, label, seeScreen, activeContextJson);
+    }
+
+    static ScreenSnapshot snapshotFromUnpreparedObservation(
+        AlphaAccessibilityService.CapturedObservation obs,
+        String resolvedLabel,
+        boolean seeScreen,
+        String activeContextJson
+    ) {
+        String pkg = obs.packageName == null ? "" : obs.packageName.trim();
+        String label = resolvedLabel == null ? "" : resolvedLabel;
         boolean protectedScreen = obs.protection != AlphaControlPolicy.ScreenProtection.ScreenClear;
-        boolean blocked = pkg.isEmpty() || AlphaControlPolicy.isBlockedTarget(pkg, obs.activityName);
-        boolean owned = AlphaNativeScreen.isOwnedScreenPackage(pkg);
-        if (protectedScreen || blocked) {
-            return new ScreenSnapshot(pkg, label, null, protectedScreen, blocked, "", 0, owned);
+        if (protectedScreen) {
+            boolean blocked = pkg.isEmpty() || AlphaControlPolicy.isBlockedTarget(pkg, obs.activityName);
+            boolean owned = AlphaNativeScreen.isOwnedScreenPackage(pkg);
+            return new ScreenSnapshot(pkg, label, null, true, blocked, "", 0, owned);
         }
+        boolean explicitlyBlocked = !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, obs.activityName);
+        if (explicitlyBlocked) {
+            boolean owned = AlphaNativeScreen.isOwnedScreenPackage(pkg);
+            return new ScreenSnapshot(pkg, label, null, false, true, "", 0, owned);
+        }
+        boolean hasLivePrimaryWindow = obs.primaryWindowId > 0 && !pkg.isEmpty();
+        if (!hasLivePrimaryWindow && seeScreen && activeContextJson != null && !activeContextJson.isBlank()) {
+            ScreenSnapshot empty = new ScreenSnapshot("", "", null, false, false, "", 0);
+            ScreenSnapshot fromContext = applyActiveContext(empty, activeContextJson);
+            if (fromContext != null && fromContext.protectedScreen) {
+                return fromContext;
+            }
+            if (fromContext != null
+                && !fromContext.packageName.isEmpty()
+                && (pkg.isEmpty() || isBrowserAppPackage(fromContext.packageName))) {
+                return fromContext;
+            }
+        }
+        if (pkg.isEmpty()) {
+            return new ScreenSnapshot("", label, null, false, true, "", 0, false);
+        }
+        boolean owned = AlphaNativeScreen.isOwnedScreenPackage(pkg);
         if (owned) {
             return new ScreenSnapshot(pkg, label, null, false, false, "", 0, true);
         }
@@ -527,7 +560,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         String activeContextJson
     ) {
         if (previousPackage == null || previousPackage.isBlank()) {
-            return new ScreenSnapshot("", "", null, false, false, "", 0);
+            ScreenSnapshot empty = new ScreenSnapshot("", "", null, false, false, "", 0);
+            return applyActiveContext(empty, activeContextJson);
         }
         String cleanPrev = previousPackage.trim();
         boolean owned = AlphaNativeScreen.isOwnedScreenPackage(cleanPrev);
@@ -538,7 +572,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return new ScreenSnapshot(cleanPrev, appLabel, null, false, false, "", 0, true);
         }
         ScreenSnapshot fallbackBase = new ScreenSnapshot(cleanPrev, appLabel, null, false, false, "", 0);
-        return applyActiveContext(fallbackBase, activeContextJson);
+        ScreenSnapshot applied = applyActiveContext(fallbackBase, activeContextJson);
+        if (applied != fallbackBase) {
+            return applied;
+        }
+        if (activeContextJson != null && !activeContextJson.isBlank()) {
+            ScreenSnapshot fromContext = applyActiveContext(
+                new ScreenSnapshot("", "", null, false, false, "", 0),
+                activeContextJson
+            );
+            if (fromContext != null && (fromContext.protectedScreen || isBrowserAppPackage(fromContext.packageName))) {
+                return fromContext;
+            }
+        }
+        return fallbackBase;
     }
 
     static ScreenSnapshot snapshotFromObservation(
