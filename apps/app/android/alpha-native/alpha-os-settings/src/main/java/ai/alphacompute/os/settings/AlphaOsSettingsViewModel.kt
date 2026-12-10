@@ -171,6 +171,10 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         )
         providerKeysController.start(initialMode = client.state.value.localAi.mode ?: LocalAiMode.CLOUD)
 
+        viewModelScope.launch(Dispatchers.IO) {
+            _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
+        }
+
         viewModelScope.launch {
             accountController.state.collect { account ->
                 if (account.isSignedIn) {

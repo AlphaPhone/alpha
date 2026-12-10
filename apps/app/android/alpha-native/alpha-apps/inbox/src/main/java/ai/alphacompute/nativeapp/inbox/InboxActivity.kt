@@ -239,9 +239,26 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     private fun openAlphaSettings() {
-        val settingsIntent = Intent(AlphaBinderContract.ACTION_SETTINGS).apply {
+        val osSettingsIntent = Intent(ACTION_OS_SETTINGS_OPEN).apply {
+            setPackage(OS_SETTINGS_PACKAGE)
+            putExtra(EXTRA_OS_SETTINGS_ROUTE, OS_SETTINGS_ROUTE_ACCOUNT)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        runCatching { startActivity(settingsIntent) }
+        if (runCatching { startActivity(osSettingsIntent) }.isSuccess) return
+        val legacySettingsIntent = Intent(AlphaBinderContract.ACTION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { startActivity(legacySettingsIntent) }.isSuccess) return
+        val systemSettingsIntent = Intent(android.provider.Settings.ACTION_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(systemSettingsIntent) }
+    }
+
+    companion object {
+        const val OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings"
+        const val ACTION_OS_SETTINGS_OPEN = "ai.alphacompute.os.settings.OPEN"
+        const val EXTRA_OS_SETTINGS_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
+        const val OS_SETTINGS_ROUTE_ACCOUNT = "account"
     }
 }

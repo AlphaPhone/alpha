@@ -114,6 +114,8 @@ public final class AlphaOverlayChatClientVoiceTest {
         final List<String> assistantReplies = new ArrayList<>();
         final List<String> assistantErrors = new ArrayList<>();
         final List<AskedLease> leaseRequests = new CopyOnWriteArrayList<>();
+        final List<String> reviewTitles = new CopyOnWriteArrayList<>();
+        final AtomicReference<Boolean> nextProposalDecision = new AtomicReference<>(null);
         final List<AlphaOverlayChatClient.ControlStopOutcome> controlStops = new CopyOnWriteArrayList<>();
         final List<Boolean> controlStates = new CopyOnWriteArrayList<>();
         final CountDownLatch assistantSettled = new CountDownLatch(1);
@@ -141,6 +143,16 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
         @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
             leaseRequests.add(new AskedLease(consent, appLabel));
+        }
+        @Override public void onProposalReview(
+            String title,
+            String detail,
+            String approveLabel,
+            String cancelLabel,
+            java.util.function.Consumer<Boolean> choose
+        ) {
+            reviewTitles.add(title);
+            choose.accept(nextProposalDecision.get());
         }
         @Override public void onControlStop(AlphaOverlayChatClient.ControlStopOutcome outcome) {
             controlStops.add(outcome);
@@ -848,6 +860,37 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertEquals(5, listener.assistantReplies.size());
             assertEquals(8, peer.namedPosts.size());
             assertEquals(5, observationsPublished.get());
+        }
+    }
+
+    @Test
+    public void namedPhoneUseRequiresConfirmationWhenAskBeforeActingIsEnabled() throws Exception {
+        var captured = namedPhoneUseScreen();
+        var named = AlphaOverlayChatClient.namedPhoneUse("Fill Search with draft note");
+        assertNotNull(named);
+        var listener = new RecordingListener();
+        var observation = new AtomicReference<>(namedPhoneUseObservation(captured.packageName, 42));
+        try (var peer = new PhoneUsePeer(captured.packageName); var client = new AlphaOverlayChatClient(app, listener)) {
+            client.setAskBeforeActingSupplierForTest(() -> true);
+            peer.liveRequest(JSONObject.NULL);
+            peer.namedProbe = namedReady();
+            peer.namedReceipt = new JSONObject().put("status", "done").put("postSnapshotId", 13).put("textVerified", true);
+
+            listener.nextProposalDecision.set(Boolean.FALSE);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get,
+                current -> CompletableFuture.completedFuture(12), null);
+            assertEquals(List.of("Fill \"Search\"?"), listener.reviewTitles);
+            assertEquals(List.of("Declined."), listener.assistantReplies);
+            assertEquals(1, peer.namedPosts.size());
+            assertEquals("probe", peer.namedPosts.get(0).getString("phase"));
+
+            listener.nextProposalDecision.set(Boolean.TRUE);
+            client.runNamedPhoneUse(peer.channel, named, captured, true, false, () -> true, () -> true, observation::get,
+                current -> CompletableFuture.completedFuture(12), null);
+            assertEquals(2, listener.reviewTitles.size());
+            assertEquals(List.of("Declined.", "Filled the field."), listener.assistantReplies);
+            assertEquals(3, peer.namedPosts.size());
+            assertEquals("act", peer.namedPosts.get(2).getString("phase"));
         }
     }
 

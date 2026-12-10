@@ -1660,6 +1660,150 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertFalse(searchReceipt.has("result"));
     }
 
+    @Test public void askFirstOffRunsSafeDirectOpensWithoutReviewButStillReviewsMessagesDeletesAndWorkflows() throws Exception {
+        FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
+        AtomicBoolean askFirst = new AtomicBoolean(false);
+        AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+            slot -> TEST_KEY,
+            query -> new AlphaHeadlessDeviceActionClient.ResolvedContact("Alex Rivera", "+15550101234", false),
+            exec,
+            testExecutor,
+            askFirst::get
+        );
+
+        java.util.concurrent.atomic.AtomicInteger reviewCount = new java.util.concurrent.atomic.AtomicInteger();
+        AlphaHeadlessDeviceActionClient.ProposalReviewer failIfReviewed = (title, detail, approve, cancel, choose) -> {
+            reviewCount.incrementAndGet();
+            choose.accept(false);
+        };
+
+        List<RecordedRpc> navCalls = new ArrayList<>();
+        JSONObject navProp = proposalJson(
+            "prop-direct-nav",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject().put("type", "browser_navigate").put("url", "https://example.com")
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(navCalls, navProp), 1L, failIfReviewed)
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertEquals(0, reviewCount.get());
+        assertTrue(exec.events.contains("browser-open:https://example.com:false"));
+
+        List<RecordedRpc> viewCalls = new ArrayList<>();
+        JSONObject viewProp = proposalJson(
+            "prop-direct-view",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject().put("type", "open_view").put("view", "calendar")
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.APPLIED,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(viewCalls, viewProp), 1L, failIfReviewed)
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertEquals(0, reviewCount.get());
+        assertTrue(exec.events.contains("view:calendar"));
+
+        List<RecordedRpc> calCalls = new ArrayList<>();
+        JSONObject calProp = proposalJson(
+            "prop-direct-cal",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject()
+                .put("type", "calendar_create_local")
+                .put("fields", new JSONObject()
+                    .put("title", "Standup")
+                    .put("start", "2026-12-10T09:00:00.000Z")
+                    .put("end", "2026-12-10T09:30:00.000Z")
+                    .put("timeZone", "America/Los_Angeles"))
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(calCalls, calProp), 1L, failIfReviewed)
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertEquals(1, reviewCount.get());
+
+        List<RecordedRpc> smsBodyCalls = new ArrayList<>();
+        JSONObject smsBodyProp = proposalJson(
+            "prop-sms-body-still-asks",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject()
+                .put("type", "sms_compose")
+                .put("target", new JSONObject().put("kind", "number").put("number", "+15550101234"))
+                .put("body", "Meet at 7")
+                .put("draft", true)
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(smsBodyCalls, smsBodyProp), 1L, failIfReviewed)
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertEquals(2, reviewCount.get());
+
+        List<RecordedRpc> deleteCalls = new ArrayList<>();
+        JSONObject deleteProp = proposalJson(
+            "prop-delete-still-asks",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject().put("type", "contact_delete").put("query", "Alex")
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(deleteCalls, deleteProp), 1L, failIfReviewed)
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertEquals(3, reviewCount.get());
+
+        List<RecordedRpc> workflowCalls = new ArrayList<>();
+        JSONObject workflowProp = proposalJson(
+            "prop-workflow-still-asks",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject().put("type", "browser_navigate").put("url", "https://example.org/wf")
+        );
+        workflowProp.getJSONObject("payload").put("workflow", new JSONObject().put("runId", "run-1"));
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(workflowCalls, workflowProp), 1L, failIfReviewed)
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertEquals(4, reviewCount.get());
+
+        askFirst.set(true);
+        List<RecordedRpc> navAskCalls = new ArrayList<>();
+        JSONObject navAskProp = proposalJson(
+            "prop-nav-when-ask-on",
+            TEST_DIGEST,
+            TEST_ENROLLMENT_ID,
+            "pending",
+            "2026-12-09T19:00:00Z",
+            new JSONObject().put("type", "browser_navigate").put("url", "https://example.net")
+        );
+        assertEquals(
+            AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
+            client.pollAndReviewPendingProposals(fullCapabilitiesApproveRpc(navAskCalls, navAskProp), 1L, failIfReviewed)
+                .get(0).get(5, TimeUnit.SECONDS)
+        );
+        assertEquals(5, reviewCount.get());
+    }
+
     @Test public void pollAndReviewPendingProposalsOrdersDescResultsOldestToNewestWithTrackedIds() throws Exception {
         FakeDeviceActionExecutor exec = new FakeDeviceActionExecutor();
         JSONArray descProposals = new JSONArray()

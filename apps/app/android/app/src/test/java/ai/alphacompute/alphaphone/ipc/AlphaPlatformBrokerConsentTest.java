@@ -9,8 +9,10 @@ import static org.junit.Assert.assertTrue;
 
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
+import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
 import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
+import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
@@ -216,5 +218,53 @@ public final class AlphaPlatformBrokerConsentTest {
             AlphaPlatformBrokerService.normalizeCloudRequestBody(new byte[0])
         );
         assertTrue(normalizedLimits.plan() instanceof CloudRequestPolicy.Send);
+    }
+
+    @Test
+    public void diagnosticsFactsJsonIncludesPersistedAgentGoogleConsentAndEnrichTurnInjectsAskBeforeActing() throws Exception {
+        AlphaPlatformBrokerService broker = Robolectric.buildService(AlphaPlatformBrokerService.class).get();
+        JSONObject initialFacts = new JSONObject(broker.buildDiagnosticsFactsJson());
+        JSONObject initialConsent = initialFacts.getJSONObject("agentGoogleConsent");
+        assertFalse(initialConsent.getBoolean("saved"));
+        assertFalse(initialConsent.getBoolean("gmailChanges"));
+        assertFalse(initialConsent.getBoolean("calendarEdits"));
+
+        assertTrue(broker.keepGoogleConsent(false, true));
+        JSONObject updatedFacts = new JSONObject(broker.buildDiagnosticsFactsJson());
+        JSONObject updatedConsent = updatedFacts.getJSONObject("agentGoogleConsent");
+        assertTrue(updatedConsent.getBoolean("saved"));
+        assertFalse(updatedConsent.getBoolean("gmailChanges"));
+        assertTrue(updatedConsent.getBoolean("calendarEdits"));
+
+        AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_PREFERENCES);
+        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_PREFERENCES, "{\"askFirst\":true,\"images\":true,\"shares\":[]}"));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+
+        byte[] rawTurn = "{\"text\":\"Delete my alarm\",\"metadata\":{\"source\":\"native-assistant\"}}".getBytes(StandardCharsets.UTF_8);
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            app,
+            AlphaSuitePolicy.defaults(),
+            "POST",
+            "/api/conversations/conv-ask/messages",
+            rawTurn
+        );
+        JSONObject enrichedJson = new JSONObject(new String(enriched.body(), StandardCharsets.UTF_8));
+        assertTrue(enrichedJson.getJSONObject("metadata").getBoolean("askBeforeActing"));
+
+        assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_PREFERENCES, "{\"askFirst\":false,\"images\":true,\"shares\":[]}"));
+        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody enrichedOff = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            app,
+            AlphaSuitePolicy.defaults(),
+            "POST",
+            "/api/conversations/conv-ask/messages",
+            rawTurn
+        );
+        JSONObject enrichedOffJson = new JSONObject(new String(enrichedOff.body(), StandardCharsets.UTF_8));
+        assertFalse(enrichedOffJson.getJSONObject("metadata").has("askBeforeActing"));
+
+        assertTrue(AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_PREFERENCES));
     }
 }

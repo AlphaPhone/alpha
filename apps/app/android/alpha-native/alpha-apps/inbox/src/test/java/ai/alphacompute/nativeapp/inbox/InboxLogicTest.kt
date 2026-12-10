@@ -395,4 +395,25 @@ class InboxLogicTest {
         offline.showImages("g8")
         assertTrue(offline.uiState.value.shownImageMessageIds.isEmpty())
     }
+
+    @Test
+    fun googleConnectInitiateRequestsAllGmailAndCalendarCapabilitiesWithReturnRedirect() {
+        val body = InboxJsonCodec.encodeConnectInitiateBody("state-42")
+        for (capability in listOf(
+            "google.basic_identity",
+            "google.calendar.read",
+            "google.calendar.write",
+            "google.gmail.triage",
+            "google.gmail.mailbox",
+            "google.gmail.manage",
+            "google.gmail.drafts",
+            "google.gmail.send",
+        )) {
+            assertTrue(body.contains("\"$capability\""))
+        }
+        assertTrue(body.contains("\"redirectUrl\":\"https://cloud.alphaphone.dev/alphaphone/connect/return?state=state-42\""))
+        assertEquals("ai.alphacompute.os.settings", InboxActivity.OS_SETTINGS_PACKAGE)
+        assertEquals("ai.alphacompute.os.settings.OPEN", InboxActivity.ACTION_OS_SETTINGS_OPEN)
+        assertEquals("account", InboxActivity.OS_SETTINGS_ROUTE_ACCOUNT)
+    }
 }

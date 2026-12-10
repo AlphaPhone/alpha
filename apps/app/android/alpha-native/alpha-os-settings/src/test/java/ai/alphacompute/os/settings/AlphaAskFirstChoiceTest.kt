@@ -49,4 +49,25 @@ class AlphaAskFirstChoiceTest {
         assertTrue(AlphaAskFirstChoice.persist(unanswered, enabled = false))
         assertEquals("""{"askFirst":false,"images":true,"shares":[]}""", unanswered.document)
     }
+
+    @Test
+    fun existingValidJsonMissingAskFirstInsertsFieldWithoutDroppingOtherKeys() {
+        val missingKey = SharedChoices(document = """{"images":true,"shares":["BrowserPage"]}""")
+        assertTrue(AlphaAskFirstChoice.resolve(missingKey))
+        assertFalse(AlphaAskFirstChoice.persist(missingKey, enabled = false))
+        assertEquals("""{"askFirst":false,"images":true,"shares":["BrowserPage"]}""", missingKey.document)
+        assertFalse(AlphaAskFirstChoice.resolve(missingKey))
+
+        val emptyObject = SharedChoices(document = "{}")
+        assertTrue(AlphaAskFirstChoice.resolve(emptyObject))
+        assertFalse(AlphaAskFirstChoice.persist(emptyObject, enabled = false))
+        assertEquals("""{"askFirst":false}""", emptyObject.document)
+        assertTrue(AlphaAskFirstChoice.persist(emptyObject, enabled = true))
+        assertEquals("""{"askFirst":true}""", emptyObject.document)
+
+        val malformed = SharedChoices(document = "{askFirst")
+        assertTrue(AlphaAskFirstChoice.resolve(malformed))
+        assertTrue(AlphaAskFirstChoice.persist(malformed, enabled = false))
+        assertEquals("{askFirst", malformed.document)
+    }
 }
