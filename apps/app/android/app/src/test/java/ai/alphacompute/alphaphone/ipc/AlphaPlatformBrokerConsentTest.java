@@ -12,6 +12,7 @@ import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaLocalAgentRunner;
 import ai.alphacompute.alphaphone.UnavailableVoiceBundle;
+import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.plugins.signin.CloudRequestPolicy;
@@ -236,10 +237,10 @@ public final class AlphaPlatformBrokerConsentTest {
         assertTrue(updatedConsent.getBoolean("calendarEdits"));
 
         AlphaPreferencesProvider.removeForCore(app, AlphaIpcContract.KEY_PREFERENCES);
-        assertFalse(AlphaHeadlessViewOpenHandler.queryAskBeforeActingEnabled(app));
+        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
 
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_PREFERENCES, "{\"askFirst\":true,\"images\":true,\"shares\":[]}"));
-        assertTrue(AlphaHeadlessViewOpenHandler.queryAskBeforeActingEnabled(app));
+        assertTrue(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
 
         byte[] rawTurn = "{\"text\":\"Delete my alarm\",\"metadata\":{\"source\":\"native-assistant\"}}".getBytes(StandardCharsets.UTF_8);
         AlphaHeadlessViewOpenHandler.EnrichedTurnBody enriched = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
@@ -253,7 +254,7 @@ public final class AlphaPlatformBrokerConsentTest {
         assertTrue(enrichedJson.getJSONObject("metadata").getBoolean("askBeforeActing"));
 
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_PREFERENCES, "{\"askFirst\":false,\"images\":true,\"shares\":[]}"));
-        assertFalse(AlphaHeadlessViewOpenHandler.queryAskBeforeActingEnabled(app));
+        assertFalse(AlphaOverlayChatClient.queryAskBeforeActingEnabled(app));
         AlphaHeadlessViewOpenHandler.EnrichedTurnBody enrichedOff = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
             app,
             AlphaSuitePolicy.defaults(),
