@@ -2545,7 +2545,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                             }
                             AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
                             if (devClient != null && !safeHeaders.isEmpty()) {
-                                devClient.pollAndReviewPendingProposalsAsync(channel, listener::onProposalReview);
+                                devClient.pollAndReviewPendingProposalsAsync(channel, listener::onTrackedProposalReview);
                             }
                             AlphaHeadlessReviewCoordinator coordinator = reviewCoordinator;
                             if (coordinator != null) {

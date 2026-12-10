@@ -458,7 +458,11 @@ object ClockJsonCodec {
             } else {
                 "null"
             }
-            val ringAt = if (timer.status == TimerStatus.RINGING) nowMs.toString() else "null"
+            val ringAt = if (timer.status == TimerStatus.RINGING) {
+                (timer.endEpochMs.takeIf { it > 0L } ?: nowMs).toString()
+            } else {
+                "null"
+            }
             append('{')
             append(""""id":"${BinderJsonCodec.escape(timer.id)}"""")
             append(""","label":"${BinderJsonCodec.escape(timer.label)}"""")

@@ -271,7 +271,7 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "6fd29d7523a1",
+        "fdf3953c9e62",
         "d8183bc3e375",
         "5c5599d3bc0d"
       ],
@@ -12270,14 +12270,14 @@
         "fbe4389b1678"
       ],
       "Story: Keep the phone and messages on Alpha's phone / A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused": [
-        "d1444e89e328",
-        "fa8482ebd0e6",
+        "23a6078a678b",
+        "294e7480506e",
         "df48d0c1f9a3"
       ],
       "Story: Keep the phone and messages on Alpha's phone / Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core": [
         "2e6503603011",
         "7f77bd323cb4",
-        "970840db3f99"
+        "22361a9d2332"
       ],
       "## Story: Let a handed-over phone update its launcher on its own": [
         "4debed8a00a9"
@@ -25683,7 +25683,7 @@
         "0b500869e0f6"
       ],
       "Story: Deploy an environment without reading a secret into the repository / Reading the secrets generates each missing internal secret once, except in a frozen rollout, and they are complete only when every one is there and fits its environment": [
-        "f4362562d0c2",
+        "16079a010a7c",
         "e56a761b2233",
         "0b500869e0f6"
       ],
@@ -25794,7 +25794,7 @@
         "08db638f58b8"
       ],
       "## Story: Tell whether a deployed environment is ready": [
-        "2d17203f2d0b"
+        "05ffb5d096c2"
       ],
       "Story: Tell whether a deployed environment is ready / Alpha's own cloud is ready only when each public gate passes: the provisioning smoke reads, then the entitlement keys, Alpha's sign-in configuration, the plans and the sign-in return page on the App Link host": [
         "5b084e723fc5",
