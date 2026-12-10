@@ -398,6 +398,10 @@ object AntiSlopGuard {
 interface AlphaAgentTransport {
     val connectionState: StateFlow<AgentConnectionState>
 
+    /** The resident agent's conversation this app's turns join, once one is resolved; Ask Alpha continues it. */
+    val conversationId: String?
+        get() = null
+
     fun connect()
     fun disconnect()
 
@@ -585,6 +589,8 @@ class ResilientAlphaAgentTransport(
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
     @Volatile
     private var cachedConversationId: String? = null
+    override val conversationId: String?
+        get() = cachedConversationId
 
     override fun connect() {
         val bound = runCatching {
@@ -885,6 +891,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         get() = isBound && remoteBinder?.isBinderAlive == true
 
     override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+        if (isBound && connection != null) return true
         val intent = Intent(AlphaBinderContract.ACTION_AGENT_BROKER).apply {
             setPackage(AlphaBinderContract.CORE_PACKAGE)
         }

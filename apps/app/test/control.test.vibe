@@ -146,8 +146,8 @@ effect function sent(event: Overlay.Event): State!Overlay.Rejected!Overlay.Machi
 
 describe('External app control from the overlay (spec/app/control/overlay.md, "Story: Approve and stop Alpha in another app")', () => {
   // spec/app/control/overlay.md, "The overlay asks the agent again 1.5 seconds after it last asked, once that asking was answered"
-  // spec/app/control/overlay.md, "The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them"
-  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of six steps over one minute on the app it asked for"
+  // spec/app/control/overlay.md, "The agent's asking is offered to the owner unless the app it asked for already holds the lease, and an approval that was refused or is unknown while no lease is active, until the owner dismisses them"
+  // spec/app/control/overlay.md, "Approving asks the agent, once at a time, for a lease of forty steps over five minutes on the app it asked for"
   // spec/app/control/overlay.md, "The agent is told to stop only when the owner taps Stop, and asked for a lease only when the owner approves its asking"
   // spec/app/control/overlay.md, "Stop is offered while a lease is active or an operation is under way, and asks the agent to stop, once at a time"
   it.effect("approves, follows the agent's work and its restart, stops, and is asked again", () => effect {
@@ -158,10 +158,10 @@ describe('External app control from the overlay (spec/app/control/overlay.md, "S
       expect({ asked: asked.shown.asked, leased: asked.shown.leased, approve: Overlay.canApprove(asked, asked.shown.asked, asked.shown.askedAt) }).toEqual({ asked: "org.mozilla.firefox", leased: false, approve: true })
 
       const approved = try sent({ type: "approve", app: "org.mozilla.firefox", askedAt: 1_000 })
-      expect(agent.leases).toEqual([{ packageName: "org.mozilla.firefox", maxOps: 6, durationMs: 60_000 }])
+      expect(agent.leases).toEqual([{ packageName: "org.mozilla.firefox", maxOps: 40, durationMs: 300_000 }])
       expect({ grant: approved.grant.outcome, shown: approved.shown }).toEqual({
         grant: "Confirmed",
-        shown: { leased: true, acting: false, app: "org.mozilla.firefox", usedOps: 0, maxOps: 6, asked: "", askedAt: 0 },
+        shown: { leased: true, acting: false, app: "org.mozilla.firefox", usedOps: 0, maxOps: 40, asked: "", askedAt: 0 },
       })
 
       agent.acts()
@@ -189,7 +189,7 @@ describe('External app control from the overlay (spec/app/control/overlay.md, "S
     }
   })
 
-  // spec/app/control/overlay.md, "The agent's asking, and an approval that was refused or is unknown, are offered to the owner while no lease is active, until the owner dismisses them"
+  // spec/app/control/overlay.md, "The agent's asking is offered to the owner unless the app it asked for already holds the lease, and an approval that was refused or is unknown while no lease is active, until the owner dismisses them"
   // spec/app/control/overlay.md, "The agent's answer ends the approval as it says, or unknown, and the overlay asks the agent again at once"
   it.effect("keeps a dismissed asking hidden until the agent asks again, and says a refused approval", () => effect {
     const agent = fakeControlAgent()

@@ -19,6 +19,7 @@ export const ALPHA_LAYER0_DOMAIN_TOOLS = [
   "PROPOSE_DEVICE_ACTION",
   "REMINDERS_MANAGE",
   "VIEWS",
+  "WEB_SEARCH",
   "WORKFLOW",
 ] as const;
 

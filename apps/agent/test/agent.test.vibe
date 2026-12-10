@@ -51,6 +51,8 @@ const filled = (route: string, conversation: ConversationRecord, taskId: string,
     .replace("{channel}", "C0NOSUCHCHANNEL")
     .replace("{channelId}", "C0NOSUCHCHANNEL")
     .replace("{draftId}", "no-such-draft")
+    .replace("{aci}", "aci-probe")
+    .replace("{chatId}", "aci-probe")
   return path === "/api/scheduled-tasks" ? `${path}?ownerVisibleOnly=1` : path
 }
 
@@ -123,12 +125,15 @@ describe("Build the pack only from the pinned eliza", () => {
     const host = hostFile()
     expect({ plugins: [...built.plugins].sort(), productPlugin: built.productPlugin, localInference: built.localInference, worker: /^[a-f0-9]{64}$/.test(built.workflowWorkerSha256 ?? "") })
       .toEqual({ plugins: [...packedPlugins].sort(), productPlugin: productPluginName, localInference: true, worker: true })
-    const gate = defineRoutes(listed())
+    const listedRoutes = listed()
+    const gate = defineRoutes(listedRoutes)
     const encoder = new TextEncoder()
     const emptyBody = encoder.encode(JSON.stringify({ padding: "" })).length
     for (const { path, bytes } of pageBodyLimits) {
+      const matched = listedRoutes.find((entry) => entry.path === path && (entry.method === "POST" || entry.method === "PATCH"))
+      const method = matched?.method ?? "POST"
       const admittedAt = (size: number) => gate.admit({
-        method: "POST", target: path.replace(/\{[a-zA-Z]+\}/g, "x"), streamed: false,
+        method, target: path.replace(/\{[a-zA-Z]+\}/g, "x"), streamed: false,
         body: encoder.encode(JSON.stringify({ padding: "x".repeat(size - emptyBody) })),
       }).tag
       expect([admittedAt(bytes), admittedAt(bytes + 1)], path).toEqual(["Admitted", "TooLarge"])

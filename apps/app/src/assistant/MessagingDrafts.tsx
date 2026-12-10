@@ -1,15 +1,19 @@
-// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"
+// spec/app/telegram/index.md, "Story: Use my Telegram account on my phone"; spec/app/slack/index.md, "Story: Connect a Slack workspace from my phone"; spec/app/signal/index.md, "An agent-proposed Signal send dispatches only after the owner explicitly approves a pending proposal"
 import { Banner, Button, Textarea, cn, focusRing } from "@repo/ui";
 import { Layer } from "effect";
-import { Hash, Send } from "lucide-react";
+import { Hash, MessageCircle, Send } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useMachine as useShell } from "../../gen/app__shell.react.ts";
 import { area, type Resident, type Shown, useStore } from "../runtime/ui.tsx";
+import { SignalDesk, type SignalShown } from "../signal/desk.vibe";
+import { proposalActionLabel, proposalRequiresText } from "../signal/helpers.ts";
 import { SlackDesk, type SlackShown } from "../slack/desk.vibe";
 import { TelegramDesk, type TelegramShown } from "../telegram/desk.vibe";
 
 const selectTelegramProposal = (shown: TelegramShown) => shown.proposal;
 const selectTelegramDecided = (shown: TelegramShown) => shown.decided;
+const selectSignalProposal = (shown: SignalShown) => shown.proposal;
+const selectSignalDecided = (shown: SignalShown) => shown.decided;
 const selectSlackDrafts = (shown: SlackShown) => shown.drafts;
 
 const secondaryPill = cn(
@@ -18,15 +22,18 @@ const secondaryPill = cn(
 );
 
 /**
- * Inline Telegram and Slack send approval cards rendered directly inside Ask Alpha when Ask Alpha is open.
- * Consumes resident `TelegramDesk` and `SlackDesk` APIs directly so approvals stay synced across chat and the messaging apps.
+ * Inline Telegram, Signal, and Slack send approval cards rendered directly inside Ask Alpha when Ask Alpha is open.
+ * Consumes resident `TelegramDesk`, `SignalDesk`, and `SlackDesk` APIs directly so approvals stay synced across chat and the messaging apps.
  */
 function MessagingDrafts({ runtime }: Shown<Resident>) {
   const shell = useShell(runtime).state;
   const telegramDesk = useMemo(() => runtime.runSync(TelegramDesk), [runtime]);
+  const signalDesk = useMemo(() => runtime.runSync(SignalDesk), [runtime]);
   const slackDesk = useMemo(() => runtime.runSync(SlackDesk), [runtime]);
   const telegramProposal = useStore(telegramDesk.shown, selectTelegramProposal);
   const telegramDecided = useStore(telegramDesk.shown, selectTelegramDecided);
+  const signalProposal = useStore(signalDesk.shown, selectSignalProposal);
+  const signalDecided = useStore(signalDesk.shown, selectSignalDecided);
   const slackDrafts = useStore(slackDesk.shown, selectSlackDrafts);
   const [edited, setEdited] = useState<Readonly<Record<string, string>>>({});
   const [editing, setEditing] = useState<ReadonlySet<string>>(() => new Set());
@@ -41,7 +48,8 @@ function MessagingDrafts({ runtime }: Shown<Resident>) {
     && (draft.phase === "open" || draft.phase === "posting" || draft.phase === "unconfirmed" || draft.phase === "not_sent"),
   );
   const telegramAlert = telegramProposal === undefined && (telegramDecided === "NotDelivered" || telegramDecided === "Unsure" || telegramDecided === "Stale");
-  if (telegramProposal === undefined && !telegramAlert && waitingSlack.length === 0) return null;
+  const signalAlert = signalProposal === undefined && (signalDecided === "NotDelivered" || signalDecided === "Unsure" || signalDecided === "Stale");
+  if (telegramProposal === undefined && !telegramAlert && signalProposal === undefined && !signalAlert && waitingSlack.length === 0) return null;
 
   const toggleEdit = (id: string) => {
     setEditing((current) => {
@@ -94,6 +102,53 @@ function MessagingDrafts({ runtime }: Shown<Resident>) {
         <Banner variant="destructive">Telegram did not send this message.</Banner>
       ) : telegramDecided === "Unsure" || telegramDecided === "Stale" ? (
         <Banner variant="warn">Telegram did not confirm Alpha&apos;s message. Check the chat before sending again.</Banner>
+      ) : null}
+
+      {signalProposal !== undefined ? (
+        <section
+          role="group"
+          aria-label={`Signal ${proposalActionLabel(signalProposal.opKind)} for ${signalProposal.title}`}
+          data-screen-withheld=""
+          data-alpha-review={`assistant-signal-proposal-${signalProposal.id}`}
+          className="overflow-hidden rounded-tile bg-secondary text-foreground"
+        >
+          <div className="px-4 pt-3.5 pb-3 text-left">
+            <div className="flex items-center gap-2">
+              <MessageCircle aria-hidden className="size-4 shrink-0 text-alpha" />
+              <div className="min-w-0 flex-1 text-sm font-semibold break-words">{`Signal · ${signalProposal.title}`}</div>
+              <span className="rounded-chip bg-background px-2 py-0.5 text-2xs font-semibold text-muted-foreground">
+                {proposalActionLabel(signalProposal.opKind)}
+              </span>
+            </div>
+            {signalProposal.text.trim() !== "" ? (
+              <p className="mt-2 mb-0 rounded-sm bg-background px-3 py-2.5 text-base leading-details font-medium whitespace-pre-line text-foreground wrap-anywhere ring-1 ring-border ring-inset">
+                {signalProposal.text}
+              </p>
+            ) : null}
+          </div>
+          <div className="flex items-center justify-end gap-2 border-t border-border/60 px-4 py-2.5">
+            <button
+              type="button"
+              className={secondaryPill}
+              onClick={() => { void runtime.runPromise(signalDesk.decline()); }}
+            >
+              Decline
+            </button>
+            <Button
+              variant="primary"
+              size="sm"
+              data-alpha-review-send=""
+              disabled={proposalRequiresText(signalProposal.opKind) && signalProposal.text.trim() === ""}
+              onClick={() => { void runtime.runPromise(signalDesk.approve()); }}
+            >
+              {proposalRequiresText(signalProposal.opKind) ? "Send" : proposalActionLabel(signalProposal.opKind)}
+            </Button>
+          </div>
+        </section>
+      ) : signalDecided === "NotDelivered" ? (
+        <Banner variant="destructive">Signal did not send this message.</Banner>
+      ) : signalDecided === "Unsure" || signalDecided === "Stale" ? (
+        <Banner variant="warn">Signal did not confirm Alpha&apos;s message. Check the chat before sending again.</Banner>
       ) : null}
 
       {waitingSlack.map((draft) => {

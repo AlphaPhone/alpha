@@ -33,6 +33,7 @@ import { requests } from "./contacts/requests.vibe"
 import { defaultMessagingBridge } from "./messaging/bridge.vibe"
 import { telegramResident } from "./telegram/desk.vibe"
 import { slackResident } from "./slack/desk.vibe"
+import { signalResident } from "./signal/desk.vibe"
 import { notes } from "./notes/notes.vibe"
 import { startupReview } from "./startup/settingsAccess.vibe"
 import { startupRecovery } from "./startup/recovery.vibe"
@@ -89,6 +90,7 @@ const machines = together(
   defaultMessagingBridge,
   telegramResident,
   slackResident,
+  signalResident,
   notes,
   startupReview,
   startupRecovery,

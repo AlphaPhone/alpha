@@ -937,14 +937,25 @@ visible sharing toggle and confirms the changed setting when the control can
 be used. Typing and submitting **Press Voice dictation** removes that command
 from the current composer and uses the sheet's visible microphone control,
 with the normal microphone permission and capture status. A recording
-started by the sheet's dictation control belongs to that mounted sheet. If the
-sheet closes, a new recording starts, or the owner edits the composer before
-recognition finishes, the old result cannot put text into the composer or send
-a request. Dictation uses the same sheet's empty composer.
-An explicit native voice handoff is separate from sheet dictation. Its capture
-can continue in the floating pill across ordinary apps, but stops when the
-owner cancels, the device locks, or the foreground is protected. Its result
-does not put text into an occupied composer or replace an owner review.
+started by the sheet's dictation control keeps going when the sheet collapses
+into the floating pill, its window is hosted again or the owner switches to
+another app, and what it hears is then the next spoken turn from the pill.
+Only the owner stopping voice, a new recording, the device locking or a
+protected app in front abandons it, and a result that arrives after that puts
+nothing in the composer and sends no request. A native Alpha app with voice
+open hands it to the floating pill when the owner leaves it: the pill goes on
+listening, the words that app had heard so far open what the owner says next,
+and a reply that app is still thinking about or speaking is spoken there
+first, unless the owner comes back. Words the owner says while Alpha is still
+thinking about a spoken turn cancel that reply and are sent as the next turn.
+Spoken words are never sent over a draft the owner typed, an owner review, an
+app's request to use the screen or a screen focus yield: they are added after
+the typed draft in the message box, unsent, and the sheet says so, asking the
+owner to answer a waiting review first. A turn joins the conversation a native
+Alpha app handed over while the agent still lists it; with none handed over it
+continues the agent's most recently updated conversation, the one every Alpha
+surface continues, and starts a new one only when the agent lists none, after
+a fork, or when the agent no longer has the conversation.
 When the
 owner types **Fill Message Alpha with** and a value into the eligible Core
 sheet and submits it, the phone replaces that exact command in the same

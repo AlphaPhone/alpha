@@ -286,7 +286,7 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
             ownsNotificationPrompt = false
             notificationPromptInFlight = false
         }
-        ringer.stop()
+        ringer.release()
         contextPublisher.close()
         database.close()
         super.onDestroy()

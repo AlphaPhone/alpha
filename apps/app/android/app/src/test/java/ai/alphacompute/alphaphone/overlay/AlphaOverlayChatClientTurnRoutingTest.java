@@ -16,6 +16,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Base64;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -284,6 +286,7 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         }
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test
     public void servingEpochChangeInvalidatesCachedConversationBeforeStreaming() throws Exception {
         AtomicInteger createCount = new AtomicInteger();
@@ -337,6 +340,17 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                 listener.replies
             );
             assertTrue(listener.errors.isEmpty());
+        }
+
+        RecordingListener resumed = new RecordingListener();
+        try (AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, resumed)) {
+            client.configureAgentForTest(() -> channel, () -> {}, cb -> () -> {}, 2_000L, 20L);
+            CountDownLatch next = resumed.resetLatch();
+            client.sendPrompt("Carry on", null, false, false, null, null);
+            assertTrue(next.await(5, TimeUnit.SECONDS));
+            assertEquals(2, createCount.get());
+            assertEquals(List.of("/api/conversations/conv-2/messages/stream:Carry on"), resumed.replies);
+            assertTrue(resumed.errors.isEmpty());
         }
     }
 
@@ -501,10 +515,12 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
         assertTrue(policy.loadRouteTable(
             ChannelPolicy.CallerKind.RENDERER,
             "[{\"method\":\"POST\",\"path\":\"/api/conversations\",\"stream\":false},"
+                + "{\"method\":\"GET\",\"path\":\"/api/conversations\",\"stream\":false},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-1/messages/stream\",\"stream\":true},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-2/messages/stream\",\"stream\":true},"
                 + "{\"method\":\"POST\",\"path\":\"/api/conversations/conv-3/messages/stream\",\"stream\":true}]"
         ));
+        Map<Path, List<JSONObject>> conversationsByAgent = new ConcurrentHashMap<>();
         AgentSocketClient socket = new AgentSocketClient(path -> new AgentSocketClient.Link() {
             private final ByteArrayOutputStream request = new ByteArrayOutputStream();
 
@@ -519,8 +535,16 @@ public final class AlphaOverlayChatClientTurnRoutingTest {
                     JSONObject payload = req.getJSONObject("payload");
                     String reqPath = payload.getString("path");
                     if ("/api/conversations".equals(reqPath)) {
-                        int num = createCount.incrementAndGet();
-                        String body = "{\"conversation\":{\"id\":\"conv-" + num + "\",\"roomId\":\"room-" + num + "\"}}";
+                        List<JSONObject> listed = conversationsByAgent.computeIfAbsent(path, agent -> new CopyOnWriteArrayList<>());
+                        String body;
+                        if ("GET".equals(payload.optString("method"))) {
+                            body = new JSONObject().put("conversations", new JSONArray(listed)).toString();
+                        } else {
+                            int num = createCount.incrementAndGet();
+                            JSONObject created = new JSONObject().put("id", "conv-" + num).put("roomId", "room-" + num);
+                            listed.add(0, created);
+                            body = new JSONObject().put("conversation", created).toString();
+                        }
                         JSONObject result = new JSONObject()
                             .put("status", 200)
                             .put("bodyBase64", Base64.getEncoder().encodeToString(body.getBytes(StandardCharsets.UTF_8)));
