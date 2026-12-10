@@ -179,8 +179,8 @@ fun WalletScreen(
             WalletCustody.UNLINKED -> {
                 WalletStateCard(
                     icon = Icons.Rounded.LinkOff,
-                    title = "Connect Alpha Core",
-                    description = "Wallet keys and transaction approvals are sealed inside the Alpha Core Resident Agent. Open or connect Alpha Core to view balances and approve transfers.",
+                    title = "Wallet unavailable",
+                    description = "Connect Alpha to view balances and approve transfers.",
                     primaryLabel = "Retry connection",
                     isBusy = uiState.isLoading,
                     onPrimary = onRefresh,
@@ -191,9 +191,9 @@ fun WalletScreen(
                     icon = Icons.Rounded.Shield,
                     title = if (uiState.canHold) "Set up Alpha Wallet" else "Device storage key required",
                     description = if (uiState.canHold) {
-                        "Create a hardware-sealed self-custody wallet managed by your local Resident Agent. Every outbound transfer requires explicit review and device confirmation."
+                        "Create a self-custody wallet on this phone. Every transfer requires your confirmation."
                     } else {
-                        "This device has not provisioned a storage key yet. Unlock Alpha Core and try again."
+                        "Device storage key is not ready yet. Unlock your phone and try again."
                     },
                     primaryLabel = if (uiState.canHold) "Create Wallet" else "Check again",
                     isBusy = uiState.isMutatingCustody || uiState.isLoading,
@@ -297,7 +297,7 @@ private fun WalletStateCard(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .padding(20.dp),
+            .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = 104.dp),
         contentAlignment = Alignment.Center,
     ) {
         Surface(

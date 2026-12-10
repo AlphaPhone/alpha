@@ -70,7 +70,7 @@ public final class AlphaThinThemeSync {
         "#8F8F8F",
         "#262626",
         "#FFFFFF",
-        "#8A93FF",
+        "#FFFFFF",
         "#000000",
         "#FF6B60",
         "#000000",
@@ -79,7 +79,7 @@ public final class AlphaThinThemeSync {
         "#05C853",
         "#E8A200",
         "#D93025",
-        "#8A93FF"
+        "#FFFFFF"
     );
 
     public static final Palette CRISP_LIGHT = new Palette(
@@ -214,7 +214,7 @@ public final class AlphaThinThemeSync {
         "#8F8F8F",
         "#262626",
         "#FFFFFF",
-        "#8A93FF",
+        "#FFFFFF",
         "#000000",
         "#FF6B60",
         "#000000",
@@ -223,7 +223,7 @@ public final class AlphaThinThemeSync {
         "#05C853",
         "#E8A200",
         "#D93025",
-        "#8A93FF"
+        "#FFFFFF"
     );
 
     public static final Palette DYNAMIC_LIGHT = new Palette(
@@ -407,8 +407,8 @@ public final class AlphaThinThemeSync {
             + "--status-warn:" + palette.warnHex() + ";"
             + "--status-error:" + palette.statusErrorHex() + ";"
             + "--info:" + palette.infoHex() + ";"
-            + "--alpha:" + palette.primaryHex() + ";"
-            + "--alpha-foreground:" + palette.primaryForegroundHex() + ";"
+            + "--alpha:" + (INK_DARK.id().equals(id) ? "#0000FF" : palette.primaryHex()) + ";"
+            + "--alpha-foreground:" + (INK_DARK.id().equals(id) ? "#FFFFFF" : palette.primaryForegroundHex()) + ";"
             + "}";
     }
 

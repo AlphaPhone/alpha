@@ -67,7 +67,7 @@ class AlphaOverlayThemeTest {
             dynamicColor = false,
         )
         assertTrue(darkFallback.isDark)
-        assertEquals(Color(0xFF8A93FF), darkFallback.colorScheme.primary)
+        assertEquals(Color(0xFFFFFFFF), darkFallback.colorScheme.primary)
         assertEquals(Color(0xFF000000), darkFallback.colorScheme.background)
         assertEquals(Color(0xFF0B0B0B), darkFallback.dockTokens.sheetSurface)
         assertEquals(Color(0xFF111114), darkFallback.dockTokens.dockSurface)

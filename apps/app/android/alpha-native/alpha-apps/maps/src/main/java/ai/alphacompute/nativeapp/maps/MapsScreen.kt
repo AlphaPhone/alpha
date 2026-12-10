@@ -251,7 +251,7 @@ fun MapsScreen(
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 84.dp),
+                .padding(bottom = 96.dp),
         ) {
             if (uiState.activeSheet == MapsSheet.NONE) {
                 Surface(
@@ -299,10 +299,10 @@ private fun MapsSlippyCanvas(
 ) {
     val tileRevision by tileLoader.revision.collectAsState()
     val colors = MaterialTheme.colorScheme
-    val routePrimary = Color(0xFF8A93FF)
+    val routePrimary = Color(0xFF0033FF)
     val routeGlow = Color(0xFF0000FF)
     val gpsDotColor = Color(0xFF0000FF)
-    val gpsHaloColor = Color(0xFF8A93FF)
+    val gpsHaloColor = Color(0xFF0000FF)
     val gridLineColor = colors.outlineVariant.copy(alpha = 0.25f)
     val tileColorFilter = remember(tileStyle) {
         if (tileStyle.applyDarkOledFilter) {

@@ -97,7 +97,7 @@ private val CameraBorder = Color(0xFF262626)
 private val CameraForeground = Color(0xFFFFFFFF)
 private val CameraMuted = Color(0xFF8F8F8F)
 private val CameraAlphaBlue = Color(0xFF0000FF)
-private val CameraAccent = Color(0xFF8A93FF)
+private val CameraAccent = Color(0xFFFFFFFF)
 private val CameraRecordShutter = Color(0xFFEF4444)
 private val CameraFocusTarget = Color(0xFFFACC15)
 
@@ -1065,9 +1065,9 @@ private fun ShutterButton(
         label = "shutterRadius",
     )
     val fillColor = when {
-        countdownActive -> CameraAccent
+        countdownActive -> CameraAlphaBlue
         mode == CameraMode.VIDEO -> CameraRecordShutter
-        mode == CameraMode.SCAN -> CameraAccent
+        mode == CameraMode.SCAN -> CameraAlphaBlue
         else -> CameraForeground
     }
     val actionLabel = when {
@@ -1101,7 +1101,7 @@ private fun ShutterButton(
                 Icon(
                     imageVector = Icons.Rounded.DocumentScanner,
                     contentDescription = null,
-                    tint = CameraBlack,
+                    tint = CameraForeground,
                     modifier = Modifier.size(26.dp),
                 )
             }
@@ -1175,7 +1175,7 @@ private fun CameraPermissionScreen(
                 )
 
                 Text(
-                    text = "Allow Camera and Microphone access to capture photos, scan QR codes, record videos, and scan documents to PDF.",
+                    text = "Allow camera and microphone access to take photos, record video, and scan documents.",
                     color = CameraMuted,
                     style = MaterialTheme.typography.bodyMedium,
                     textAlign = TextAlign.Center,

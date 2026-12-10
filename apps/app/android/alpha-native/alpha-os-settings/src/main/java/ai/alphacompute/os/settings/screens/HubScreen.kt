@@ -20,11 +20,11 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.PhonelinkSetup
 import androidx.compose.material.icons.rounded.SettingsSuggest
 import androidx.compose.material.icons.rounded.Smartphone
 import androidx.compose.material.icons.rounded.SystemUpdate
@@ -342,8 +342,8 @@ internal fun HubScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "On-device memory",
-                        summary = "${state.agent.deviceRamGb} GB detected · 8 GB local model guardrail",
+                        title = "Device memory",
+                        summary = "${state.agent.deviceRamGb} GB RAM - 8 GB recommended for local AI",
                         leadingIcon = Icons.Rounded.Smartphone,
                         trailingContent = {
                             StatusPill(
@@ -389,8 +389,8 @@ internal fun HubScreen(
                 item {
                     SettingsActionRow(
                         title = "Run Welcome Setup",
-                        summary = "Preview the Alpha first-boot onboarding wizard",
-                        leadingIcon = Icons.Rounded.AutoAwesome,
+                        summary = "Preview the Alpha welcome setup",
+                        leadingIcon = Icons.Rounded.PhonelinkSetup,
                         showChevron = true,
                         onClick = onOpenWelcomeSetup,
                         trailingContent = {

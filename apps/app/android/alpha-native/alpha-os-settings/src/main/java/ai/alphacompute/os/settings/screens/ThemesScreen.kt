@@ -107,7 +107,7 @@ internal fun ThemesScreen(
         }
 
         item(key = "curated_header") {
-            SettingsSectionHeader(title = "Curated full-OS OKLCH packs")
+            SettingsSectionHeader(title = "Curated themes")
         }
 
         item(key = CURATED_ROWS) {
@@ -138,7 +138,7 @@ internal fun ThemesScreen(
         }
 
         item(key = "rro_header") {
-            SettingsSectionHeader(title = "RRO overlay targets")
+            SettingsSectionHeader(title = "System overlays")
         }
 
         item(key = "rro_group") {
@@ -156,7 +156,7 @@ internal fun ThemesScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Atomic system overlay bundle",
+                                text = "System overlay bundle",
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )

@@ -63,7 +63,9 @@ class AlphaAppThemeTest {
             dynamicColor = false,
         )
         assertTrue(darkFallback.isDark)
-        assertEquals(Color(0xFFA8C7FA), darkFallback.colorScheme.primary)
+        assertEquals(Color(0xFFFFFFFF), darkFallback.colorScheme.primary)
+        assertEquals(Color(0xFF000000), darkFallback.colorScheme.background)
+        assertEquals(Color(0xFF0000FF), darkFallback.colorScheme.primaryContainer)
 
         val lightFallback = resolveAlphaAppTheme(
             themeMode = AlphaThemeMode.MaterialYou,

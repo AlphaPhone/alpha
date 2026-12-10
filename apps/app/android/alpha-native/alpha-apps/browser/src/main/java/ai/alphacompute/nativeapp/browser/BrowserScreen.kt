@@ -37,7 +37,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Bookmark
 import androidx.compose.material.icons.rounded.BookmarkBorder
 import androidx.compose.material.icons.rounded.Close
@@ -77,9 +76,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -331,7 +332,7 @@ fun BrowserScreen(
     }
 }
 
-internal val BROWSER_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+internal val BROWSER_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 
 @Composable
 private fun BrowserBottomChrome(
@@ -512,7 +513,7 @@ private fun BrowserBottomChrome(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            painter = painterResource(id = ai.alphacompute.nativeui.R.drawable.ic_alpha_starburst),
                             contentDescription = "Ask Alpha about this page",
                             tint = if (activeTab != null && !activeTab.isBlank) colors.primary else colors.onSurfaceVariant.copy(alpha = 0.45f),
                             modifier = Modifier.size(16.dp),
@@ -1269,7 +1270,11 @@ private fun BrowserMenuSheetContent(
                 label = if (uiState.isCurrentPageBookmarked) "Remove bookmark" else "Bookmark page",
                 onClick = onToggleBookmark,
             )
-            MenuActionRow(Icons.Rounded.AutoAwesome, "Ask Alpha about this page", onClick = onAskAlphaPage)
+            MenuActionPainterRow(
+                painter = painterResource(id = ai.alphacompute.nativeui.R.drawable.ic_alpha_starburst),
+                label = "Ask Alpha about this page",
+                onClick = onAskAlphaPage,
+            )
             MenuActionRow(Icons.Rounded.FindInPage, "Find in page", onClick = onOpenFindInPage)
             MenuActionRow(Icons.Rounded.Share, "Share page", onClick = onSharePage)
         }
@@ -1342,6 +1347,36 @@ private fun MenuActionRow(
             text = label,
             style = MaterialTheme.typography.bodyLarge,
             color = if (destructive) colors.error else colors.onSurface,
+        )
+    }
+}
+
+@Composable
+private fun MenuActionPainterRow(
+    painter: Painter,
+    label: String,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            painter = painter,
+            contentDescription = null,
+            tint = colors.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyLarge,
+            color = colors.onSurface,
         )
     }
 }

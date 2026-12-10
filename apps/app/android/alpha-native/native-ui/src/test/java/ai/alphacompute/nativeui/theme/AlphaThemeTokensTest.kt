@@ -25,8 +25,8 @@ class AlphaThemeTokensTest {
     @Test
     fun curatedPalettesMatchCatalogOklchHexTokensExactly() {
         assertEquals("#000000", AlphaThemeRegistry.InkDark.backgroundHex)
-        assertEquals("#8A93FF", AlphaThemeRegistry.InkDark.primaryHex)
-        assertEquals("8A93FF", AlphaThemeRegistry.InkDark.seedHex)
+        assertEquals("#FFFFFF", AlphaThemeRegistry.InkDark.primaryHex)
+        assertEquals("FFFFFF", AlphaThemeRegistry.InkDark.seedHex)
 
         assertEquals("#FFFFFF", AlphaThemeRegistry.CrispLight.backgroundHex)
         assertEquals("#0000FF", AlphaThemeRegistry.CrispLight.primaryHex)
@@ -178,7 +178,7 @@ class AlphaThemeTokensTest {
             Locale.setDefault(Locale.forLanguageTag("tr-TR"))
             assertEquals(AlphaThemeMode.InkDark, AlphaThemeMode.fromId("INK-DARK"))
             assertEquals(AlphaThemeMode.CrispLight, AlphaThemeMode.fromId("CRISP-LIGHT"))
-            assertEquals("8A93FF", AlphaThemeRegistry.InkDark.seedHex)
+            assertEquals("FFFFFF", AlphaThemeRegistry.InkDark.seedHex)
             assertEquals("7AA8FE", AlphaThemeRegistry.TokyoNight.seedHex)
         } finally {
             Locale.setDefault(originalLocale)

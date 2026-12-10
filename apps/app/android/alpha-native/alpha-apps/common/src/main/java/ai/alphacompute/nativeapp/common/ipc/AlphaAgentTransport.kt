@@ -71,7 +71,7 @@ enum class TransportMode {
 data class AgentConnectionState(
     val mode: TransportMode = TransportMode.LOCAL_FALLBACK,
     val modelLabel: String = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-    val detail: String = "On-device local runtime",
+    val detail: String = "Local runtime",
     val controlBridgeStatus: String = "Standby",
     val notificationsStatus: String = "Local privacy filter ready",
 )
@@ -556,8 +556,14 @@ class LocalFirstAgentBackend(
         val effectiveTitle = title.ifBlank { "Untitled note" }
         val wordCount = body.trim().split(Regex("\\s+")).count { it.isNotEmpty() }
         val summary = when {
-            uncheckedItems.isNotEmpty() -> "$effectiveTitle has ${uncheckedItems.size} open checklist item(s) ready to finish."
-            wordCount > 0 -> "$effectiveTitle ($wordCount words) captured cleanly on device. Key details are structured and searchable."
+            uncheckedItems.isNotEmpty() -> {
+                val noun = if (uncheckedItems.size == 1) "item" else "items"
+                "$effectiveTitle has ${uncheckedItems.size} open checklist $noun ready to finish."
+            }
+            wordCount > 0 -> {
+                val noun = if (wordCount == 1) "word" else "words"
+                "$effectiveTitle ($wordCount $noun) saved. Key details are structured and searchable."
+            }
             else -> "$effectiveTitle is empty. Add lines or a checklist to extract action items."
         }
         val items = if (uncheckedItems.isNotEmpty()) {
@@ -592,7 +598,7 @@ class ResilientAlphaAgentTransport(
         AgentConnectionState(
             mode = TransportMode.LOCAL_FALLBACK,
             modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-            detail = "On-device local runtime",
+            detail = "Local runtime",
         ),
     )
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
@@ -610,7 +616,7 @@ class ResilientAlphaAgentTransport(
                     _connectionState.value = _connectionState.value.copy(
                         mode = TransportMode.BINDER_LIVE,
                         modelLabel = parsedModel,
-                        detail = "Binder IPC · ${AlphaBinderContract.CORE_PACKAGE}",
+                        detail = "Connected",
                     )
                 },
                 onDisconnected = {
@@ -618,7 +624,7 @@ class ResilientAlphaAgentTransport(
                     _connectionState.value = AgentConnectionState(
                         mode = TransportMode.LOCAL_FALLBACK,
                         modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-                        detail = "On-device local runtime",
+                        detail = "Local runtime",
                     )
                 },
             )
@@ -628,7 +634,7 @@ class ResilientAlphaAgentTransport(
             _connectionState.value = AgentConnectionState(
                 mode = TransportMode.LOCAL_FALLBACK,
                 modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-                detail = "On-device local runtime",
+                detail = "Local runtime",
             )
         }
     }
@@ -639,7 +645,7 @@ class ResilientAlphaAgentTransport(
         _connectionState.value = AgentConnectionState(
             mode = TransportMode.LOCAL_FALLBACK,
             modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-            detail = "On-device local runtime",
+            detail = "Local runtime",
         )
     }
 

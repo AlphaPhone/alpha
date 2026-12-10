@@ -80,7 +80,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
 private val AlphaBrandBlue = Color(0xFF0000FF)
-private val AlphaAccentLight = Color(0xFF8A93FF)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -191,7 +190,9 @@ private fun WorkflowsHomeView(
                 containerColor = AlphaBrandBlue,
                 contentColor = Color.White,
                 shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.navigationBarsPadding(),
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = 84.dp),
             ) {
                 Icon(Icons.Rounded.Add, contentDescription = "New scheduled workflow")
             }
@@ -227,7 +228,7 @@ private fun WorkflowsHomeView(
                                 .background(if (uiState.agentLive) AlphaTheme.colors.ok else MaterialTheme.colorScheme.outline),
                         )
                         Text(
-                            text = if (uiState.agentLive) "Resident Agent live" else "Resident Agent offline",
+                            text = if (uiState.agentLive) "Active" else "Offline",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -243,7 +244,7 @@ private fun WorkflowsHomeView(
                     Text(
                         text = "Ask Alpha",
                         style = MaterialTheme.typography.labelMedium,
-                        color = AlphaAccentLight,
+                        color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                     )
                 }
@@ -262,7 +263,7 @@ private fun WorkflowsHomeView(
             if (uiState.isLoading) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = AlphaAccentLight,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
 
@@ -340,7 +341,7 @@ private fun WorkflowsHomeView(
                             subtitle = if (uiState.agentLive) {
                                 "Create a scheduled workflow to automate briefings, summaries, or checks."
                             } else {
-                                "Connect Alpha Core to load and run resident agent workflows."
+                                "Connect Alpha to load and run workflows."
                             },
                             actionLabel = "New scheduled workflow",
                             onAction = onOpenNewTrigger,
@@ -348,7 +349,7 @@ private fun WorkflowsHomeView(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(list, key = { "${it.kind.name}-${it.id}" }) { routine ->
@@ -374,7 +375,7 @@ private fun WorkflowsHomeView(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(uiState.approvals, key = { it.id }) { approval ->
@@ -399,7 +400,7 @@ private fun WorkflowsHomeView(
                     } else {
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 96.dp),
+                            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 104.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(uiState.runLogs, key = { it.id }) { log ->
@@ -452,7 +453,7 @@ private fun RoutineRowCard(
                     ) {
                         StatusChip(
                             label = routine.kind.label,
-                            color = AlphaAccentLight,
+                            color = MaterialTheme.colorScheme.primary,
                         )
                         StatusChip(
                             label = if (routine.enabled) "Active" else "Paused",
@@ -614,7 +615,7 @@ private fun ExecutionLogCard(
 ) {
     val statusColor = when (log.status.lowercase()) {
         "finished", "success", "completed", "fired" -> AlphaTheme.colors.ok
-        "running", "waiting-approval", "scheduled" -> AlphaAccentLight
+        "running", "waiting-approval", "scheduled" -> MaterialTheme.colorScheme.primary
         "failed", "error", "rejected", "cancelled" -> AlphaTheme.colors.error
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -745,7 +746,6 @@ private fun RoutineDetailView(
                         }
                     }
                 },
-                modifier = Modifier.statusBarsPadding(),
             )
         },
     ) { innerPadding ->
@@ -757,13 +757,13 @@ private fun RoutineDetailView(
             if (isLoadingDetail) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = AlphaAccentLight,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
 
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 104.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 item(key = "summary-card") {
@@ -785,7 +785,7 @@ private fun RoutineDetailView(
                                     Text(
                                         text = routine.kind.label,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = AlphaAccentLight,
+                                        color = MaterialTheme.colorScheme.primary,
                                     )
                                     Text(
                                         text = routine.scheduleSummary,

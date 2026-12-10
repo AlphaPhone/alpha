@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -98,7 +99,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 private val AlphaBlueFill = Color(0xFF0000FF)
-private val AlphaBlueAccent = Color(0xFF8A93FF)
+private val AlphaBlueAccent = Color(0xFFFFFFFF)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -157,6 +158,7 @@ fun FilesScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -351,7 +353,7 @@ fun FilesScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "Grant storage access to index media and documents",
+                            text = "Allow storage access to browse your files",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -371,7 +373,7 @@ fun FilesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "${uiState.visibleEntries.size} items",
+                    text = "${uiState.visibleEntries.size} ${if (uiState.visibleEntries.size == 1) "item" else "items"}",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -596,7 +598,7 @@ private fun StorageBarCard(
             }
             LinearProgressIndicator(
                 progress = { summary.usedFraction },
-                color = AlphaBlueAccent,
+                color = MaterialTheme.colorScheme.primary,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                 modifier = Modifier
                     .fillMaxWidth()

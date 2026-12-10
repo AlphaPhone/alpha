@@ -115,11 +115,13 @@ internal fun ProviderKeysScreen(
             } ?: "Use your own Cerebras, OpenAI, OpenRouter, Anthropic, or custom HTTPS key"
             val localSummary = when {
                 localAiState.activeModel != null ->
-                    "${localAiState.activeModel?.displayName} active on-device"
-                localAiState.installedCount > 0 ->
-                    "${localAiState.installedCount} on-device model(s) installed"
+                    "${localAiState.activeModel?.displayName} active locally"
+                localAiState.installedCount > 0 -> {
+                    val count = localAiState.installedCount
+                    if (count == 1) "1 local model installed" else "$count local models installed"
+                }
                 else ->
-                    "Gemma 4 E2B runs privately on-device with zero cloud calls"
+                    "Gemma 4 E2B runs privately offline with zero cloud calls"
             }
 
             SettingsCardGroup {
@@ -143,7 +145,7 @@ internal fun ProviderKeysScreen(
                 }
                 item {
                     SettingsRadioRow(
-                        title = "On-Device Local AI (Gemma 4 E2B)",
+                        title = "Local AI (Gemma 4 E2B)",
                         summary = localSummary,
                         selected = state.activeMode == LocalAiMode.LOCAL,
                         enabled = !busy,
@@ -159,7 +161,7 @@ internal fun ProviderKeysScreen(
                     onClick = onOpenLocalAi,
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("Manage on-device Gemma 4 models")
+                    Text("Manage local Gemma 4 models")
                 }
             }
         }

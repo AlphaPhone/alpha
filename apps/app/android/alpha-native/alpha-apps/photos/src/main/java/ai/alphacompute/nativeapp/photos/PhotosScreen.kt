@@ -39,7 +39,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -93,6 +92,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -102,7 +102,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.delay
 
 private val AlphaBlueFill = Color(0xFF0000FF)
-private val AlphaBlueAccent = Color(0xFF8A93FF)
+private val AlphaBlueAccent = Color(0xFFFFFFFF)
 private val ViewerBlack = Color(0xFF000000)
 private val ViewerObsidian = Color(0xFF0B0B0B)
 private val ViewerPanel = Color(0xFF141414)
@@ -201,7 +201,7 @@ fun PhotosScreen(
     }
 }
 
-internal val PHOTOS_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+internal val PHOTOS_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 
 @Composable
 private fun PhotosGalleryScaffold(
@@ -221,6 +221,7 @@ private fun PhotosGalleryScaffold(
 
     Scaffold(
         containerColor = surfaceColor,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
             if (!uiState.isPickMode) {
                 Column(
@@ -434,7 +435,7 @@ private fun PhotoGrid(
     LazyVerticalGrid(
         columns = GridCells.Fixed(3),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(bottom = 104.dp),
         horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalArrangement = Arrangement.spacedBy(2.dp),
     ) {
@@ -555,7 +556,7 @@ private fun AlbumsGrid(
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 10.dp, bottom = 104.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -877,7 +878,7 @@ private fun PhotoViewerScreen(
                         modifier = Modifier.height(44.dp),
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            painter = painterResource(id = ai.alphacompute.nativeui.R.drawable.ic_alpha_starburst),
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
@@ -1277,7 +1278,7 @@ private fun PhotosPermissionView(
                     textAlign = TextAlign.Center,
                 )
                 Text(
-                    text = "Grant access to your photos and videos to browse albums, inspect EXIF details, and ask Alpha about images.",
+                    text = "Allow access to view and share your photos and videos.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center,

@@ -16,8 +16,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ShortText
-import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.runtime.Composable
@@ -49,7 +49,7 @@ internal fun NotificationsScreen(
         listState = choices.listState,
     ) {
         item(key = "shade_header") {
-            SettingsSectionHeader(title = "Shade intelligence (Zero GMS)")
+            SettingsSectionHeader(title = "Notification summaries")
         }
 
         item(key = SHADE_CHOICES) {
@@ -57,7 +57,7 @@ internal fun NotificationsScreen(
                 item {
                     SettingsSwitchRow(
                         title = NativeSettingsScreen.NOTIFICATION_SUMMARIES,
-                        summary = "Condense active conversation threads in the shade (KEY_SUMMARIZATION)",
+                        summary = "Summarize active conversation threads in the shade",
                         leadingIcon = Icons.AutoMirrored.Rounded.ShortText,
                         checked = state.shadeSummariesEnabled,
                         onCheckedChange = onShadeSummariesToggle,
@@ -67,8 +67,8 @@ internal fun NotificationsScreen(
                 item {
                     SettingsSwitchRow(
                         title = NativeSettingsScreen.SMART_BUNDLES,
-                        summary = "Classify promotions, news, social, and priority alerts locally (KEY_TYPE)",
-                        leadingIcon = Icons.Rounded.AutoAwesomeMotion,
+                        summary = "Group promotions, news, social, and priority alerts locally",
+                        leadingIcon = Icons.Rounded.Layers,
                         checked = state.smartBundlesEnabled,
                         onCheckedChange = { onSmartBundlesToggle(it) },
                         titleModifier = choices.track(SHADE_CHOICES, NativeSettingsScreen.SMART_BUNDLES, state.smartBundlesEnabled, bundles),
@@ -98,9 +98,9 @@ internal fun NotificationsScreen(
                     SettingsActionRow(
                         title = "8 GB RAM guardrail",
                         summary = if (state.meetsLocalModelRamGuardrail) {
-                            "${state.deviceRamGb} GB RAM verified for on-device Gemma 4 E2B"
+                            "${state.deviceRamGb} GB RAM ready for local Gemma 4 E2B"
                         } else {
-                            "${state.deviceRamGb} GB detected · Local Gemma activates on 8 GB+ devices; hybrid fallback ready"
+                            "${state.deviceRamGb} GB RAM - Local Gemma activates on 8 GB+ devices; hybrid fallback ready"
                         },
                         leadingIcon = Icons.Rounded.Memory,
                         trailingContent = {
@@ -115,7 +115,7 @@ internal fun NotificationsScreen(
         }
 
         item(key = "privacy_header") {
-            SettingsSectionHeader(title = "Fail-closed Privacy Shield")
+            SettingsSectionHeader(title = "Privacy")
         }
 
         item(key = "privacy_group") {

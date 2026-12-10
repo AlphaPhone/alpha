@@ -137,5 +137,13 @@ public final class AlphaThinThemeSyncTest {
             assertTrue(palette.primaryHex().matches("^#[0-9A-F]{6}$"));
             assertTrue(AlphaThinThemeSync.buildCuratedCss(palette).contains("--background:" + palette.backgroundHex()));
         }
+        assertEquals("#FFFFFF", AlphaThinThemeSync.INK_DARK.primaryHex());
+        assertEquals("#FFFFFF", AlphaThinThemeSync.INK_DARK.infoHex());
+        assertEquals("#FFFFFF", AlphaThinThemeSync.DYNAMIC_DARK.primaryHex());
+        assertEquals("#FFFFFF", AlphaThinThemeSync.DYNAMIC_DARK.infoHex());
+        String inkCss = AlphaThinThemeSync.buildCuratedCss(AlphaThinThemeSync.INK_DARK);
+        assertTrue(inkCss.contains("--primary:#FFFFFF"));
+        assertTrue(inkCss.contains("--alpha:#0000FF"));
+        assertTrue(inkCss.contains("--alpha-foreground:#FFFFFF"));
     }
 }

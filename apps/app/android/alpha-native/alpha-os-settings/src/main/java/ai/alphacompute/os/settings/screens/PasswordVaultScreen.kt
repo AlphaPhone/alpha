@@ -237,8 +237,11 @@ fun PasswordVaultScreen(
                                     text = when {
                                         !state.autofill.deviceSecure ->
                                             "Screen lock required before unlocking hardware-encrypted credentials."
-                                        state.unlocked ->
-                                            "${state.entries.size} saved credential(s) - AES-256-GCM Android Keystore"
+                                        state.unlocked -> {
+                                            val count = state.entries.size
+                                            val label = if (count == 1) "1 saved password" else "$count saved passwords"
+                                            "$label - Hardware-encrypted"
+                                        }
                                         else ->
                                             "Authenticate with biometrics or device PIN to view or edit saved credentials."
                                     },

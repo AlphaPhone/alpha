@@ -213,7 +213,7 @@ class WalletStore(
                             custody = res.data.custody,
                             canHold = res.data.canHold,
                             accounts = res.data.accounts,
-                            noticeMessage = "Alpha Wallet created and sealed on device.",
+                            noticeMessage = "Wallet ready.",
                         )
                     }
                     if (res.data.custody == WalletCustody.READY) {

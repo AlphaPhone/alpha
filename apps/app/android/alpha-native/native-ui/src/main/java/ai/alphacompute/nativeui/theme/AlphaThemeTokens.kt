@@ -26,7 +26,7 @@ enum class AlphaThemeMode(
     InkDark(
         id = "ink-dark",
         displayName = "Ink Dark",
-        description = "True OLED black with crisp white type and Alpha cobalt accents.",
+        description = "True OLED black with crisp white type and Alpha blue actions.",
         isCuratedPack = true,
     ),
     CrispLight(
@@ -158,7 +158,7 @@ object AlphaThemeRegistry {
         mutedForegroundHex = "#8F8F8F",
         accentHex = "#262626",
         accentForegroundHex = "#FFFFFF",
-        primaryHex = "#8A93FF",
+        primaryHex = "#FFFFFF",
         primaryForegroundHex = "#000000",
         destructiveHex = "#FF6B60",
         destructiveForegroundHex = "#000000",
@@ -167,7 +167,7 @@ object AlphaThemeRegistry {
         okHex = "#05C853",
         warnHex = "#E8A200",
         statusErrorHex = "#D93025",
-        infoHex = "#8A93FF",
+        infoHex = "#FFFFFF",
         overlays = AlphaRroBundle.forSlug("inkdark"),
     )
 

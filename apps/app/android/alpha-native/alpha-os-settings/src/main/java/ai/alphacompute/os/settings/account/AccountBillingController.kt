@@ -185,8 +185,11 @@ data class AccountBillingUiState(
         get() = when {
             profile != null && plan != null ->
                 "${profile.primaryContact} - ${plan.planDisplayName} (${plan.formattedBalance})"
-            profile != null ->
-                "${profile.primaryContact} - ${googleAccounts.size} Google account(s)"
+            profile != null -> {
+                val count = googleAccounts.size
+                val label = if (count == 1) "1 Google account" else "$count Google accounts"
+                "${profile.primaryContact} - $label"
+            }
             signIn.signedIn ->
                 "Alpha Cloud signed in - Billing, referrals & Google"
             else ->

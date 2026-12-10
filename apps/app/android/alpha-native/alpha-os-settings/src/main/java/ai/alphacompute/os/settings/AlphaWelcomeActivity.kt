@@ -54,7 +54,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -107,7 +107,7 @@ private val OledBlack = ComposeColor(0xFF000000)
 private val ObsidianSurface = ComposeColor(0xFF0B0B0B)
 private val ObsidianCard = ComposeColor(0xFF141414)
 private val HairlineBorder = ComposeColor(0xFF262626)
-private val AlphaAccent = ComposeColor(0xFF8A93FF)
+private val AlphaAccent = ComposeColor(0xFFFFFFFF)
 private val AlphaCobalt = ComposeColor(0xFF0000FF)
 private val MutedText = ComposeColor(0xFF8F8F8F)
 
@@ -1247,7 +1247,7 @@ private fun PowerYourAiStepContent(
             item {
                 AiEngineChoiceCard(
                     icon = Icons.Rounded.Memory,
-                    title = "On-Device Local AI (Free & Private)",
+                    title = "Local AI (Free & Private)",
                     subtitle = when {
                         primaryLocalModel?.active == true ->
                             "${primaryLocalModel.displayName} active with zero cloud calls"
@@ -1333,9 +1333,9 @@ private fun LocalAiOobeSetupBody(
         } else if (model == null) {
             Text(
                 text = if (localAiState.brokerConnected) {
-                    "Checking curated Gemma 4 E2B availability from Alpha Core..."
+                    "Checking Gemma 4 E2B availability..."
                 } else {
-                    "Alpha Core will stage Gemma 4 E2B as soon as the resident runtime connects."
+                    "Gemma 4 E2B will be ready once Alpha connects."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MutedText,
@@ -1350,7 +1350,7 @@ private fun LocalAiOobeSetupBody(
         } else {
             val sizeLabel = LocalAiJsonParser.formatBytes(model.sizeBytes)
             Text(
-                text = "${model.displayName} ($sizeLabel) - ${model.description.ifBlank { "Verified GGUF model for private on-device chat." }}",
+                text = "${model.displayName} ($sizeLabel) - ${model.description.ifBlank { "Private local model for offline chat." }}",
                 style = MaterialTheme.typography.bodySmall,
                 color = MutedText,
             )
@@ -1463,7 +1463,8 @@ private fun ConnectEssentialsStepContent(
                                 )
                                 Text(
                                     text = if (accountState.googleAccounts.isNotEmpty()) {
-                                        "${accountState.googleAccounts.size} Google account(s) connected"
+                                        val count = accountState.googleAccounts.size
+                                        if (count == 1) "1 Google account connected" else "$count Google accounts connected"
                                     } else {
                                         "Let Alpha read your inbox and manage calendar schedules"
                                     },
@@ -1636,7 +1637,7 @@ private fun AllSetStepContent(
         OobeAiOption.ALPHA_CLOUD -> accountState.plan?.planDisplayName ?: "Alpha Cloud"
         OobeAiOption.BYOK -> providerKeysState.savedLlm?.let { "${it.providerLabel} (${it.model})" }
             ?: "Bring Your Own Keys"
-        OobeAiOption.LOCAL_AI -> localAiState.activeModel?.displayName ?: "On-Device Local AI (Gemma 4 E2B)"
+        OobeAiOption.LOCAL_AI -> localAiState.activeModel?.displayName ?: "Local AI (Gemma 4 E2B)"
     }
 
     Column(
@@ -1715,7 +1716,7 @@ private fun AllSetStepContent(
                     contentColor = OledBlack,
                 ),
             ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Finish & Go Home",
