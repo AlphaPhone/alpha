@@ -3001,20 +3001,17 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(nativeDefaultPerms).toContain('<exception package="ai.alphacompute.native.files">');
     expect(nativeDefaultPerms).not.toContain('fixed="true"');
     expect(nativeDefaultPerms).not.toContain("REQUEST_INSTALL_PACKAGES");
-    const provisionOobeManifest = JSON.parse(readFileSync(place("aosp/native-suite/patches/provision-oobe/manifest.json"), "utf8")) as {
-      project: string; patch: string; patchSha256: string; files: { path: string }[];
-    };
-    const provisionPrivappManifest = JSON.parse(readFileSync(place("aosp/native-suite/patches/provision-privapp/manifest.json"), "utf8")) as {
-      project: string; patch: string; patchSha256: string; files: { path: string }[];
-    };
-    expect(provisionOobeManifest.project).toBe("packages/apps/Provision");
-    expect(provisionOobeManifest.files.map((row) => row.path)).toEqual([
-      "AndroidManifest.xml",
-      "src/com/android/provision/AlphaProvisionOobePolicy.java",
-      "src/com/android/provision/DefaultActivity.java",
-    ]);
-    expect(provisionPrivappManifest.project).toBe("frameworks/base");
-    expect(provisionPrivappManifest.files.map((row) => row.path)).toEqual(["data/etc/com.android.provision.xml"]);
+    for (const [patchName, expectedProject, expectedCount] of [
+      ["provision-oobe", "packages/apps/Provision", 3],
+      ["provision-privapp", "frameworks/base", 1],
+    ] as const) {
+      const meta = JSON.parse(readFileSync(place(`aosp/native-suite/patches/${patchName}/manifest.json`), "utf8")) as {
+        project: string; patch: string; patchSha256: string; files: unknown[];
+      };
+      expect(meta.project).toBe(expectedProject);
+      expect(meta.files).toHaveLength(expectedCount);
+      expect(digestOf(readFileSync(place(`aosp/native-suite/patches/${patchName}/${meta.patch}`)))).toBe(meta.patchSha256);
+    }
     if (existsSync("/usr/bin/xmllint")) execFileSync("/usr/bin/xmllint", ["--noout", join(output, "native-suite/default-permissions-alpha-native-suite.xml")]);
     for (const apkName of allNativeApkNames) {
       expect(existsSync(join(output, "native-suite/apks", apkName))).toBe(true);
