@@ -1,16 +1,16 @@
 // @vitest-environment happy-dom
-// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends"
+// spec/app/voice/index.md, "Only admitted speech interrupts Alpha's thinking or spoken reply"; spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically"; spec/app/voice/index.md, "Pressing Send while listening commits what was captured at once without waiting for silence"; spec/app/voice/index.md, "Stop shuts the conversation down, and a stop asked for the keyboard then hands it over"
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { Effect, Fiber, Layer, ManagedRuntime, Stream } from "effect";
-import { afterEach, describe, expect, it } from "vitest";
+import { closeAll, later, open, press, underAct, until } from "./alpha.tsx";
+import { scene, type Scene } from "./fakes/scene.ts";
+import { fakeWorld } from "./fakes/world.vibe";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import * as Voice from "../gen/app__voice.effect.vibe";
 import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { CLOUD_TURN_GAP_MS } from "../src/platform/turnGap.ts";
 import { phoneVoiceBridge, type VoiceEvent, type VoicePreview, VoiceBridge } from "../src/platform/voice.vibe";
-import { closeAll, later, open, press, underAct, until } from "./alpha.tsx";
-import { scene, type Scene } from "./fakes/scene.ts";
-import { fakeWorld } from "./fakes/world.vibe";
 
 underAct();
 afterEach(closeAll);
@@ -104,7 +104,7 @@ async function withPhoneBridge<T>(world: Scene, run: (bridge: {
     await flush();
     const result = await run({
       openMic: (session, preview) => runtime.runPromise(service.openMic(session, false, preview)),
-      closeMic: (session, keep) => runtime.runPromise(service.closeMic(session, keep)),
+      closeMic: (session, keep) => runtime.runPromise(Effect.asVoid(service.closeMic(session, keep))),
       flush,
       events: () => received,
     });
@@ -159,7 +159,7 @@ describe("Loud-room voice protection over Cloud Talk", () => {
 });
 
 describe("Loud-room voice protection, preview safety, and draining over Local Talk", () => {
-  it("admits native barge-in in a loud room and keeps Stop-to-send and Mute clean", async () => {
+  it("admits native barge-in in a loud room, commits immediately on Send, and cancels immediately on Stop", async () => {
     const { world, alpha, area } = await openTalk({ signedIn: false, reply: "Rain starts at six.", holdAfterTools: true });
     const captureId = world.voice.activeMicSession;
     emitLocalLevels(world, captureId, 0.1, 8);
@@ -180,11 +180,30 @@ describe("Loud-room voice protection, preview safety, and draining over Local Ta
     expect(world.voice.hushCalls).toBeGreaterThan(hushed);
 
     releaseHeldAsk(world, "It is noon.");
-    await press("Stop voice conversation");
-    await until(alpha, area, Voice.Machine, ({ ending, phase, mic }) => ending && phase === "Listening" && mic === "On");
+    const stopsBeforeSend = world.voice.stopLiveCaptureCalls;
+    const stopGate = Promise.withResolvers<void>();
+    world.voice.liveCaptureStopGate = () => stopGate.promise;
+    await press("Send voice message");
+    await until(alpha, area, Voice.Machine, ({ phase, mic }) => phase === "Transcribing" && mic === "Closing");
+    for (let i = 0; i < 40 && world.voice.stopLiveCaptureCalls === stopsBeforeSend; i += 1) await area.runPromise(Effect.yieldNow);
     world.voice.hearFinal?.("Wait what time is it", { turnId: "t4", levelDbfs: -14 });
-    await until(alpha, area, Voice.Machine, ({ phase, sent }) => phase === "Idle" && sent === 2);
+    world.voice.liveCaptureStopGate = undefined;
+    stopGate.resolve();
+    await until(alpha, area, Voice.Machine, ({ phase, sent, mic }) => phase === "Listening" && sent === 2 && mic === "On");
     expect(world.ask.said).toEqual(["Check the weather", "Wait what time is it"]);
+
+    const thirdCaptureId = world.voice.activeMicSession;
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 1000);
+      emitLocalLevels(world, thirdCaptureId, 0.45, 3, true);
+      await until(alpha, area, Voice.Machine, ({ heard }) => heard);
+      await press("Stop voice conversation");
+      await until(alpha, area, Voice.Machine, ({ phase, sent }) => phase === "Idle" && sent === 2);
+      expect(world.ask.said).toEqual(["Check the weather", "Wait what time is it"]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("keeps native live preview alive through a final without words while Thinking and drains closeMic(keep=true)", async () => {

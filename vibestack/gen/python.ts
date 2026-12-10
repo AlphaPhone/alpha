@@ -50,7 +50,7 @@ const RUNTIME_HEADER_AND_MAP: readonly string[] = [
   "from dataclasses import dataclass, fields, is_dataclass",
   "import json",
   "import re",
-  "from typing import Any, Generic, NoReturn, TypeVar, final",
+  "from typing import Any, Generic, NoReturn, Protocol, TypeVar, cast, final",
   "",
   "MIN_SAFE_INT: int = -(2**53 - 1)",
   "MAX_SAFE_INT: int = 2**53 - 1",
@@ -74,7 +74,8 @@ const RUNTIME_HEADER_AND_MAP: readonly string[] = [
   "    if type(item) is str:",
   "        return (3, item)",
   "    if isinstance(item, Secret):",
-  '        return (4, f"{item!r}:{hash(item)}")',
+  '        sec = cast("Secret[object]", item)',
+  '        return (4, f"{sec!r}:{hash(sec)}")',
   "    try:",
   '        return (5, json.dumps(to_wire(item), sort_keys=True, separators=(",", ":")))',
   "    except TypeError:",
@@ -82,7 +83,10 @@ const RUNTIME_HEADER_AND_MAP: readonly string[] = [
   "",
   "",
   "class FrozenMap(Mapping[K, V]):",
-  '    __slots__ = ("_data", "_items", "_hash")',
+  '    __slots__ = ("_data", "_hash", "_items")',
+  "    _data: dict[K, V]",
+  "    _items: tuple[tuple[K, V], ...] | None",
+  "    _hash: int | None",
   "",
   "    def __init__(self, entries: Mapping[K, V] | tuple[tuple[K, V], ...] | list[tuple[K, V]] = ()) -> None:",
   "        data: dict[K, V] = dict(entries.items()) if isinstance(entries, Mapping) else dict(entries)",
@@ -118,7 +122,7 @@ const RUNTIME_HEADER_AND_MAP: readonly string[] = [
   "",
   "    def __eq__(self, other: object) -> bool:",
   "        if isinstance(other, FrozenMap):",
-  "            return self._data == other._data",
+  '            return self._data == cast("FrozenMap[object, object]", other)._data',
   "        return NotImplemented",
   "",
   "    def __hash__(self) -> int:",
@@ -223,7 +227,9 @@ const RUNTIME_NUM_AND_CAPABILITIES: readonly string[] = [
   "",
   "@final",
   "class Secret(Generic[T]):",
-  '    __slots__ = ("__value", "__label")',
+  '    __slots__ = ("__label", "__value")',
+  "    __value: T",
+  "    __label: str",
   "",
   '    def __init__(self, value: T, label: str = "Secret") -> None:',
   '        object.__setattr__(self, "_Secret__value", value)',
@@ -246,7 +252,8 @@ const RUNTIME_NUM_AND_CAPABILITIES: readonly string[] = [
   "",
   "    def __eq__(self, other: object) -> bool:",
   "        if isinstance(other, Secret):",
-  "            return self.__label == other.__label and self.__value == other.__value",
+  '            other_sec = cast("Secret[object]", other)',
+  "            return self.__label == other_sec.__label and bool(self.__value == other_sec.__value)",
   "        return NotImplemented",
   "",
   "    def __hash__(self) -> int:",
@@ -270,7 +277,26 @@ const RUNTIME_NUM_AND_CAPABILITIES: readonly string[] = [
   "",
   "",
   "def _reveal_secret(secret: Secret[T]) -> T:",
-  "    return secret._Secret__value  # type: ignore[attr-defined]",
+  '    return cast("T", getattr(secret, "_Secret__value"))',
+  "",
+  "",
+  "class _WireAdapter(Protocol[T]):",
+  "    def validate_python(self, obj: object, /) -> T: ...",
+  "    def validate_json(self, data: str | bytes | bytearray, /) -> T: ...",
+  "    def dump_python(self, instance: T, /) -> object: ...",
+  "    def dump_json(self, instance: T, /) -> bytes: ...",
+  "",
+  "",
+  "def _as_dict(raw: object, label: str) -> dict[object, object]:",
+  "    if not isinstance(raw, dict):",
+  '        raise ValueError(f"expected object for {label}")',
+  '    return cast("dict[object, object]", raw)',
+  "",
+  "",
+  "def _as_list(raw: object, label: str) -> list[object]:",
+  "    if not isinstance(raw, list):",
+  '        raise ValueError(f"expected list for {label}")',
+  '    return cast("list[object]", raw)',
   "",
   "",
   "@final",
@@ -368,9 +394,9 @@ const RUNTIME_NUM_AND_CAPABILITIES: readonly string[] = [
   "    if isinstance(value, FrozenMap):",
   "        return value.to_wire_dict()",
   "    if isinstance(value, frozenset):",
-  "        return [to_wire(x) for x in sorted(value, key=_sort_key)]",
+  '        return [to_wire(x) for x in sorted(cast("frozenset[object]", value), key=_sort_key)]',
   "    if isinstance(value, tuple):",
-  "        return [to_wire(x) for x in value]",
+  '        return [to_wire(x) for x in cast("tuple[object, ...]", value)]',
   "    if is_dataclass(value) and not isinstance(value, type):",
   "        cls = type(value)",
   "        fmap = _DATACLASS_WIRE_FIELDS.get(cls)",
@@ -380,9 +406,9 @@ const RUNTIME_NUM_AND_CAPABILITIES: readonly string[] = [
   "            _DATACLASS_WIRE_FIELDS[cls] = fmap",
   "        return {wire_name: to_wire(getattr(value, attr_name)) for attr_name, wire_name in fmap}",
   "    if isinstance(value, list):",
-  "        return [to_wire(x) for x in value]",
+  '        return [to_wire(x) for x in cast("list[object]", value)]',
   "    if isinstance(value, dict):",
-  "        return {str(k): to_wire(v) for k, v in value.items()}",
+  '        return {str(k): to_wire(v) for k, v in cast("dict[object, object]", value).items()}',
   '    raise TypeError(f"unsupported wire value: {type(value).__name__}")',
   "",
   "",
@@ -411,6 +437,9 @@ const RUNTIME_NUM_AND_CAPABILITIES: readonly string[] = [
   '    "Secret",',
   '    "_conceal_secret",',
   '    "_reveal_secret",',
+  '    "_WireAdapter",',
+  '    "_as_dict",',
+  '    "_as_list",',
   '    "Valid",',
   '    "Sender",',
   '    "authenticated",',
@@ -616,9 +645,8 @@ function emitTypedef(ctx: PyModuleContext, d: Json, docLine: string): string[] {
     return out;
   }
   if (t.kind === "int" || t.kind === "str" || t.kind === "bool") {
-    ctx.usedNewType.value = true;
     const base = t.kind === "int" ? "int" : t.kind === "str" ? "str" : "bool";
-    out.push(`${name} = NewType(${pyStr(name)}, ${base})`);
+    out.push(`type ${name} = ${base}`);
     return out;
   }
   out.push(`type ${name} = ${pyType(ctx, t)}`);
@@ -879,8 +907,13 @@ function createPyPrinter(ctx: PyModuleContext): ExprPrinter {
     }
     if (seal.conceal.has(e.id)) {
       usedRuntime.add("_conceal_secret");
-      const label = secretLabelOf(types, slot ?? ir.inferred(e.id));
+      const secretType = slot ?? ir.inferred(e.id);
+      const label = secretLabelOf(types, secretType);
       out = `_conceal_secret(${out}, ${pyStr(label)})`;
+      if (secretType && types.isSecret(secretType)) {
+        const d = types.typedef(secretType.name);
+        out = `${pyTypeName(ctx, d)}(${out})`;
+      }
     }
     return out;
   };
@@ -1176,24 +1209,38 @@ function encodeExpr(ctx: PyModuleContext, valVar: string, t0: Json): string {
   return valVar;
 }
 
+function encodeWireReturnType(ctx: PyModuleContext, t0: Json): string {
+  const { types } = ctx;
+  if (types.isSecret(t0)) return "object";
+  if (types.isWideInt(t0)) return "str";
+  const t = types.resolve(t0);
+  if (t.kind === "int") return "int";
+  if (t.kind === "bool") return "bool";
+  if (t.kind === "str") return "str";
+  if (t.kind === "sum" && !types.tagged(t)) return "str";
+  if (t.kind === "list" || t.kind === "set") return "list[Any]";
+  if (t.kind === "fun" || t.kind === "rec" || types.tagged(t)) return "dict[str, Any]";
+  return "object";
+}
+
 function emitRecordCodec(ctx: PyModuleContext, fnSuffix: string, clsName: string, rec: Json): string[] {
+  ctx.usedRuntime.add("_as_dict");
   const fs = ctx.types.fields(rec);
   const expectedKeys = fs.map((f) => pyStr(f.fieldName)).join(", ");
   const lines: string[] = [
     `def _decode_${fnSuffix}(raw: object, *, exact: bool = True) -> ${clsName}:`,
-    "    if not isinstance(raw, dict):",
-    `        raise ValueError(${pyStr(`expected object for ${clsName}`)})`,
+    `    raw_dict = _as_dict(raw, ${pyStr(clsName)})`,
     "    if exact:",
-    `        if set(raw.keys()) != {${expectedKeys}}:` ,
+    `        if set(raw_dict.keys()) != {${expectedKeys}}:` ,
     `            raise ValueError(${pyStr(`unexpected or missing fields for ${clsName}`)})`,
   ];
   const args: string[] = [];
   for (const f of fs) {
     const keyLit = pyStr(f.fieldName);
     const attr = pyIdent(f.fieldName);
-    lines.push(`    if ${keyLit} not in raw:`);
+    lines.push(`    if ${keyLit} not in raw_dict:`);
     lines.push(`        raise ValueError(${pyStr(`missing field ${f.fieldName} in ${clsName}`)})`);
-    args.push(`${attr}=${decodeExpr(ctx, `raw[${keyLit}]`, f.fieldType, "exact")}`);
+    args.push(`${attr}=${decodeExpr(ctx, `raw_dict[${keyLit}]`, f.fieldType, "exact")}`);
   }
   lines.push(`    return ${clsName}(${args.join(", ")})`);
   lines.push("");
@@ -1253,13 +1300,11 @@ function emitTypedefCodecs(ctx: PyModuleContext, d: Json): string[] {
   const decBody = isWide
     ? (usedRuntime.add("_parse_decimal_int"), `_parse_decimal_int(raw, ${numericRangeArgs(types.numericKind({ kind: "const", name: d.name })!)})`)
     : decodeExpr(ctx, "raw", t, "exact");
-  const wrapNewType = t.kind === "int" || t.kind === "str" || t.kind === "bool";
-  const decRet = wrapNewType ? `${name}(${decBody})` : decBody;
   const encRet = isWide ? "str(val)" : encodeExpr(ctx, "val", t);
   return [
     `def _decode_${name}(raw: object, *, exact: bool = True) -> ${name}:`,
     "    _ = exact",
-    `    return ${decRet}`,
+    `    return ${decBody}`,
     "",
     `def _encode_${name}(val: ${name}) -> Any:`,
     `    return ${encRet}`,
@@ -1267,15 +1312,16 @@ function emitTypedefCodecs(ctx: PyModuleContext, d: Json): string[] {
 }
 
 function emitTaggedSumCodec(ctx: PyModuleContext, fnSuffix: string, clsPrefix: string, sumType: Json, retType: string): string[] {
+  ctx.usedRuntime.add("_as_dict");
   const { types } = ctx;
   const decLines: string[] = [
     `def _decode_${fnSuffix}(raw: object, *, exact: bool = True) -> ${retType}:`,
-    "    if not isinstance(raw, dict):",
-    `        raise ValueError(${pyStr(`expected object for ${fnSuffix}`)})`,
-    '    tag = raw.get("tag")',
+    `    raw_dict = _as_dict(raw, ${pyStr(fnSuffix)})`,
+    '    tag = raw_dict.get("tag")',
   ];
   const encLines: string[] = [
     `def _encode_${fnSuffix}(val: ${retType}) -> dict[str, Any]:`,
+    "    match val:",
   ];
   for (const f of types.fields(sumType)) {
     const cls = `${clsPrefix}${f.fieldName}`;
@@ -1283,26 +1329,29 @@ function emitTaggedSumCodec(ctx: PyModuleContext, fnSuffix: string, clsPrefix: s
     const fs = carried ? types.fields(carried) : [];
     const expectedKeys = [pyStr("tag"), ...fs.map((x) => pyStr(x.fieldName))].join(", ");
     decLines.push(`    if tag == ${pyStr(f.fieldName)}:`);
-    decLines.push(`        if exact and set(raw.keys()) != {${expectedKeys}}:`);
+    decLines.push(`        if exact and set(raw_dict.keys()) != {${expectedKeys}}:`);
     decLines.push(`            raise ValueError(${pyStr(`unexpected fields for ${cls}`)})`);
     const args: string[] = [];
     for (const field of fs) {
       const keyLit = pyStr(field.fieldName);
-      decLines.push(`        if ${keyLit} not in raw:`);
+      decLines.push(`        if ${keyLit} not in raw_dict:`);
       decLines.push(`            raise ValueError(${pyStr(`missing field ${field.fieldName} in ${cls}`)})`);
-      args.push(`${pyIdent(field.fieldName)}=${decodeExpr(ctx, `raw[${keyLit}]`, field.fieldType, "exact")}`);
+      args.push(`${pyIdent(field.fieldName)}=${decodeExpr(ctx, `raw_dict[${keyLit}]`, field.fieldType, "exact")}`);
     }
     decLines.push(`        return ${cls}(${args.join(", ")})`);
 
-    encLines.push(`    if isinstance(val, ${cls}):`);
+    encLines.push(`        case ${cls}():`);
     const pairs = [
       `"tag": ${pyStr(f.fieldName)}`,
       ...fs.map((field) => `${pyStr(field.fieldName)}: ${encodeExpr(ctx, `val.${pyIdent(field.fieldName)}`, field.fieldType)}`),
     ];
-    encLines.push(`        return {${pairs.join(", ")}}`);
+    encLines.push(`            return {${pairs.join(", ")}}`);
   }
   decLines.push(`    raise ValueError(f"unknown tag {tag!r} for ${fnSuffix}")`);
-  encLines.push(`    raise TypeError(f"unexpected variant {val!r} for ${fnSuffix}")`);
+  if (retType === "Any") {
+    encLines.push("        case _:");
+    encLines.push(`            raise TypeError(f"unexpected variant {val!r} for ${fnSuffix}")`);
+  }
   return [...decLines, "", ...encLines];
 }
 
@@ -1340,6 +1389,11 @@ function emitEventAndMachine(ctx: PyModuleContext, stateTypeStr: string, out: st
   const outputClass = output ? (types.named(output.type, "rec") ? pyTypeName(ctx, types.named(output.type, "rec")!) : ensureAnonRec(ctx, types.resolve(output.type))) : undefined;
   const wrapOut = (expr: string) => (outputClass ? `${outputClass}(state=${expr}, out=())` : expr);
 
+  out.push(`type SpecState = ${stateTypeStr}`);
+  out.push(`type SpecStepResult = ${stepRetType}`);
+  if (sender) out.push(`type SpecSender = ${pyType(ctx, sender)}`);
+  out.push("");
+
   const invUsesOpaque = always.some((a) => ctx.opaqueCallers.has(a));
   out.push(`def inv(current: ${stateTypeStr}${opaques.length ? ", opaque: Opaque | None = None" : ""}) -> bool:`);
   if (!always.length) {
@@ -1353,17 +1407,29 @@ function emitEventAndMachine(ctx: PyModuleContext, stateTypeStr: string, out: st
   }
   out.push("");
 
-  const simpleSteps = ir.roles.steps.filter((s) => !s.via && !s.out);
-  const stepInvUsesOpaque = simpleSteps.some((s) => ctx.opaqueCallers.has(s.name));
-  out.push(`def step_inv(prev: ${stateTypeStr}, nxt: ${stateTypeStr}${opaques.length ? ", opaque: Opaque | None = None" : ""}) -> bool:`);
-  if (!simpleSteps.length) {
-    out.push("    _ = (prev, nxt)");
+  const allSteps = ir.roles.steps;
+  const stepInvUsesOpaque = allSteps.some((s) => ctx.opaqueCallers.has(s.name));
+  const stepInvUsesVia = allSteps.some((s) => s.via);
+  const stepInvUsesOut = allSteps.some((s) => s.out);
+  const outKwParam = output ? `, out: ${pyType(ctx, output.out)} | None = None` : "";
+  out.push(`def step_inv(prev: ${stateTypeStr}, nxt: ${stateTypeStr}${opaques.length ? ", opaque: Opaque | None = None" : ""}, *, via: str | None = None${outKwParam}) -> bool:`);
+  if (!allSteps.length) {
+    out.push("    _ = (prev, nxt, via)");
+    if (output) out.push("    _ = out");
     if (opaques.length) out.push("    _ = opaque");
     out.push("    return True");
   } else {
     if (stepInvUsesOpaque) out.push('    if opaque is None:\n        raise ValueError("opaque implementation is required")');
     else if (opaques.length) out.push("    _ = opaque");
-    const checks = simpleSteps.map((s) => `${pyIdent(s.name)}(prev, nxt${ctx.opaqueCallers.has(s.name) ? ", opaque" : ""})`);
+    if (!stepInvUsesVia) out.push("    _ = via");
+    if (output && !stepInvUsesOut) out.push("    _ = out");
+    const checks = allSteps.map((s) => {
+      const op = ctx.opaqueCallers.has(s.name) ? ", opaque" : "";
+      if (s.via && s.out) return `(via is None or out is None or ${pyIdent(s.name)}(prev, via, nxt, out${op}))`;
+      if (s.via) return `(via is None or ${pyIdent(s.name)}(prev, via, nxt${op}))`;
+      if (s.out) return `(out is None or ${pyIdent(s.name)}(prev, nxt, out${op}))`;
+      return `${pyIdent(s.name)}(prev, nxt${op})`;
+    });
     out.push(`    return ${checks.join(" and ")}`);
   }
   out.push("");
@@ -1378,41 +1444,43 @@ function emitEventAndMachine(ctx: PyModuleContext, stateTypeStr: string, out: st
   if (opaques.length && !transitions.some((t) => t.guard && ctx.opaqueCallers.has(t.guard))) {
     out.push("    _ = opaque");
   }
+  out.push("    match event:");
   for (const t of transitions) {
-    out.push(`    if isinstance(event, Event_${t.name}):`);
-    out.push(`        return ${t.guard ? callArgs(t.guard, t.guardParams) : "True"}`);
+    out.push(`        case Event_${t.name}():`);
+    out.push(`            return ${t.guard ? callArgs(t.guard, t.guardParams) : "True"}`);
   }
-  out.push("    return False", "");
+  out.push("");
 
   out.push(`def step(current: ${stateTypeStr}, event: Event${byParam}${opParam}) -> ${stepRetType}:`);
   if (opaques.length && !transitions.some((t) => ctx.opaqueCallers.has(t.name) || (t.guard && ctx.opaqueCallers.has(t.guard)))) {
     out.push("    _ = opaque");
   }
+  out.push("    match event:");
   for (const t of transitions) {
-    out.push(`    if isinstance(event, Event_${t.name}):`);
+    out.push(`        case Event_${t.name}():`);
     const applied = callArgs(t.name, t.params.map((p) => p.name));
     const result = t.emits ? applied : wrapOut(applied);
     if (t.guard) {
-      out.push(`        return ${result} if ${callArgs(t.guard, t.guardParams)} else ${wrapOut("current")}`);
+      out.push(`            return ${result} if ${callArgs(t.guard, t.guardParams)} else ${wrapOut("current")}`);
     } else {
-      out.push(`        return ${result}`);
+      out.push(`            return ${result}`);
     }
   }
-  out.push(`    return ${wrapOut("current")}`, "");
+  out.push("");
 
+  ctx.usedRuntime.add("_as_dict");
   out.push("def _decode_event_strict(raw: object) -> Event:");
-  out.push("    if not isinstance(raw, dict):");
-  out.push('        raise ValueError("expected dict for Event")');
-  out.push('    ev_type = raw.get("type")');
+  out.push('    raw_dict = _as_dict(raw, "Event")');
+  out.push('    ev_type = raw_dict.get("type")');
   for (const t of transitions) {
     const ps = carried(t);
     out.push(`    if ev_type == ${pyStr(t.name)}:`);
     const decArgs: string[] = [];
     for (const p of ps) {
       const kLit = pyStr(p.name);
-      out.push(`        if ${kLit} not in raw:`);
+      out.push(`        if ${kLit} not in raw_dict:`);
       out.push(`            raise ValueError(${pyStr(`missing field ${p.name} for event ${t.name}`)})`);
-      decArgs.push(`${pyIdent(p.name)}=${decodeExpr(ctx, `raw[${kLit}]`, p.type, "False")}`);
+      decArgs.push(`${pyIdent(p.name)}=${decodeExpr(ctx, `raw_dict[${kLit}]`, p.type, "False")}`);
     }
     out.push(`        return Event_${t.name}(${decArgs.join(", ")})`);
   }
@@ -1425,16 +1493,17 @@ function emitEventAndMachine(ctx: PyModuleContext, stateTypeStr: string, out: st
   out.push("        return None", "");
 
   out.push("def encode_event(event: Event) -> dict[str, Any]:");
+  out.push("    match event:");
   for (const t of transitions) {
     const ps = carried(t);
-    out.push(`    if isinstance(event, Event_${t.name}):`);
+    out.push(`        case Event_${t.name}():`);
     const pairs = [
       `"type": ${pyStr(t.name)}`,
       ...ps.map((p) => `${pyStr(p.name)}: ${encodeExpr(ctx, `event.${pyIdent(p.name)}`, p.type)}`),
     ];
-    out.push(`        return {${pairs.join(", ")}}`);
+    out.push(`            return {${pairs.join(", ")}}`);
   }
-  out.push('    raise TypeError(f"unexpected Event {event!r}")', "");
+  out.push("");
 
   out.push(`def parse_state(raw: object${opaques.length ? ", opaque: Opaque | None = None" : ""}) -> ${stateTypeStr} | None:`);
   out.push("    try:");
@@ -1443,11 +1512,12 @@ function emitEventAndMachine(ctx: PyModuleContext, stateTypeStr: string, out: st
   out.push("    except (ValueError, TypeError, KeyError):");
   out.push("        return None", "");
 
-  out.push(`def encode_state(state: ${stateTypeStr}) -> Any:`);
+  const encodeStateRet = encodeWireReturnType(ctx, ir.roles.stateType!);
+  out.push(`def encode_state(state: ${stateTypeStr}) -> ${encodeStateRet}:`);
   out.push(`    return ${encodeExpr(ctx, "state", ir.roles.stateType!)}`, "");
 
   if (output) {
-    out.push(`def _encode_out(out_val: ${pyType(ctx, output.out)}) -> list[Any]:`);
+    out.push(`def encode_out(out_val: ${pyType(ctx, output.out)}) -> list[Any]:`);
     out.push(`    return ${encodeExpr(ctx, "out_val", output.out)}`, "");
   }
 
@@ -1487,27 +1557,29 @@ function emitEventAndMachine(ctx: PyModuleContext, stateTypeStr: string, out: st
   out.push("        return raw");
   out.push("    return _decode_event_strict(raw)", "");
 
+  ctx.usedRuntime.add("_WireAdapter");
   out.push("if TYPE_CHECKING:");
-  out.push("    STATE_ADAPTER: Any");
-  out.push("    EVENT_ADAPTER: Any", "");
-  out.push("def _build_adapters() -> tuple[Any, Any]:");
+  out.push(`    STATE_ADAPTER: _WireAdapter[${stateTypeStr}] | None`);
+  out.push("    EVENT_ADAPTER: _WireAdapter[Event] | None", "");
+  out.push(`def _build_adapters() -> tuple[_WireAdapter[${stateTypeStr}] | None, _WireAdapter[Event] | None]:`);
   out.push("    try:");
   out.push("        from typing import Annotated as _Annotated");
   out.push("");
-  out.push("        from pydantic import BeforeValidator as _BeforeValidator");
-  out.push("        from pydantic import PlainSerializer as _PlainSerializer");
-  out.push("        from pydantic import TypeAdapter as _TypeAdapter");
+  out.push('        _pydantic: Any = importlib.import_module("pydantic")');
+  out.push("        _BeforeValidator: Any = _pydantic.BeforeValidator");
+  out.push("        _PlainSerializer: Any = _pydantic.PlainSerializer");
+  out.push("        _TypeAdapter: Any = _pydantic.TypeAdapter");
   out.push("");
-  out.push("        state_adapter: Any = _TypeAdapter(");
+  out.push(`        state_adapter: _WireAdapter[${stateTypeStr}] = _TypeAdapter(`);
   out.push(`            _Annotated[${stateTypeStr}, _BeforeValidator(_validate_state_adapter), _PlainSerializer(encode_state)]`);
   out.push("        )");
-  out.push("        event_adapter: Any = _TypeAdapter(");
+  out.push("        event_adapter: _WireAdapter[Event] = _TypeAdapter(");
   out.push("            _Annotated[Event, _BeforeValidator(_validate_event_adapter), _PlainSerializer(encode_event)]");
   out.push("        )");
   out.push("        return state_adapter, event_adapter");
   out.push("    except ImportError:");
   out.push("        return None, None", "");
-  out.push("def __getattr__(name: str) -> Any:");
+  out.push("def __getattr__(name: str) -> object:");
   out.push('    if name in ("STATE_ADAPTER", "EVENT_ADAPTER"):');
   out.push("        state_adapter, event_adapter = _build_adapters()");
   out.push('        globals()["STATE_ADAPTER"] = state_adapter');
@@ -1516,48 +1588,72 @@ function emitEventAndMachine(ctx: PyModuleContext, stateTypeStr: string, out: st
   out.push('    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")', "");
 }
 
-function emitDecoderHelpers(needsDecoders: boolean): string[] {
-  if (!needsDecoders) return [];
-  return [
-    "def _dec_bool(raw: object) -> bool:",
-    "    if type(raw) is not bool:",
-    '        raise ValueError(f"expected bool, got {raw!r}")',
-    "    return raw",
-    "",
-    "def _dec_str(raw: object) -> str:",
-    "    if type(raw) is not str:",
-    '        raise ValueError(f"expected str, got {raw!r}")',
-    "    return raw",
-    "",
-    "def _dec_literal(raw: object, allowed: tuple[str, ...]) -> Any:",
-    "    if type(raw) is not str or raw not in allowed:",
-    '        raise ValueError(f"expected one of {allowed!r}, got {raw!r}")',
-    "    return raw",
-    "",
-    "def _dec_list(raw: object, elem: Callable[[object], Any]) -> tuple[Any, ...]:",
-    "    if not isinstance(raw, list):",
-    '        raise ValueError(f"expected list, got {raw!r}")',
-    "    return tuple(elem(x) for x in raw)",
-    "",
-    "def _dec_set(raw: object, elem: Callable[[object], Any]) -> frozenset[Any]:",
-    "    if not isinstance(raw, list):",
-    '        raise ValueError(f"expected list for set, got {raw!r}")',
-    "    items: list[Any] = []",
-    "    seen: set[Any] = set()",
-    "    for x in raw:",
-    "        val = elem(x)",
-    "        if val in seen:",
-    '            raise ValueError(f"duplicate set element {val!r}")',
-    "        seen.add(val)",
-    "        items.append(val)",
-    "    return frozenset(items)",
-    "",
-    "def _dec_map(raw: object, key_fn: Callable[[object], Any], val_fn: Callable[[object], Any]) -> Any:",
-    "    if not isinstance(raw, dict):",
-    '        raise ValueError(f"expected dict for map, got {raw!r}")',
-    "    return FrozenMap([(key_fn(k), val_fn(v)) for k, v in raw.items()])",
-    "",
-  ];
+function emitDecoderHelpers(codeText: string, usedRuntime: Set<string>): string[] {
+  const out: string[] = [];
+  if (codeText.includes("_dec_bool(")) {
+    out.push(
+      "def _dec_bool(raw: object) -> bool:",
+      "    if type(raw) is not bool:",
+      '        raise ValueError(f"expected bool, got {raw!r}")',
+      "    return raw",
+      "",
+    );
+  }
+  if (codeText.includes("_dec_str(")) {
+    out.push(
+      "def _dec_str(raw: object) -> str:",
+      "    if type(raw) is not str:",
+      '        raise ValueError(f"expected str, got {raw!r}")',
+      "    return raw",
+      "",
+    );
+  }
+  if (codeText.includes("_dec_literal(")) {
+    out.push(
+      "def _dec_literal[T: str](raw: object, allowed: tuple[T, ...]) -> T:",
+      "    if type(raw) is not str:",
+      '        raise ValueError(f"expected one of {allowed!r}, got {raw!r}")',
+      "    for item in allowed:",
+      "        if raw == item:",
+      "            return item",
+      '    raise ValueError(f"expected one of {allowed!r}, got {raw!r}")',
+      "",
+    );
+  }
+  if (codeText.includes("_dec_list(")) {
+    usedRuntime.add("_as_list");
+    out.push(
+      "def _dec_list[T](raw: object, elem: Callable[[object], T]) -> tuple[T, ...]:",
+      '    return tuple(elem(x) for x in _as_list(raw, "list"))',
+      "",
+    );
+  }
+  if (codeText.includes("_dec_set(")) {
+    usedRuntime.add("_as_list");
+    out.push(
+      "def _dec_set[T](raw: object, elem: Callable[[object], T]) -> frozenset[T]:",
+      "    items: list[T] = []",
+      "    seen: set[T] = set()",
+      '    for x in _as_list(raw, "set"):',
+      "        val = elem(x)",
+      "        if val in seen:",
+      '            raise ValueError(f"duplicate set element {val!r}")',
+      "        seen.add(val)",
+      "        items.append(val)",
+      "    return frozenset(items)",
+      "",
+    );
+  }
+  if (codeText.includes("_dec_map(")) {
+    usedRuntime.add("_as_dict");
+    usedRuntime.add("FrozenMap");
+    out.push(
+      "def _dec_map[K, V](raw: object, key_fn: Callable[[object], K], val_fn: Callable[[object], V]) -> FrozenMap[K, V]:",
+      '    return FrozenMap([(key_fn(k), val_fn(v)) for k, v in _as_dict(raw, "map").items()])',
+      "",
+    );
+  }
+  return out;
 }
 
 export function pythonModule(ir: ModuleIR): string {
@@ -1661,32 +1757,48 @@ export function pythonModule(ir: ModuleIR): string {
     anonCodecLines.push(...emitRecordCodec(ctx, name, name, rec), "");
   }
 
-  const needsDecoders = ir.localTypedefs.length > 0 || Boolean(ir.roles.stateType) || ctx.anonRecs.size > 0;
-  if (needsDecoders) ctx.usedRuntime.add("FrozenMap");
+  const codecFnNames: string[] = [];
+  for (const line of [...anonCodecLines, ...codecLines]) {
+    const m = /^def (_(?:decode|encode)_[A-Za-z0-9_]+)\(/.exec(line);
+    if (m) codecFnNames.push(m[1]!);
+  }
+  const codecsRegistryLines: string[] = [];
+  if (codecFnNames.length) {
+    ctx.usedFinal.value = true;
+    codecsRegistryLines.push(
+      `_CODECS: Final[dict[str, object]] = {${codecFnNames.map((n) => `${pyStr(n)}: ${n}`).join(", ")}}`,
+      "",
+    );
+  }
+
+  const emittedBody = [...anonClassLines, ...bodyLines, ...anonCodecLines, ...codecLines, ...codecsRegistryLines, ...machineLines];
+  const bodyJoined = emittedBody.join("\n");
+  const decoderLines = emitDecoderHelpers(bodyJoined, ctx.usedRuntime);
+  const fullCode = [...decoderLines, ...emittedBody].join("\n");
 
   const imports: string[] = [
     `# GENERATED from ${ir.source} by vibestack. Do not edit: change the spec and run \`pnpm gen\`.`,
     "from __future__ import annotations",
     "",
   ];
-  if (needsDecoders) imports.push("from collections.abc import Callable");
+  if (fullCode.includes("importlib.")) imports.push("import importlib");
+  if (fullCode.includes("Callable[")) imports.push("from collections.abc import Callable");
   const dcImports: string[] = [];
   if (ctx.usedDataclass.value) dcImports.push("dataclass");
   if (ctx.usedDataclassReplace.value) dcImports.push("replace");
   if (dcImports.length) imports.push(`from dataclasses import ${dcImports.join(", ")}`);
   if (ctx.usedReduce.value) imports.push("from functools import reduce");
 
-  const typingImports = ["Any"];
-  if (bodyLines.some((l) => l.includes("ClassVar[")) || machineLines.some((l) => l.includes("ClassVar[")) || anonClassLines.some((l) => l.includes("ClassVar["))) {
-    typingImports.push("ClassVar");
-  }
-  if (ctx.usedFinal.value) typingImports.push("Final");
-  if (ctx.usedLiteral.value) typingImports.push("Literal");
-  if (ctx.usedNewType.value) typingImports.push("NewType");
-  if (ctx.usedProtocol.value) typingImports.push("Protocol");
-  if (machineLines.some((l) => l.includes("TYPE_CHECKING"))) typingImports.push("TYPE_CHECKING");
+  const typingImports: string[] = [];
+  if (/\bAny\b/.test(fullCode)) typingImports.push("Any");
+  if (fullCode.includes("ClassVar[")) typingImports.push("ClassVar");
+  if (ctx.usedFinal.value || /\bFinal\[/.test(fullCode)) typingImports.push("Final");
+  if (ctx.usedLiteral.value || /\bLiteral\[/.test(fullCode)) typingImports.push("Literal");
+  if (ctx.usedNewType.value || /\bNewType\(/.test(fullCode)) typingImports.push("NewType");
+  if (ctx.usedProtocol.value || /\(Protocol\)/.test(fullCode)) typingImports.push("Protocol");
+  if (fullCode.includes("TYPE_CHECKING")) typingImports.push("TYPE_CHECKING");
   typingImports.sort();
-  imports.push(`from typing import ${typingImports.join(", ")}`);
+  if (typingImports.length) imports.push(`from typing import ${typingImports.join(", ")}`);
 
   const runtimeList = [...ctx.usedRuntime].sort();
   if (runtimeList.length) {
@@ -1695,18 +1807,16 @@ export function pythonModule(ir: ModuleIR): string {
 
   const importedModules = [...new Set([...ir.imports, ...ir.typeOnly])].sort();
   for (const mod of importedModules) {
-    imports.push(`from . import ${pyIdent(mod)} as _mod_${mod}`);
+    if (fullCode.includes(`_mod_${mod}.`)) {
+      imports.push(`from . import ${pyIdent(mod)} as _mod_${mod}`);
+    }
   }
   imports.push("");
 
   return [
     ...imports,
-    ...emitDecoderHelpers(needsDecoders),
-    ...anonClassLines,
-    ...bodyLines,
-    ...anonCodecLines,
-    ...codecLines,
-    ...machineLines,
+    ...decoderLines,
+    ...emittedBody,
   ].join("\n");
 }
 
@@ -1738,7 +1848,7 @@ function strategyExpr(ir: ModuleIR, types: Types, t0: Json, modAlias: string): s
   if (t.kind === "fun") {
     const kSt = strategyExpr(ir, types, t.arg, modAlias);
     const vSt = strategyExpr(ir, types, t.res, modAlias);
-    return `st.dictionaries(${kSt}, ${vSt}, max_size=5).map(lambda _d: FrozenMap(_d.items()))`;
+    return `st.dictionaries(${kSt}, ${vSt}, max_size=5).map(FrozenMap)`;
   }
   if (t.kind === "sum" && !types.tagged(t)) {
     const lits = types.fields(t).map((f) => pyStr(f.fieldName)).join(", ");
@@ -1781,12 +1891,7 @@ export function pythonStrategies(ir: ModuleIR): string {
       const lits = sealedTypes.fields(t).map((f) => pyStr(f.fieldName)).join(", ");
       body.push(`    return st.sampled_from((${lits}${sealedTypes.fields(t).length === 1 ? "," : ""}))`);
     } else {
-      const expr = strategyExpr(ir, sealedTypes, t, modAlias);
-      if (t.kind === "int" || t.kind === "str" || t.kind === "bool") {
-        body.push(`    return ${expr}.map(${modAlias}.${name})`);
-      } else {
-        body.push(`    return ${expr}`);
-      }
+      body.push(`    return ${strategyExpr(ir, sealedTypes, t, modAlias)}`);
     }
     body.push("");
   }
@@ -1814,16 +1919,16 @@ export function pythonStrategies(ir: ModuleIR): string {
 
   const bodyText = body.join("\n");
   const runtimeImports: string[] = [];
-  if (bodyText.includes("FrozenMap(")) runtimeImports.push("FrozenMap");
+  if (/\bFrozenMap\b/.test(bodyText)) runtimeImports.push("FrozenMap");
   if (bodyText.includes("_conceal_secret(")) runtimeImports.push("_conceal_secret");
   const usedDeps = depModules.filter((m) => bodyText.includes(`_strat_${m}.`));
   const header: string[] = [
     `# GENERATED Hypothesis strategies from ${ir.source}. Do not edit.`,
     "from __future__ import annotations",
     "",
-    "from typing import Any",
-    "from hypothesis import strategies as st",
   ];
+  if (/\bAny\b/.test(bodyText)) header.push("from typing import Any");
+  if (bodyText.includes("st.")) header.push("from hypothesis import strategies as st");
   if (bodyText.includes(`${modAlias}.`)) header.push(`from . import ${pyIdent(ir.name)} as ${modAlias}`);
   if (runtimeImports.length) header.push(`from ._machine import ${runtimeImports.join(", ")}`);
   for (const m of usedDeps) header.push(`from . import ${pyIdent(m)}_strategies as _strat_${m}`);
@@ -1838,7 +1943,7 @@ export function pythonSemgrepRules(models: readonly Model[]): string {
   ))].sort();
   const egressPatterns = declassifyFns.length
     ? declassifyFns.map((fn) => `      - pattern: ${fn}(...)`)
-    : ["      - pattern-regex: \\bdeclassify_[A-Za-z0-9_]+\\s*\\("];
+    : ["      - pattern-regex: \\bdeclassify(?:To|_)[A-Za-z0-9_]+\\s*\\("];
 
   return [
     "# GENERATED by vibestack. Enforces machine/* capability rules in Python shells.",
@@ -1880,37 +1985,89 @@ export function pythonSemgrepRules(models: readonly Model[]): string {
     "        - gen/**",
     "    pattern-either:",
     "      - pattern: cast(Accepted, ...)",
+    "      - pattern: cast(Accepted[$S, $E], ...)",
     "      - pattern: cast(Sender, ...)",
+    "      - pattern: cast(Sender[$R], ...)",
     "      - pattern: cast(Receipt, ...)",
     "      - pattern: cast(Secret, ...)",
+    "      - pattern: cast(Secret[$T], ...)",
     "      - pattern: cast(Valid, ...)",
+    "      - pattern: cast(Valid[$T], ...)",
     "      - pattern: typing.cast(Accepted, ...)",
+    "      - pattern: typing.cast(Accepted[$S, $E], ...)",
     "      - pattern: typing.cast(Sender, ...)",
+    "      - pattern: typing.cast(Sender[$R], ...)",
     "      - pattern: typing.cast(Receipt, ...)",
     "      - pattern: typing.cast(Secret, ...)",
+    "      - pattern: typing.cast(Secret[$T], ...)",
     "      - pattern: typing.cast(Valid, ...)",
+    "      - pattern: typing.cast(Valid[$T], ...)",
     "",
     "  - id: vibestack-no-setattr-bypass",
     "    languages: [python]",
     "    severity: ERROR",
-    "    message: object.__setattr__ bypasses frozen capability and state immutability and is forbidden outside gen/.",
+    "    message: object.__setattr__, object.__delattr__, and object.__new__ bypass frozen capability and state immutability and are forbidden outside gen/.",
     "    paths:",
     "      exclude:",
     "        - gen/**",
-    "    pattern: object.__setattr__(...)",
+    "    pattern-either:",
+    "      - pattern: object.__setattr__(...)",
+    "      - pattern: object.__delattr__(...)",
+    "      - pattern: object.__new__(...)",
     "",
     "  - id: vibestack-egress-sink-only",
     "    languages: [python]",
     "    severity: ERROR",
-    "    message: Declassification functions may only be called inside dedicated egress modules (*_egress.py).",
+    "    message: Declassification functions may only be called inside dedicated egress modules (*_egress.py or egress.py).",
     "    paths:",
     "      exclude:",
     "        - gen/**",
     "        - \"**/*_egress.py\"",
+    "        - \"**/egress.py\"",
     "    pattern-either:",
     ...egressPatterns,
     "",
   ].join("\n");
+}
+
+function replayTypeSchema(types: Types, modName: string, t0: Json): Record<string, unknown> {
+  if (types.isSecret(t0)) {
+    const d = types.typedef(t0.name);
+    return { k: "named", mod: pyIdent(d.module), fn: `_decode_${pyIdent(d.module === modName ? d.name : (d.base ?? d.name))}` };
+  }
+  if (types.isWideInt(t0)) {
+    const b = numericBounds(types.numericKind(t0)!);
+    return { k: "wide", lo: b.min === undefined ? null : b.min.toString(), hi: b.max === undefined ? null : b.max.toString() };
+  }
+  if (t0.kind === "const") {
+    const d = types.typedef(t0.name);
+    return { k: "named", mod: pyIdent(d.module), fn: `_decode_${pyIdent(d.module === modName ? d.name : (d.base ?? d.name))}` };
+  }
+  const t = types.resolve(t0);
+  if (t.kind === "bool") return { k: "bool" };
+  if (t.kind === "str") return { k: "str" };
+  if (t.kind === "int") return { k: "int" };
+  if (t.kind === "list") return { k: "list", elem: replayTypeSchema(types, modName, t.elem) };
+  if (t.kind === "set") return { k: "set", elem: replayTypeSchema(types, modName, types.setElem(t)) };
+  if (t.kind === "fun") {
+    const keyType = types.keyOf(t);
+    const keySchema = keyType.kind === "str"
+      ? { k: "str" }
+      : types.isWideInt(t.arg)
+        ? replayTypeSchema(types, modName, t.arg)
+        : keyType.kind === "int"
+          ? { k: "safe_int_key" }
+          : { k: "lit", vals: types.fields(keyType).map((f) => f.fieldName) };
+    return { k: "map", key: keySchema, val: replayTypeSchema(types, modName, t.res) };
+  }
+  if (t.kind === "sum" && !types.tagged(t)) {
+    return { k: "lit", vals: types.fields(t).map((f) => f.fieldName) };
+  }
+  const d = types.named(t);
+  if (d) {
+    return { k: "named", mod: pyIdent(d.module), fn: `_decode_${pyIdent(d.module === modName ? d.name : (d.base ?? d.name))}` };
+  }
+  return { k: "raw" };
 }
 
 function modelReplayMetadata(models: readonly Model[]): string {
@@ -1923,12 +2080,19 @@ function modelReplayMetadata(models: readonly Model[]): string {
     const evalMeta = m.evals.map((ev) => ({
       name: ev.name,
       pyName: pyIdent(ev.name),
-      params: ev.params.map((p) => ({ name: p.name, from: p.from })),
+      params: ev.params.map((p) => ({
+        name: p.name,
+        from: p.from,
+        ...(p.from === "pick" ? { schema: replayTypeSchema(sealedTypes, m.ir.name, p.type) } : {}),
+      })),
     }));
     const lawMeta = m.laws.map((l) => ({
       name: l.name,
       pyName: pyIdent(l.name),
-      params: l.params.map((p) => p.name),
+      params: l.params.map((p) => ({
+        name: p.name,
+        schema: replayTypeSchema(sealedTypes, m.ir.name, p.type),
+      })),
     }));
     return [m.name, {
       pyModule: pyIdent(m.name),
@@ -1974,9 +2138,18 @@ export function pythonReplayTest(models: readonly Model[]): string {
     "import json",
     "import os",
     "from pathlib import Path",
-    "from typing import Any",
+    "from typing import Any, cast",
     "",
-    "from ._machine import to_wire",
+    "from ._machine import (",
+    "    MAX_SAFE_INT,",
+    "    MIN_SAFE_INT,",
+    "    FrozenMap,",
+    "    _as_dict,",
+    "    _as_list,",
+    "    _check_safe_int,",
+    "    _parse_decimal_int,",
+    "    to_wire,",
+    ")",
     "",
     `_MODELS: dict[str, Any] = json.loads(${pyStr(metaJson)})`,
     "",
@@ -1987,11 +2160,61 @@ export function pythonReplayTest(models: readonly Model[]): string {
     '    return importlib.import_module(f"{pkg}.{meta[\'pyModule\']}")',
     "",
     "",
-    "def _canonical(val: Any) -> Any:",
+    "def _load_py_mod(py_mod: str) -> Any:",
+    '    pkg = __package__ or "gen"',
+    '    return importlib.import_module(f"{pkg}.{py_mod}")',
+    "",
+    "",
+    "def _decode_wire_arg(schema: dict[str, Any], raw: object) -> Any:",
+    '    kind = schema.get("k")',
+    '    if kind == "bool":',
+    "        if type(raw) is not bool:",
+    '            raise ValueError(f"expected bool, got {raw!r}")',
+    "        return raw",
+    '    if kind == "str":',
+    "        if type(raw) is not str:",
+    '            raise ValueError(f"expected str, got {raw!r}")',
+    "        return raw",
+    '    if kind == "int":',
+    "        return _check_safe_int(raw)",
+    '    if kind == "safe_int_key":',
+    "        return _parse_decimal_int(raw, MIN_SAFE_INT, MAX_SAFE_INT)",
+    '    if kind == "wide":',
+    '        lo_raw = schema.get("lo")',
+    '        hi_raw = schema.get("hi")',
+    "        lo = int(lo_raw) if lo_raw is not None else None",
+    "        hi = int(hi_raw) if hi_raw is not None else None",
+    "        if type(raw) is int:",
+    "            raw = str(raw)",
+    "        return _parse_decimal_int(raw, lo, hi)",
+    '    if kind == "lit":',
+    '        allowed: list[str] = list(schema.get("vals", []))',
+    "        if type(raw) is not str or raw not in allowed:",
+    '            raise ValueError(f"expected one of {allowed!r}, got {raw!r}")',
+    "        return raw",
+    '    if kind == "list":',
+    '        elem_schema: dict[str, Any] = schema["elem"]',
+    '        return tuple(_decode_wire_arg(elem_schema, x) for x in _as_list(raw, "list"))',
+    '    if kind == "set":',
+    '        elem_schema = schema["elem"]',
+    '        return frozenset(_decode_wire_arg(elem_schema, x) for x in _as_list(raw, "set"))',
+    '    if kind == "map":',
+    '        key_schema: dict[str, Any] = schema["key"]',
+    '        val_schema: dict[str, Any] = schema["val"]',
+    '        return FrozenMap([(_decode_wire_arg(key_schema, k), _decode_wire_arg(val_schema, v)) for k, v in _as_dict(raw, "map").items()])',
+    '    if kind == "named":',
+    '        target_mod = _load_py_mod(str(schema["mod"]))',
+    '        decoder: Any = getattr(target_mod, str(schema["fn"]))',
+    "        return decoder(raw, exact=True)",
+    "    return raw",
+    "",
+    "",
+    "def _canonical(val: object) -> Any:",
     "    if isinstance(val, dict):",
-    "        return {k: _canonical(v) for k, v in sorted(val.items())}",
+    '        d = cast("dict[object, object]", val)',
+    "        return {str(k): _canonical(v) for k, v in sorted(d.items(), key=lambda kv: str(kv[0]))}",
     "    if isinstance(val, list):",
-    "        return [_canonical(x) for x in val]",
+    '        return [_canonical(x) for x in cast("list[object]", val)]',
     "    return val",
     "",
     "",
@@ -2056,13 +2279,16 @@ export function pythonReplayTest(models: readonly Model[]): string {
     "                before, s, emitted = s, nxt.state, nxt.out",
     "                expected_out = step.get(\"out\")",
     "                if expected_out is not None:",
-    "                    got_out = mod._encode_out(emitted)",
+    "                    got_out = mod.encode_out(emitted)",
     '                    assert _canonical(got_out) == _canonical(expected_out), f"{spec_name} step {step_idx}: output mismatch {got_out!r} != {expected_out!r}"',
     "            else:",
     "                before, s, emitted = s, nxt, ()",
     "            inv_ok = mod.inv(s, opaque) if meta[\"hasOpaques\"] else mod.inv(s)",
     '            assert inv_ok, f"{spec_name} step {step_idx}: post-step state violates inv"',
-    "            step_ok = mod.step_inv(before, s, opaque) if meta[\"hasOpaques\"] else mod.step_inv(before, s)",
+    "            step_kwargs: dict[str, Any] = {\"via\": ev.type}",
+    "            if meta[\"hasOutput\"]:",
+    "                step_kwargs[\"out\"] = emitted",
+    "            step_ok = mod.step_inv(before, s, opaque, **step_kwargs) if meta[\"hasOpaques\"] else mod.step_inv(before, s, **step_kwargs)",
     '            assert step_ok, f"{spec_name} step {step_idx}: post-step transition violates step_inv"',
     "            if roundtrip:",
     "                if not meta[\"hasSecretInEvents\"]:",
@@ -2088,7 +2314,9 @@ export function pythonReplayTest(models: readonly Model[]): string {
     "                    elif p[\"from\"] == \"emitted\":",
     "                        fn_args.append(emitted)",
     "                    else:",
-    "                        fn_args.append(picks[p[\"name\"]])",
+    "                        raw_pick = picks[p[\"name\"]]",
+    "                        pick_schema = p.get(\"schema\")",
+    '                        fn_args.append(_decode_wire_arg(cast("dict[str, Any]", pick_schema), raw_pick) if isinstance(pick_schema, dict) else raw_pick)',
     "                if _takes_opaque(fn):",
     "                    fn_args.append(opaque)",
     "                got = fn(*fn_args)",
@@ -2099,7 +2327,11 @@ export function pythonReplayTest(models: readonly Model[]): string {
     "            lm = laws_by_name.get(law_info[\"name\"])",
     "            if lm is not None:",
     "                fn = getattr(mod, lm[\"pyName\"])",
-    "                law_args = [law_info[\"args\"][p] for p in lm[\"params\"]]",
+    "                law_args: list[Any] = []",
+    "                for lp in lm[\"params\"]:",
+    "                    raw_arg = law_info[\"args\"][lp[\"name\"]]",
+    "                    lp_schema = lp.get(\"schema\")",
+    '                    law_args.append(_decode_wire_arg(cast("dict[str, Any]", lp_schema), raw_arg) if isinstance(lp_schema, dict) else raw_arg)',
     "                if _takes_opaque(fn):",
     "                    law_args.append(opaque)",
     "                assert fn(*law_args) == step.get(\"lawsHold\")",
@@ -2189,10 +2421,10 @@ def _wire_response(
 
 
 def _parse_request(line: str) -> dict[str, Any]:
-    raw: Any = json.loads(line)
+    raw: object = json.loads(line)
     if not isinstance(raw, dict):
         raise ValueError("driver request must be a JSON object")
-    return raw
+    return cast("dict[str, Any]", raw)
 
 
 def _is_close(req: dict[str, Any]) -> bool:
@@ -2208,9 +2440,9 @@ def _is_reset(req: dict[str, Any]) -> bool:
 
 
 def _extract_keys(req: dict[str, Any]) -> list[str] | None:
-    raw_keys = req.get("keys")
+    raw_keys: object = req.get("keys")
     if isinstance(raw_keys, list):
-        return [str(k) for k in raw_keys]
+        return [str(k) for k in cast("list[object]", raw_keys)]
     return None
 
 
@@ -2255,16 +2487,16 @@ def run_driver(
         by = req.get("by")
         if "raw" in req:
             recv_fn = getattr(sync_driver, "receive", None)
-            outcome: Outcome = recv_fn(key, req["raw"], by) if callable(recv_fn) else "refused"
+            outcome: Outcome = cast("Outcome", recv_fn(key, req["raw"], by)) if callable(recv_fn) else "refused"
             state = sync_driver.observe(key)
             out_stream.write(json.dumps(_wire_response(state, outcome=outcome)) + "\\n")
             out_stream.flush()
             continue
         if "event" in req:
-            ev = req["event"]
+            ev: object = req["event"]
             if not isinstance(ev, dict):
                 raise ValueError("event must be a JSON object")
-            outcome = sync_driver.dispatch(key, ev, by)
+            outcome = sync_driver.dispatch(key, cast("dict[str, Any]", ev), by)
             state = sync_driver.observe(key)
             out_fn = getattr(sync_driver, "observe_output", None)
             rcpt_fn = getattr(sync_driver, "observe_receipts", None)
@@ -2319,10 +2551,10 @@ async def _run_async_loop(
             out_stream.flush()
             continue
         if "event" in req:
-            ev = req["event"]
+            ev: object = req["event"]
             if not isinstance(ev, dict):
                 raise ValueError("event must be a JSON object")
-            outcome = await _maybe_await(driver.dispatch(key, ev, by))
+            outcome = await _maybe_await(driver.dispatch(key, cast("dict[str, Any]", ev), by))
             state = await _maybe_await(driver.observe(key))
             out_fn = getattr(driver, "observe_output", None)
             rcpt_fn = getattr(driver, "observe_receipts", None)
@@ -2408,13 +2640,6 @@ type Result[TVal, TErr] = Ok[TVal] | Err[TErr]
 
 
 @dataclass(frozen=True, slots=True)
-class Rejected:
-    event: Any
-    state: Any
-    by: Any = None
-
-
-@dataclass(frozen=True, slots=True)
 class NotAnEvent:
     raw: object
 
@@ -2429,18 +2654,14 @@ class NotASender:
     raw: object
 
 
-@dataclass(frozen=True, slots=True)
-class NotAdmitted:
-    event_type: str
-    role: Any
-
-
-type MachineError = Rejected | NotAnEvent | NotAState | NotASender | NotAdmitted
-
-
 class MachineStore(Protocol):
     def load(self, key: str) -> str | None: ...
     def save(self, key: str, value: str) -> None: ...
+
+
+class AsyncMachineStore(Protocol):
+    async def load(self, key: str) -> str | None: ...
+    async def save(self, key: str, value: str) -> None: ...
 
 
 class MemoryStore:
@@ -2457,6 +2678,20 @@ class MemoryStore:
             self._data[key] = value
 
 
+class AsyncMemoryStore:
+    def __init__(self) -> None:
+        self._data: dict[str, str] = {}
+        self._lock = asyncio.Lock()
+
+    async def load(self, key: str) -> str | None:
+        async with self._lock:
+            return self._data.get(key)
+
+    async def save(self, key: str, value: str) -> None:
+        async with self._lock:
+            self._data[key] = value
+
+
 class JsonFileStore:
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
@@ -2465,10 +2700,10 @@ class JsonFileStore:
     def _read_all(self) -> dict[str, str]:
         if not self._path.exists():
             return {}
-        raw = json.loads(self._path.read_text(encoding="utf-8"))
+        raw: object = json.loads(self._path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
             return {}
-        return {str(k): str(v) for k, v in raw.items()}
+        return {str(k): str(v) for k, v in cast("dict[object, object]", raw).items()}
 
     def load(self, key: str) -> str | None:
         with self._lock:
@@ -2491,6 +2726,40 @@ class JsonFileStore:
                     os.unlink(tmp_name)
                 raise`;
 
+const PY_ASYNC_STORE_HELPERS = `async def _store_load(store: MachineStore | AsyncMachineStore, key: str) -> str | None:
+    res = store.load(key)
+    if inspect.isawaitable(res):
+        return await res
+    return res
+
+
+async def _store_save(store: MachineStore | AsyncMachineStore, key: str, value: str) -> None:
+    res = store.save(key, value)
+    if inspect.isawaitable(res):
+        await res`;
+
+function machineOpenBody(hasSecretInState: boolean, hasOpaques: boolean, loadExpr: string): string[] {
+  if (hasSecretInState) {
+    return [
+      `        _ = (cls, store${hasOpaques ? ", opaque" : ""}, key)`,
+      '        raise TypeError("cannot open a persisted store for a machine whose state contains Secret values")',
+    ];
+  }
+  return [
+    `        raw = ${loadExpr}`,
+    "        if raw is None:",
+    `            return Ok(cls(${hasOpaques ? "opaque, " : ""}store=store, key=key))`,
+    "        try:",
+    "            loaded: object = json.loads(raw)",
+    "        except ValueError:",
+    "            return Err(NotAState(raw=raw))",
+    `        parsed = _mod.parse_state(loaded${hasOpaques ? ", opaque" : ""})`,
+    "        if parsed is None:",
+    "            return Err(NotAState(raw=loaded))",
+    `        return Ok(cls(${hasOpaques ? "opaque, " : ""}start=parsed, store=store, key=key))`,
+  ];
+}
+
 function pythonMachineWrapper(model: Model): string {
   const ir = model.ir;
   const modName = pyIdent(model.name);
@@ -2500,15 +2769,26 @@ function pythonMachineWrapper(model: Model): string {
   const hasOutput = Boolean(ir.roles.output);
   const hasOpaques = ir.roles.opaques.length > 0;
   const hasSecretInState = ir.roles.stateType !== undefined && containsSecretType(sealedTypes, ir.roles.stateType);
-  const byParam = hasSender ? ", by: Sender[Any]" : "";
+  const stateTy = "_mod.SpecState";
+  const stepTy = "_mod.SpecStepResult";
+  const senderRoleTy = hasSender ? "_mod.SpecSender" : "object";
+  const byParam = hasSender ? ", by: Sender[_mod.SpecSender]" : "";
   const byPassOpt = hasSender ? ", by=by" : "";
-  const opInitParam = hasOpaques ? ", opaque: Any" : "";
-  const opStoreField = hasOpaques ? "\n        self._opaque = opaque" : "";
+  const opInitParam = hasOpaques ? ", opaque: _mod.Opaque" : "";
+  const opStoreField = hasOpaques ? "\n        self._opaque: _mod.Opaque = opaque" : "";
   const stateExtract = hasOutput ? "nxt.state" : "nxt";
+
+  const senderHelper: string[] = hasSender
+    ? [
+        "",
+        "def _is_sender(value: object) -> bool:",
+        "    return isinstance(value, Sender)",
+      ]
+    : [];
 
   const senderChecks: string[] = [];
   if (hasSender) {
-    senderChecks.push("        if not isinstance(by, Sender):", "            return Err(NotASender(raw=by))");
+    senderChecks.push("        if not _is_sender(by):", "            return Err(NotASender(raw=by))");
     if (hasAdmits) {
       senderChecks.push(
         "        allowed = _mod.ADMITS.get(event.type)",
@@ -2519,7 +2799,7 @@ function pythonMachineWrapper(model: Model): string {
   }
   const canSenderChecks: string[] = hasSender
     ? [
-        "            if not isinstance(by, Sender):",
+        "            if not _is_sender(by):",
         "                return False",
         ...(hasAdmits
           ? [
@@ -2532,15 +2812,28 @@ function pythonMachineWrapper(model: Model): string {
     : [];
 
   const enabledArgs = ["self._state", "event", ...(hasSender ? ["by.role"] : []), ...(hasOpaques ? ["self._opaque"] : [])].join(", ");
-  const persist = hasSecretInState
-    ? "            pass"
+  const secretStoreGuard = hasSecretInState
+    ? [
+        "        if store is not None:",
+        '            raise TypeError("cannot attach a store to a machine whose state contains Secret values")',
+      ]
+    : [];
+  const syncPersist = hasSecretInState
+    ? '            if self._store is not None:\n                raise TypeError("cannot persist a machine whose state contains Secret values")'
     : "            if self._store is not None:\n                self._store.save(self._key, json.dumps(_mod.encode_state(next_state)))";
+  const asyncPersist = hasSecretInState
+    ? '            if self._store is not None:\n                raise TypeError("cannot persist a machine whose state contains Secret values")'
+    : "            if self._store is not None:\n                await _store_save(self._store, self._key, json.dumps(_mod.encode_state(next_state)))";
+
+  const syncOpenBody = machineOpenBody(hasSecretInState, hasOpaques, "store.load(key)");
+  const asyncOpenBody = machineOpenBody(hasSecretInState, hasOpaques, "await _store_load(store, key)");
 
   return [
     `# GENERATED machine runtime from ${ir.source}. Do not edit.`,
     "from __future__ import annotations",
     "",
     "import asyncio",
+    ...(!hasSecretInState ? ["import inspect"] : []),
     "import json",
     "import os",
     "import tempfile",
@@ -2548,38 +2841,47 @@ function pythonMachineWrapper(model: Model): string {
     "from collections.abc import AsyncIterator, Callable",
     "from dataclasses import dataclass",
     "from pathlib import Path",
-    "from typing import Any, Final, Generic, Protocol, TypeVar",
+    "from typing import Final, Generic, Protocol, TypeVar, cast",
     "",
     `from . import ${modName} as _mod`,
     `from ._machine import ${hasSender ? "Accepted, Sender, _prove" : "Accepted, _prove"}`,
     "",
     `SPEC_NAME: Final[str] = ${pyStr(model.name)}`,
     PY_MACHINE_PRELUDE,
+    ...(!hasSecretInState ? ["", "", PY_ASYNC_STORE_HELPERS] : []),
+    "",
+    "",
+    "@dataclass(frozen=True, slots=True)",
+    "class Rejected:",
+    "    event: _mod.Event",
+    `    state: ${stateTy}`,
+    `    by: ${senderRoleTy} | None = None`,
+    "",
+    "",
+    "@dataclass(frozen=True, slots=True)",
+    "class NotAdmitted:",
+    "    event_type: str",
+    `    role: ${senderRoleTy}`,
+    "",
+    "",
+    "type MachineError = Rejected | NotAnEvent | NotAState | NotASender | NotAdmitted",
+    ...senderHelper,
     "",
     "",
     "class Machine:",
-    `    def __init__(self${opInitParam}, *, start: Any = None, store: MachineStore | None = None, key: str = "default") -> None:`,
-    "        self._state: Any = _mod.initial if start is None else start",
-    "        self._store = store",
+    `    def __init__(self${opInitParam}, *, start: ${stateTy} | None = None, store: MachineStore | None = None, key: str = "default") -> None:`,
+    ...secretStoreGuard,
+    `        self._state: ${stateTy} = _mod.initial if start is None else start`,
+    "        self._store: MachineStore | None = store",
     "        self._key = key",
     "        self._lock = threading.RLock()",
-    `        self._listeners: list[Callable[[Any], None]] = []${opStoreField}`,
+    `        self._listeners: list[Callable[[${stateTy}], None]] = []${opStoreField}`,
     "",
     "    @classmethod",
     `    def open(cls, store: MachineStore${opInitParam}, key: str = "default") -> Result[Machine, NotAState]:`,
-    "        raw = store.load(key)",
-    "        if raw is None:",
-    `            return Ok(cls(${hasOpaques ? "opaque, " : ""}store=store, key=key))`,
-    "        try:",
-    "            loaded = json.loads(raw)",
-    "        except ValueError:",
-    "            return Err(NotAState(raw=raw))",
-    `        parsed = _mod.parse_state(loaded${hasOpaques ? ", opaque" : ""})`,
-    "        if parsed is None:",
-    "            return Err(NotAState(raw=loaded))",
-    `        return Ok(cls(${hasOpaques ? "opaque, " : ""}start=parsed, store=store, key=key))`,
+    ...syncOpenBody,
     "",
-    "    def get(self) -> Any:",
+    `    def get(self) -> ${stateTy}:`,
     "        with self._lock:",
     "            return self._state",
     "",
@@ -2588,14 +2890,14 @@ function pythonMachineWrapper(model: Model): string {
     ...canSenderChecks,
     `            return bool(_mod.enabled(${enabledArgs}))`,
     "",
-    `    def send_full(self, event: _mod.Event${byParam}) -> Result[tuple[Any, Accepted[Any, _mod.Event]], MachineError]:`,
+    `    def send_full(self, event: _mod.Event${byParam}) -> Result[tuple[${stepTy}, Accepted[${stateTy}, _mod.Event]], MachineError]:`,
     ...senderChecks,
     "        with self._lock:",
     `            if not _mod.enabled(${enabledArgs}):`,
     `                return Err(Rejected(event=event, state=self._state${hasSender ? ", by=by.role" : ""}))`,
     `            nxt = _mod.step(${enabledArgs})`,
     `            next_state = ${stateExtract}`,
-    persist,
+    syncPersist,
     "            self._state = next_state",
     "            accepted = _prove(SPEC_NAME, next_state, event)",
     "            listeners = list(self._listeners)",
@@ -2603,15 +2905,15 @@ function pythonMachineWrapper(model: Model): string {
     "            listener(next_state)",
     "        return Ok((nxt, accepted))",
     "",
-    `    def send(self, event: _mod.Event${byParam}) -> Result[Accepted[Any, _mod.Event], MachineError]:`,
+    `    def send(self, event: _mod.Event${byParam}) -> Result[Accepted[${stateTy}, _mod.Event], MachineError]:`,
     `        res = self.send_full(event${byPassOpt})`,
     "        return res if isinstance(res, Err) else Ok(res.value[1])",
     "",
-    `    def receive(self, raw: object${byParam}) -> Result[Accepted[Any, _mod.Event], MachineError]:`,
+    `    def receive(self, raw: object${byParam}) -> Result[Accepted[${stateTy}, _mod.Event], MachineError]:`,
     "        event = _mod.parse_event(raw)",
     `        return Err(NotAnEvent(raw=raw)) if event is None else self.send(event${byPassOpt})`,
     "",
-    "    def subscribe(self, listener: Callable[[Any], None]) -> Callable[[], None]:",
+    `    def subscribe(self, listener: Callable[[${stateTy}], None]) -> Callable[[], None]:`,
     "        with self._lock:",
     "            self._listeners.append(listener)",
     "        def _unsubscribe() -> None:",
@@ -2622,29 +2924,20 @@ function pythonMachineWrapper(model: Model): string {
     "",
     "",
     "class AsyncMachine:",
-    `    def __init__(self${opInitParam}, *, start: Any = None, store: MachineStore | None = None, key: str = "default") -> None:`,
-    "        self._state: Any = _mod.initial if start is None else start",
-    "        self._store = store",
+    `    def __init__(self${opInitParam}, *, start: ${stateTy} | None = None, store: MachineStore | AsyncMachineStore | None = None, key: str = "default") -> None:`,
+    ...secretStoreGuard,
+    `        self._state: ${stateTy} = _mod.initial if start is None else start`,
+    "        self._store: MachineStore | AsyncMachineStore | None = store",
     "        self._key = key",
     "        self._lock = asyncio.Lock()",
-    "        self._listeners: list[Callable[[Any], None]] = []",
-    `        self._queues: set[asyncio.Queue[Any]] = set()${opStoreField}`,
+    `        self._listeners: list[Callable[[${stateTy}], None]] = []`,
+    `        self._queues: set[asyncio.Queue[${stateTy}]] = set()${opStoreField}`,
     "",
     "    @classmethod",
-    `    async def open(cls, store: MachineStore${opInitParam}, key: str = "default") -> Result[AsyncMachine, NotAState]:`,
-    "        raw = store.load(key)",
-    "        if raw is None:",
-    `            return Ok(cls(${hasOpaques ? "opaque, " : ""}store=store, key=key))`,
-    "        try:",
-    "            loaded = json.loads(raw)",
-    "        except ValueError:",
-    "            return Err(NotAState(raw=raw))",
-    `        parsed = _mod.parse_state(loaded${hasOpaques ? ", opaque" : ""})`,
-    "        if parsed is None:",
-    "            return Err(NotAState(raw=loaded))",
-    `        return Ok(cls(${hasOpaques ? "opaque, " : ""}start=parsed, store=store, key=key))`,
+    `    async def open(cls, store: MachineStore | AsyncMachineStore${opInitParam}, key: str = "default") -> Result[AsyncMachine, NotAState]:`,
+    ...asyncOpenBody,
     "",
-    "    async def get(self) -> Any:",
+    `    async def get(self) -> ${stateTy}:`,
     "        async with self._lock:",
     "            return self._state",
     "",
@@ -2653,14 +2946,14 @@ function pythonMachineWrapper(model: Model): string {
     ...canSenderChecks,
     `            return bool(_mod.enabled(${enabledArgs}))`,
     "",
-    `    async def send_full(self, event: _mod.Event${byParam}) -> Result[tuple[Any, Accepted[Any, _mod.Event]], MachineError]:`,
+    `    async def send_full(self, event: _mod.Event${byParam}) -> Result[tuple[${stepTy}, Accepted[${stateTy}, _mod.Event]], MachineError]:`,
     ...senderChecks,
     "        async with self._lock:",
     `            if not _mod.enabled(${enabledArgs}):`,
     `                return Err(Rejected(event=event, state=self._state${hasSender ? ", by=by.role" : ""}))`,
     `            nxt = _mod.step(${enabledArgs})`,
     `            next_state = ${stateExtract}`,
-    persist,
+    asyncPersist,
     "            self._state = next_state",
     "            accepted = _prove(SPEC_NAME, next_state, event)",
     "            listeners = list(self._listeners)",
@@ -2671,23 +2964,23 @@ function pythonMachineWrapper(model: Model): string {
     "            queue.put_nowait(next_state)",
     "        return Ok((nxt, accepted))",
     "",
-    `    async def send(self, event: _mod.Event${byParam}) -> Result[Accepted[Any, _mod.Event], MachineError]:`,
+    `    async def send(self, event: _mod.Event${byParam}) -> Result[Accepted[${stateTy}, _mod.Event], MachineError]:`,
     `        res = await self.send_full(event${byPassOpt})`,
     "        return res if isinstance(res, Err) else Ok(res.value[1])",
     "",
-    `    async def receive(self, raw: object${byParam}) -> Result[Accepted[Any, _mod.Event], MachineError]:`,
+    `    async def receive(self, raw: object${byParam}) -> Result[Accepted[${stateTy}, _mod.Event], MachineError]:`,
     "        event = _mod.parse_event(raw)",
     `        return Err(NotAnEvent(raw=raw)) if event is None else await self.send(event${byPassOpt})`,
     "",
-    "    def subscribe(self, listener: Callable[[Any], None]) -> Callable[[], None]:",
+    `    def subscribe(self, listener: Callable[[${stateTy}], None]) -> Callable[[], None]:`,
     "        self._listeners.append(listener)",
     "        def _unsubscribe() -> None:",
     "            if listener in self._listeners:",
     "                self._listeners.remove(listener)",
     "        return _unsubscribe",
     "",
-    "    async def events(self) -> AsyncIterator[Any]:",
-    "        queue: asyncio.Queue[Any] = asyncio.Queue()",
+    `    async def events(self) -> AsyncIterator[${stateTy}]:`,
+    `        queue: asyncio.Queue[${stateTy}] = asyncio.Queue()`,
     "        self._queues.add(queue)",
     "        try:",
     "            while True:",
@@ -2695,7 +2988,7 @@ function pythonMachineWrapper(model: Model): string {
     "        finally:",
     "            self._queues.discard(queue)",
     "",
-    '__all__ = ["SPEC_NAME", "Ok", "Err", "Result", "Rejected", "NotAnEvent", "NotAState", "NotASender", "NotAdmitted", "MachineError", "MachineStore", "MemoryStore", "JsonFileStore", "Machine", "AsyncMachine"]',
+    '__all__ = ["SPEC_NAME", "Ok", "Err", "Result", "Rejected", "NotAnEvent", "NotAState", "NotASender", "NotAdmitted", "MachineError", "MachineStore", "AsyncMachineStore", "MemoryStore", "AsyncMemoryStore", "JsonFileStore", "Machine", "AsyncMachine"]',
     "",
   ].join("\n");
 }
@@ -2736,7 +3029,7 @@ function pythonKindsModule(model: Model, instances: readonly EvaluatedKindInstan
     "",
     ...(endpoints.length > 0 ? ["import inspect", "from collections.abc import Callable, Mapping"] : []),
     "from dataclasses import dataclass",
-    ...(endpoints.length > 0 ? ["from typing import Any, Final", "", "from ._machine import Sender"] : ["from typing import Final"]),
+    ...(endpoints.length > 0 ? ["from typing import Any, Final, cast", "", "from ._machine import Sender"] : ["from typing import Final"]),
     "",
   ];
 
@@ -2797,11 +3090,11 @@ function pythonKindsModule(model: Model, instances: readonly EvaluatedKindInstan
       '        raise RuntimeError(f"missing FastAPI handlers for spec endpoints: {\', \'.join(missing)}")',
       "",
       "    def _make_role_guard(required_role: str) -> Callable[..., Any]:",
-      "        async def _guard(sender: Any = Depends(auth)) -> Any:",
-      "            role = sender.role if isinstance(sender, Sender) else sender",
+      "        async def _guard(sender: object = Depends(auth)) -> object:",
+      '            role: object = cast("Sender[object]", sender).role if isinstance(sender, Sender) else sender',
       "            if role != required_role:",
       '                raise HTTPException(status_code=403, detail=f"role {required_role!r} required")',
-      "            return sender",
+      '            return cast("object", sender)',
       "",
       "        return _guard",
       "",
@@ -3048,16 +3341,17 @@ function pythonPropertiesTest(models: readonly Model[]): string {
     );
     if (!hasSecretInState) {
       bodyLines.push(
-        "    encoded = json.loads(json.dumps(mod.encode_state(mod.initial)))",
+        "    encoded: object = json.loads(json.dumps(mod.encode_state(mod.initial)))",
         "    assert mod.parse_state(encoded) == mod.initial",
         "    if isinstance(encoded, dict):",
-        '        bad_extra = {**encoded, "__vibestack_unknown_field": True}',
+        '        enc_dict = cast("dict[str, object]", encoded)',
+        '        bad_extra: dict[str, object] = {**enc_dict, "__vibestack_unknown_field": True}',
         "        assert mod.parse_state(bad_extra) is None",
-        "        for k, v in encoded.items():",
+        "        for k, v in enc_dict.items():",
         "            if type(v) is int:",
-        "                assert mod.parse_state({**encoded, k: True}) is None",
-        "                assert mod.parse_state({**encoded, k: 2**53}) is None",
-        "                assert mod.parse_state({**encoded, k: -(2**53)}) is None",
+        "                assert mod.parse_state({**enc_dict, k: True}) is None",
+        "                assert mod.parse_state({**enc_dict, k: 2**53}) is None",
+        "                assert mod.parse_state({**enc_dict, k: -(2**53)}) is None",
         "                break",
         "    if mod.STATE_ADAPTER is not None:",
         "        assert mod.STATE_ADAPTER.validate_python(mod.initial) == mod.initial",
@@ -3066,17 +3360,16 @@ function pythonPropertiesTest(models: readonly Model[]): string {
     }
     bodyLines.push("");
 
-    bodyLines.push("if _HAS_HYPOTHESIS:");
-    bodyLines.push(`    _mod_${modIdent} = _load_mod(${pyStr(modIdent)})`);
-    bodyLines.push(`    _strat_${modIdent} = _load_mod(${pyStr(`${modIdent}_strategies`)})`);
+    bodyLines.push(`_mod_${modIdent} = _load_mod(${pyStr(modIdent)})`);
+    bodyLines.push(`_strat_${modIdent} = _load_mod(${pyStr(`${modIdent}_strategies`)})`);
     bodyLines.push("");
     if (!hasSecretInEvents) {
       bodyLines.push(
-        "    @settings(max_examples=_MAX_EXAMPLES, deadline=None, derandomize=True, database=None, suppress_health_check=[HealthCheck.too_slow])",
-        `    @given(_strat_${modIdent}.st_event())`,
-        `    def test_${modIdent}_prop_event_roundtrip(ev: Any) -> None:`,
-        `        wire = json.loads(json.dumps(_mod_${modIdent}.encode_event(ev)))`,
-        `        assert _mod_${modIdent}.parse_event(wire) == ev`,
+        "@settings(max_examples=_MAX_EXAMPLES, deadline=None, derandomize=True, database=None, suppress_health_check=[HealthCheck.too_slow])",
+        `@given(_strat_${modIdent}.st_event())`,
+        `def test_${modIdent}_prop_event_roundtrip(ev: Any) -> None:`,
+        `    wire = json.loads(json.dumps(_mod_${modIdent}.encode_event(ev)))`,
+        `    assert _mod_${modIdent}.parse_event(wire) == ev`,
         "",
       );
     }
@@ -3085,29 +3378,32 @@ function pythonPropertiesTest(models: readonly Model[]): string {
       : `st.lists(_strat_${modIdent}.st_event(), max_size=8)`;
     const loopItem = hasSender ? "ev, by" : "ev";
     const callArgs = hasSender ? "state, ev, by" : "state, ev";
+    const stepInvCall = hasOutput
+      ? `_mod_${modIdent}.step_inv(prev, next_state, via=ev.type, out=nxt.out)`
+      : `_mod_${modIdent}.step_inv(prev, next_state, via=ev.type)`;
     bodyLines.push(
-      "    @settings(max_examples=_MAX_EXAMPLES, deadline=None, derandomize=True, database=None, suppress_health_check=[HealthCheck.too_slow])",
-      `    @given(${stepStrat})`,
-      `    def test_${modIdent}_prop_invariants_and_refusal_idempotence(steps: list[Any]) -> None:`,
-      `        state = _mod_${modIdent}.initial`,
-      `        assert _mod_${modIdent}.inv(state)`,
-      `        for ${loopItem} in steps:`,
-      `            if _mod_${modIdent}.enabled(${callArgs}):`,
-      "                prev = state",
-      `                nxt = _mod_${modIdent}.step(${callArgs})`,
-      `                next_state = ${hasOutput ? "nxt.state" : "nxt"}`,
-      `                assert _mod_${modIdent}.inv(next_state)`,
-      `                assert _mod_${modIdent}.step_inv(prev, next_state)`,
+      "@settings(max_examples=_MAX_EXAMPLES, deadline=None, derandomize=True, database=None, suppress_health_check=[HealthCheck.too_slow])",
+      `@given(${stepStrat})`,
+      `def test_${modIdent}_prop_invariants_and_refusal_idempotence(steps: list[Any]) -> None:`,
+      `    state = _mod_${modIdent}.initial`,
+      `    assert _mod_${modIdent}.inv(state)`,
+      `    for ${loopItem} in steps:`,
+      `        if _mod_${modIdent}.enabled(${callArgs}):`,
+      "            prev = state",
+      `            nxt = _mod_${modIdent}.step(${callArgs})`,
+      `            next_state = ${hasOutput ? "nxt.state" : "nxt"}`,
+      `            assert _mod_${modIdent}.inv(next_state)`,
+      `            assert ${stepInvCall}`,
       ...(!hasSecretInState
         ? [
-            `                wire = json.loads(json.dumps(_mod_${modIdent}.encode_state(next_state)))`,
-            `                assert _mod_${modIdent}.parse_state(wire) == next_state`,
+            `            wire = json.loads(json.dumps(_mod_${modIdent}.encode_state(next_state)))`,
+            `            assert _mod_${modIdent}.parse_state(wire) == next_state`,
           ]
         : []),
-      "                state = next_state",
-      "            else:",
-      `                unchanged = _mod_${modIdent}.step(${callArgs})`,
-      `                assert ${hasOutput ? "unchanged.state" : "unchanged"} == state`,
+      "            state = next_state",
+      "        else:",
+      `            unchanged = _mod_${modIdent}.step(${callArgs})`,
+      `            assert ${hasOutput ? "unchanged.state" : "unchanged"} == state`,
       "",
     );
   }
@@ -3125,23 +3421,27 @@ function pythonPropertiesTest(models: readonly Model[]): string {
   if (bodyText.includes("_load_mod(")) lines.push("import importlib");
   if (bodyText.includes("json.")) lines.push("import json");
   if (bodyText.includes("_MAX_EXAMPLES")) lines.push("import os");
-  if (bodyText.includes("Any")) lines.push("from typing import Any");
+  const propTyping: string[] = [];
+  if (/\bAny\b/.test(bodyText)) propTyping.push("Any");
+  if (bodyText.includes("cast(")) propTyping.push("cast");
+  if (propTyping.length) lines.push(`from typing import ${propTyping.join(", ")}`);
   if (bodyText.includes("pytest.")) lines.push("", "import pytest");
   if (bodyText.includes("Secret(") || bodyText.includes("to_wire(")) {
     lines.push("", "from ._machine import Secret, to_wire");
   }
-  if (bodyText.includes("_HAS_HYPOTHESIS")) {
+  if (bodyText.includes("_MAX_EXAMPLES")) {
     lines.push(
       "",
-      ' _MAX_EXAMPLES = 100 if os.environ.get("VIBESTACK_NIGHTLY") == "1" else 25'.trimStart(),
+      '_MAX_EXAMPLES = 100 if os.environ.get("VIBESTACK_NIGHTLY") == "1" else 25',
       "",
       "try:",
       "    from hypothesis import HealthCheck, given, settings",
       "    from hypothesis import strategies as st",
-      "",
-      "    _HAS_HYPOTHESIS = True",
-      "except ImportError:",
-      "    _HAS_HYPOTHESIS = False",
+      "except ImportError as _exc:",
+      "    raise ImportError(",
+      '        "hypothesis is required to run generated property tests; "',
+      '        "install it (`uv add --dev hypothesis`) or set `faces.hypothesis = false` in vibestack.json"',
+      "    ) from _exc",
     );
   }
   if (bodyText.includes("_load_mod(")) {
@@ -3158,9 +3458,7 @@ function pythonPropertiesTest(models: readonly Model[]): string {
 }
 
 export function pythonInit(moduleNames: readonly string[], extras: readonly string[] = []): string {
-  const sorted = [...new Set(moduleNames)].sort();
-  const extraSorted = [...new Set(extras)].sort();
-  const imports = ["_machine", "_conformance", ...sorted.map((m) => pyIdent(m)), ...extraSorted];
+  const imports = [...new Set(["_conformance", "_machine", ...moduleNames.map((m) => pyIdent(m)), ...extras])].sort();
   return [
     "# GENERATED by vibestack. Do not edit.",
     "from __future__ import annotations",

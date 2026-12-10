@@ -8,7 +8,7 @@ import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
-import { pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
 import type { PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
@@ -273,6 +273,11 @@ esac
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('Pixel build builds the APEX host inspection tools required by launcher-check (spec/app/image/index.md, "Story: Stage Alpha into an image")', () => {
+    const command = pixelBuildMakeCommand();
+    expect(command).toBe("source build/envsetup.sh; lunch alpha_stallion_phone-cp2a-user; m target-files-package apexd_host deapexer debugfs fsck.erofs dist");
   });
 
   test('Pixel signing rejects public delivery and build receipts for a different attempt, purpose, plan or bucket (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key"; spec/release/os.md, "Story: Enrol the image\'s updater")', async () => {

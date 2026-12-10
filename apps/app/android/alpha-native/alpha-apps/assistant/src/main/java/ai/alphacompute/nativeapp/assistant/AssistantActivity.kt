@@ -212,6 +212,9 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
                     onCancelEditing = store::cancelEditing,
                     onForkFromTurn = { turnId -> store.forkConversationFromTurn(turnId) },
                     onToggleReadAloud = store::toggleReadAloud,
+                    onSelectChoice = { value ->
+                        submitActivePrompt(explicitPrompt = value, fromVoice = false)
+                    },
                     onRuntimeSheetOpenChange = { open ->
                         store.setRuntimeSheetOpen(open)
                         if (open) {
@@ -324,7 +327,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     private fun handleVoiceMicTap() {
-        if (!voiceBridge.hasMicPermission() && voiceBridge.isRecognizerAvailable()) {
+        if (!voiceBridge.hasMicPermission()) {
             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
         } else {
             openInlineVoiceMode()

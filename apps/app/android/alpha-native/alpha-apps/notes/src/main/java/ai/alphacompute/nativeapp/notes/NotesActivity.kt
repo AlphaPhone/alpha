@@ -5,6 +5,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -29,6 +30,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
 import java.io.File
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
@@ -44,6 +46,8 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
     private lateinit var voiceRecorder: NotesVoiceRecorder
     private lateinit var voicePlayer: NotesVoicePlayer
     private lateinit var store: NotesStore
+    private var transportConnected = false
+    private val pendingUpsertJobs = mutableMapOf<String, Job>()
     private var isActivityResumed by mutableStateOf(false)
     private var displayedNotes: NotesUiState? = null
     private var pendingRecordNoteId: String? = null
@@ -87,9 +91,22 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
             transport = transport,
             persistence = SqliteNotesPersistence(database),
             voiceTranscriber = BinderNotesVoiceTranscriber(probe = brokerProbe),
+            agentClient = NotesAgentClient(probe = brokerProbe),
+            onSyncEvent = ::handleSyncEvent,
         )
         store.setRecordAudioPermission(hasRecordAudioPermission())
+        ensureTransportConnected()
         handleIncomingIntent(intent)
+
+        lifecycleScope.launch {
+            transport.connectionState.collect { conn ->
+                val isLive = conn.mode == TransportMode.BINDER_LIVE
+                store.setAgentLive(isLive)
+                if (isLive) {
+                    store.syncWithAgent()
+                }
+            }
+        }
 
         setContent {
             AlphaAppTheme {
@@ -99,6 +116,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
                         contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                LaunchedEffect(isActivityResumed, uiState.agentLive) {
+                    while (isActive && isActivityResumed && uiState.agentLive) {
+                        delay(10_000L)
+                        if (store.uiState.value.editor == null) {
+                            store.syncWithAgent()
+                        }
                     }
                 }
 
@@ -162,6 +188,15 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onDeleteNote = ::deleteNoteSafely,
                     onUndoDelete = store::undoDelete,
                     onDismissUndoDelete = store::dismissUndoDelete,
+                    onRestoreTrashedNote = { noteId, deletedAtIso ->
+                        lifecycleScope.launch { store.restoreTrashedNote(noteId, deletedAtIso) }
+                    },
+                    onEraseTrashedNote = { noteId, deletedAtIso ->
+                        lifecycleScope.launch { store.eraseTrashedNote(noteId, deletedAtIso) }
+                    },
+                    onEmptyTrash = {
+                        lifecycleScope.launch { store.emptyTrash() }
+                    },
                     onAskAlpha = { visit ->
                         lifecycleScope.launch { store.askAlphaAboutNote(visit) }
                     },
@@ -176,6 +211,11 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     },
                     onDeleteVoiceClip = ::deleteVoiceClip,
                     onDismissVoiceStatus = store::clearVoiceStatusMessage,
+                    onSelectFolder = store::selectFolder,
+                    onCreateFolder = store::createFolder,
+                    onRenameFolder = store::renameFolder,
+                    onDeleteFolder = store::deleteFolder,
+                    onMoveNoteToFolder = store::moveNoteToFolder,
                 )
                 SideEffect {
                     displayedNotes = uiState
@@ -193,7 +233,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onStart() {
         super.onStart()
-        transport.connect()
+        ensureTransportConnected()
         contextPublisher.connect()
     }
 
@@ -201,10 +241,12 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         super.onResume()
         store.setRecordAudioPermission(hasRecordAudioPermission())
         isActivityResumed = true
+        lifecycleScope.launch { store.syncWithAgent() }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        flushPendingUpserts()
         stopActiveRecordingIfAny()
         if (store.uiState.value.voicePlayback.isPlaying) {
             voicePlayer.stop()
@@ -216,8 +258,17 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
-        transport.disconnect()
+        if (transportConnected) {
+            transportConnected = false
+            transport.disconnect()
+        }
         super.onStop()
+    }
+
+    private fun ensureTransportConnected() {
+        if (transportConnected) return
+        transportConnected = true
+        transport.connect()
     }
 
     override fun onDestroy() {
@@ -226,6 +277,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         contextPublisher.close()
         database.close()
         super.onDestroy()
+    }
+
+    protected override fun onAppBarForegroundChanged(topResumed: Boolean) {
+        screenFrames.searchPills.foregroundChanged(topResumed)
     }
 
     override fun currentScreen(): NotesScreenFrame? {
@@ -400,10 +455,49 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
         currentScreen()
     }
 
+    private fun handleSyncEvent(event: NotesSyncEvent) {
+        when (event) {
+            is NotesSyncEvent.Upsert -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                pendingUpsertJobs[event.noteId] = lifecycleScope.launch {
+                    if (!event.immediate) {
+                        delay(500L)
+                    }
+                    store.pushUpsert(event.noteId)
+                    pendingUpsertJobs.remove(event.noteId)
+                }
+            }
+            is NotesSyncEvent.Delete -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                lifecycleScope.launch { store.pushDelete(event.noteId) }
+            }
+            is NotesSyncEvent.Restore -> {
+                pendingUpsertJobs.remove(event.noteId)?.cancel()
+                lifecycleScope.launch { store.pushRestore(event.noteId, event.deletedAtIso) }
+            }
+        }
+    }
+
+    private fun flushPendingUpserts() {
+        val pendingIds = (pendingUpsertJobs.keys + store.pendingDirtyNoteIds()).toSet()
+        pendingUpsertJobs.values.forEach { it.cancel() }
+        pendingUpsertJobs.clear()
+        if (pendingIds.isNotEmpty()) {
+            lifecycleScope.launch {
+                for (noteId in pendingIds) {
+                    store.pushUpsert(noteId)
+                }
+            }
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            NotesAgentOpenHandler.apply(store, verified)
+            ensureTransportConnected()
+            lifecycleScope.launch {
+                NotesAgentOpenHandler.apply(store, verified)
+            }
             return
         }
         val parsed = NotesIntentParser.parse(

@@ -54,6 +54,7 @@ import android.view.VelocityTracker;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewTreeObserver;
 import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
@@ -70,12 +71,17 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowInsetsCompat;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.StringJoiner;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
@@ -92,12 +98,29 @@ public final class AlphaFloatingOverlayController implements
     private static final String TAG = "AlphaFloatingOverlay";
     private static final String LOCAL_COMPOSER_FILL = "Fill Message Alpha with";
     private static final String VOICE_DICTATION = "Voice dictation";
+    private static final long ENV_RESTORE_DEBOUNCE_MS = 80L;
+    private static final long PLACEMENT_SETTLE_DEBOUNCE_MS = 110L;
+    private static final long PILL_MORPH_DURATION_MS = AlphaOverlayMotion.DURATION_DYNAMIC_MORPH_MS;
+    private static final long VOICE_CROSSFADE_DURATION_MS = AlphaOverlayMotion.DURATION_INNER_CROSSFADE_MS;
+    private static final long ENV_HIDE_DURATION_MS = 120L;
+    private static final long ENV_SHOW_DURATION_MS = 160L;
+    private static final long ANCHOR_EXIT_DURATION_MS = 90L;
+    private static final long ANCHOR_ENTER_DURATION_MS = 160L;
+    private static final long PANEL_TRANSITION_DURATION_MS = 150L;
+    private static final long SHEET_RISE_DURATION_MS = AlphaOverlayMotion.DURATION_SHEET_RISE_MS;
+    private static final long WINDOW_HANDOVER_FALLBACK_MS = 48L;
+    private static final int TUCKED_PILL_WIDTH_DP = 156;
+    private static final int CAMERA_BUBBLE_WIDTH_DP = 48;
     static final String NATIVE_OVERLAY_PACKAGE = AlphaIpcContract.OS_OVERLAY_PACKAGE;
-    static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
+    public static final String NATIVE_ASSISTANT_PACKAGE = "ai.alphacompute.native.assistant";
     private static final String NATIVE_SETTINGS_PACKAGE = "ai.alphacompute.os.settings";
     private static final Uri ACTIVE_THEME_URI = Uri.parse("content://ai.alphacompute.os.settings.theme/active");
+    private static final Uri OOBE_STATUS_URI = Uri.parse("content://ai.alphacompute.os.settings.oobe/status");
     private static final String COLUMN_THEME_MODE = "active_theme_mode";
     static final String COLUMN_SEE_SCREEN_ENABLED = "see_screen_enabled";
+    static final String SETTING_USER_SETUP_COMPLETE = "user_setup_complete";
+    private static final String COLUMN_OOBE_COMPLETED = "oobe_completed";
+    private static final String COLUMN_OOBE_CONFIGURED = "configured";
     private static final int COLOR_SCRIM_DARK = 0x80000000;
     private static final int COLOR_SCRIM_LIGHT = 0x26000000;
     private static final int PILL_SHADOW_INSET_H_DP = 10;
@@ -377,6 +400,22 @@ public final class AlphaFloatingOverlayController implements
         return false;
     }
 
+    static boolean isOnboardingOrSetupSurface(
+        String packageName,
+        String activityName,
+        boolean userSetupIncomplete,
+        boolean oobeIncomplete
+    ) {
+        if (userSetupIncomplete) return true;
+        if (isOnboardingOrSetupSurface(packageName, activityName)) return true;
+        if (!oobeIncomplete) return false;
+        String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
+        String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
+        if (pkg.isEmpty()) return true;
+        return NATIVE_SETTINGS_PACKAGE.equals(pkg)
+            && (act.isEmpty() || !act.endsWith("alphasettingshubactivity"));
+    }
+
     static OverlayPalette resolvePalette(String rawThemeId, boolean systemNightMode) {
         String normalized = rawThemeId == null ? "" : rawThemeId.trim().toLowerCase(Locale.ROOT);
         return switch (normalized) {
@@ -456,7 +495,7 @@ public final class AlphaFloatingOverlayController implements
 
     enum AssistSource { PILL, QUICK_SETTINGS }
 
-    record AssistEntry(String token, AssistSource source, PillAction action, long expires) {}
+    record AssistEntry(String token, AssistSource source, PillAction action, long expires, AlphaOverlayChatClient.ScreenSnapshot openingScreen) {}
 
     private record ComposerVisit(Object presentation, AlphaVoiceInteractionSession.CoreAssistVisit assist,
                                  LinearLayout sheet, EditText field) {}
@@ -498,7 +537,8 @@ public final class AlphaFloatingOverlayController implements
     private record PendingExpand(
         String initialQuery,
         PillAction action,
-        AlphaVoiceInteractionSession.CoreAssistVisit visit
+        AlphaVoiceInteractionSession.CoreAssistVisit visit,
+        AlphaOverlayChatClient.ScreenSnapshot openingScreen
     ) {}
 
     private AlphaAccessibilityService accessibilityHost;
@@ -507,12 +547,22 @@ public final class AlphaFloatingOverlayController implements
     private int activeWindowType;
     private View rootView;
     private WindowManager.LayoutParams layoutParams;
+    private FrameLayout sheetWindowRoot;
+    private WindowManager.LayoutParams sheetLayoutParams;
+    private boolean sheetWindowAttached;
+    private long windowHandoverGeneration;
+    private View pendingWindowHandoverTarget;
+    private ViewTreeObserver.OnPreDrawListener pendingWindowHandoverPreDraw;
+    private Runnable pendingWindowHandoverFallback;
     private OnBackInvokedCallback backInvokedCallback;
+    private View backCallbackHostView;
     private PendingExpand pendingExpand;
     private final Runnable expirePendingExpand = this::clearPendingExpand;
 
     private FrameLayout pillRingFrame;
     private LinearLayout pillContainer;
+    private FrameLayout pillCenterSlot;
+    private LinearLayout pillContentRow;
     private FrameLayout pillMarkBadge;
     private ImageView pillMarkIcon;
     private View pillActiveDot;
@@ -526,6 +576,9 @@ public final class AlphaFloatingOverlayController implements
     private TextView pillCancelText;
     private ImageView pillCancelIcon;
     private ObjectAnimator breathingRingAnimator;
+    private ValueAnimator pillWidthAnimator;
+    private int lastPillTargetWidthPx;
+    private int lastPillCenterKind = -1;
 
     private static final class MessageEntry {
         final String id;
@@ -533,6 +586,10 @@ public final class AlphaFloatingOverlayController implements
         String text;
         final ViewGroup container;
         final AlphaShimmerLabelView bubble;
+        LinearLayout progressContainer;
+        String progressCue = "";
+        boolean hasReplyText;
+        LinearLayout cardsContainer;
         LinearLayout actionsBar;
         TextView readAloudAction;
         ImageView readAloudIcon;
@@ -548,6 +605,9 @@ public final class AlphaFloatingOverlayController implements
 
     private FrameLayout sheetScrim;
     private LinearLayout sheetCard;
+    private LinearLayout sheetFooterContainer;
+    private int sheetLayoutParamsUpdateCount;
+    private boolean sheetRising;
     private FrameLayout sheetHeaderRow;
     private FrameLayout sheetGrabberWrap;
     private View sheetGrabberBar;
@@ -558,7 +618,12 @@ public final class AlphaFloatingOverlayController implements
     private TextView sheetPrivacyBadge;
     private LinearLayout attachMediaSheet;
     private LinearLayout attachScreenshotTile;
-    private TextView attachSheetHint;
+    private LinearLayout sheetSearchBar;
+    private EditText sheetSearchInput;
+    private TextView sheetSearchCount;
+    private ImageButton sheetSearchPrevButton;
+    private ImageButton sheetSearchNextButton;
+    private ImageButton sheetSearchCloseButton;
     private HorizontalScrollView pendingAttachmentsScroll;
     private LinearLayout pendingAttachmentsRow;
     private LinearLayout quoteEditBar;
@@ -594,6 +659,9 @@ public final class AlphaFloatingOverlayController implements
     private String editingMessageId = "";
     private String expandedActionsMessageId = "";
     private String readingAloudMessageId = "";
+    private String sheetSearchQuery = "";
+    private final List<MessageEntry> sheetSearchMatches = new ArrayList<>();
+    private int sheetSearchMatchIndex = -1;
     private AlphaOverlaySheetPhysics.SheetDetent sheetDetent = AlphaOverlaySheetPhysics.SheetDetent.HALF;
     private float rememberedSheetShare = 0f;
     private int currentSheetHeightPx = 0;
@@ -608,14 +676,22 @@ public final class AlphaFloatingOverlayController implements
     private ValueAnimator sheetHeightAnimator;
     private final SheetDragController sheetDragController = new SheetDragController();
     private boolean pickerHidden;
-    private AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
+    private volatile AlphaOverlayChatClient.ScreenSnapshot capturedScreen;
     private volatile AlphaVoiceInteractionSession.CoreAssistVisit coreAssistVisit;
     private AssistEntry assistEntry;
     private LinearLayout screenReviewRow;
+    private TextView screenReviewQueueBadge;
     private Consumer<Boolean> pendingScreenReview;
+    private String pendingReviewId;
+    private boolean pendingScreenReviewRequiresCoreVisit;
+    private ReviewRequest presentedReview;
+    private final ArrayDeque<ReviewRequest> queuedReviews = new ArrayDeque<>();
+    private static final int MAX_PREVIOUSLY_PRESENTED_REVIEWS = 128;
+    private final Set<String> previouslyPresentedReviewIds = new java.util.LinkedHashSet<>();
     private Object screenFocusYield;
+    private Object externalScreenReveal;
     private Mode mode = Mode.HIDDEN;
-    private Object sheetPresentation;
+    private volatile Object sheetPresentation;
     private AppMode foregroundAppMode = AppMode.STANDARD;
     private String foregroundPackage = "";
     private String foregroundActivity = "";
@@ -634,8 +710,22 @@ public final class AlphaFloatingOverlayController implements
     private String voicePartialText = "";
     private long composerRevision;
     private volatile boolean seeScreenEnabled = true;
-    private boolean keyguardHidden;
-    private boolean sensitiveHidden;
+    private volatile boolean keyguardHidden;
+    private volatile boolean sensitiveHidden;
+    private boolean systemOverlayHidden;
+    private boolean externalImeVisible;
+    private boolean bottomInteractiveControls;
+    private boolean pillTucked;
+    private boolean pendingFocusKeyboard;
+    private ViewTreeObserver.OnWindowFocusChangeListener sheetWindowFocusListener;
+    private Runnable pendingKeyboardFallbackTask;
+    private Runnable pendingEnvRestoreTask;
+    private Runnable pendingPlacementSettleTask;
+    private long dockAnchorTransitionGen;
+    private boolean dockAnchorTransitionActive;
+    private boolean lastRenderedWideBar = true;
+    private boolean lastRenderedVoiceBar;
+    private boolean pillMotionInitialized;
     private boolean assistantForegroundHidden;
     private boolean foregroundConfirmed;
     private boolean pendingTransientSurface;
@@ -645,9 +735,12 @@ public final class AlphaFloatingOverlayController implements
     private int navBottomInsetPx;
     private int statusTopInsetPx;
     private int imeBottomInsetPx;
-    private String pendingLeasePackage = "";
+    private volatile AlphaOverlayChatClient.LeaseConsent pendingLease;
+    private boolean approvingLease;
     private String controlAppLabel = "";
     private boolean controlActive;
+    private boolean stoppingControl;
+    private AlphaOverlayChatClient.ControlStopOutcome controlStopOutcome;
     private int controlUsedOps;
     private int controlMaxOps;
     private boolean screenReceiverRegistered;
@@ -697,12 +790,22 @@ public final class AlphaFloatingOverlayController implements
         if (!BuildConfig.ALPHA_CORE_HEADLESS || serviceContext == null) return;
         mainHandler.post(() -> {
             fallbackServiceHost = serviceContext;
+            if (isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity)) {
+                sensitiveHidden = true;
+            }
+            assistantForegroundHidden = isFullScreenAssistantSurface(foregroundPackage);
             if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
                 && mode != Mode.SHEET
                 && Settings.canDrawOverlays(appContext)) {
                 detachWindow();
             }
-            ensureWindowAttached(pendingExpand != null);
+            if (rootView == null
+                && !sensitiveHidden
+                && (!isAssistantSurfaceActive() || pendingExpand != null || controlActive || isVoiceSessionActive())) {
+                ensureWindowAttached(pendingExpand != null);
+            } else {
+                applyVisibilityState();
+            }
             flushPendingExpandIfAttached();
         });
     }
@@ -754,6 +857,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void openPill(PillAction action) {
+        cancelPendingPlacementSettle();
         if (Build.VERSION.SDK_INT < 33 || !pillVisible()) {
             expandFromAssist(null, action, null);
             return;
@@ -761,22 +865,72 @@ public final class AlphaFloatingOverlayController implements
         requestAssistEntry(AssistSource.PILL, action, SystemClock.uptimeMillis() + ASSIST_ENTRY_TTL_MS);
     }
 
+    private void startInPlaceDockVoice() {
+        if (isDeviceLocked() || sensitiveHidden) return;
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
+        if (rootView == null) {
+            ensureWindowAttached(true);
+        }
+        chatClient.onSheetVisible();
+        chatClient.toggleAmbientVoiceInput(this::deliverAmbientVoice);
+        if (rootView != null && mode != Mode.SHEET && mode != Mode.VOICE_ACTIVE && isVoiceSessionActive()) {
+            setMode(Mode.VOICE_ACTIVE, false);
+        } else {
+            updatePillAppearance();
+        }
+    }
+
+    private void tuckBarToCompactPill() {
+        if (mode != Mode.PILL || controlActive || isVoiceSessionActive() || foregroundAppMode == AppMode.CAMERA) {
+            return;
+        }
+        if (pillTucked) return;
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
+        pillTucked = true;
+        updatePillAppearance();
+        updateWindowParamsForCurrentMode(false);
+    }
+
+    private void untuckCompactPillToBar() {
+        if (mode != Mode.PILL || controlActive || isVoiceSessionActive() || foregroundAppMode == AppMode.CAMERA) {
+            return;
+        }
+        if (!pillTucked) return;
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
+        pillTucked = false;
+        updatePillAppearance();
+        updateWindowParamsForCurrentMode(false);
+    }
+
     private void requestAssistEntry(AssistSource source, PillAction action, long expires) {
-        AssistEntry opening = new AssistEntry(UUID.randomUUID().toString(), source, action, expires);
+        var openingScreen = source == AssistSource.PILL ? prepareExternalScreen() : null;
+        AssistEntry opening = new AssistEntry(UUID.randomUUID().toString(), source, action, expires, openingScreen);
         assistEntry = opening;
         if (AlphaVoiceInteractionService.showScreenEntry(appContext, opening.token())) {
             mainHandler.postAtTime(() -> {
                 if (assistEntry != opening) return;
                 cancelAssistEntry();
-                if (source == AssistSource.PILL && pillVisible()) expandFromAssist(null, action, null);
+                if (source == AssistSource.PILL && pillVisible()) expandFromAssist(null, action, null, opening.openingScreen());
             }, opening.expires());
         } else {
             cancelAssistEntry();
-            if (source == AssistSource.PILL) expandFromAssist(null, action, null);
+            if (source == AssistSource.PILL) expandFromAssist(null, action, null, opening.openingScreen());
         }
     }
 
+    AlphaOverlayChatClient.ScreenSnapshot prepareExternalScreen() {
+        return seeScreenEnabled && mode != Mode.SHEET && !isDeviceLocked() ? chatClient.captureUnderlyingScreen(true) : null;
+    }
+
     void expandFromAssist(String initialQuery, PillAction action, AlphaVoiceInteractionSession.CoreAssistVisit visit) {
+        expandFromAssist(initialQuery, action, visit, null);
+    }
+
+    void expandFromAssist(String initialQuery, PillAction action, AlphaVoiceInteractionSession.CoreAssistVisit visit,
+        AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
         mainHandler.post(() -> {
             if (visit != null && !visit.open()) return;
             clearPendingExpand();
@@ -802,14 +956,14 @@ public final class AlphaFloatingOverlayController implements
                     return;
                 }
                 coreAssistVisit = null;
-                queuePendingExpand(new PendingExpand(initialQuery, action, visit));
+                queuePendingExpand(new PendingExpand(initialQuery, action, visit, openingScreen));
                 if (serviceComing && !AlphaFloatingOverlayService.start(appContext)
                     && AlphaAccessibilityService.live() == null) {
                     clearPendingExpand();
                 }
                 return;
             }
-            expandSheet(initialQuery, action);
+            expandSheet(initialQuery, action, openingScreen);
         });
     }
 
@@ -853,7 +1007,7 @@ public final class AlphaFloatingOverlayController implements
         sensitiveHidden = false;
         endAssist();
         coreAssistVisit = queued.visit();
-        expandSheet(queued.initialQuery(), queued.action());
+        expandSheet(queued.initialQuery(), queued.action(), queued.openingScreen());
     }
 
     private void clearPendingExpand() {
@@ -904,8 +1058,10 @@ public final class AlphaFloatingOverlayController implements
     void setSeeScreenEnabledForTest(boolean enabled) {
         seeScreenEnabled = enabled;
         if (!enabled) {
+            if (capturedScreen != null) capturedScreen = capturedScreen.withoutContent();
             if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
-            finishScreenReview(false);
+            finishCoreScreenReview();
+            clearLeasePrompt();
         }
         updatePrivacyBadge();
     }
@@ -947,19 +1103,105 @@ public final class AlphaFloatingOverlayController implements
         return sensitiveHidden;
     }
 
+    boolean isSystemOverlayHidden() {
+        return systemOverlayHidden;
+    }
+
+    boolean isExternalImeVisible() {
+        return externalImeVisible;
+    }
+
+    boolean hasBottomInteractiveControls() {
+        return bottomInteractiveControls;
+    }
+
+    boolean isPillTucked() {
+        return pillTucked;
+    }
+
+    boolean isSheetSearchOpen() {
+        return sheetSearchBar != null && sheetSearchBar.getVisibility() == View.VISIBLE;
+    }
+
+    int sheetSearchMatchCount() {
+        return sheetSearchMatches.size();
+    }
+
+    int sheetSearchCurrentIndex() {
+        return sheetSearchMatchIndex;
+    }
+
+    void tuckBarToCompactPillForTest() {
+        tuckBarToCompactPill();
+    }
+
+    void untuckCompactPillToBarForTest() {
+        untuckCompactPillToBar();
+    }
+
+    void startInPlaceDockVoiceForTest() {
+        startInPlaceDockVoice();
+    }
+
     boolean isAssistantForegroundHidden() {
-        return assistantForegroundHidden;
+        return isAssistantSurfaceActive();
+    }
+
+    String activeAssistantBubbleTextForTest() {
+        if (activeAssistantBubble == null || activeAssistantBubble.getText() == null) return "";
+        return activeAssistantBubble.getText().toString();
+    }
+
+    int activeAssistantProgressRowCountForTest() {
+        if (activeAssistantEntry == null || activeAssistantEntry.progressContainer == null
+            || activeAssistantEntry.progressContainer.getVisibility() != View.VISIBLE) {
+            return 0;
+        }
+        return activeAssistantEntry.progressContainer.getChildCount();
+    }
+
+    List<String> activeAssistantProgressLabelsForTest() {
+        if (activeAssistantEntry == null || activeAssistantEntry.progressContainer == null
+            || activeAssistantEntry.progressContainer.getVisibility() != View.VISIBLE) {
+            return List.of();
+        }
+        List<String> labels = new ArrayList<>();
+        LinearLayout container = activeAssistantEntry.progressContainer;
+        for (int i = 0; i < container.getChildCount(); i++) {
+            View child = container.getChildAt(i);
+            if (child instanceof ViewGroup row && row.getChildCount() >= 2
+                && row.getChildAt(1) instanceof TextView labelView && labelView.getText() != null) {
+                labels.add(labelView.getText().toString());
+            }
+        }
+        return List.copyOf(labels);
+    }
+
+    void beginAssistantTurnForTest() {
+        uiTurnEpoch.incrementAndGet();
+        turnInFlight = true;
+        activeAssistantEntry = appendMessageEntry(false, "Thinking", true, "", List.of());
+        activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
     }
 
     boolean isRootVisible() {
+        if (mode == Mode.SHEET && sheetWindowRoot != null && sheetWindowAttached) {
+            return sheetWindowRoot.getVisibility() == View.VISIBLE;
+        }
         return rootView != null && rootView.getVisibility() == View.VISIBLE;
     }
 
     int currentWindowFlags() {
+        if (mode == Mode.SHEET && sheetWindowAttached && sheetLayoutParams != null) {
+            return sheetLayoutParams.flags;
+        }
         return layoutParams == null ? 0 : layoutParams.flags;
     }
 
     int currentWindowGravity() {
+        if (mode == Mode.SHEET && sheetWindowAttached && sheetLayoutParams != null) {
+            return sheetLayoutParams.gravity;
+        }
         return layoutParams == null ? 0 : layoutParams.gravity;
     }
 
@@ -1007,23 +1249,63 @@ public final class AlphaFloatingOverlayController implements
     }
 
     View debugRootView() {
+        if (mode == Mode.SHEET && sheetWindowRoot != null) {
+            return sheetWindowRoot;
+        }
         return rootView;
+    }
+
+    View debugDockView() {
+        return rootView;
+    }
+
+    View debugSheetWindowRoot() {
+        return sheetWindowRoot;
+    }
+
+    boolean isSheetWindowAttached() {
+        return sheetWindowAttached;
+    }
+
+    boolean isPillWidthAnimating() {
+        return pillWidthAnimator != null && pillWidthAnimator.isRunning();
+    }
+
+    int debugSheetLayoutParamsUpdateCount() {
+        return sheetLayoutParamsUpdateCount;
+    }
+
+    int debugSheetFullHeightPx() {
+        return computeSheetBounds().fullPx();
+    }
+
+    View debugSheetFooterContainer() {
+        return sheetFooterContainer;
+    }
+
+    private View activeSheetHostView() {
+        return sheetWindowRoot != null ? sheetWindowRoot : rootView;
     }
 
     void saveCustomPosition(AlphaDockLayoutPolicy.PersistedPosition position) {
         customPosition = position == null ? AlphaDockLayoutPolicy.PersistedPosition.DEFAULT : position;
+        pillTucked = false;
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
         AlphaDockLayoutPolicy.save(appContext, customPosition);
         updatePillAppearance();
-        updateWindowParamsForCurrentMode();
+        updateWindowParamsForCurrentMode(false);
     }
 
     void resetCustomPosition() {
+        pillTucked = false;
         saveCustomPosition(AlphaDockLayoutPolicy.PersistedPosition.DEFAULT);
     }
 
     private void endAssist() {
         cancelAssistEntry();
         chatClient.retireSheetVoiceCapture();
+        externalScreenReveal = null;
         if (screenFocusYield != null) {
             screenFocusYield = null;
             updateWindowParamsForCurrentMode(false);
@@ -1069,6 +1351,7 @@ public final class AlphaFloatingOverlayController implements
         if (mode != Mode.SHEET) return;
         sheetDragging = false;
         sheetDismissing = false;
+        sheetRising = false;
         sheetDragController.reset();
         cancelSheetHeightAnimator();
         if (sheetCard != null) {
@@ -1076,10 +1359,26 @@ public final class AlphaFloatingOverlayController implements
             sheetCard.setTranslationY(0f);
             sheetCard.setAlpha(1f);
         }
+        if (sheetFooterContainer != null) {
+            sheetFooterContainer.setTranslationY(0f);
+        }
+        applySheetHeaderClearance(0f);
+        if (sheetHeaderRow != null) {
+            sheetHeaderRow.setAlpha(1f);
+        }
+        if (messagesScroll != null) {
+            messagesScroll.setAlpha(1f);
+        }
+        if (sheetCardBg != null) {
+            sheetCardBg.setAlpha(255);
+        }
         applyScrimBackdropAlpha(1f);
+        rememberedSheetShare = 0f;
+        clearPendingKeyboardFocus();
+        closeSheetSearchBar(false);
         closeAttachMediaSheet();
         closeExpandedMessageActions();
-        finishScreenReview(false);
+        dismissReviewCards();
         hideSoftKeyboard();
         if (coreAssistVisit != null && coreAssistVisit.localAssistant()) sensitiveHidden = true;
         if (sensitiveHidden || keyguardHidden) stopVoiceForProtectedOrLockedState();
@@ -1133,11 +1432,15 @@ public final class AlphaFloatingOverlayController implements
         String currentAct = service.currentForegroundActivity();
         mainHandler.post(() -> {
             accessibilityHost = service;
-            if (isOnboardingOrSetupSurface(currentPkg, currentAct)
-                || isOnboardingOrSetupSurface(foregroundPackage, foregroundActivity)) {
+            boolean hasCurrentPkg = currentPkg != null && !currentPkg.isBlank();
+            String activePkg = hasCurrentPkg ? currentPkg.trim() : foregroundPackage;
+            String cleanCurrentAct = currentAct == null ? "" : currentAct.trim();
+            String activeAct = !cleanCurrentAct.isEmpty()
+                ? cleanCurrentAct
+                : (activePkg.equals(foregroundPackage) ? foregroundActivity : "");
+            if (isCurrentSurfaceOnboarding(activePkg, activeAct)) {
                 sensitiveHidden = true;
             }
-            String activePkg = currentPkg != null && !currentPkg.isBlank() ? currentPkg : foregroundPackage;
             assistantForegroundHidden = isFullScreenAssistantSurface(activePkg);
             if (rootView == null
                 && !sensitiveHidden
@@ -1175,46 +1478,458 @@ public final class AlphaFloatingOverlayController implements
         String cleanPkg = hasPackage ? packageName.trim() : "";
         String cleanAct = activityName == null ? "" : activityName.trim();
         mainHandler.post(() -> {
+            String previousPkg = foregroundPackage;
             String effectiveAct = !cleanAct.isEmpty()
                 ? cleanAct
                 : (cleanPkg.equals(foregroundPackage) ? foregroundActivity : "");
             boolean assistantHidden = isFullScreenAssistantSurface(cleanPkg);
             boolean wasAssistantHidden = assistantForegroundHidden;
+            boolean wasCameraHidden = foregroundAppMode == AppMode.CAMERA
+                && mode == Mode.PILL && !controlActive && !isVoiceSessionActive();
             AppMode nextAppMode = resolveAppMode(cleanPkg, effectiveAct);
+            boolean enteringHome = AlphaDockLayoutPolicy.isHomeLauncherPackage(cleanPkg)
+                && !cleanPkg.equals(previousPkg);
+            if (enteringHome) {
+                bottomInteractiveControls = false;
+            } else if (AlphaDockLayoutPolicy.isBrowserPackage(cleanPkg)) {
+                bottomInteractiveControls = false;
+            }
+            boolean recentsOrSysUi = AlphaAccessibilityService.isRecentsOrSystemUiActivity(cleanPkg, effectiveAct);
             keyguardHidden = isDeviceLocked();
             foregroundConfirmed = hasPackage;
             foregroundPackage = cleanPkg;
             foregroundActivity = effectiveAct;
             foregroundAppMode = nextAppMode;
+            boolean nextCameraHidden = nextAppMode == AppMode.CAMERA
+                && mode == Mode.PILL && !controlActive && !isVoiceSessionActive();
             chatClient.setForegroundAppMode(nextAppMode.wireName());
             boolean ownerSheet = mode == Mode.SHEET && coreAssistVisit != null
                 && coreAssistVisit.currentLocalAssistant(packageName);
             boolean shouldHide = protectedWindow
-                || isOnboardingOrSetupSurface(cleanPkg, effectiveAct)
+                || isCurrentSurfaceOnboarding(cleanPkg, effectiveAct)
                 || (hiddenAmbient && !ownerSheet);
             sensitiveHidden = shouldHide;
             assistantForegroundHidden = assistantHidden;
+            if (recentsOrSysUi) {
+                cancelPendingPlacementSettle();
+                cancelDockAnchorTransition();
+                cancelPendingEnvRestore();
+                systemOverlayHidden = true;
+            } else if (!cleanPkg.isEmpty() && !AlphaDockLayoutPolicy.isHomeLauncherPackage(cleanPkg) && systemOverlayHidden) {
+                systemOverlayHidden = false;
+            }
             if (shouldHide) {
+                cancelPendingPlacementSettle();
+                cancelDockAnchorTransition();
                 stopVoiceForProtectedOrLockedState();
                 if (mode == Mode.SHEET) {
                     collapseSheet();
                 }
+            } else if (recentsOrSysUi && mode == Mode.SHEET) {
+                collapseSheet();
             } else if (assistantHidden && !wasAssistantHidden && mode == Mode.SHEET) {
                 collapseSheet();
             }
             if (rootView == null && !shouldHide && (!assistantHidden || controlActive || isVoiceSessionActive())) {
                 ensureWindowAttached();
-            } else {
-                updatePillAppearance();
+            } else if (nextCameraHidden && !wasCameraHidden) {
+                cancelPendingPlacementSettle();
+                cancelDockAnchorTransition();
+                cancelPendingEnvRestore();
+                animateEnvHideOrApply();
+            } else if (!nextCameraHidden && wasCameraHidden && !shouldHide && !recentsOrSysUi
+                && !systemOverlayHidden && !externalImeVisible) {
+                cancelPendingPlacementSettle();
+                cancelDockAnchorTransition();
                 applyVisibilityState();
+                if (!isWindowHiddenPassThrough() && mode != Mode.SHEET) {
+                    animateEnvRestoreSlideUp();
+                }
+            } else {
+                boolean shouldDebouncePlacement = mode == Mode.PILL
+                    && !shouldHide
+                    && !recentsOrSysUi
+                    && !systemOverlayHidden
+                    && !nextCameraHidden
+                    && rootView != null
+                    && rootView.isLaidOut()
+                    && rootView.getVisibility() == View.VISIBLE
+                    && !AlphaOverlayMotion.isReducedMotion(appContext);
+                if (shouldDebouncePlacement) {
+                    schedulePlacementSettle();
+                    applyVisibilityState();
+                } else {
+                    cancelPendingPlacementSettle();
+                    cancelDockAnchorTransition();
+                    if (!shouldHide && !recentsOrSysUi && !systemOverlayHidden && !nextCameraHidden) {
+                        updatePillAppearance(false);
+                    }
+                    applyVisibilityState();
+                }
             }
         });
+    }
+
+    static boolean placementAnchorChanged(
+        AlphaDockLayoutPolicy.ResolvedPlacement from,
+        AlphaDockLayoutPolicy.ResolvedPlacement to
+    ) {
+        if (from == null || to == null) return false;
+        return from.gravity() != to.gravity()
+            || from.xMarginDp() != to.xMarginDp()
+            || from.yMarginDp() != to.yMarginDp();
+    }
+
+    private void cancelPendingPlacementSettle() {
+        if (pendingPlacementSettleTask != null) {
+            mainHandler.removeCallbacks(pendingPlacementSettleTask);
+            pendingPlacementSettleTask = null;
+        }
+    }
+
+    private void cancelDockAnchorTransition() {
+        dockAnchorTransitionGen++;
+        if (dockAnchorTransitionActive) {
+            dockAnchorTransitionActive = false;
+            if (pillRingFrame != null) {
+                pillRingFrame.animate().cancel();
+                pillRingFrame.animate().setListener(null);
+                pillRingFrame.setAlpha(1f);
+                pillRingFrame.setScaleX(1f);
+                pillRingFrame.setScaleY(1f);
+                pillRingFrame.setTranslationY(0f);
+            }
+        }
+    }
+
+    private void schedulePlacementSettle() {
+        cancelPendingPlacementSettle();
+        AlphaDockLayoutPolicy.ResolvedPlacement candidate = resolveCurrentPlacement();
+        if (candidate.equals(activePlacement) && !dockAnchorTransitionActive) {
+            return;
+        }
+        Runnable apply = () -> {
+            pendingPlacementSettleTask = null;
+            if (rootView == null || mode == Mode.SHEET) return;
+            applySettledPlacementTransition();
+        };
+        pendingPlacementSettleTask = apply;
+        mainHandler.postDelayed(apply, PLACEMENT_SETTLE_DEBOUNCE_MS);
+    }
+
+    private void applySettledPlacementTransition() {
+        if (rootView == null || mode == Mode.SHEET) return;
+        AlphaDockLayoutPolicy.ResolvedPlacement previous = activePlacement;
+        AlphaDockLayoutPolicy.ResolvedPlacement target = resolveCurrentPlacement();
+        boolean hidden = isWindowHiddenPassThrough() || rootView.getVisibility() != View.VISIBLE;
+        if (hidden) {
+            cancelDockAnchorTransition();
+            updatePillAppearance(false);
+            updateWindowParamsForCurrentMode(false);
+            return;
+        }
+        boolean anchorChanged = placementAnchorChanged(previous, target);
+        long exitDur = AlphaOverlayMotion.resolveDuration(appContext, ANCHOR_EXIT_DURATION_MS);
+        long enterDur = AlphaOverlayMotion.resolveDuration(appContext, ANCHOR_ENTER_DURATION_MS);
+        if (!anchorChanged || pillRingFrame == null || !pillRingFrame.isLaidOut() || exitDur <= 0L || enterDur <= 0L) {
+            cancelDockAnchorTransition();
+            updatePillAppearance(!anchorChanged);
+            updateWindowParamsForCurrentMode(false);
+            return;
+        }
+        startDockAnchorCrossTransition(exitDur, enterDur);
+    }
+
+    private void startDockAnchorCrossTransition(long exitDur, long enterDur) {
+        long gen = ++dockAnchorTransitionGen;
+        dockAnchorTransitionActive = true;
+        cancelPillWidthAnimator();
+        pillRingFrame.animate().cancel();
+        pillRingFrame.animate().setListener(null);
+        pillRingFrame.animate()
+            .alpha(0f)
+            .scaleX(0.94f)
+            .scaleY(0.94f)
+            .setDuration(exitDur)
+            .setInterpolator(AlphaOverlayMotion.standardInterpolator())
+            .withLayer()
+            .setListener(new AnimatorListenerAdapter() {
+                private boolean cancelled;
+
+                @Override public void onAnimationCancel(Animator animation) {
+                    cancelled = true;
+                }
+
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (pillRingFrame != null) {
+                        pillRingFrame.animate().setListener(null);
+                    }
+                    if (cancelled || gen != dockAnchorTransitionGen || rootView == null || pillRingFrame == null
+                        || mode == Mode.SHEET || isWindowHiddenPassThrough()) {
+                        if (gen == dockAnchorTransitionGen) {
+                            dockAnchorTransitionActive = false;
+                            if (pillRingFrame != null) {
+                                pillRingFrame.setAlpha(1f);
+                                pillRingFrame.setScaleX(1f);
+                                pillRingFrame.setScaleY(1f);
+                                pillRingFrame.setTranslationY(0f);
+                            }
+                        }
+                        return;
+                    }
+                    updatePillAppearance(false);
+                    updateWindowParamsForCurrentMode(false);
+                    pillRingFrame.setAlpha(0f);
+                    pillRingFrame.setScaleX(0.95f);
+                    pillRingFrame.setScaleY(0.95f);
+                    pillRingFrame.setTranslationY(dp(8));
+                    pillRingFrame.animate()
+                        .alpha(1f)
+                        .scaleX(1f)
+                        .scaleY(1f)
+                        .translationY(0f)
+                        .setDuration(enterDur)
+                        .setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator())
+                        .withLayer()
+                        .setListener(new AnimatorListenerAdapter() {
+                            @Override public void onAnimationEnd(Animator enterAnim) {
+                                if (gen == dockAnchorTransitionGen) {
+                                    dockAnchorTransitionActive = false;
+                                }
+                                if (pillRingFrame != null) {
+                                    pillRingFrame.animate().setListener(null);
+                                    pillRingFrame.setAlpha(1f);
+                                    pillRingFrame.setScaleX(1f);
+                                    pillRingFrame.setScaleY(1f);
+                                    pillRingFrame.setTranslationY(0f);
+                                }
+                            }
+
+                            @Override public void onAnimationCancel(Animator enterAnim) {
+                                if (gen == dockAnchorTransitionGen) {
+                                    dockAnchorTransitionActive = false;
+                                }
+                                if (pillRingFrame != null) {
+                                    pillRingFrame.animate().setListener(null);
+                                    pillRingFrame.setAlpha(1f);
+                                    pillRingFrame.setScaleX(1f);
+                                    pillRingFrame.setScaleY(1f);
+                                    pillRingFrame.setTranslationY(0f);
+                                }
+                            }
+                        })
+                        .start();
+                }
+            })
+            .start();
+    }
+
+    @Override public void onOverlayEnvironmentChanged(
+        boolean nextSystemOverlayHidden,
+        boolean nextExternalImeVisible,
+        boolean nextBottomInteractiveControls
+    ) {
+        mainHandler.post(() -> {
+            boolean bottomChanged = bottomInteractiveControls != nextBottomInteractiveControls;
+            bottomInteractiveControls = nextBottomInteractiveControls;
+            if (nextSystemOverlayHidden && mode == Mode.SHEET) {
+                collapseSheet();
+            }
+            boolean currentlyHiddenByEnv = systemOverlayHidden || (externalImeVisible && mode != Mode.SHEET);
+            boolean wantHiddenByEnv = nextSystemOverlayHidden || (nextExternalImeVisible && mode != Mode.SHEET);
+            if (wantHiddenByEnv) {
+                cancelPendingPlacementSettle();
+                cancelDockAnchorTransition();
+                cancelPendingEnvRestore();
+                systemOverlayHidden = nextSystemOverlayHidden;
+                externalImeVisible = nextExternalImeVisible;
+                if (!currentlyHiddenByEnv) {
+                    animateEnvHideOrApply();
+                } else {
+                    applyVisibilityState();
+                }
+            } else if (currentlyHiddenByEnv) {
+                scheduleEnvRestore(nextSystemOverlayHidden, nextExternalImeVisible);
+            } else {
+                systemOverlayHidden = false;
+                externalImeVisible = false;
+                if (bottomChanged && mode != Mode.SHEET) {
+                    if (rootView != null && rootView.isLaidOut() && rootView.getVisibility() == View.VISIBLE
+                        && !AlphaOverlayMotion.isReducedMotion(appContext)) {
+                        schedulePlacementSettle();
+                    } else {
+                        cancelPendingPlacementSettle();
+                        cancelDockAnchorTransition();
+                        updatePillAppearance(false);
+                        updateWindowParamsForCurrentMode(false);
+                    }
+                }
+            }
+        });
+    }
+
+    private void cancelPendingEnvRestore() {
+        if (pendingEnvRestoreTask != null) {
+            mainHandler.removeCallbacks(pendingEnvRestoreTask);
+            pendingEnvRestoreTask = null;
+        }
+    }
+
+    private void scheduleEnvRestore(boolean nextSystemOverlayHidden, boolean nextExternalImeVisible) {
+        cancelPendingEnvRestore();
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
+        if (pillRingFrame != null) {
+            pillRingFrame.animate().cancel();
+            pillRingFrame.animate().setListener(null);
+            pillRingFrame.setAlpha(1f);
+            pillRingFrame.setScaleX(1f);
+            pillRingFrame.setScaleY(1f);
+            pillRingFrame.setTranslationY(0f);
+        }
+        if (rootView != null && mode != Mode.SHEET && rootView.getVisibility() == View.VISIBLE) {
+            rootView.setVisibility(View.INVISIBLE);
+        }
+        Runnable applyRestore = () -> {
+            pendingEnvRestoreTask = null;
+            systemOverlayHidden = nextSystemOverlayHidden;
+            externalImeVisible = nextExternalImeVisible;
+            boolean stillHidden = isWindowHiddenPassThrough();
+            applyVisibilityState();
+            if (!stillHidden && mode != Mode.SHEET) {
+                animateEnvRestoreSlideUp();
+            }
+        };
+        if (rootView != null && rootView.isLaidOut() && !AlphaOverlayMotion.isReducedMotion(appContext)) {
+            pendingEnvRestoreTask = applyRestore;
+            mainHandler.postDelayed(applyRestore, ENV_RESTORE_DEBOUNCE_MS);
+        } else {
+            applyRestore.run();
+        }
+    }
+
+    private void updateDockPassThroughFlagsOnly(boolean passThrough) {
+        if (activeWindowManager == null || rootView == null || layoutParams == null || mode == Mode.SHEET) return;
+        int dockFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+            | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+        if (passThrough) {
+            dockFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+        }
+        if (layoutParams.flags == dockFlags) return;
+        layoutParams.flags = dockFlags;
+        try {
+            activeWindowManager.updateViewLayout(rootView, layoutParams);
+        } catch (RuntimeException failed) {
+            Log.w(TAG, "Failed to update dock pass-through flags: " + failed.getMessage());
+        }
+    }
+
+    private void animateEnvHideOrApply() {
+        if (rootView == null || pillRingFrame == null || mode == Mode.SHEET) {
+            applyVisibilityState();
+            return;
+        }
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
+        long dur = AlphaOverlayMotion.resolveDuration(appContext, ENV_HIDE_DURATION_MS);
+        if (dur <= 0L || !pillRingFrame.isLaidOut() || rootView.getVisibility() != View.VISIBLE) {
+            pillRingFrame.animate().cancel();
+            pillRingFrame.animate().setListener(null);
+            pillRingFrame.setAlpha(1f);
+            pillRingFrame.setScaleX(1f);
+            pillRingFrame.setScaleY(1f);
+            pillRingFrame.setTranslationY(0f);
+            applyVisibilityState();
+            return;
+        }
+        pillRingFrame.animate().cancel();
+        pillRingFrame.animate().setListener(null);
+        updateDockPassThroughFlagsOnly(true);
+        pillRingFrame.animate()
+            .alpha(0f)
+            .translationY(dp(10))
+            .setDuration(dur)
+            .setInterpolator(AlphaOverlayMotion.standardInterpolator())
+            .withLayer()
+            .setListener(new AnimatorListenerAdapter() {
+                private boolean cancelled;
+
+                @Override public void onAnimationCancel(Animator animation) {
+                    cancelled = true;
+                }
+
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (pillRingFrame != null) {
+                        pillRingFrame.animate().setListener(null);
+                        pillRingFrame.setAlpha(1f);
+                        pillRingFrame.setScaleX(1f);
+                        pillRingFrame.setScaleY(1f);
+                        pillRingFrame.setTranslationY(0f);
+                    }
+                    if (!cancelled) {
+                        applyVisibilityState();
+                    }
+                }
+            })
+            .start();
+    }
+
+    private void animateEnvRestoreSlideUp() {
+        if (pillRingFrame == null || rootView == null || rootView.getVisibility() != View.VISIBLE) return;
+        long dur = AlphaOverlayMotion.resolveDuration(appContext, ENV_SHOW_DURATION_MS);
+        pillRingFrame.animate().cancel();
+        pillRingFrame.animate().setListener(null);
+        if (dur <= 0L) {
+            pillRingFrame.setAlpha(1f);
+            pillRingFrame.setScaleX(1f);
+            pillRingFrame.setScaleY(1f);
+            pillRingFrame.setTranslationY(0f);
+            return;
+        }
+        pillRingFrame.setAlpha(0f);
+        pillRingFrame.setScaleX(0.96f);
+        pillRingFrame.setScaleY(0.96f);
+        pillRingFrame.setTranslationY(dp(10));
+        pillRingFrame.animate()
+            .alpha(1f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .translationY(0f)
+            .setDuration(dur)
+            .setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator())
+            .withLayer()
+            .setListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (pillRingFrame != null) {
+                        pillRingFrame.animate().setListener(null);
+                        pillRingFrame.setAlpha(1f);
+                        pillRingFrame.setScaleX(1f);
+                        pillRingFrame.setScaleY(1f);
+                        pillRingFrame.setTranslationY(0f);
+                    }
+                }
+
+                @Override public void onAnimationCancel(Animator animation) {
+                    if (pillRingFrame != null) {
+                        pillRingFrame.animate().setListener(null);
+                        pillRingFrame.setAlpha(1f);
+                        pillRingFrame.setScaleX(1f);
+                        pillRingFrame.setScaleY(1f);
+                        pillRingFrame.setTranslationY(0f);
+                    }
+                }
+            })
+            .start();
     }
 
     /** Reconciles the ambient window with the foreground communications app's signed lifecycle report. */
     public void onForegroundAppBarChanged() {
         if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
         mainHandler.post(() -> {
+            if (isAssistantSurfaceActive() && mode == Mode.SHEET) {
+                collapseSheet();
+            }
             if (rootView == null) ensureWindowAttached(pendingExpand != null);
             else applyVisibilityState();
             flushPendingExpandIfAttached();
@@ -1264,19 +1979,43 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
+    @Override public void onAssistantProgress(String label, List<AlphaOverlayChatClient.StepSummary> steps) {
+        long epoch = uiTurnEpoch.get();
+        List<AlphaOverlayChatClient.StepSummary> safeSteps = steps == null ? List.of() : List.copyOf(steps);
+        String cleanLabel = label == null ? "" : label.trim();
+        mainHandler.post(() -> {
+            if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
+            if (activeAssistantEntry == null) {
+                activeAssistantEntry = appendMessageEntry(false, "Thinking", true, "", List.of());
+                activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
+            }
+            if (activeAssistantEntry == null || activeAssistantEntry.hasReplyText) return;
+            renderAssistantProgress(activeAssistantEntry, cleanLabel, safeSteps);
+            scrollToLatestMessage();
+        });
+    }
+
     @Override public void onAssistantDelta(String accumulatedText) {
         long epoch = uiTurnEpoch.get();
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
             if (activeAssistantBubble == null) {
-                activeAssistantEntry = appendMessageEntry(false, accumulatedText, false, "", List.of());
+                activeAssistantEntry = appendMessageEntry(false, "", false, "", List.of());
                 activeAssistantBubble = activeAssistantEntry == null ? null : activeAssistantEntry.bubble;
-            } else {
-                activeAssistantBubble.setShimmerActive(false, false);
-                activeAssistantBubble.setTextColor(activePalette.ink());
-                activeAssistantBubble.setText(accumulatedText);
                 if (activeAssistantEntry != null) {
-                    activeAssistantEntry.text = accumulatedText == null ? "" : accumulatedText;
+                    activeAssistantEntry.hasReplyText = true;
+                    clearAssistantProgress(activeAssistantEntry);
+                    renderAssistantEntry(activeAssistantEntry, accumulatedText, true);
+                }
+            } else {
+                if (activeAssistantEntry != null) {
+                    activeAssistantEntry.hasReplyText = true;
+                    clearAssistantProgress(activeAssistantEntry);
+                    renderAssistantEntry(activeAssistantEntry, accumulatedText, true);
+                } else {
+                    activeAssistantBubble.setShimmerActive(false, false);
+                    activeAssistantBubble.setTextColor(activePalette.ink());
+                    activeAssistantBubble.setText(formatAssistantMarkdown(accumulatedText, true));
                 }
             }
             scrollToLatestMessage();
@@ -1288,18 +2027,19 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
             uiTurnEpoch.incrementAndGet();
-            finishScreenReview(false);
+            finishCoreScreenReview();
             turnInFlight = false;
+            clearAssistantProgress(activeAssistantEntry);
             if (finalText != null && !finalText.isEmpty()) {
                 if (activeAssistantBubble == null) {
                     appendMessageEntry(false, finalText, false, "", List.of());
+                } else if (activeAssistantEntry != null) {
+                    activeAssistantEntry.hasReplyText = true;
+                    renderAssistantEntry(activeAssistantEntry, finalText, false);
                 } else {
                     activeAssistantBubble.setShimmerActive(false, false);
                     activeAssistantBubble.setTextColor(activePalette.ink());
-                    activeAssistantBubble.setText(finalText);
-                    if (activeAssistantEntry != null) {
-                        activeAssistantEntry.text = finalText;
-                    }
+                    activeAssistantBubble.setText(formatAssistantMarkdown(finalText, false));
                 }
             } else if (activeAssistantBubble != null && messagesList != null) {
                 activeAssistantBubble.setShimmerActive(false, false);
@@ -1327,17 +2067,23 @@ public final class AlphaFloatingOverlayController implements
         mainHandler.post(() -> {
             if (epoch != uiTurnEpoch.get() || (!turnInFlight && activeAssistantBubble == null)) return;
             uiTurnEpoch.incrementAndGet();
-            finishScreenReview(false);
+            finishCoreScreenReview();
             turnInFlight = false;
+            clearAssistantProgress(activeAssistantEntry);
             String safeMessage = message == null ? "" : message;
             if (activeAssistantBubble == null) {
                 appendMessageEntry(false, safeMessage, false, "", List.of());
             } else {
                 activeAssistantBubble.setShimmerActive(false, false);
+                activeAssistantBubble.setVisibility(View.VISIBLE);
                 activeAssistantBubble.setTextColor(activePalette.danger());
                 activeAssistantBubble.setText(safeMessage);
                 if (activeAssistantEntry != null) {
                     activeAssistantEntry.text = safeMessage;
+                    if (activeAssistantEntry.cardsContainer != null) {
+                        activeAssistantEntry.cardsContainer.removeAllViews();
+                        activeAssistantEntry.cardsContainer.setVisibility(View.GONE);
+                    }
                 }
             }
             activeAssistantBubble = null;
@@ -1350,104 +2096,347 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onScreenReview(String title, String detail, Consumer<Boolean> choose) {
+        showReviewCard(null, title, detail, "Approve", "Decline", true, choose);
+    }
+
+    @Override public void onProposalReview(
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        Consumer<Boolean> choose
+    ) {
+        String safeApprove = approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim();
+        String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
+        showReviewCard(null, title, detail, safeApprove, safeCancel, false, choose);
+    }
+
+    @Override public void onTrackedProposalReview(
+        String reviewId,
+        String kind,
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        Consumer<Boolean> choose
+    ) {
+        String safeApprove = approveLabel == null || approveLabel.isBlank() ? "Approve" : approveLabel.trim();
+        String safeCancel = cancelLabel == null || cancelLabel.isBlank() ? "Cancel" : cancelLabel.trim();
+        showReviewCard(reviewId, title, detail, safeApprove, safeCancel, false, choose);
+    }
+
+    @Override public void dismissTrackedProposalReview(String reviewId) {
+        if (reviewId == null || reviewId.isBlank()) return;
         mainHandler.post(() -> {
-            if (mode != Mode.SHEET || coreAssistVisit == null || !seeScreenEnabled || messagesList == null) {
-                choose.accept(false);
+            previouslyPresentedReviewIds.remove(reviewId);
+            if (reviewId.equals(pendingReviewId)) {
+                clearReviewCard();
+                pendingScreenReviewRequiresCoreVisit = false;
+                presentNextQueuedReview();
                 return;
             }
-            finishScreenReview(false);
-            pendingScreenReview = choose;
-            Context ctx = messagesList.getContext();
-            LinearLayout card = new LinearLayout(ctx);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(dp(14), dp(12), dp(14), dp(12));
-            card.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(20)));
-            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            cardLp.bottomMargin = dp(10);
-
-            LinearLayout headerRow = new LinearLayout(ctx);
-            headerRow.setOrientation(LinearLayout.HORIZONTAL);
-            headerRow.setGravity(Gravity.CENTER_VERTICAL);
-            ImageView shield = new ImageView(ctx);
-            shield.setImageResource(R.drawable.ic_alpha_lucide_shield_alert);
-            shield.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
-            LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(18), dp(18));
-            shieldLp.setMarginEnd(dp(8));
-            headerRow.addView(shield, shieldLp);
-
-            TextView titleView = new TextView(ctx);
-            titleView.setText(title);
-            titleView.setTextColor(activePalette.ink());
-            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
-            titleView.setTypeface(Typeface.DEFAULT_BOLD);
-            headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            card.addView(headerRow);
-
-            if (detail != null && !detail.isBlank()) {
-                TextView detailView = new TextView(ctx);
-                detailView.setText(detail);
-                detailView.setTextColor(activePalette.secondary());
-                detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-                LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                );
-                detailLp.topMargin = dp(6);
-                card.addView(detailView, detailLp);
+            if (queuedReviews.removeIf(request -> reviewId.equals(request.reviewId()))) {
+                updateReviewQueueBadge();
             }
-
-            LinearLayout choices = new LinearLayout(ctx);
-            choices.setOrientation(LinearLayout.HORIZONTAL);
-            choices.setGravity(Gravity.END);
-            LinearLayout.LayoutParams choicesLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            choicesLp.topMargin = dp(10);
-
-            TextView decline = new TextView(ctx);
-            decline.setText("Decline");
-            decline.setTextColor(activePalette.secondary());
-            decline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-            decline.setTypeface(Typeface.DEFAULT_BOLD);
-            decline.setGravity(Gravity.CENTER);
-            decline.setPadding(dp(14), dp(8), dp(14), dp(8));
-            decline.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(18)));
-            decline.setOnClickListener(view -> finishScreenReview(false));
-            LinearLayout.LayoutParams declineLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            );
-            declineLp.setMarginEnd(dp(8));
-            choices.addView(decline, declineLp);
-
-            TextView approve = new TextView(ctx);
-            approve.setText("Approve");
-            approve.setTextColor(activePalette.onAlphaBlue());
-            approve.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-            approve.setTypeface(Typeface.DEFAULT_BOLD);
-            approve.setGravity(Gravity.CENTER);
-            approve.setPadding(dp(16), dp(8), dp(16), dp(8));
-            approve.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(18)));
-            approve.setOnClickListener(view -> finishScreenReview(true));
-            choices.addView(approve);
-
-            card.addView(choices, choicesLp);
-            screenReviewRow = card;
-            messagesList.addView(card, cardLp);
-            scrollToLatestMessage();
         });
     }
 
-    private void finishScreenReview(boolean approved) {
+    private void showReviewCard(
+        String reviewId,
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        boolean requireCoreVisit,
+        Consumer<Boolean> choose
+    ) {
+        mainHandler.post(() -> {
+            boolean isTracked = reviewId != null && !reviewId.isBlank();
+            boolean resurfaced = isTracked && previouslyPresentedReviewIds.contains(reviewId);
+            ReviewRequest request = new ReviewRequest(
+                reviewId,
+                title,
+                detail,
+                approveLabel,
+                cancelLabel,
+                requireCoreVisit,
+                resurfaced,
+                choose
+            );
+            if (pendingScreenReview != null) {
+                if (isTracked) {
+                    if (reviewId.equals(pendingReviewId)) {
+                        return;
+                    }
+                    queuedReviews.removeIf(queued -> reviewId.equals(queued.reviewId()));
+                }
+                if (pendingScreenReviewRequiresCoreVisit && !requireCoreVisit) {
+                    enqueueReviewNewestFirst(request);
+                    updateReviewQueueBadge();
+                    return;
+                }
+                if (!requireCoreVisit && resurfaced && (presentedReview == null || !presentedReview.resurfaced())) {
+                    enqueueReviewNewestFirst(request);
+                    updateReviewQueueBadge();
+                    return;
+                }
+                ReviewRequest displaced = presentedReview;
+                clearReviewCard();
+                pendingScreenReviewRequiresCoreVisit = false;
+                if (displaced != null) {
+                    enqueueReviewNewestFirst(displaced);
+                }
+            }
+            presentReviewCard(request);
+            presentNextQueuedReview();
+        });
+    }
+
+    private void recordPresentedReviewId(String reviewId) {
+        if (reviewId == null || reviewId.isBlank()) return;
+        previouslyPresentedReviewIds.remove(reviewId);
+        previouslyPresentedReviewIds.add(reviewId);
+        while (previouslyPresentedReviewIds.size() > MAX_PREVIOUSLY_PRESENTED_REVIEWS) {
+            var it = previouslyPresentedReviewIds.iterator();
+            it.next();
+            it.remove();
+        }
+    }
+
+    private void enqueueReviewNewestFirst(ReviewRequest request) {
+        if (request == null) return;
+        if (request.requireCoreVisit() || queuedReviews.isEmpty() || !queuedReviews.peekFirst().requireCoreVisit()) {
+            queuedReviews.addFirst(request);
+            return;
+        }
+        List<ReviewRequest> headScreenReviews = new ArrayList<>();
+        while (!queuedReviews.isEmpty() && queuedReviews.peekFirst().requireCoreVisit()) {
+            headScreenReviews.add(queuedReviews.pollFirst());
+        }
+        queuedReviews.addFirst(request);
+        for (int i = headScreenReviews.size() - 1; i >= 0; i--) {
+            queuedReviews.addFirst(headScreenReviews.get(i));
+        }
+    }
+
+    /** A review awaiting the owner; a proposal ({@code requireCoreVisit == false}) resolves {@code null} unless the owner chooses. */
+    private record ReviewRequest(
+        String reviewId,
+        String title,
+        String detail,
+        String approveLabel,
+        String cancelLabel,
+        boolean requireCoreVisit,
+        boolean resurfaced,
+        Consumer<Boolean> choose
+    ) {
+        boolean isTracked() {
+            return reviewId != null && !reviewId.isBlank();
+        }
+
+        boolean isUntrackedLocalProposal() {
+            return !requireCoreVisit && !isTracked();
+        }
+
+        Boolean undecided() {
+            return requireCoreVisit ? Boolean.FALSE : null;
+        }
+    }
+
+    private void presentReviewCard(ReviewRequest request) {
+        String title = request.title();
+        String detail = request.detail();
+        String approveLabel = request.approveLabel();
+        String cancelLabel = request.cancelLabel();
+        if (mode != Mode.SHEET || messagesList == null
+            || (request.requireCoreVisit() && (coreAssistVisit == null || !seeScreenEnabled))) {
+            request.choose().accept(request.undecided());
+            return;
+        }
+        presentedReview = request;
+        pendingScreenReview = request.choose();
+        pendingReviewId = request.reviewId();
+        pendingScreenReviewRequiresCoreVisit = request.requireCoreVisit();
+        recordPresentedReviewId(request.reviewId());
+        Context ctx = messagesList.getContext();
+        LinearLayout card = new LinearLayout(ctx);
+        card.setOrientation(LinearLayout.VERTICAL);
+        card.setPadding(dp(14), dp(12), dp(14), dp(12));
+        card.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(20)));
+        LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        cardLp.bottomMargin = dp(10);
+
+        LinearLayout headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+        ImageView shield = new ImageView(ctx);
+        shield.setImageResource(R.drawable.ic_alpha_lucide_shield_alert);
+        shield.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
+        LinearLayout.LayoutParams shieldLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        shieldLp.setMarginEnd(dp(8));
+        headerRow.addView(shield, shieldLp);
+
+        TextView titleView = new TextView(ctx);
+        titleView.setText(title);
+        titleView.setTextColor(activePalette.ink());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView queueBadge = new TextView(ctx);
+        queueBadge.setTextColor(activePalette.secondary());
+        queueBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+        queueBadge.setPadding(dp(8), dp(2), dp(8), dp(2));
+        queueBadge.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(10)));
+        LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        badgeLp.setMarginStart(dp(8));
+        headerRow.addView(queueBadge, badgeLp);
+        screenReviewQueueBadge = queueBadge;
+        updateReviewQueueBadge();
+
+        card.addView(headerRow);
+
+        if (detail != null && !detail.isBlank()) {
+            TextView detailView = new TextView(ctx);
+            detailView.setText(detail);
+            detailView.setTextColor(activePalette.secondary());
+            detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            LinearLayout.LayoutParams detailLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            detailLp.topMargin = dp(6);
+            card.addView(detailView, detailLp);
+        }
+
+        LinearLayout choices = new LinearLayout(ctx);
+        choices.setOrientation(LinearLayout.HORIZONTAL);
+        choices.setGravity(Gravity.END);
+        LinearLayout.LayoutParams choicesLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        choicesLp.topMargin = dp(10);
+
+        TextView decline = new TextView(ctx);
+        decline.setText(cancelLabel);
+        decline.setTextColor(activePalette.secondary());
+        decline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        decline.setTypeface(Typeface.DEFAULT_BOLD);
+        decline.setGravity(Gravity.CENTER);
+        decline.setPadding(dp(14), dp(8), dp(14), dp(8));
+        decline.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(18)));
+        decline.setOnClickListener(view -> finishScreenReview(false));
+        LinearLayout.LayoutParams declineLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        declineLp.setMarginEnd(dp(8));
+        choices.addView(decline, declineLp);
+
+        TextView approve = new TextView(ctx);
+        approve.setText(approveLabel);
+        approve.setTextColor(activePalette.onAlphaBlue());
+        approve.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        approve.setTypeface(Typeface.DEFAULT_BOLD);
+        approve.setGravity(Gravity.CENTER);
+        approve.setPadding(dp(16), dp(8), dp(16), dp(8));
+        approve.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(18)));
+        approve.setOnClickListener(view -> finishScreenReview(true));
+        choices.addView(approve);
+
+        card.addView(choices, choicesLp);
+        screenReviewRow = card;
+        messagesList.addView(card, cardLp);
+        scrollToLatestMessage();
+    }
+
+    private void updateReviewQueueBadge() {
+        if (screenReviewQueueBadge == null) return;
+        int total = (pendingScreenReview != null ? 1 : 0) + queuedReviews.size();
+        if (total > 1) {
+            screenReviewQueueBadge.setText("1 of " + total);
+            screenReviewQueueBadge.setVisibility(View.VISIBLE);
+        } else {
+            screenReviewQueueBadge.setText("");
+            screenReviewQueueBadge.setVisibility(View.GONE);
+        }
+    }
+
+    private void pruneAbandonedLocalReviewCards() {
+        List<ReviewRequest> pruned = new ArrayList<>();
+        queuedReviews.removeIf(request -> request.isUntrackedLocalProposal() && pruned.add(request));
+        if (presentedReview != null && presentedReview.isUntrackedLocalProposal()) {
+            ReviewRequest active = presentedReview;
+            clearReviewCard();
+            pendingScreenReviewRequiresCoreVisit = false;
+            pruned.add(active);
+            presentNextQueuedReview();
+        } else {
+            updateReviewQueueBadge();
+        }
+        for (ReviewRequest request : pruned) {
+            request.choose().accept(request.undecided());
+        }
+    }
+
+    private void presentNextQueuedReview() {
+        while (pendingScreenReview == null && !queuedReviews.isEmpty()) {
+            presentReviewCard(queuedReviews.poll());
+        }
+        updateReviewQueueBadge();
+    }
+
+    private void finishCoreScreenReview() {
+        List<ReviewRequest> declined = new ArrayList<>();
+        queuedReviews.removeIf(request -> request.requireCoreVisit() && declined.add(request));
+        for (ReviewRequest request : declined) request.choose().accept(false);
+        if (pendingScreenReviewRequiresCoreVisit) {
+            finishScreenReview(false);
+        } else {
+            updateReviewQueueBadge();
+        }
+    }
+
+    private void dismissReviewCards() {
+        List<ReviewRequest> dropped = new ArrayList<>(queuedReviews);
+        queuedReviews.clear();
+        Consumer<Boolean> choose = clearReviewCard();
+        boolean requireCore = pendingScreenReviewRequiresCoreVisit;
+        pendingScreenReviewRequiresCoreVisit = false;
+        if (choose != null) choose.accept(requireCore ? Boolean.FALSE : null);
+        for (ReviewRequest request : dropped) request.choose().accept(request.undecided());
+    }
+
+    private Consumer<Boolean> clearReviewCard() {
         Consumer<Boolean> choose = pendingScreenReview;
+        presentedReview = null;
         pendingScreenReview = null;
+        pendingReviewId = null;
+        screenReviewQueueBadge = null;
         if (screenReviewRow != null && messagesList != null) messagesList.removeView(screenReviewRow);
         screenReviewRow = null;
-        if (choose != null) choose.accept(approved && seeScreenEnabled && coreAssistVisit != null);
+        return choose;
+    }
+
+    private void finishScreenReview(boolean approved) {
+        boolean requireCore = pendingScreenReviewRequiresCoreVisit;
+        String finishedReviewId = pendingReviewId;
+        Consumer<Boolean> choose = clearReviewCard();
+        pendingScreenReviewRequiresCoreVisit = false;
+        if (finishedReviewId != null) {
+            previouslyPresentedReviewIds.remove(finishedReviewId);
+        }
+        if (choose != null) {
+            choose.accept(approved && (!requireCore || (seeScreenEnabled && coreAssistVisit != null)));
+        }
+        presentNextQueuedReview();
     }
 
     private void runOnMain(Runnable task) {
@@ -1459,12 +2448,15 @@ public final class AlphaFloatingOverlayController implements
         runOnMain(() -> {
             voiceListening = listening;
             String normalizedStatus = statusText == null ? "" : statusText.trim();
-            voiceTranscribing = !listening && normalizedStatus.toLowerCase(Locale.ROOT).contains("transcrib");
+            String lowerStatus = normalizedStatus.toLowerCase(Locale.ROOT);
+            voiceTranscribing = !listening && lowerStatus.contains("transcrib");
             if (listening) {
                 voicePaused = false;
                 readingAloudMessageId = "";
                 updateMessageReadAloudUi();
-            } else if (!normalizedStatus.equalsIgnoreCase("Paused")) {
+            } else if ("paused".equals(lowerStatus)) {
+                voicePaused = true;
+            } else if (!normalizedStatus.isEmpty()) {
                 voicePaused = false;
             }
             if (!listening && !voiceTranscribing && !voicePaused) {
@@ -1473,12 +2465,21 @@ public final class AlphaFloatingOverlayController implements
             }
             AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, voiceListening, voiceSpeaking);
             if (voiceStatusView != null) {
+                boolean isNonErrorVoiceStatus = lowerStatus.isEmpty()
+                    || "paused".equals(lowerStatus)
+                    || "muted".equals(lowerStatus)
+                    || "mic muted".equals(lowerStatus)
+                    || "microphone muted".equals(lowerStatus)
+                    || "listening".equals(lowerStatus)
+                    || "listening...".equals(lowerStatus)
+                    || "speaking".equals(lowerStatus)
+                    || "transcribing".equals(lowerStatus)
+                    || "transcribing...".equals(lowerStatus)
+                    || "thinking".equals(lowerStatus);
                 boolean isErrorNotice = !listening
                     && !voiceTranscribing
                     && !voicePaused
-                    && !normalizedStatus.isEmpty()
-                    && !normalizedStatus.equalsIgnoreCase("Listening...")
-                    && !normalizedStatus.equalsIgnoreCase("Listening");
+                    && !isNonErrorVoiceStatus;
                 voiceStatusView.setText(isErrorNotice ? normalizedStatus : "");
                 voiceStatusView.setShimmerActive(false, false);
                 voiceStatusView.setVisibility(isErrorNotice ? View.VISIBLE : View.GONE);
@@ -1500,13 +2501,18 @@ public final class AlphaFloatingOverlayController implements
     }
 
     @Override public void onVoicePausedChanged(boolean paused) {
-        mainHandler.post(() -> {
+        runOnMain(() -> {
             voicePaused = paused;
             if (paused) {
                 voiceListening = false;
                 voiceTranscribing = false;
                 voicePartialText = "";
                 clearVoiceInterimBubble();
+            }
+            if (voiceStatusView != null) {
+                voiceStatusView.setText("");
+                voiceStatusView.setShimmerActive(false, false);
+                voiceStatusView.setVisibility(View.GONE);
             }
             updateSheetComposerMode();
             if (rootView != null && mode != Mode.SHEET) {
@@ -1586,9 +2592,9 @@ public final class AlphaFloatingOverlayController implements
     private void deliverAmbientVoice(String transcript) {
         voiceTranscribing = false;
         voicePartialText = "";
-        if (sensitiveHidden || isDeviceLocked() || turnInFlight || pendingScreenReview != null
+        if (sensitiveHidden || isDeviceLocked() || turnInFlight || pendingScreenReviewRequiresCoreVisit
             || transcript == null || transcript.isBlank() || inputField == null || inputField.length() != 0) return;
-        if (mode != Mode.SHEET) expandSheet(null, PillAction.OPEN);
+        if (mode != Mode.SHEET) expandSheet(null, PillAction.OPEN, null);
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         if (!currentComposer(visit)) return;
         visit.field().setText(transcript);
@@ -1596,34 +2602,54 @@ public final class AlphaFloatingOverlayController implements
         submitCurrentInput(true);
     }
 
-    @Override public void onLeaseRequested(String packageName, String appLabel) {
+    @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
         mainHandler.post(() -> {
-            pendingLeasePackage = packageName == null ? "" : packageName;
-            if (!pendingLeasePackage.isEmpty() && rootView == null) {
-                ensureWindowAttached(true);
-            }
-            if (leaseBar != null && leasePromptText != null && !pendingLeasePackage.isEmpty()) {
-                String label = appLabel == null || appLabel.isBlank() ? pendingLeasePackage : appLabel;
-                leasePromptText.setText("Allow Alpha in " + label + "?");
-                leaseBar.setVisibility(View.VISIBLE);
-                if (mode == Mode.PILL) {
-                    setMode(Mode.LEASE_PROMPT);
-                } else {
-                    pendingTransientSurface = false;
-                }
-            } else if (pendingTransientSurface) {
-                pendingTransientSurface = false;
-                applyVisibilityState();
+            if (pendingLease == consent || leaseBar == null || leasePromptText == null
+                || (!isRootVisible() && externalScreenReveal == null)
+                || !consent.sourceCurrent().getAsBoolean()) return;
+            pendingLease = consent;
+            approvingLease = false;
+            String label = appLabel == null || appLabel.isBlank() ? consent.request().packageName() : appLabel;
+            leasePromptText.setText("Allow Alpha up to 6 steps in " + label + " for 1 minute?");
+            leaseAllowButton.setEnabled(true);
+            leaseDenyButton.setEnabled(true);
+            leaseBar.setVisibility(View.VISIBLE);
+        });
+    }
+
+    @Override public void onLeaseApproval(AlphaOverlayChatClient.LeaseConsent consent, AlphaOverlayChatClient.LeaseOutcome outcome) {
+        mainHandler.post(() -> {
+            if (pendingLease != consent) return;
+            clearLeasePrompt();
+            if (outcome == AlphaOverlayChatClient.LeaseOutcome.GRANTED) {
+                collapseSheet();
+            } else if (messagesList != null) {
+                appendMessageBubble(false, outcome == AlphaOverlayChatClient.LeaseOutcome.REFUSED
+                    ? "Alpha couldn’t start Phone Use." : "Alpha couldn’t confirm Phone Use started.");
+                scrollToLatestMessage();
             }
         });
     }
 
+    private boolean currentLeaseSource(Object presentation, AlphaOverlayChatClient.ScreenSnapshot source) {
+        return presentation != null && presentation == sheetPresentation && source != null && source == capturedScreen
+            && source.canShare() && seeScreenEnabled && !keyguardHidden && !sensitiveHidden && !isDeviceLocked();
+    }
+
+    private void clearLeasePrompt() {
+        pendingLease = null;
+        approvingLease = false;
+        if (leaseBar != null) leaseBar.setVisibility(View.GONE);
+    }
+
     @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
         mainHandler.post(() -> {
+            String target = label == null || label.isBlank() ? (packageName == null ? "" : packageName) : label;
+            if (!active || !controlActive || !target.equals(controlAppLabel)) controlStopOutcome = null;
             controlActive = active;
             controlUsedOps = usedOps;
             controlMaxOps = maxOps;
-            controlAppLabel = label == null || label.isBlank() ? (packageName == null ? "" : packageName) : label;
+            controlAppLabel = target;
             if (active && rootView == null) {
                 ensureWindowAttached();
             }
@@ -1635,6 +2661,21 @@ public final class AlphaFloatingOverlayController implements
                 }
                 updatePillAppearance();
             }
+        });
+    }
+
+    @Override public void onControlStop(AlphaOverlayChatClient.ControlStopOutcome outcome) {
+        mainHandler.post(() -> {
+            stoppingControl = false;
+            controlStopOutcome = outcome;
+            if (outcome == AlphaOverlayChatClient.ControlStopOutcome.STOPPED) {
+                controlActive = false;
+                if (mode == Mode.CONTROL_ACTIVE) {
+                    setMode(restingMode());
+                    return;
+                }
+            }
+            updatePillAppearance();
         });
     }
 
@@ -1679,6 +2720,14 @@ public final class AlphaFloatingOverlayController implements
         statusTopInsetPx = measureStatusTopInset(wm);
         activePlacement = resolveCurrentPlacement();
         View built = buildRootHierarchy(hostContext);
+        FrameLayout sheetHost = createSheetHostContainer(hostContext);
+        if (sheetScrim != null && sheetScrim.getParent() instanceof ViewGroup parent) {
+            parent.removeView(sheetScrim);
+            sheetHost.addView(sheetScrim, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            ));
+        }
         WindowManager.LayoutParams params = createPillLayoutParams(windowType);
         if (restsBehindAppBar(initialMode)) {
             built.setVisibility(View.INVISIBLE);
@@ -1691,6 +2740,9 @@ public final class AlphaFloatingOverlayController implements
             activeWindowType = windowType;
             rootView = built;
             layoutParams = params;
+            sheetWindowRoot = sheetHost;
+            sheetLayoutParams = createSheetLayoutParams(windowType, false);
+            sheetWindowAttached = false;
             mode = initialMode;
             registerThemeObserver();
             applyThemePalette();
@@ -1706,19 +2758,76 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private FrameLayout createSheetHostContainer(Context hostContext) {
+        FrameLayout host = new FrameLayout(hostContext) {
+            @Override public boolean dispatchKeyEvent(KeyEvent event) {
+                if (mode == Mode.SHEET && event != null && event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+                    if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) return true;
+                    if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                        handleSheetBackAction();
+                        return true;
+                    }
+                }
+                return super.dispatchKeyEvent(event);
+            }
+        };
+        host.setBackgroundColor(Color.TRANSPARENT);
+        host.setClipChildren(false);
+        host.setClipToPadding(false);
+        ViewCompat.setOnApplyWindowInsetsListener(host, (view, insets) -> {
+            var nav = insets.getInsets(WindowInsetsCompat.Type.navigationBars());
+            var status = insets.getInsets(WindowInsetsCompat.Type.statusBars());
+            var ime = insets.getInsets(WindowInsetsCompat.Type.ime());
+            int measuredNav = Math.max(measureNavBottomInset(activeWindowManager), nav.bottom);
+            int measuredStatus = Math.max(measureStatusTopInset(activeWindowManager), status.top);
+            boolean insetsChanged = measuredNav != navBottomInsetPx || measuredStatus != statusTopInsetPx;
+            navBottomInsetPx = measuredNav;
+            statusTopInsetPx = measuredStatus;
+            imeBottomInsetPx = ime.bottom;
+            if (sheetCard != null && !sheetDragging && !sheetDismissing) {
+                syncSettledSheetGeometry(computeSheetBounds());
+            }
+            if (insetsChanged && mode != Mode.SHEET) {
+                updateWindowParamsForCurrentMode();
+            }
+            applyVisibilityState();
+            return insets;
+        });
+        host.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newH = bottom - top;
+            int oldH = oldBottom - oldTop;
+            if (newH > 0 && newH != oldH && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
+                syncSettledSheetGeometry(computeSheetBounds());
+            }
+        });
+        return host;
+    }
+
     private void detachWindow() {
         uiTurnEpoch.incrementAndGet();
+        clearLeasePrompt();
         pendingTransientSurface = false;
         clearPendingExpand();
         endAssist();
         unregisterBackCallback();
         sheetDragging = false;
         sheetDismissing = false;
+        sheetRising = false;
         sheetDragController.reset();
         cancelSheetHeightAnimator();
+        cancelPillWidthAnimator();
+        cancelPendingWindowHandover();
+        clearPendingKeyboardFocus();
+        cancelPendingEnvRestore();
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
         if (sheetCard != null) sheetCard.animate().cancel();
         if (pillRingFrame != null) pillRingFrame.animate().cancel();
+        if (pillContainer != null) pillContainer.animate().cancel();
+        if (pillContentRow != null) pillContentRow.animate().cancel();
+        if (pillKeyboardButton != null) pillKeyboardButton.animate().cancel();
         if (attachMediaSheet != null) attachMediaSheet.animate().cancel();
+        if (sheetSearchBar != null) sheetSearchBar.animate().cancel();
         stopBreathingRingAnimator();
         if (pillLabel != null) {
             pillLabel.setShimmerActive(false, false);
@@ -1742,6 +2851,7 @@ public final class AlphaFloatingOverlayController implements
         }
         dodging = false;
         pickerHidden = false;
+        detachSheetWindowNow();
         if (activeWindowManager != null && rootView != null) {
             try {
                 activeWindowManager.removeViewImmediate(rootView);
@@ -1752,8 +2862,16 @@ public final class AlphaFloatingOverlayController implements
         activeWindowType = 0;
         rootView = null;
         layoutParams = null;
+        sheetWindowRoot = null;
+        sheetLayoutParams = null;
+        sheetWindowAttached = false;
+        backCallbackHostView = null;
         pillRingFrame = null;
         pillContainer = null;
+        pillCenterSlot = null;
+        pillContentRow = null;
+        lastPillTargetWidthPx = 0;
+        lastPillCenterKind = -1;
         pillMarkBadge = null;
         pillMarkIcon = null;
         pillActiveDot = null;
@@ -1768,6 +2886,8 @@ public final class AlphaFloatingOverlayController implements
         pillCancelIcon = null;
         sheetScrim = null;
         sheetCard = null;
+        sheetFooterContainer = null;
+        sheetLayoutParamsUpdateCount = 0;
         sheetCardBg = null;
         lastSheetBgRadiusPx = -1;
         lastSheetBgStrokePx = -1;
@@ -1782,7 +2902,16 @@ public final class AlphaFloatingOverlayController implements
         sheetPrivacyBadge = null;
         attachMediaSheet = null;
         attachScreenshotTile = null;
-        attachSheetHint = null;
+        sheetSearchBar = null;
+        sheetSearchInput = null;
+        sheetSearchCount = null;
+        sheetSearchPrevButton = null;
+        sheetSearchNextButton = null;
+        sheetSearchCloseButton = null;
+        sheetSearchQuery = "";
+        sheetSearchMatches.clear();
+        sheetSearchMatchIndex = -1;
+        pillMotionInitialized = false;
         pendingAttachmentsScroll = null;
         pendingAttachmentsRow = null;
         quoteEditBar = null;
@@ -1846,18 +2975,21 @@ public final class AlphaFloatingOverlayController implements
             statusTopInsetPx = measuredStatus;
             imeBottomInsetPx = ime.bottom;
             if (sheetCard != null && !sheetDragging && !sheetDismissing) {
-                AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
-                int desiredH = currentSheetHeightPx > 0 ? currentSheetHeightPx : bounds.halfPx();
-                if (mode == Mode.SHEET && imeBottomInsetPx > 0) {
-                    desiredH = Math.min(bounds.fullPx(), Math.max(desiredH, imeBottomInsetPx + dp(260)));
-                }
-                applySheetCardLayout(desiredH, bounds);
+                syncSettledSheetGeometry(computeSheetBounds());
             }
             if (insetsChanged && mode != Mode.SHEET) {
                 updateWindowParamsForCurrentMode();
             }
             applyVisibilityState();
             return insets;
+        });
+
+        root.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newH = bottom - top;
+            int oldH = oldBottom - oldTop;
+            if (newH > 0 && newH != oldH && sheetWindowRoot == null && mode == Mode.SHEET && sheetCard != null && !sheetDragging && !sheetDismissing) {
+                syncSettledSheetGeometry(computeSheetBounds());
+            }
         });
 
         pillRingFrame = buildDockView(hostContext);
@@ -1890,12 +3022,12 @@ public final class AlphaFloatingOverlayController implements
         ringFrame.setPadding(dp(2), dp(2), dp(2), dp(2));
         ringFrame.setBackground(roundedRect(Color.TRANSPARENT, Color.TRANSPARENT, 0, dp(33)));
 
-        LinearLayout pill = new LinearLayout(hostContext);
+        LinearLayout pill = new DockTouchContainer(hostContext);
         pill.setId(R.id.alpha_floating_pill);
         pill.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         pill.setOrientation(LinearLayout.HORIZONTAL);
         pill.setGravity(Gravity.CENTER_VERTICAL);
-        pill.setMinimumHeight(dp(56));
+        pill.setMinimumHeight(dp(58));
         pill.setPadding(dp(8), dp(6), dp(8), dp(6));
         pill.setElevation(dp(10));
         pill.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(31)));
@@ -1903,30 +3035,51 @@ public final class AlphaFloatingOverlayController implements
         pill.setOnClickListener(view -> {
             if (voiceSpeaking) {
                 chatClient.interruptSpeechAndListen();
+            } else if (activePlacement.cameraBubble()) {
+                openPill(PillAction.OPEN);
+            } else if (activePlacement.wideBar() && !controlActive && !isVoiceSessionActive()) {
+                openPill(PillAction.TYPE);
             } else {
                 openPill(controlActive ? PillAction.TYPE : PillAction.OPEN);
             }
         });
-        attachDockTouchGestureHandler(pill);
 
         FrameLayout markBadge = createCircularMarkBadge(hostContext, 42);
+        markBadge.setContentDescription("Ask Alpha");
+        markBadge.setClickable(true);
+        markBadge.setOnClickListener(view -> {
+            if (voiceSpeaking) {
+                chatClient.interruptSpeechAndListen();
+            } else {
+                openPill(controlActive ? PillAction.TYPE : PillAction.OPEN);
+            }
+        });
         LinearLayout.LayoutParams markLp = new LinearLayout.LayoutParams(dp(42), dp(42));
         markLp.setMarginEnd(dp(10));
         pill.addView(markBadge, markLp);
         pillMarkBadge = markBadge;
         pillMarkIcon = (ImageView) markBadge.getChildAt(0);
 
+        FrameLayout centerSlot = new FrameLayout(hostContext);
+        centerSlot.setClipChildren(false);
+        centerSlot.setClipToPadding(false);
+
+        LinearLayout contentRow = new LinearLayout(hostContext);
+        contentRow.setOrientation(LinearLayout.HORIZONTAL);
+        contentRow.setGravity(Gravity.CENTER_VERTICAL);
+
         View activeDot = new View(hostContext);
         activeDot.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(4)));
         activeDot.setVisibility(View.GONE);
         LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(8), dp(8));
         dotLp.setMarginEnd(dp(8));
-        pill.addView(activeDot, dotLp);
+        contentRow.addView(activeDot, dotLp);
         pillActiveDot = activeDot;
 
         AlphaDockWaveformView waveform = new AlphaDockWaveformView(hostContext);
         waveform.setId(R.id.alpha_overlay_waveform);
         waveform.setContentDescription("Voice waveform");
+        waveform.setPreferredBarCount(35);
         waveform.setBarColor(activePalette.alphaBlue());
         waveform.setVisibility(View.GONE);
         waveform.setOnClickListener(view -> {
@@ -1938,7 +3091,7 @@ public final class AlphaFloatingOverlayController implements
         });
         LinearLayout.LayoutParams waveLp = new LinearLayout.LayoutParams(dp(72), dp(28));
         waveLp.setMarginEnd(dp(8));
-        pill.addView(waveform, waveLp);
+        contentRow.addView(waveform, waveLp);
         pillWaveform = waveform;
 
         AlphaShimmerLabelView label = new AlphaShimmerLabelView(hostContext);
@@ -1950,8 +3103,15 @@ public final class AlphaFloatingOverlayController implements
         label.setEllipsize(TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         labelLp.setMarginEnd(dp(8));
-        pill.addView(label, labelLp);
+        contentRow.addView(label, labelLp);
         pillLabel = label;
+
+        centerSlot.addView(contentRow, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER_VERTICAL
+        ));
+        pillContentRow = contentRow;
 
         ImageButton keyboardBtn = createDockIconButton(
             hostContext,
@@ -1962,15 +3122,18 @@ public final class AlphaFloatingOverlayController implements
         );
         keyboardBtn.setVisibility(View.GONE);
         keyboardBtn.setOnClickListener(view -> openPill(PillAction.TYPE));
-        LinearLayout.LayoutParams kbLp = new LinearLayout.LayoutParams(dp(40), dp(40));
-        kbLp.setMarginEnd(dp(4));
-        pill.addView(keyboardBtn, kbLp);
+        FrameLayout.LayoutParams kbLp = new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER);
+        centerSlot.addView(keyboardBtn, kbLp);
         pillKeyboardButton = keyboardBtn;
+
+        LinearLayout.LayoutParams centerLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pill.addView(centerSlot, centerLp);
+        pillCenterSlot = centerSlot;
 
         ImageButton muteBtn = createDockIconButton(
             hostContext,
             R.id.alpha_overlay_mute,
-            "Toggle speaker",
+            "Mute speaker",
             R.drawable.ic_alpha_lucide_volume_2,
             40
         );
@@ -1993,13 +3156,15 @@ public final class AlphaFloatingOverlayController implements
         ImageButton pauseBtn = createDockIconButton(
             hostContext,
             R.id.alpha_overlay_pause,
-            "Pause voice",
-            R.drawable.ic_alpha_lucide_pause,
+            "Mute microphone",
+            R.drawable.ic_alpha_lucide_mic,
             40
         );
         pauseBtn.setVisibility(View.GONE);
         pauseBtn.setOnClickListener(view -> {
-            if (voicePaused) {
+            if (voiceSpeaking) {
+                chatClient.interruptSpeechAndListen();
+            } else if (voicePaused) {
                 chatClient.resumeVoiceCapture();
             } else if (voiceListening) {
                 chatClient.pauseVoiceCapture();
@@ -2026,7 +3191,7 @@ public final class AlphaFloatingOverlayController implements
             } else if (voiceSpeaking) {
                 chatClient.interruptSpeechAndListen();
             } else {
-                openPill(PillAction.TALK);
+                startInPlaceDockVoice();
             }
         });
         pill.addView(mic, new LinearLayout.LayoutParams(dp(42), dp(42)));
@@ -2078,90 +3243,354 @@ public final class AlphaFloatingOverlayController implements
         return ringFrame;
     }
 
-    private void attachDockTouchGestureHandler(View dockView) {
-        dockView.setOnTouchListener(new View.OnTouchListener() {
-            private float downRawX;
-            private float downRawY;
-            private int startParamX;
-            private int startParamY;
-            private boolean dragging;
-            private boolean swipeHandled;
+    private final class DockTouchContainer extends LinearLayout {
+        private float downRawX;
+        private float downRawY;
+        private int startParamX;
+        private int startParamY;
+        private boolean startedOnButton;
+        private boolean dragging;
+        private boolean verticalGestureLocked;
+        private boolean swipeHandled;
+        private VelocityTracker dockVelocityTracker;
 
-            @Override public boolean onTouch(View v, MotionEvent event) {
-                if (mode == Mode.SHEET || layoutParams == null || activeWindowManager == null) {
-                    return false;
+        DockTouchContainer(Context context) {
+            super(context);
+        }
+
+        private void resetDockVelocityTracker() {
+            if (dockVelocityTracker != null) {
+                dockVelocityTracker.recycle();
+                dockVelocityTracker = null;
+            }
+        }
+
+        private void trackDockMotion(MotionEvent event) {
+            if (dockVelocityTracker == null) {
+                dockVelocityTracker = VelocityTracker.obtain();
+            }
+            addRawMovement(dockVelocityTracker, event);
+        }
+
+        private boolean isPointInsideActionChild(MotionEvent event) {
+            float x = event.getX();
+            float y = event.getY();
+            View[] buttons = new View[] {
+                pillMarkBadge,
+                pillKeyboardButton,
+                pillMuteButton,
+                pillPauseButton,
+                pillMicButton,
+                pillCancelButton
+            };
+            for (View child : buttons) {
+                if (child == null || child.getVisibility() != View.VISIBLE) continue;
+                float left = child.getLeft();
+                float top = child.getTop();
+                ViewGroup parent = child.getParent() instanceof ViewGroup vg ? vg : null;
+                while (parent != null && parent != this) {
+                    left += parent.getLeft();
+                    top += parent.getTop();
+                    parent = parent.getParent() instanceof ViewGroup vg ? vg : null;
                 }
-                switch (event.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN -> {
-                        downRawX = event.getRawX();
-                        downRawY = event.getRawY();
-                        startParamX = layoutParams.x;
-                        startParamY = layoutParams.y;
-                        dragging = false;
-                        swipeHandled = false;
-                        return false;
-                    }
-                    case MotionEvent.ACTION_MOVE -> {
-                        float dx = event.getRawX() - downRawX;
-                        float dy = event.getRawY() - downRawY;
-                        if (!dragging && !swipeHandled && AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(dx, dy, dp(AlphaDockLayoutPolicy.SWIPE_UP_THRESHOLD_DP))) {
-                            swipeHandled = true;
-                            openPill(PillAction.OPEN);
-                            return true;
-                        }
-                        if (!dragging && Math.hypot(dx, dy) >= dp(AlphaDockLayoutPolicy.DRAG_SLOP_DP)
-                            && Math.abs(dx) >= Math.abs(dy) * 0.7f
-                            && !controlActive
-                            && !isVoiceSessionActive()
-                            && foregroundAppMode != AppMode.CAMERA) {
-                            dragging = true;
-                        }
-                        if (dragging) {
-                            DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
-                            int nextY = Math.max(
-                                navBottomInsetPx + dp(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP),
-                                Math.min(startParamY - Math.round(dy), Math.max(navBottomInsetPx + dp(120), dm.heightPixels - statusTopInsetPx - dp(120)))
-                            );
-                            int horizontalDir = (layoutParams.gravity & Gravity.END) == Gravity.END ? -1 : 1;
-                            layoutParams.x = startParamX + Math.round(dx) * horizontalDir;
-                            layoutParams.y = nextY;
-                            try {
-                                activeWindowManager.updateViewLayout(rootView, layoutParams);
-                            } catch (RuntimeException ignored) {
-                            }
-                            return true;
-                        }
-                        return false;
-                    }
-                    case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                        if (swipeHandled) {
-                            swipeHandled = false;
-                            return true;
-                        }
-                        if (dragging) {
-                            dragging = false;
-                            DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
-                            float density = dm.density > 0f ? dm.density : 1f;
-                            int yFromBottomDp = Math.round(Math.max(0, layoutParams.y - navBottomInsetPx) / density);
-                            AlphaDockLayoutPolicy.SnappedEdge edge = AlphaDockLayoutPolicy.resolveSnappedEdge(
-                                event.getRawX(),
-                                dm.widthPixels,
-                                yFromBottomDp
-                            );
-                            AlphaDockLayoutPolicy.PersistedPosition nextPos = edge == AlphaDockLayoutPolicy.SnappedEdge.BOTTOM_CENTER
-                                ? AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
-                                : new AlphaDockLayoutPolicy.PersistedPosition(true, edge, yFromBottomDp);
-                            saveCustomPosition(nextPos);
-                            return true;
-                        }
-                        return false;
-                    }
-                    default -> {
-                        return false;
-                    }
+                if (x >= left && x <= left + child.getWidth() && y >= top && y <= top + child.getHeight()) {
+                    return true;
                 }
             }
-        });
+            return false;
+        }
+
+        private void resetDockGestureTranslation(boolean animate) {
+            if (pillRingFrame == null) return;
+            pillRingFrame.animate().cancel();
+            pillRingFrame.animate().setListener(null);
+            if (!animate || Math.abs(pillRingFrame.getTranslationY()) < 0.5f || AlphaOverlayMotion.isReducedMotion(appContext)) {
+                pillRingFrame.setTranslationY(0f);
+                return;
+            }
+            pillRingFrame.animate()
+                .translationY(0f)
+                .setDuration(120L)
+                .setInterpolator(AlphaOverlayMotion.sheetSettleInterpolator())
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator animation) {
+                        if (pillRingFrame != null) {
+                            pillRingFrame.animate().setListener(null);
+                            pillRingFrame.setTranslationY(0f);
+                        }
+                    }
+
+                    @Override public void onAnimationCancel(Animator animation) {
+                        if (pillRingFrame != null) {
+                            pillRingFrame.animate().setListener(null);
+                            pillRingFrame.setTranslationY(0f);
+                        }
+                    }
+                })
+                .start();
+        }
+
+        private void animateDockSnapFeedback() {
+            if (pillRingFrame == null || AlphaOverlayMotion.isReducedMotion(appContext)) return;
+            pillRingFrame.animate().cancel();
+            pillRingFrame.animate().setListener(null);
+            pillRingFrame.setScaleX(0.95f);
+            pillRingFrame.setScaleY(0.95f);
+            pillRingFrame.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(140L)
+                .setInterpolator(AlphaOverlayMotion.sheetSettleInterpolator())
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator animation) {
+                        if (pillRingFrame != null) {
+                            pillRingFrame.animate().setListener(null);
+                            pillRingFrame.setScaleX(1f);
+                            pillRingFrame.setScaleY(1f);
+                        }
+                    }
+
+                    @Override public void onAnimationCancel(Animator animation) {
+                        if (pillRingFrame != null) {
+                            pillRingFrame.animate().setListener(null);
+                            pillRingFrame.setScaleX(1f);
+                            pillRingFrame.setScaleY(1f);
+                        }
+                    }
+                })
+                .start();
+        }
+
+        private boolean canTuckDownNow() {
+            return mode == Mode.PILL
+                && activePlacement.wideBar()
+                && !controlActive
+                && !isVoiceSessionActive()
+                && foregroundAppMode != AppMode.CAMERA;
+        }
+
+        private void handleSwipeUpAction() {
+            if (mode == Mode.PILL && pillTucked
+                && activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL) {
+                untuckCompactPillToBar();
+            } else {
+                openPill(PillAction.OPEN);
+            }
+        }
+
+        private boolean handleMoveGesture(MotionEvent event) {
+            if (mode == Mode.SHEET || layoutParams == null || activeWindowManager == null) {
+                return false;
+            }
+            trackDockMotion(event);
+            float dx = event.getRawX() - downRawX;
+            float dy = event.getRawY() - downRawY;
+            float dragSlopPx = dp(AlphaDockLayoutPolicy.DRAG_SLOP_DP);
+
+            if (!dragging && !swipeHandled && !verticalGestureLocked) {
+                boolean clearlyVertical = Math.abs(dy) >= dragSlopPx && Math.abs(dy) > Math.abs(dx) * 1.15f;
+                if (clearlyVertical && (dy < 0f || canTuckDownNow())) {
+                    verticalGestureLocked = true;
+                    setPressed(false);
+                }
+            }
+
+            if (!dragging && !swipeHandled && pillRingFrame != null
+                && (verticalGestureLocked || Math.abs(dy) > Math.abs(dx) * 1.15f)) {
+                if (dy < -dp(6)) {
+                    pillRingFrame.setTranslationY(Math.max(-dp(18), dy * 0.32f));
+                } else if (dy > dp(6) && canTuckDownNow()) {
+                    pillRingFrame.setTranslationY(Math.min(dp(14), dy * 0.32f));
+                }
+            }
+
+            if (!dragging && !swipeHandled
+                && AlphaDockLayoutPolicy.isSwipeUpToOpenSheet(dx, dy, dp(AlphaDockLayoutPolicy.SWIPE_UP_THRESHOLD_DP))) {
+                swipeHandled = true;
+                verticalGestureLocked = false;
+                resetDockVelocityTracker();
+                resetDockGestureTranslation(true);
+                handleSwipeUpAction();
+                return true;
+            }
+            if (!dragging && !swipeHandled
+                && canTuckDownNow()
+                && AlphaDockLayoutPolicy.isSwipeDownToTuckPill(dx, dy, dp(AlphaDockLayoutPolicy.SWIPE_DOWN_TUCK_THRESHOLD_DP))) {
+                swipeHandled = true;
+                verticalGestureLocked = false;
+                resetDockVelocityTracker();
+                resetDockGestureTranslation(true);
+                tuckBarToCompactPill();
+                return true;
+            }
+            if (!dragging && !swipeHandled && !verticalGestureLocked
+                && !activePlacement.wideBar()
+                && !controlActive
+                && !isVoiceSessionActive()
+                && foregroundAppMode != AppMode.CAMERA) {
+                float slopPx = dp(startedOnButton
+                    ? AlphaDockLayoutPolicy.BUTTON_DRAG_SLOP_DP
+                    : AlphaDockLayoutPolicy.DRAG_SLOP_DP);
+                float horizontalRatio = startedOnButton ? 1.15f : 0.7f;
+                if (Math.hypot(dx, dy) >= slopPx && Math.abs(dx) >= Math.abs(dy) * horizontalRatio) {
+                    dragging = true;
+                    cancelPillWidthAnimator();
+                    setPressed(false);
+                    resetDockGestureTranslation(false);
+                }
+            }
+            if (dragging) {
+                DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+                int nextY = Math.max(
+                    navBottomInsetPx + dp(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP),
+                    Math.min(startParamY - Math.round(dy), Math.max(navBottomInsetPx + dp(120), dm.heightPixels - statusTopInsetPx - dp(120)))
+                );
+                int pillW = rootView != null && rootView.getWidth() > 0 ? rootView.getWidth() : dp(TUCKED_PILL_WIDTH_DP);
+                int edgePad = dp(AlphaDockLayoutPolicy.EDGE_MARGIN_DP);
+                int nextX;
+                if ((layoutParams.gravity & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.CENTER_HORIZONTAL) {
+                    int maxOffset = Math.max(0, (dm.widthPixels - pillW) / 2 - edgePad);
+                    nextX = Math.max(-maxOffset, Math.min(maxOffset, startParamX + Math.round(dx)));
+                } else {
+                    int horizontalDir = (layoutParams.gravity & Gravity.END) == Gravity.END ? -1 : 1;
+                    int maxX = Math.max(edgePad, dm.widthPixels - pillW - edgePad);
+                    nextX = Math.max(edgePad, Math.min(maxX, startParamX + Math.round(dx) * horizontalDir));
+                }
+                layoutParams.x = nextX;
+                layoutParams.y = nextY;
+                try {
+                    activeWindowManager.updateViewLayout(rootView, layoutParams);
+                } catch (RuntimeException ignored) {
+                }
+                return true;
+            }
+            return verticalGestureLocked;
+        }
+
+        private boolean finishGesture(MotionEvent event) {
+            float vyPxPerSec = 0f;
+            if (dockVelocityTracker != null) {
+                if (event != null) addRawMovement(dockVelocityTracker, event);
+                dockVelocityTracker.computeCurrentVelocity(1000);
+                vyPxPerSec = dockVelocityTracker.getYVelocity();
+                resetDockVelocityTracker();
+            }
+            if (swipeHandled) {
+                swipeHandled = false;
+                verticalGestureLocked = false;
+                return true;
+            }
+            if (dragging) {
+                dragging = false;
+                verticalGestureLocked = false;
+                DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+                float density = dm.density > 0f ? dm.density : 1f;
+                int yFromBottomDp = Math.round(Math.max(0, layoutParams.y - navBottomInsetPx) / density);
+                AlphaDockLayoutPolicy.SnappedEdge edge = AlphaDockLayoutPolicy.resolveSnappedEdge(
+                    event.getRawX(),
+                    dm.widthPixels,
+                    yFromBottomDp
+                );
+                AlphaDockLayoutPolicy.PersistedPosition nextPos = edge == AlphaDockLayoutPolicy.SnappedEdge.BOTTOM_CENTER
+                    ? AlphaDockLayoutPolicy.PersistedPosition.DEFAULT
+                    : new AlphaDockLayoutPolicy.PersistedPosition(true, edge, yFromBottomDp);
+                saveCustomPosition(nextPos);
+                animateDockSnapFeedback();
+                return true;
+            }
+
+            float dx = event.getRawX() - downRawX;
+            float dy = event.getRawY() - downRawY;
+            boolean wasVerticalLocked = verticalGestureLocked;
+            verticalGestureLocked = false;
+
+            if (event.getActionMasked() == MotionEvent.ACTION_UP) {
+                DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+                float density = dm.density > 0f ? dm.density : 1f;
+                float upFlickPx = AlphaDockLayoutPolicy.SWIPE_UP_FLICK_DP_PER_SEC * density;
+                float downFlickPx = AlphaDockLayoutPolicy.SWIPE_DOWN_FLICK_DP_PER_SEC * density;
+                if (vyPxPerSec <= -upFlickPx && dy <= -dp(14) && Math.abs(dy) > Math.abs(dx) * 1.15f) {
+                    resetDockGestureTranslation(true);
+                    handleSwipeUpAction();
+                    return true;
+                }
+                if (canTuckDownNow() && vyPxPerSec >= downFlickPx && dy >= dp(12) && Math.abs(dy) > Math.abs(dx) * 1.15f) {
+                    resetDockGestureTranslation(true);
+                    tuckBarToCompactPill();
+                    return true;
+                }
+            }
+
+            resetDockGestureTranslation(true);
+            float totalTravel = (float) Math.hypot(dx, dy);
+            if (wasVerticalLocked || totalTravel >= dp(AlphaDockLayoutPolicy.DRAG_SLOP_DP)) {
+                setPressed(false);
+                return true;
+            }
+            return false;
+        }
+
+        @Override public boolean onInterceptTouchEvent(MotionEvent event) {
+            if (mode == Mode.SHEET || layoutParams == null || activeWindowManager == null) {
+                return false;
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    startParamX = layoutParams.x;
+                    startParamY = layoutParams.y;
+                    startedOnButton = isPointInsideActionChild(event);
+                    dragging = false;
+                    verticalGestureLocked = false;
+                    swipeHandled = false;
+                    resetDockVelocityTracker();
+                    trackDockMotion(event);
+                    return false;
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    return handleMoveGesture(event);
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    return finishGesture(event);
+                }
+                default -> {
+                    return false;
+                }
+            }
+        }
+
+        @Override public boolean onTouchEvent(MotionEvent event) {
+            if (mode == Mode.SHEET || layoutParams == null || activeWindowManager == null) {
+                return super.onTouchEvent(event);
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN -> {
+                    downRawX = event.getRawX();
+                    downRawY = event.getRawY();
+                    startParamX = layoutParams.x;
+                    startParamY = layoutParams.y;
+                    startedOnButton = false;
+                    dragging = false;
+                    verticalGestureLocked = false;
+                    swipeHandled = false;
+                    resetDockVelocityTracker();
+                    trackDockMotion(event);
+                    return super.onTouchEvent(event);
+                }
+                case MotionEvent.ACTION_MOVE -> {
+                    if (handleMoveGesture(event)) return true;
+                    return super.onTouchEvent(event);
+                }
+                case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (finishGesture(event)) return true;
+                    return super.onTouchEvent(event);
+                }
+                default -> {
+                    return super.onTouchEvent(event);
+                }
+            }
+        }
     }
 
     private FrameLayout createCircularMarkBadge(Context ctx, int sizeDp) {
@@ -2222,12 +3651,19 @@ public final class AlphaFloatingOverlayController implements
         card.setId(R.id.alpha_floating_sheet);
         card.setContentDescription("Ask Alpha sheet");
         card.setOrientation(LinearLayout.VERTICAL);
-        card.setPadding(dp(16), dp(8), dp(16), Math.max(navBottomInsetPx, imeBottomInsetPx) + dp(12));
+        card.setPadding(dp(16), dp(8), dp(16), 0);
         card.setElevation(dp(18));
         card.setClickable(true);
         card.setOnClickListener(view -> {
             closeExpandedMessageActions();
             closeAttachMediaSheet();
+        });
+        card.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            int newH = bottom - top;
+            int oldH = oldBottom - oldTop;
+            if (newH > 0 && newH != oldH && mode == Mode.SHEET && !sheetDragging && !sheetDismissing) {
+                syncSettledSheetGeometry(computeSheetBounds());
+            }
         });
         sheetCard = card;
         updateSheetCardBackground(activePalette.sheetSurface(), activePalette.border(), dp(1), dp(30));
@@ -2329,6 +3765,15 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
+        LinearLayout searchBar = buildSheetSearchBar(hostContext);
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        searchLp.bottomMargin = dp(8);
+        card.addView(searchBar, searchLp);
+        sheetSearchBar = searchBar;
+
         LinearLayout lease = new LinearLayout(hostContext);
         lease.setOrientation(LinearLayout.HORIZONTAL);
         lease.setGravity(Gravity.CENTER_VERTICAL);
@@ -2352,10 +3797,7 @@ public final class AlphaFloatingOverlayController implements
         denyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         denyBtn.setTypeface(Typeface.DEFAULT_BOLD);
         denyBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-        denyBtn.setOnClickListener(view -> {
-            pendingLeasePackage = "";
-            lease.setVisibility(View.GONE);
-        });
+        denyBtn.setOnClickListener(view -> clearLeasePrompt());
         lease.addView(denyBtn);
         leaseDenyButton = denyBtn;
         TextView allowBtn = new TextView(hostContext);
@@ -2366,11 +3808,17 @@ public final class AlphaFloatingOverlayController implements
         allowBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
         allowBtn.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(16)));
         allowBtn.setOnClickListener(view -> {
-            String pkg = pendingLeasePackage;
-            pendingLeasePackage = "";
-            lease.setVisibility(View.GONE);
-            chatClient.approveControlLease(pkg);
-            collapseToPill();
+            var consent = pendingLease;
+            Object presentation = sheetPresentation;
+            if (consent == null || approvingLease) return;
+            if (!consent.sourceCurrent().getAsBoolean()) {
+                clearLeasePrompt();
+                return;
+            }
+            approvingLease = true;
+            allowBtn.setEnabled(false);
+            denyBtn.setEnabled(false);
+            chatClient.approveControlLease(consent, () -> pendingLease == consent && currentLeaseSource(presentation, consent.source()));
         });
         lease.addView(allowBtn);
         leaseAllowButton = allowBtn;
@@ -2386,20 +3834,36 @@ public final class AlphaFloatingOverlayController implements
         ScrollView scroll = new ScrollView(hostContext) {
             private float pullDownRawX;
             private float pullDownRawY;
+            private long pullDownEventTime;
             private boolean pullingSheet;
+            private boolean pullingAllowUpward;
 
-            private boolean maybeStartPullDown(MotionEvent ev) {
+            private boolean maybeStartSheetDrag(MotionEvent ev) {
                 if (pullingSheet || mode != Mode.SHEET || sheetDismissing || ev == null) return false;
-                if (getScrollY() > 0 || canScrollVertically(-1)) return false;
                 DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
                 float density = dm.density > 0f ? dm.density : 1f;
                 float slopPx = AlphaOverlaySheetPhysics.TAP_SLOP_DP * density;
                 float dy = ev.getRawY() - pullDownRawY;
                 float dx = ev.getRawX() - pullDownRawX;
-                if (dy >= slopPx && dy > Math.abs(dx) * 1.2f) {
-                    pullingSheet = sheetDragController.beginFromPoint(pullDownRawY, ev);
+                boolean canPullDown = getScrollY() <= 0 && !canScrollVertically(-1)
+                    && dy >= slopPx && dy > Math.abs(dx) * 1.2f;
+                boolean canPullUpToFull = sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.HALF
+                    && !canScrollVertically(1)
+                    && dy <= -slopPx && Math.abs(dy) > Math.abs(dx) * 1.2f;
+                if (canPullDown || canPullUpToFull) {
+                    pullingAllowUpward = canPullUpToFull || !canScrollVertically(1);
+                    MotionEvent syntheticDown = MotionEvent.obtain(
+                        ev.getDownTime(),
+                        pullDownEventTime > 0L ? pullDownEventTime : ev.getDownTime(),
+                        MotionEvent.ACTION_DOWN,
+                        pullDownRawX,
+                        pullDownRawY,
+                        0
+                    );
+                    pullingSheet = sheetDragController.beginFromPoint(pullDownRawY, syntheticDown);
+                    syntheticDown.recycle();
                     if (pullingSheet) {
-                        sheetDragController.move(ev, false);
+                        sheetDragController.move(ev, pullingAllowUpward);
                         return true;
                     }
                 }
@@ -2412,12 +3876,17 @@ public final class AlphaFloatingOverlayController implements
                         case MotionEvent.ACTION_DOWN -> {
                             pullDownRawX = ev.getRawX();
                             pullDownRawY = ev.getRawY();
+                            pullDownEventTime = ev.getEventTime();
                             pullingSheet = false;
+                            pullingAllowUpward = false;
                         }
                         case MotionEvent.ACTION_MOVE -> {
-                            if (maybeStartPullDown(ev)) return true;
+                            if (maybeStartSheetDrag(ev)) return true;
                         }
-                        case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> pullingSheet = false;
+                        case MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            pullingSheet = false;
+                            pullingAllowUpward = false;
+                        }
                         default -> {
                         }
                     }
@@ -2431,18 +3900,24 @@ public final class AlphaFloatingOverlayController implements
                     if (action == MotionEvent.ACTION_DOWN) {
                         pullDownRawX = ev.getRawX();
                         pullDownRawY = ev.getRawY();
+                        pullDownEventTime = ev.getEventTime();
                         pullingSheet = false;
+                        pullingAllowUpward = false;
                         super.onTouchEvent(ev);
                         return true;
                     }
                     if (action == MotionEvent.ACTION_MOVE) {
-                        if (pullingSheet || maybeStartPullDown(ev)) {
-                            return sheetDragController.move(ev, false);
+                        if (pullingSheet) {
+                            return sheetDragController.move(ev, pullingAllowUpward);
+                        }
+                        if (maybeStartSheetDrag(ev)) {
+                            return true;
                         }
                     }
                     if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                         if (pullingSheet) {
                             pullingSheet = false;
+                            pullingAllowUpward = false;
                             return sheetDragController.finish(ev, false);
                         }
                     }
@@ -2473,6 +3948,12 @@ public final class AlphaFloatingOverlayController implements
         messagesScroll = scroll;
         messagesList = list;
 
+        LinearLayout footer = new LinearLayout(hostContext);
+        footer.setOrientation(LinearLayout.VERTICAL);
+        footer.setBackgroundColor(activePalette.sheetSurface());
+        footer.setPadding(0, dp(6), 0, Math.max(navBottomInsetPx, imeBottomInsetPx) + dp(12));
+        sheetFooterContainer = footer;
+
         LinearLayout previewChip = new LinearLayout(hostContext);
         previewChip.setId(R.id.alpha_overlay_screen_chip);
         previewChip.setOrientation(LinearLayout.HORIZONTAL);
@@ -2498,7 +3979,7 @@ public final class AlphaFloatingOverlayController implements
         );
         dismissPreview.setPadding(dp(5), dp(5), dp(5), dp(5));
         previewChip.addView(dismissPreview, new LinearLayout.LayoutParams(dp(26), dp(26)));
-        card.addView(previewChip, new LinearLayout.LayoutParams(
+        footer.addView(previewChip, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
@@ -2512,7 +3993,7 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
         attachSheetLp.bottomMargin = dp(8);
-        card.addView(attachSheet, attachSheetLp);
+        footer.addView(attachSheet, attachSheetLp);
         attachMediaSheet = attachSheet;
 
         HorizontalScrollView attScroll = new HorizontalScrollView(hostContext);
@@ -2531,7 +4012,7 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
         attScrollLp.bottomMargin = dp(8);
-        card.addView(attScroll, attScrollLp);
+        footer.addView(attScroll, attScrollLp);
         pendingAttachmentsScroll = attScroll;
         pendingAttachmentsRow = attRow;
 
@@ -2575,7 +4056,7 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.WRAP_CONTENT
         );
         quoteBarLp.bottomMargin = dp(8);
-        card.addView(quoteBar, quoteBarLp);
+        footer.addView(quoteBar, quoteBarLp);
         quoteEditBar = quoteBar;
 
         AlphaShimmerLabelView voiceStatus = new AlphaShimmerLabelView(hostContext);
@@ -2583,7 +4064,7 @@ public final class AlphaFloatingOverlayController implements
         voiceStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
         voiceStatus.setPadding(dp(4), 0, dp(4), dp(6));
         voiceStatus.setVisibility(View.GONE);
-        card.addView(voiceStatus);
+        footer.addView(voiceStatus);
         voiceStatusView = voiceStatus;
 
         LinearLayout composer = new LinearLayout(hostContext);
@@ -2661,32 +4142,322 @@ public final class AlphaFloatingOverlayController implements
         composer.addView(send, sendLp);
         sendButton = send;
 
-        card.addView(composer, new LinearLayout.LayoutParams(
+        footer.addView(composer, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
 
         LinearLayout voiceStrip = buildSheetVoiceBar(hostContext);
-        card.addView(voiceStrip, new LinearLayout.LayoutParams(
+        footer.addView(voiceStrip, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
         sheetVoiceBar = voiceStrip;
 
+        card.addView(footer, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
         FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            initialHeight,
+            ViewGroup.LayoutParams.MATCH_PARENT,
             Gravity.BOTTOM
         );
         scrim.addView(card, cardLp);
         return scrim;
     }
 
+    private LinearLayout buildSheetSearchBar(Context ctx) {
+        LinearLayout bar = new LinearLayout(ctx);
+        bar.setId(R.id.alpha_overlay_search_bar);
+        bar.setContentDescription("Search chat bar");
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setGravity(Gravity.CENTER_VERTICAL);
+        bar.setPadding(dp(12), dp(4), dp(6), dp(4));
+        bar.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(16)));
+        bar.setVisibility(View.GONE);
+
+        ImageView icon = new ImageView(ctx);
+        icon.setImageResource(R.drawable.ic_alpha_lucide_search);
+        icon.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(16), dp(16));
+        iconLp.setMarginEnd(dp(8));
+        bar.addView(icon, iconLp);
+
+        EditText searchInput = new EditText(ctx);
+        searchInput.setId(R.id.alpha_overlay_search_input);
+        searchInput.setContentDescription("Search messages");
+        searchInput.setHint("Search messages...");
+        searchInput.setHintTextColor(activePalette.secondary());
+        searchInput.setTextColor(activePalette.ink());
+        searchInput.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        searchInput.setSingleLine(true);
+        searchInput.setBackgroundColor(Color.TRANSPARENT);
+        searchInput.setInputType(InputType.TYPE_CLASS_TEXT);
+        searchInput.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchInput.setPadding(0, dp(6), dp(6), dp(6));
+        searchInput.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(Editable s) {
+                updateSheetSearchMatches(s == null ? "" : s.toString());
+            }
+        });
+        searchInput.setOnEditorActionListener((view, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) {
+                stepSheetSearchMatch(1);
+                return true;
+            }
+            return false;
+        });
+        bar.addView(searchInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sheetSearchInput = searchInput;
+
+        TextView count = new TextView(ctx);
+        count.setId(R.id.alpha_overlay_search_count);
+        count.setText("");
+        count.setTextColor(activePalette.secondary());
+        count.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        count.setPadding(dp(4), 0, dp(4), 0);
+        bar.addView(count, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        sheetSearchCount = count;
+
+        ImageButton prevBtn = createDockIconButton(
+            ctx,
+            R.id.alpha_overlay_search_prev,
+            "Previous match",
+            R.drawable.ic_alpha_lucide_chevron_up,
+            32
+        );
+        prevBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        prevBtn.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
+        prevBtn.setOnClickListener(view -> stepSheetSearchMatch(-1));
+        bar.addView(prevBtn, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        sheetSearchPrevButton = prevBtn;
+
+        ImageButton nextBtn = createDockIconButton(
+            ctx,
+            R.id.alpha_overlay_search_next,
+            "Next match",
+            R.drawable.ic_alpha_lucide_chevron_down,
+            32
+        );
+        nextBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        nextBtn.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
+        nextBtn.setOnClickListener(view -> stepSheetSearchMatch(1));
+        bar.addView(nextBtn, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        sheetSearchNextButton = nextBtn;
+
+        ImageButton closeBtn = createDockIconButton(
+            ctx,
+            R.id.alpha_overlay_search_close,
+            "Close search",
+            R.drawable.ic_alpha_lucide_x,
+            32
+        );
+        closeBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+        closeBtn.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
+        closeBtn.setOnClickListener(view -> closeSheetSearchBar(true));
+        bar.addView(closeBtn, new LinearLayout.LayoutParams(dp(32), dp(32)));
+        sheetSearchCloseButton = closeBtn;
+
+        return bar;
+    }
+
+    private void openSheetSearchBar() {
+        if (sheetSearchBar == null) return;
+        closeAttachMediaSheet();
+        closeExpandedMessageActions();
+        sheetSearchBar.animate().cancel();
+        sheetSearchBar.setVisibility(View.VISIBLE);
+        long dur = AlphaOverlayMotion.resolveDuration(appContext, PANEL_TRANSITION_DURATION_MS);
+        if (dur > 0L) {
+            sheetSearchBar.setAlpha(0f);
+            sheetSearchBar.setTranslationY(-dp(8));
+            sheetSearchBar.animate()
+                .alpha(1f)
+                .translationY(0f)
+                .setDuration(dur)
+                .setInterpolator(AlphaOverlayMotion.standardInterpolator())
+                .withLayer()
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator animation) {
+                        if (sheetSearchBar != null) {
+                            sheetSearchBar.animate().setListener(null);
+                            sheetSearchBar.setAlpha(1f);
+                            sheetSearchBar.setTranslationY(0f);
+                        }
+                    }
+
+                    @Override public void onAnimationCancel(Animator animation) {
+                        if (sheetSearchBar != null) {
+                            sheetSearchBar.animate().setListener(null);
+                            sheetSearchBar.setAlpha(1f);
+                            sheetSearchBar.setTranslationY(0f);
+                        }
+                    }
+                })
+                .start();
+        } else {
+            sheetSearchBar.setAlpha(1f);
+            sheetSearchBar.setTranslationY(0f);
+        }
+        if (sheetSearchInput != null) {
+            sheetSearchInput.requestFocus();
+            showSoftKeyboard(sheetSearchInput);
+            updateSheetSearchMatches(sheetSearchInput.getText() == null ? "" : sheetSearchInput.getText().toString());
+        }
+    }
+
+    private void closeSheetSearchBar(boolean animate) {
+        if (sheetSearchBar == null) return;
+        sheetSearchBar.animate().cancel();
+        sheetSearchQuery = "";
+        sheetSearchMatches.clear();
+        sheetSearchMatchIndex = -1;
+        applySheetSearchHighlights();
+        if (sheetSearchInput != null && sheetSearchInput.length() > 0) {
+            sheetSearchInput.setText("");
+        }
+        if (sheetSearchCount != null) {
+            sheetSearchCount.setText("");
+        }
+        if (sheetSearchBar.getVisibility() != View.VISIBLE) return;
+        long dur = animate ? AlphaOverlayMotion.resolveDuration(appContext, PANEL_TRANSITION_DURATION_MS) : 0L;
+        if (dur > 0L) {
+            sheetSearchBar.animate()
+                .alpha(0f)
+                .translationY(-dp(8))
+                .setDuration(dur)
+                .setInterpolator(AlphaOverlayMotion.standardInterpolator())
+                .withLayer()
+                .setListener(new AnimatorListenerAdapter() {
+                    @Override public void onAnimationEnd(Animator animation) {
+                        if (sheetSearchBar != null) {
+                            sheetSearchBar.animate().setListener(null);
+                            sheetSearchBar.setVisibility(View.GONE);
+                            sheetSearchBar.setAlpha(1f);
+                            sheetSearchBar.setTranslationY(0f);
+                        }
+                    }
+
+                    @Override public void onAnimationCancel(Animator animation) {
+                        if (sheetSearchBar != null) {
+                            sheetSearchBar.animate().setListener(null);
+                            sheetSearchBar.setAlpha(1f);
+                            sheetSearchBar.setTranslationY(0f);
+                        }
+                    }
+                })
+                .start();
+        } else {
+            sheetSearchBar.setAlpha(1f);
+            sheetSearchBar.setTranslationY(0f);
+            sheetSearchBar.setVisibility(View.GONE);
+        }
+    }
+
+    private void updateSheetSearchMatches(String rawQuery) {
+        String clean = rawQuery == null ? "" : rawQuery.trim();
+        sheetSearchQuery = clean;
+        sheetSearchMatches.clear();
+        if (!clean.isEmpty()) {
+            String needle = clean.toLowerCase(Locale.ROOT);
+            for (MessageEntry entry : messageEntries) {
+                String haystack = entry.user ? entry.text : messagePlainText(entry.text);
+                if (haystack != null && haystack.toLowerCase(Locale.ROOT).contains(needle)) {
+                    sheetSearchMatches.add(entry);
+                }
+            }
+        }
+        if (sheetSearchMatches.isEmpty()) {
+            sheetSearchMatchIndex = -1;
+        } else if (sheetSearchMatchIndex < 0 || sheetSearchMatchIndex >= sheetSearchMatches.size()) {
+            sheetSearchMatchIndex = 0;
+        }
+        updateSheetSearchCounterUi();
+        applySheetSearchHighlights();
+        scrollToActiveSheetSearchMatch();
+    }
+
+    private void stepSheetSearchMatch(int delta) {
+        if (sheetSearchMatches.isEmpty()) return;
+        int size = sheetSearchMatches.size();
+        if (sheetSearchMatchIndex < 0) {
+            sheetSearchMatchIndex = 0;
+        } else {
+            sheetSearchMatchIndex = (sheetSearchMatchIndex + delta + size) % size;
+        }
+        updateSheetSearchCounterUi();
+        applySheetSearchHighlights();
+        scrollToActiveSheetSearchMatch();
+    }
+
+    private void updateSheetSearchCounterUi() {
+        if (sheetSearchCount != null) {
+            if (sheetSearchQuery.isEmpty()) {
+                sheetSearchCount.setText("");
+            } else if (sheetSearchMatches.isEmpty()) {
+                sheetSearchCount.setText("0 of 0");
+            } else {
+                sheetSearchCount.setText((sheetSearchMatchIndex + 1) + " of " + sheetSearchMatches.size());
+            }
+        }
+        boolean hasMatches = !sheetSearchMatches.isEmpty();
+        if (sheetSearchPrevButton != null) {
+            sheetSearchPrevButton.setEnabled(hasMatches);
+            sheetSearchPrevButton.setAlpha(hasMatches ? 1f : 0.35f);
+        }
+        if (sheetSearchNextButton != null) {
+            sheetSearchNextButton.setEnabled(hasMatches);
+            sheetSearchNextButton.setAlpha(hasMatches ? 1f : 0.35f);
+        }
+    }
+
+    private void applySheetSearchHighlights() {
+        MessageEntry active = sheetSearchMatchIndex >= 0 && sheetSearchMatchIndex < sheetSearchMatches.size()
+            ? sheetSearchMatches.get(sheetSearchMatchIndex)
+            : null;
+        for (MessageEntry entry : messageEntries) {
+            if (entry == null || entry.container == null) continue;
+            boolean isActive = entry == active;
+            boolean isMatch = sheetSearchMatches.contains(entry);
+            if (isActive) {
+                entry.container.setBackground(roundedRect(activePalette.accentTint(), activePalette.alphaBlue(), dp(1), dp(16)));
+                entry.container.setPadding(dp(6), dp(4), dp(6), dp(4));
+            } else if (isMatch) {
+                entry.container.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(16)));
+                entry.container.setPadding(dp(6), dp(4), dp(6), dp(4));
+            } else {
+                entry.container.setBackground(null);
+                entry.container.setPadding(0, 0, 0, 0);
+            }
+        }
+    }
+
+    private void scrollToActiveSheetSearchMatch() {
+        if (messagesScroll == null || sheetSearchMatchIndex < 0 || sheetSearchMatchIndex >= sheetSearchMatches.size()) {
+            return;
+        }
+        MessageEntry target = sheetSearchMatches.get(sheetSearchMatchIndex);
+        if (target == null || target.container == null) return;
+        messagesScroll.post(() -> {
+            if (messagesScroll != null && target.container != null) {
+                int y = Math.max(0, target.container.getTop() - dp(12));
+                messagesScroll.smoothScrollTo(0, y);
+            }
+        });
+    }
+
     private LinearLayout buildAttachMediaSheet(Context ctx) {
         LinearLayout sheet = new LinearLayout(ctx);
         sheet.setId(R.id.alpha_overlay_attach_sheet);
         sheet.setOrientation(LinearLayout.VERTICAL);
-        sheet.setPadding(dp(12), dp(12), dp(12), dp(10));
+        sheet.setPadding(dp(10), dp(12), dp(10), dp(12));
         sheet.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(20)));
         sheet.setVisibility(View.GONE);
 
@@ -2705,22 +4476,13 @@ public final class AlphaFloatingOverlayController implements
         tilesRow.addView(screenTile);
         attachScreenshotTile = screenTile;
         updateAttachScreenshotTileState();
+        tilesRow.addView(createAttachTile(ctx, "Search chat", "Search", R.drawable.ic_alpha_lucide_search,
+            this::openSheetSearchBar));
 
         sheet.addView(tilesRow, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-
-        TextView hint = new TextView(ctx);
-        hint.setText("Up to 4 attachments");
-        hint.setTextColor(activePalette.secondary());
-        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
-        hint.setPadding(dp(4), dp(8), dp(4), 0);
-        sheet.addView(hint, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ));
-        attachSheetHint = hint;
         return sheet;
     }
 
@@ -2729,7 +4491,7 @@ public final class AlphaFloatingOverlayController implements
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER);
         tile.setContentDescription(contentDesc);
-        tile.setPadding(dp(6), dp(10), dp(6), dp(10));
+        tile.setPadding(dp(4), dp(10), dp(4), dp(10));
         tile.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(14)));
         tile.setOnClickListener(view -> {
             if (!view.isEnabled()) return;
@@ -2745,8 +4507,9 @@ public final class AlphaFloatingOverlayController implements
         TextView text = new TextView(ctx);
         text.setText(label);
         text.setTextColor(activePalette.ink());
-        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        text.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         text.setTypeface(Typeface.DEFAULT_BOLD);
+        text.setSingleLine(true);
         LinearLayout.LayoutParams textLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
@@ -2755,8 +4518,8 @@ public final class AlphaFloatingOverlayController implements
         tile.addView(text, textLp);
 
         LinearLayout.LayoutParams tileLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tileLp.setMarginStart(dp(3));
-        tileLp.setMarginEnd(dp(3));
+        tileLp.setMarginStart(dp(2));
+        tileLp.setMarginEnd(dp(2));
         tile.setLayoutParams(tileLp);
         return tile;
     }
@@ -2929,22 +4692,176 @@ public final class AlphaFloatingOverlayController implements
         sheetScrim.setBackgroundColor(Color.argb(scaledAlpha, Color.red(base), Color.green(base), Color.blue(base)));
     }
 
-    private void applySheetCardLayout(int layoutHeightPx, AlphaOverlaySheetPhysics.SheetBounds bounds) {
-        if (sheetCard == null) return;
-        int clampedLayoutH = Math.max(1, Math.min(bounds.fullPx(), layoutHeightPx));
-        ViewGroup.LayoutParams lp = sheetCard.getLayoutParams();
-        if (lp != null && lp.height != clampedLayoutH) {
-            lp.height = clampedLayoutH;
-            sheetCard.setLayoutParams(lp);
+    private boolean isSheetWindowFittedAboveIme() {
+        int displayH = appContext.getResources().getDisplayMetrics().heightPixels;
+        return sheetWindowRoot != null
+            && sheetWindowRoot.getHeight() > 0
+            && imeBottomInsetPx > 0
+            && sheetWindowRoot.getHeight() <= Math.max(0, displayH - imeBottomInsetPx + dp(24));
+    }
+
+    private int computeSettledSheetHeightPx(AlphaOverlaySheetPhysics.SheetBounds bounds) {
+        if (sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL) {
+            return bounds.fullPx();
         }
-        float density = appContext.getResources().getDisplayMetrics().density;
-        int radiusPx = AlphaOverlaySheetPhysics.computeTopCornerRadiusPx(clampedLayoutH, bounds, density);
+        int resting = AlphaOverlaySheetPhysics.restingHeightPx(rememberedSheetShare, bounds);
+        if (imeBottomInsetPx > 0) {
+            return Math.min(bounds.fullPx(), Math.max(resting, imeBottomInsetPx + dp(260)));
+        }
+        return resting;
+    }
+
+    private void syncSettledSheetGeometry(AlphaOverlaySheetPhysics.SheetBounds bounds) {
+        syncSheetFullContainerLayout(bounds);
+        if (mode != Mode.SHEET || sheetCard == null || sheetDragging || sheetDismissing || sheetRising) {
+            return;
+        }
+        if (sheetHeightAnimator != null && sheetHeightAnimator.isRunning()) {
+            return;
+        }
+        int desiredH = computeSettledSheetHeightPx(bounds);
+        DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+        float density = dm.density > 0f ? dm.density : 1f;
+        float offsetY = Math.max(0f, (float) (bounds.fullPx() - desiredH));
+        long smoothDur = AlphaOverlayMotion.resolveDuration(appContext, 150L);
+        if (smoothDur > 0L && sheetCard.isLaidOut() && Math.abs(offsetY - sheetCard.getTranslationY()) > dp(12)) {
+            settleSheetToDetent(sheetDetent, desiredH, smoothDur);
+            return;
+        }
+        applySheetGpuOffset(offsetY, bounds, density, computeSheetFloorPx(), false);
+        syncMessagesListFooterClearance(offsetY, bounds);
+    }
+
+    private void syncSheetFullContainerLayout(AlphaOverlaySheetPhysics.SheetBounds bounds) {
+        if (sheetCard == null) return;
+        ViewGroup.LayoutParams lp = sheetCard.getLayoutParams();
+        if (lp != null && lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+            lp.height = ViewGroup.LayoutParams.MATCH_PARENT;
+            sheetCard.setLayoutParams(lp);
+            sheetLayoutParamsUpdateCount++;
+        }
+        boolean windowFittedAboveIme = isSheetWindowFittedAboveIme();
+        int effectiveBottomInset = windowFittedAboveIme ? 0 : Math.max(navBottomInsetPx, imeBottomInsetPx);
+        int targetBottom = effectiveBottomInset + dp(12);
+        if (sheetFooterContainer != null) {
+            if (sheetFooterContainer.getPaddingBottom() != targetBottom) {
+                sheetFooterContainer.setPadding(0, dp(6), 0, targetBottom);
+            }
+        } else if (sheetCard.getPaddingBottom() != targetBottom) {
+            sheetCard.setPadding(dp(16), dp(8), dp(16), targetBottom);
+        }
+    }
+
+    private float computeSheetMaxPinOffsetPx(AlphaOverlaySheetPhysics.SheetBounds bounds) {
+        int restingPinH = Math.min(bounds.halfPx(), AlphaOverlaySheetPhysics.restingHeightPx(rememberedSheetShare, bounds));
+        int pinnedFloorH = Math.max(bounds.minPx(), restingPinH);
+        return Math.max(0f, (float) (bounds.fullPx() - pinnedFloorH));
+    }
+
+    private float computeSheetHeaderStatusClearancePx(int virtualHeightPx, AlphaOverlaySheetPhysics.SheetBounds bounds) {
+        int topPad = computeSheetTopPaddingPx(virtualHeightPx, bounds);
+        return Math.max(0f, (float) (topPad - dp(8)));
+    }
+
+    private void applySheetHeaderClearance(float clearancePx) {
+        if (sheetHeaderRow != null) {
+            sheetHeaderRow.setTranslationY(clearancePx);
+        }
+        if (sheetSearchBar != null) {
+            sheetSearchBar.setTranslationY(clearancePx);
+        }
+        if (leaseBar != null) {
+            leaseBar.setTranslationY(clearancePx);
+        }
+        if (messagesScroll != null) {
+            messagesScroll.setTranslationY(clearancePx);
+        }
+    }
+
+    private void syncMessagesListFooterClearance(float offsetY, AlphaOverlaySheetPhysics.SheetBounds bounds) {
+        if (messagesList == null) return;
+        int fullPx = Math.max(1, bounds.fullPx());
+        float clampedOffset = Math.max(0f, Math.min((float) fullPx, offsetY));
+        int virtualHeightPx = Math.max(0, Math.min(fullPx, Math.round(fullPx - clampedOffset)));
+        float lift = Math.min(clampedOffset, computeSheetMaxPinOffsetPx(bounds));
+        float headerClearance = computeSheetHeaderStatusClearancePx(virtualHeightPx, bounds);
+        int nextBottomPad = dp(10) + Math.round(lift + headerClearance);
+        if (messagesList.getPaddingBottom() != nextBottomPad) {
+            messagesList.setPadding(0, dp(4), 0, nextBottomPad);
+        }
+    }
+
+    private void revealDockBehindDismissingSheet() {
+        if (mode != Mode.SHEET || rootView == null || isWindowHiddenPassThrough()) return;
+        if (pillRingFrame != null) {
+            pillRingFrame.animate().cancel();
+            pillRingFrame.setAlpha(1f);
+            pillRingFrame.setTranslationY(0f);
+            pillRingFrame.setVisibility(View.VISIBLE);
+        }
+        if (layoutParams != null && activeWindowManager != null) {
+            int passthroughFlags = layoutParams.flags
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            if (layoutParams.flags != passthroughFlags) {
+                layoutParams.flags = passthroughFlags;
+                try {
+                    activeWindowManager.updateViewLayout(rootView, layoutParams);
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        if (rootView.getVisibility() != View.VISIBLE) {
+            rootView.setVisibility(View.VISIBLE);
+        }
+    }
+
+    private void applySheetGpuOffset(
+        float offsetY,
+        AlphaOverlaySheetPhysics.SheetBounds bounds,
+        float density,
+        int floorPx,
+        boolean updateScrim
+    ) {
+        if (sheetCard == null) return;
+        int fullPx = Math.max(1, bounds.fullPx());
+        float clampedOffset = Math.max(0f, Math.min((float) fullPx, offsetY));
+        int virtualHeightPx = Math.max(0, Math.min(fullPx, Math.round(fullPx - clampedOffset)));
+        currentSheetHeightPx = virtualHeightPx;
+        sheetCard.setTranslationY(clampedOffset);
+        sheetCard.setAlpha(1f);
+        float maxPinOffset = computeSheetMaxPinOffsetPx(bounds);
+        float footerLift = Math.min(clampedOffset, maxPinOffset);
+        if (sheetFooterContainer != null) {
+            sheetFooterContainer.setTranslationY(-footerLift);
+        }
+        int radiusPx = AlphaOverlaySheetPhysics.computeTopCornerRadiusPx(virtualHeightPx, bounds, density);
         int strokePx = radiusPx > 0 ? dp(1) : 0;
         updateSheetCardBackground(activePalette.sheetSurface(), activePalette.border(), strokePx, radiusPx);
-        int targetTop = computeSheetTopPaddingPx(clampedLayoutH, bounds);
-        int targetBottom = Math.max(navBottomInsetPx, imeBottomInsetPx) + dp(12);
-        if (sheetCard.getPaddingTop() != targetTop || sheetCard.getPaddingBottom() != targetBottom) {
-            sheetCard.setPadding(dp(16), targetTop, dp(16), targetBottom);
+        if (sheetCardBg != null) {
+            sheetCardBg.setAlpha(255);
+        }
+        applySheetHeaderClearance(computeSheetHeaderStatusClearancePx(virtualHeightPx, bounds));
+        if (sheetHeaderRow != null) {
+            sheetHeaderRow.setAlpha(1f);
+        }
+        if (messagesScroll != null) {
+            messagesScroll.setAlpha(1f);
+        }
+        if (updateScrim) {
+            if (clampedOffset <= maxPinOffset) {
+                applyScrimBackdropAlpha(1f);
+                if (mode == Mode.SHEET && rootView != null && rootView.getVisibility() == View.VISIBLE) {
+                    hideDockWindowBehindSheet();
+                }
+            } else {
+                float tailSpan = Math.max(1f, fullPx - maxPinOffset);
+                float dismissProgress = Math.max(0f, Math.min(1f, (clampedOffset - maxPinOffset) / tailSpan));
+                applyScrimBackdropAlpha(1f - dismissProgress);
+                if (clampedOffset > maxPinOffset + dp(8)) {
+                    revealDockBehindDismissingSheet();
+                }
+            }
         }
     }
 
@@ -2954,19 +4871,8 @@ public final class AlphaFloatingOverlayController implements
         float density,
         int floorPx
     ) {
-        if (sheetCard == null) return;
-        int clampedVirtual = Math.max(0, Math.min(bounds.fullPx(), virtualHeightPx));
-        currentSheetHeightPx = clampedVirtual;
-        int minLayoutH = computeSheetMinLayoutHeightPx(bounds, floorPx);
-        int layoutH = Math.max(minLayoutH, clampedVirtual);
-        float slideDownPx = clampedVirtual < minLayoutH ? (minLayoutH - clampedVirtual) : 0f;
-        float collapseShare = AlphaOverlaySheetPhysics.computeCollapseShare(clampedVirtual, floorPx, bounds, density);
-        float cardAlpha = Math.max(0.25f, 1f - collapseShare * 0.75f);
-        float scrimAlpha = Math.max(0.15f, 1f - collapseShare * 0.85f);
-        applySheetCardLayout(layoutH, bounds);
-        sheetCard.setTranslationY(slideDownPx);
-        sheetCard.setAlpha(cardAlpha);
-        applyScrimBackdropAlpha(scrimAlpha);
+        float offsetY = Math.max(0f, (float) (bounds.fullPx() - virtualHeightPx));
+        applySheetGpuOffset(offsetY, bounds, density, floorPx, true);
     }
 
     private static void addRawMovement(VelocityTracker tracker, MotionEvent event) {
@@ -2979,8 +4885,10 @@ public final class AlphaFloatingOverlayController implements
 
     private final class SheetDragController {
         private float downRawY;
+        private float dragOriginRawY;
         private int startHeightPx;
         private boolean dragging;
+        private boolean interruptedMotion;
         private VelocityTracker velocityTracker;
 
         boolean begin(MotionEvent event) {
@@ -2989,15 +4897,14 @@ public final class AlphaFloatingOverlayController implements
 
         boolean beginFromPoint(float originRawY, MotionEvent event) {
             if (mode != Mode.SHEET || sheetCard == null || sheetDismissing || event == null) return false;
+            interruptedMotion = sheetRising || (sheetHeightAnimator != null && sheetHeightAnimator.isRunning());
             cancelSheetHeightAnimator();
+            sheetRising = false;
             sheetCard.animate().cancel();
             AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
             downRawY = originRawY;
-            int rendered = sheetCard.getLayoutParams() != null && sheetCard.getLayoutParams().height > 0
-                ? sheetCard.getLayoutParams().height
-                : sheetCard.getHeight();
-            if (rendered <= 0) rendered = currentSheetHeightPx;
-            startHeightPx = Math.max(0, Math.round(rendered - Math.max(0f, sheetCard.getTranslationY())));
+            dragOriginRawY = originRawY;
+            startHeightPx = Math.max(0, Math.min(bounds.fullPx(), Math.round(bounds.fullPx() - Math.max(0f, sheetCard.getTranslationY()))));
             if (startHeightPx <= 0) startHeightPx = bounds.halfPx();
             dragging = false;
             if (velocityTracker != null) velocityTracker.recycle();
@@ -3014,19 +4921,24 @@ public final class AlphaFloatingOverlayController implements
             AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
             int floorPx = computeSheetFloorPx();
             addRawMovement(velocityTracker, event);
-            float dy = event.getRawY() - downRawY;
-            if (!allowUpward && dy < 0f) {
-                dy = 0f;
+            float rawDy = event.getRawY() - downRawY;
+            if (!allowUpward && rawDy < 0f) {
+                rawDy = 0f;
             }
-            if (!dragging && Math.abs(dy) >= slopPx) {
+            if (!dragging && Math.abs(rawDy) >= slopPx) {
                 dragging = true;
                 sheetDragging = true;
+                dragOriginRawY = downRawY + Math.signum(rawDy) * slopPx;
                 closeAttachMediaSheet();
                 closeExpandedMessageActions();
                 hideSoftKeyboard();
             }
             if (dragging) {
-                int nextHeight = AlphaOverlaySheetPhysics.computeDragHeightPx(startHeightPx, dy, bounds);
+                float effectiveDy = event.getRawY() - dragOriginRawY;
+                if (!allowUpward && effectiveDy < 0f) {
+                    effectiveDy = 0f;
+                }
+                int nextHeight = AlphaOverlaySheetPhysics.computeDragHeightPx(startHeightPx, effectiveDy, bounds);
                 applySheetDragState(nextHeight, bounds, density, floorPx);
             }
             return true;
@@ -3046,19 +4958,24 @@ public final class AlphaFloatingOverlayController implements
                 velocityTracker = null;
             }
             boolean wasDragging = dragging;
+            boolean wasInterrupted = interruptedMotion;
             dragging = false;
+            interruptedMotion = false;
             sheetDragging = false;
             if (sheetDismissing) return true;
             if (!wasDragging) {
-                if (allowTapToggle && event != null && event.getActionMasked() == MotionEvent.ACTION_UP) {
+                if (allowTapToggle && !wasInterrupted && event != null && event.getActionMasked() == MotionEvent.ACTION_UP) {
                     toggleSheetDetent();
+                } else {
+                    int settledH = computeSettledSheetHeightPx(bounds);
+                    if (wasInterrupted || Math.abs(currentSheetHeightPx - settledH) > dp(4) || currentScrimAlphaFraction < 0.99f) {
+                        settleSheetToDetent(sheetDetent, settledH);
+                    }
                 }
                 return true;
             }
             if (event != null && event.getActionMasked() == MotionEvent.ACTION_CANCEL) {
-                settleSheetToDetent(sheetDetent, sheetDetent == AlphaOverlaySheetPhysics.SheetDetent.FULL
-                    ? bounds.fullPx()
-                    : AlphaOverlaySheetPhysics.restingHeightPx(rememberedSheetShare, bounds));
+                settleSheetToDetent(sheetDetent, computeSettledSheetHeightPx(bounds));
                 return true;
             }
             AlphaOverlaySheetPhysics.Landing landing = AlphaOverlaySheetPhysics.resolveLanding(
@@ -3072,7 +4989,7 @@ public final class AlphaFloatingOverlayController implements
             if (landing.detent() == AlphaOverlaySheetPhysics.SheetDetent.COLLAPSED) {
                 animateSheetCollapseAndClose(velocityY);
             } else {
-                if (landing.detent() == AlphaOverlaySheetPhysics.SheetDetent.HALF && landing.keptShare() > 0f) {
+                if (landing.detent() == AlphaOverlaySheetPhysics.SheetDetent.HALF) {
                     rememberedSheetShare = landing.keptShare();
                 }
                 settleSheetToDetent(landing.detent(), landing.targetHeightPx());
@@ -3082,6 +4999,7 @@ public final class AlphaFloatingOverlayController implements
 
         void reset() {
             dragging = false;
+            interruptedMotion = false;
             if (velocityTracker != null) {
                 velocityTracker.recycle();
                 velocityTracker = null;
@@ -3103,6 +5021,10 @@ public final class AlphaFloatingOverlayController implements
 
     private void handleSheetBackAction() {
         if (mode != Mode.SHEET || sheetDismissing) return;
+        if (sheetSearchBar != null && sheetSearchBar.getVisibility() == View.VISIBLE) {
+            closeSheetSearchBar(true);
+            return;
+        }
         if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) {
             closeAttachMediaSheet();
             return;
@@ -3126,53 +5048,72 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void settleSheetToDetent(AlphaOverlaySheetPhysics.SheetDetent targetDetent, int targetHeightPx) {
+        settleSheetToDetent(targetDetent, targetHeightPx, AlphaOverlayMotion.DURATION_SHEET_SETTLE_MS);
+    }
+
+    private void settleSheetToDetent(AlphaOverlaySheetPhysics.SheetDetent targetDetent, int targetHeightPx, long normalDurationMs) {
         if (sheetDismissing) return;
         sheetDetent = targetDetent;
+        sheetRising = false;
         updateSheetDetentUi();
         AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
         int clampedTarget = Math.max(bounds.minPx(), Math.min(bounds.fullPx(), targetHeightPx));
+        float targetOffsetY = Math.max(0f, (float) (bounds.fullPx() - clampedTarget));
         cancelSheetHeightAnimator();
         if (sheetCard != null) sheetCard.animate().cancel();
-        long duration = AlphaOverlayMotion.resolveDuration(appContext, AlphaOverlayMotion.DURATION_SHEET_SETTLE_MS);
-        int startLayoutH = sheetCard != null && sheetCard.getLayoutParams() != null && sheetCard.getLayoutParams().height > 0
-            ? sheetCard.getLayoutParams().height
-            : (currentSheetHeightPx > 0 ? currentSheetHeightPx : bounds.halfPx());
-        float startTransY = sheetCard == null ? 0f : sheetCard.getTranslationY();
-        float startAlpha = sheetCard == null ? 1f : sheetCard.getAlpha();
+        long duration = AlphaOverlayMotion.resolveDuration(appContext, normalDurationMs);
+        float startOffsetY = sheetCard == null
+            ? targetOffsetY
+            : Math.max(0f, Math.min((float) bounds.fullPx(), sheetCard.getTranslationY()));
         float startScrim = currentScrimAlphaFraction;
-        boolean alreadyAtTarget = Math.abs(clampedTarget - startLayoutH) < 2
-            && Math.abs(startTransY) < 1f
-            && Math.abs(1f - startAlpha) < 0.01f
+        DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+        float density = dm.density > 0f ? dm.density : 1f;
+        int floorPx = computeSheetFloorPx();
+        boolean alreadyAtTarget = Math.abs(targetOffsetY - startOffsetY) < 1.5f
             && Math.abs(1f - startScrim) < 0.01f;
         if (sheetCard == null || duration <= 0L || alreadyAtTarget) {
-            currentSheetHeightPx = clampedTarget;
-            if (sheetCard != null) {
-                applySheetCardLayout(clampedTarget, bounds);
-                sheetCard.setTranslationY(0f);
-                sheetCard.setAlpha(1f);
-            }
+            applySheetGpuOffset(targetOffsetY, bounds, density, floorPx, false);
             applyScrimBackdropAlpha(1f);
+            syncMessagesListFooterClearance(targetOffsetY, bounds);
+            if (mode == Mode.SHEET) {
+                hideDockWindowBehindSheet();
+            }
             return;
         }
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(duration);
-        animator.setInterpolator(AlphaOverlayMotion.sheetSettleInterpolator());
+        animator.setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator());
         animator.addUpdateListener(anim -> {
             float f = (Float) anim.getAnimatedValue();
-            int h = Math.round(startLayoutH + (clampedTarget - startLayoutH) * f);
-            float ty = startTransY * (1f - f);
-            currentSheetHeightPx = Math.max(0, Math.round(h - Math.max(0f, ty)));
-            if (sheetCard != null) {
-                applySheetCardLayout(h, bounds);
-                sheetCard.setTranslationY(ty);
-                sheetCard.setAlpha(startAlpha + (1f - startAlpha) * f);
-            }
+            AlphaOverlaySheetPhysics.SheetBounds liveBounds = computeSheetBounds();
+            int liveTargetH = computeSettledSheetHeightPx(liveBounds);
+            float liveTargetOffset = Math.max(0f, (float) (liveBounds.fullPx() - liveTargetH));
+            float nextOffset = startOffsetY + (liveTargetOffset - startOffsetY) * f;
+            applySheetGpuOffset(nextOffset, liveBounds, density, floorPx, false);
             applyScrimBackdropAlpha(startScrim + (1f - startScrim) * f);
         });
         animator.addListener(new AnimatorListenerAdapter() {
+            private boolean cancelled;
+
+            @Override public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+                if (sheetHeightAnimator == animator) {
+                    sheetHeightAnimator = null;
+                }
+            }
+
             @Override public void onAnimationEnd(Animator animation) {
                 if (sheetHeightAnimator == animator) {
                     sheetHeightAnimator = null;
+                }
+                if (!cancelled && mode == Mode.SHEET && !sheetDismissing) {
+                    AlphaOverlaySheetPhysics.SheetBounds liveBounds = computeSheetBounds();
+                    int liveTargetH = computeSettledSheetHeightPx(liveBounds);
+                    float liveTargetOffset = Math.max(0f, (float) (liveBounds.fullPx() - liveTargetH));
+                    applySheetGpuOffset(liveTargetOffset, liveBounds, density, floorPx, false);
+                    applyScrimBackdropAlpha(1f);
+                    syncMessagesListFooterClearance(liveTargetOffset, liveBounds);
+                    hideDockWindowBehindSheet();
                 }
             }
         });
@@ -3188,6 +5129,7 @@ public final class AlphaFloatingOverlayController implements
         if (mode != Mode.SHEET || sheetDismissing) return;
         sheetDismissing = true;
         sheetDragging = false;
+        sheetRising = false;
         sheetDragController.reset();
         cancelSheetHeightAnimator();
         if (sheetCard != null) sheetCard.animate().cancel();
@@ -3197,45 +5139,37 @@ public final class AlphaFloatingOverlayController implements
 
         AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
         long baseDuration = AlphaOverlayMotion.resolveDuration(appContext, AlphaOverlayMotion.DURATION_SHEET_DISMISS_MS);
-        if (sheetCard == null || baseDuration <= 0L || currentSheetHeightPx <= dp(4)) {
+        float targetOffsetY = (float) Math.max(1, bounds.fullPx());
+        float startOffsetY = sheetCard == null
+            ? targetOffsetY
+            : Math.max(0f, Math.min(targetOffsetY, sheetCard.getTranslationY()));
+        float remainingPx = targetOffsetY - startOffsetY;
+        if (sheetCard == null || baseDuration <= 0L || remainingPx <= dp(12)) {
             finishSheetDismissImmediately();
             return;
         }
 
-        int renderedH = sheetCard.getLayoutParams() != null && sheetCard.getLayoutParams().height > 0
-            ? sheetCard.getLayoutParams().height
-            : sheetCard.getHeight();
-        if (renderedH <= 0) {
-            renderedH = bounds.halfPx();
-        }
-        float startTranslationY = Math.max(0f, sheetCard.getTranslationY());
-        float targetTranslationY = renderedH + dp(16);
-        float remainingPx = targetTranslationY - startTranslationY;
-        if (remainingPx <= dp(20)) {
-            finishSheetDismissImmediately();
-            return;
-        }
-
-        float startAlpha = sheetCard.getAlpha();
+        revealDockBehindDismissingSheet();
         float startScrim = currentScrimAlphaFraction;
-        float remainingFraction = Math.min(1f, remainingPx / Math.max(1f, (float) renderedH));
+        float remainingFraction = Math.min(1f, remainingPx / Math.max(1f, (float) bounds.halfPx()));
         float safeVelocity = Float.isFinite(releaseVelocityYPxPerSec) ? Math.max(0f, releaseVelocityYPxPerSec) : 0f;
-        long duration = Math.round(baseDuration * (0.55f + 0.45f * remainingFraction));
+        long duration = Math.round(baseDuration * (0.60f + 0.40f * remainingFraction));
         if (safeVelocity > 0f) {
-            long velocityDuration = Math.round((remainingPx / safeVelocity) * 1000f * 1.35f);
+            long velocityDuration = Math.round((remainingPx / safeVelocity) * 1000f * 1.25f);
             duration = Math.min(duration, Math.max(120L, velocityDuration));
         }
         duration = Math.max(120L, Math.min(baseDuration, duration));
+        DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+        float density = dm.density > 0f ? dm.density : 1f;
+        int floorPx = computeSheetFloorPx();
 
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(duration);
-        animator.setInterpolator(AlphaOverlayMotion.sheetSettleInterpolator());
+        animator.setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator());
         animator.addUpdateListener(anim -> {
             float f = (Float) anim.getAnimatedValue();
-            if (sheetCard != null) {
-                sheetCard.setTranslationY(startTranslationY + remainingPx * f);
-                sheetCard.setAlpha(Math.max(0f, startAlpha * (1f - f)));
-            }
+            float nextOffset = startOffsetY + remainingPx * f;
+            applySheetGpuOffset(nextOffset, bounds, density, floorPx, false);
             applyScrimBackdropAlpha(Math.max(0f, startScrim * (1f - f)));
         });
         animator.addListener(new AnimatorListenerAdapter() {
@@ -3262,12 +5196,26 @@ public final class AlphaFloatingOverlayController implements
 
     private void finishSheetDismissImmediately() {
         sheetDismissing = false;
+        sheetRising = false;
         if (sheetScrim != null) {
             sheetScrim.setVisibility(View.GONE);
         }
         if (sheetCard != null) {
             sheetCard.setTranslationY(0f);
             sheetCard.setAlpha(1f);
+        }
+        if (sheetFooterContainer != null) {
+            sheetFooterContainer.setTranslationY(0f);
+        }
+        applySheetHeaderClearance(0f);
+        if (sheetHeaderRow != null) {
+            sheetHeaderRow.setAlpha(1f);
+        }
+        if (messagesScroll != null) {
+            messagesScroll.setAlpha(1f);
+        }
+        if (sheetCardBg != null) {
+            sheetCardBg.setAlpha(255);
         }
         applyScrimBackdropAlpha(1f);
         collapseSheet();
@@ -3288,32 +5236,51 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void expandSheet(String initialQuery, boolean startVoice) {
-        expandSheet(initialQuery, startVoice ? PillAction.TALK : PillAction.OPEN);
+        expandSheet(initialQuery, startVoice ? PillAction.TALK : PillAction.OPEN, null);
     }
 
     private void expandSheet(String initialQuery, PillAction action) {
+        expandSheet(initialQuery, action, null);
+    }
+
+    private void expandSheet(String initialQuery, PillAction action, AlphaOverlayChatClient.ScreenSnapshot openingScreen) {
         if (rootView == null) return;
         sheetDismissing = false;
         sheetDragging = false;
+        sheetRising = false;
         sheetDragController.reset();
         cancelSheetHeightAnimator();
         if (sheetCard != null) sheetCard.animate().cancel();
         refreshThemePalette();
         refreshSeeScreenPreference();
-        capturedScreen = chatClient.captureUnderlyingScreen();
+        capturedScreen = seeScreenEnabled && openingScreen != null && openingScreen.prepared != null
+            ? openingScreen : chatClient.captureUnderlyingScreen(seeScreenEnabled);
         sheetDetent = AlphaOverlaySheetPhysics.SheetDetent.HALF;
         AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
         int targetHeight = AlphaOverlaySheetPhysics.restingHeightPx(rememberedSheetShare, bounds);
-        currentSheetHeightPx = targetHeight;
-        applySheetCardLayout(targetHeight, bounds);
-        if (sheetCard != null) {
-            sheetCard.setTranslationY(0f);
-            sheetCard.setAlpha(1f);
+        syncSheetFullContainerLayout(bounds);
+        DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+        float density = dm.density > 0f ? dm.density : 1f;
+        int floorPx = computeSheetFloorPx();
+        long riseDuration = AlphaOverlayMotion.resolveDuration(appContext, SHEET_RISE_DURATION_MS);
+        float targetOffsetY = Math.max(0f, (float) (bounds.fullPx() - targetHeight));
+        if (riseDuration > 0L) {
+            sheetRising = true;
+            applySheetGpuOffset((float) bounds.fullPx(), bounds, density, floorPx, false);
+            if (sheetCard != null && dm.heightPixels > bounds.fullPx()) {
+                sheetCard.setTranslationY((float) dm.heightPixels);
+            }
+            applyScrimBackdropAlpha(0f);
+        } else {
+            applySheetGpuOffset(targetOffsetY, bounds, density, floorPx, false);
+            applyScrimBackdropAlpha(1f);
+            syncMessagesListFooterClearance(targetOffsetY, bounds);
         }
-        applyScrimBackdropAlpha(1f);
         updateSheetDetentUi();
-        setMode(Mode.SHEET, action == PillAction.TYPE);
-        animateSheetRise();
+        boolean wantsKeyboard = action == PillAction.TYPE && !isSheetTalkVoiceActive();
+        pendingFocusKeyboard = wantsKeyboard;
+        setMode(Mode.SHEET, wantsKeyboard);
+        animateSheetRise(targetHeight);
         updatePrivacyBadge();
         renderPendingAttachmentsStrip();
         renderQuoteEditBar();
@@ -3326,14 +5293,90 @@ public final class AlphaFloatingOverlayController implements
             inputField.setSelection(initialQuery.length());
         }
         if (action == PillAction.TALK) {
+            clearPendingKeyboardFocus();
             startSheetVoiceMode();
-        } else if (action == PillAction.TYPE && inputField != null && !isSheetTalkVoiceActive()) {
-            inputField.requestFocus();
-            showSoftKeyboard(inputField);
-        } else if (sheetCard != null) {
-            sheetCard.setFocusableInTouchMode(true);
-            sheetCard.requestFocus();
+        } else if (wantsKeyboard && inputField != null) {
+            requestSheetKeyboardFocus();
+        } else {
+            clearPendingKeyboardFocus();
+            if (sheetCard != null) {
+                sheetCard.setFocusableInTouchMode(true);
+                sheetCard.requestFocus();
+            }
         }
+    }
+
+    private void requestSheetKeyboardFocus() {
+        View sheetHost = activeSheetHostView();
+        if (!pendingFocusKeyboard || inputField == null || sheetHost == null) return;
+        detachKeyboardFocusObservers();
+        ViewTreeObserver vto = sheetHost.getViewTreeObserver();
+        if (vto != null && vto.isAlive()) {
+            ViewTreeObserver.OnWindowFocusChangeListener listener = hasFocus -> {
+                if (hasFocus && pendingFocusKeyboard && mode == Mode.SHEET) {
+                    deliverSheetKeyboardFocusNow(false);
+                }
+            };
+            sheetWindowFocusListener = listener;
+            vto.addOnWindowFocusChangeListener(listener);
+        }
+        if (sheetHost.hasWindowFocus()) {
+            inputField.post(() -> deliverSheetKeyboardFocusNow(false));
+        }
+        Runnable fallback = () -> {
+            pendingKeyboardFallbackTask = null;
+            if (pendingFocusKeyboard && mode == Mode.SHEET) {
+                deliverSheetKeyboardFocusNow(true);
+            }
+        };
+        pendingKeyboardFallbackTask = fallback;
+        mainHandler.postDelayed(fallback, 60L);
+    }
+
+    private void deliverSheetKeyboardFocusNow(boolean isFallback) {
+        if (!pendingFocusKeyboard || mode != Mode.SHEET || inputField == null) {
+            clearPendingKeyboardFocus();
+            return;
+        }
+        inputField.setFocusableInTouchMode(true);
+        inputField.requestFocus();
+        InputMethodManager imm = appContext.getSystemService(InputMethodManager.class);
+        boolean shown = imm != null && imm.showSoftInput(inputField, InputMethodManager.SHOW_IMPLICIT);
+        if (shown || !isFallback) {
+            if (shown) {
+                clearPendingKeyboardFocus();
+            }
+        } else {
+            clearPendingKeyboardFocus();
+            if (imm != null) {
+                inputField.postDelayed(() -> {
+                    if (mode == Mode.SHEET && inputField != null) {
+                        inputField.requestFocus();
+                        imm.showSoftInput(inputField, InputMethodManager.SHOW_IMPLICIT);
+                    }
+                }, 80L);
+            }
+        }
+    }
+
+    private void detachKeyboardFocusObservers() {
+        if (pendingKeyboardFallbackTask != null) {
+            mainHandler.removeCallbacks(pendingKeyboardFallbackTask);
+            pendingKeyboardFallbackTask = null;
+        }
+        View sheetHost = activeSheetHostView();
+        if (sheetWindowFocusListener != null && sheetHost != null) {
+            ViewTreeObserver vto = sheetHost.getViewTreeObserver();
+            if (vto != null && vto.isAlive()) {
+                vto.removeOnWindowFocusChangeListener(sheetWindowFocusListener);
+            }
+            sheetWindowFocusListener = null;
+        }
+    }
+
+    private void clearPendingKeyboardFocus() {
+        pendingFocusKeyboard = false;
+        detachKeyboardFocusObservers();
     }
 
     private void toggleCurrentVoice() {
@@ -3351,36 +5394,70 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
-    private void animateSheetRise() {
-        if (sheetCard == null) return;
-        cancelSheetHeightAnimator();
-        sheetCard.animate().cancel();
-        long duration = AlphaOverlayMotion.resolveDuration(appContext, AlphaOverlayMotion.DURATION_SHEET_RISE_MS);
-        if (duration <= 0L) {
-            sheetCard.setTranslationY(0f);
-            sheetCard.setAlpha(1f);
-            applyScrimBackdropAlpha(1f);
+    private void animateSheetRise(int targetHeightPx) {
+        if (sheetCard == null) {
+            sheetRising = false;
             return;
         }
-        float startOffset = dp(44);
-        sheetCard.setTranslationY(startOffset);
-        sheetCard.setAlpha(0f);
-        applyScrimBackdropAlpha(0f);
+        cancelSheetHeightAnimator();
+        sheetCard.animate().cancel();
+        AlphaOverlaySheetPhysics.SheetBounds initialBounds = computeSheetBounds();
+        int clampedTargetH = targetHeightPx > 0
+            ? Math.max(initialBounds.minPx(), Math.min(initialBounds.fullPx(), targetHeightPx))
+            : initialBounds.halfPx();
+        long duration = AlphaOverlayMotion.resolveDuration(appContext, SHEET_RISE_DURATION_MS);
+        DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+        float density = dm.density > 0f ? dm.density : 1f;
+        int floorPx = computeSheetFloorPx();
+        if (duration <= 0L) {
+            sheetRising = false;
+            float settledOffset = Math.max(0f, (float) (initialBounds.fullPx() - clampedTargetH));
+            applySheetGpuOffset(settledOffset, initialBounds, density, floorPx, false);
+            applyScrimBackdropAlpha(1f);
+            syncMessagesListFooterClearance(settledOffset, initialBounds);
+            return;
+        }
+        sheetRising = true;
+        final int coverThresholdPx = dp(76);
         ValueAnimator animator = ValueAnimator.ofFloat(0f, 1f);
         animator.setDuration(duration);
-        animator.setInterpolator(AlphaOverlayMotion.sheetSettleInterpolator());
+        animator.setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator());
         animator.addUpdateListener(anim -> {
             float f = (Float) anim.getAnimatedValue();
-            if (sheetCard != null) {
-                sheetCard.setTranslationY(startOffset * (1f - f));
-                sheetCard.setAlpha(f);
-            }
+            AlphaOverlaySheetPhysics.SheetBounds liveBounds = computeSheetBounds();
+            int liveTargetH = computeSettledSheetHeightPx(liveBounds);
+            float liveTargetOffset = Math.max(0f, (float) (liveBounds.fullPx() - liveTargetH));
+            float nextOffset = liveBounds.fullPx() + (liveTargetOffset - liveBounds.fullPx()) * f;
+            applySheetGpuOffset(nextOffset, liveBounds, density, floorPx, false);
             applyScrimBackdropAlpha(f);
+            if (liveBounds.fullPx() - nextOffset >= coverThresholdPx && mode == Mode.SHEET) {
+                hideDockWindowBehindSheet();
+            }
         });
         animator.addListener(new AnimatorListenerAdapter() {
-            @Override public void onAnimationEnd(Animator animation) {
+            private boolean cancelled;
+
+            @Override public void onAnimationCancel(Animator animation) {
+                cancelled = true;
+                sheetRising = false;
                 if (sheetHeightAnimator == animator) {
                     sheetHeightAnimator = null;
+                }
+            }
+
+            @Override public void onAnimationEnd(Animator animation) {
+                sheetRising = false;
+                if (sheetHeightAnimator == animator) {
+                    sheetHeightAnimator = null;
+                }
+                if (!cancelled && mode == Mode.SHEET && sheetCard != null) {
+                    AlphaOverlaySheetPhysics.SheetBounds liveBounds = computeSheetBounds();
+                    int liveTargetH = computeSettledSheetHeightPx(liveBounds);
+                    float liveTargetOffset = Math.max(0f, (float) (liveBounds.fullPx() - liveTargetH));
+                    applySheetGpuOffset(liveTargetOffset, liveBounds, density, floorPx, false);
+                    applyScrimBackdropAlpha(1f);
+                    syncMessagesListFooterClearance(liveTargetOffset, liveBounds);
+                    hideDockWindowBehindSheet();
                 }
             }
         });
@@ -3539,16 +5616,10 @@ public final class AlphaFloatingOverlayController implements
         if (opening) {
             hideSoftKeyboard();
             closeExpandedMessageActions();
-            if (attachSheetHint != null) {
-                int used = pendingAttachments.size();
-                attachSheetHint.setText(used > 0
-                    ? used + " of " + AlphaOverlayAttachments.MAX_ATTACHMENTS + " attachments"
-                    : "Up to " + AlphaOverlayAttachments.MAX_ATTACHMENTS + " attachments");
-            }
             updateAttachScreenshotTileState();
             attachMediaSheet.animate().cancel();
             attachMediaSheet.setVisibility(View.VISIBLE);
-            long dur = AlphaOverlayMotion.resolveDuration(appContext, AlphaOverlayMotion.DURATION_FAST_MS);
+            long dur = AlphaOverlayMotion.resolveDuration(appContext, PANEL_TRANSITION_DURATION_MS);
             if (dur > 0L) {
                 attachMediaSheet.setAlpha(0f);
                 attachMediaSheet.setTranslationY(dp(8));
@@ -3557,22 +5628,38 @@ public final class AlphaFloatingOverlayController implements
                     .translationY(0f)
                     .setDuration(dur)
                     .setInterpolator(AlphaOverlayMotion.standardInterpolator())
+                    .withLayer()
+                    .setListener(new AnimatorListenerAdapter() {
+                        @Override public void onAnimationEnd(Animator animation) {
+                            if (attachMediaSheet != null) {
+                                attachMediaSheet.animate().setListener(null);
+                                attachMediaSheet.setAlpha(1f);
+                                attachMediaSheet.setTranslationY(0f);
+                            }
+                        }
+
+                        @Override public void onAnimationCancel(Animator animation) {
+                            if (attachMediaSheet != null) {
+                                attachMediaSheet.animate().setListener(null);
+                                attachMediaSheet.setAlpha(1f);
+                                attachMediaSheet.setTranslationY(0f);
+                            }
+                        }
+                    })
                     .start();
             } else {
                 attachMediaSheet.setAlpha(1f);
                 attachMediaSheet.setTranslationY(0f);
             }
         } else {
-            attachMediaSheet.animate().cancel();
-            attachMediaSheet.setAlpha(1f);
-            attachMediaSheet.setTranslationY(0f);
-            attachMediaSheet.setVisibility(View.GONE);
+            closeAttachMediaSheet();
         }
     }
 
     private void closeAttachMediaSheet() {
         if (attachMediaSheet != null && attachMediaSheet.getVisibility() == View.VISIBLE) {
             attachMediaSheet.animate().cancel();
+            attachMediaSheet.animate().setListener(null);
             attachMediaSheet.setAlpha(1f);
             attachMediaSheet.setTranslationY(0f);
             attachMediaSheet.setVisibility(View.GONE);
@@ -3759,7 +5846,14 @@ public final class AlphaFloatingOverlayController implements
 
     private void handleDockStopClicked() {
         if (controlActive) {
+            if (stoppingControl) return;
+            stoppingControl = true;
+            controlStopOutcome = null;
+            updatePillAppearance();
             chatClient.cancelControl();
+            if (turnInFlight) {
+                cancelActiveTurnAndResetUi();
+            }
             return;
         }
         boolean cancelledTurn = false;
@@ -3769,10 +5863,22 @@ public final class AlphaFloatingOverlayController implements
         }
         if (isVoiceSessionActive() || !cancelledTurn) {
             readingAloudMessageId = "";
+            voiceListening = false;
+            voicePaused = false;
+            voiceTranscribing = false;
+            voiceSpeaking = false;
+            voicePartialText = "";
+            stopBreathingRingAnimator();
             updateMessageReadAloudUi();
             clearVoiceInterimBubble();
             chatClient.stopActiveVoiceSession();
+            AlphaFloatingOverlayService.updateVoiceForegroundState(appContext, false, false);
             updateSheetComposerMode();
+            if (mode == Mode.VOICE_ACTIVE) {
+                setMode(restingMode(), false);
+            } else {
+                updatePillAppearance();
+            }
         }
     }
 
@@ -3780,8 +5886,9 @@ public final class AlphaFloatingOverlayController implements
         uiTurnEpoch.incrementAndGet();
         chatClient.cancelActiveTurn();
         turnInFlight = false;
-        finishScreenReview(false);
+        finishCoreScreenReview();
         if (activeAssistantBubble != null) {
+            clearAssistantProgress(activeAssistantEntry);
             activeAssistantBubble.setShimmerActive(false, false);
             activeAssistantBubble.setText("Stopped.");
             activeAssistantBubble.setTextColor(activePalette.secondary());
@@ -3829,8 +5936,9 @@ public final class AlphaFloatingOverlayController implements
         if (!editTargetId.isEmpty()) {
             rewindMessagesFromEditTarget(editTargetId);
         }
-
         uiTurnEpoch.incrementAndGet();
+        clearLeasePrompt();
+        pruneAbandonedLocalReviewCards();
         turnInFlight = true;
         inputField.setText("");
         appendMessageEntry(true, text, false, sentQuote, sentAttachments);
@@ -3841,21 +5949,36 @@ public final class AlphaFloatingOverlayController implements
         updatePillAppearance();
         scrollToLatestMessage();
         AlphaVoiceInteractionSession.CoreAssistVisit visit = coreAssistVisit;
-        AlphaOverlayChatClient.NotesReader notes = visit == null ? null : reply ->
+        AlphaOverlayChatClient.NotesReader notes = visit == null ? null : (current, reply) ->
             mainHandler.post(() -> {
-                if (coreAssistVisit != visit || mode != Mode.SHEET || !seeScreenEnabled || rootView == null || !rootView.isShown()) {
+                View sheetHost = activeSheetHostView();
+                if (!current.getAsBoolean() || coreAssistVisit != visit || mode != Mode.SHEET
+                    || !seeScreenEnabled || sheetHost == null || !sheetHost.isShown()) {
                     reply.accept(null);
                     return;
                 }
                 visit.describe(description -> reply.accept(description == null ? null
                     : new AlphaNativeScreen.Description(description.metadata(), description.summary(),
-                        () -> seeScreenEnabled && coreAssistVisit == visit && description.current().getAsBoolean())));
+                        () -> current.getAsBoolean() && seeScreenEnabled && coreAssistVisit == visit && description.current().getAsBoolean())));
             });
         AlphaOverlayChatClient.CoreScreenAccess core = visit == null ? null
             : new AlphaOverlayChatClient.CoreScreenAccess(() -> seeScreenEnabled && coreAssistVisit == visit,
                 visit::hasAdmittedOwnedApp, visit::hasUnsupportedAospHome, visit::run,
                 () -> yieldScreenFocus(visit));
-        chatClient.sendPrompt(text, capturedScreen, seeScreenEnabled, speakReply, notes, core, sentAttachments, sentQuote);
+        var leaseSource = capturedScreen;
+        Object leasePresentation = sheetPresentation;
+        chatClient.sendPrompt(
+            text,
+            leaseSource,
+            seeScreenEnabled,
+            speakReply,
+            notes,
+            core,
+            sentAttachments,
+            sentQuote,
+            () -> currentLeaseSource(leasePresentation, leaseSource),
+            () -> revealExternalScreen(leasePresentation, leaseSource)
+        );
     }
 
     private boolean handleLocalAssistantRequest(String request, boolean speakReply) {
@@ -3921,8 +6044,8 @@ public final class AlphaFloatingOverlayController implements
         var composer = visit.field();
         var sheet = visit.sheet();
         var assist = visit.assist();
-        return mode == Mode.SHEET && !turnInFlight && pendingScreenReview == null && screenFocusYield == null
-            && pendingLeasePackage.isEmpty() && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
+        return mode == Mode.SHEET && !turnInFlight && !pendingScreenReviewRequiresCoreVisit && screenFocusYield == null
+            && pendingLease == null && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
             && visit.presentation() != null && visit.presentation() == sheetPresentation
             && assist == coreAssistVisit && (assist == null || assist.open()) && sheet == sheetCard && composer == inputField
             && shownOnSheet(sheet) && composer.isEnabled()
@@ -4092,6 +6215,37 @@ public final class AlphaFloatingOverlayController implements
         }
 
         MessageEntry entry = new MessageEntry(id, user, safeText, wrapper, bubble);
+        if (!user) {
+            entry.hasReplyText = !thinking && !safeText.isEmpty();
+            LinearLayout progressContainer = new LinearLayout(ctx);
+            progressContainer.setOrientation(LinearLayout.VERTICAL);
+            progressContainer.setVisibility(View.GONE);
+            LinearLayout.LayoutParams progressLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            progressLp.topMargin = dp(4);
+            progressLp.setMarginStart(dp(30));
+            progressLp.setMarginEnd(dp(24));
+            wrapper.addView(progressContainer, progressLp);
+            entry.progressContainer = progressContainer;
+
+            LinearLayout cardsContainer = new LinearLayout(ctx);
+            cardsContainer.setOrientation(LinearLayout.VERTICAL);
+            cardsContainer.setVisibility(View.GONE);
+            LinearLayout.LayoutParams cardsLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            cardsLp.topMargin = dp(6);
+            cardsLp.setMarginStart(dp(30));
+            cardsLp.setMarginEnd(dp(24));
+            wrapper.addView(cardsContainer, cardsLp);
+            entry.cardsContainer = cardsContainer;
+            if (!thinking && !safeText.isEmpty()) {
+                renderAssistantEntry(entry, safeText, false);
+            }
+        }
         if (!safeText.isEmpty() || !user) {
             View.OnClickListener toggleListener = view -> toggleMessageActions(entry);
             View.OnLongClickListener longListener = view -> {
@@ -4107,6 +6261,287 @@ public final class AlphaFloatingOverlayController implements
         messageEntries.add(entry);
         messagesList.addView(wrapper, wrapperLp);
         return entry;
+    }
+
+    private CharSequence formatAssistantMarkdown(String rawText, boolean streaming) {
+        AlphaOverlayRichText.ParsedReply parsed = AlphaOverlayRichText.parse(rawText, streaming);
+        return AlphaOverlayRichText.formatMarkdown(
+            parsed.displayMarkdown(),
+            activePalette.subtle(),
+            activePalette.ink(),
+            activePalette.secondary(),
+            activePalette.accent()
+        );
+    }
+
+    private void clearAssistantProgress(MessageEntry entry) {
+        if (entry == null) return;
+        entry.progressCue = "";
+        if (entry.progressContainer != null) {
+            entry.progressContainer.removeAllViews();
+            entry.progressContainer.setVisibility(View.GONE);
+        }
+    }
+
+    private void renderAssistantProgress(
+        MessageEntry entry,
+        String label,
+        List<AlphaOverlayChatClient.StepSummary> steps
+    ) {
+        if (entry == null || entry.hasReplyText) return;
+        String safeLabel = label == null ? "" : label.trim();
+        if (steps == null || steps.isEmpty()) {
+            if (!safeLabel.isEmpty()) {
+                entry.progressCue = safeLabel;
+            }
+            String header = !entry.progressCue.isEmpty() ? entry.progressCue : "Thinking";
+            entry.bubble.setVisibility(View.VISIBLE);
+            entry.bubble.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.alphaBlue());
+            entry.bubble.setText(header);
+            entry.bubble.setShimmerActive(true, true);
+            if (entry.progressContainer != null) {
+                entry.progressContainer.removeAllViews();
+                entry.progressContainer.setVisibility(View.GONE);
+            }
+            return;
+        }
+        String header = !entry.progressCue.isEmpty() ? entry.progressCue : "Working";
+        entry.bubble.setVisibility(View.VISIBLE);
+        entry.bubble.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.alphaBlue());
+        entry.bubble.setText(header);
+        entry.bubble.setShimmerActive(true, true);
+        if (entry.progressContainer == null) return;
+        Context ctx = entry.progressContainer.getContext();
+        entry.progressContainer.removeAllViews();
+        for (int i = 0; i < steps.size(); i++) {
+            AlphaOverlayChatClient.StepSummary step = steps.get(i);
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (i > 0) rowLp.topMargin = dp(4);
+
+            View dot = new View(ctx);
+            int dotColor = switch (step.status()) {
+                case "done" -> 0xFF34C759;
+                case "proposed" -> 0xFFFF9F0A;
+                case "not_done" -> activePalette.danger();
+                default -> activePalette.alphaBlue();
+            };
+            dot.setBackground(roundedRect(dotColor, 0, 0, dp(4)));
+            LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dp(7), dp(7));
+            dotLp.setMarginEnd(dp(8));
+            row.addView(dot, dotLp);
+
+            AlphaShimmerLabelView stepLabel = new AlphaShimmerLabelView(ctx);
+            stepLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            stepLabel.setLineSpacing(dp(2), 1f);
+            stepLabel.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.alphaBlue());
+            stepLabel.setText(step.label());
+            boolean isRunning = "running".equals(step.status());
+            stepLabel.setShimmerActive(isRunning, false);
+            row.addView(stepLabel, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            entry.progressContainer.addView(row, rowLp);
+        }
+        entry.progressContainer.setVisibility(View.VISIBLE);
+    }
+
+    private void renderAssistantEntry(MessageEntry entry, String rawText, boolean streaming) {
+        if (entry == null) return;
+        String safeRaw = rawText == null ? "" : rawText;
+        entry.text = safeRaw;
+        AlphaOverlayRichText.ParsedReply parsed = AlphaOverlayRichText.parse(safeRaw, streaming);
+        CharSequence formatted = AlphaOverlayRichText.formatMarkdown(
+            parsed.displayMarkdown(),
+            activePalette.subtle(),
+            activePalette.ink(),
+            activePalette.secondary(),
+            activePalette.accent()
+        );
+        entry.bubble.setShimmerActive(false, false);
+        entry.bubble.setTextColor(activePalette.ink());
+        entry.bubble.setText(formatted);
+        boolean hasCardsOrChoices = !parsed.cards().isEmpty() || !parsed.choices().isEmpty();
+        entry.bubble.setVisibility(formatted.length() == 0 && hasCardsOrChoices ? View.GONE : View.VISIBLE);
+
+        if (entry.cardsContainer == null) return;
+        entry.cardsContainer.removeAllViews();
+        if (!hasCardsOrChoices) {
+            entry.cardsContainer.setVisibility(View.GONE);
+            return;
+        }
+        Context ctx = entry.cardsContainer.getContext();
+        int addedCount = 0;
+        for (int i = 0; i < parsed.cards().size(); i++) {
+            View cardView = buildStructuredCardView(ctx, parsed.cards().get(i), entry);
+            LinearLayout.LayoutParams cardLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (addedCount > 0) cardLp.topMargin = dp(8);
+            entry.cardsContainer.addView(cardView, cardLp);
+            addedCount++;
+        }
+        for (int i = 0; i < parsed.choices().size(); i++) {
+            View choiceRow = buildShareChoiceRow(ctx, parsed.choices().get(i));
+            LinearLayout.LayoutParams choiceLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (addedCount > 0) choiceLp.topMargin = dp(8);
+            entry.cardsContainer.addView(choiceRow, choiceLp);
+            addedCount++;
+        }
+        entry.cardsContainer.setVisibility(View.VISIBLE);
+    }
+
+    private View buildShareChoiceRow(Context ctx, AlphaOverlayRichText.ShareChoice choice) {
+        LinearLayout row = new LinearLayout(ctx);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        List<AlphaOverlayRichText.ChoiceOption> options = choice.options();
+        for (int i = 0; i < options.size(); i++) {
+            AlphaOverlayRichText.ChoiceOption opt = options.get(i);
+            boolean primary = i == 0;
+            TextView btn = new TextView(ctx);
+            btn.setText(opt.label());
+            btn.setContentDescription(opt.label());
+            btn.setTextColor(primary ? activePalette.onAlphaBlue() : activePalette.ink());
+            btn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            btn.setTypeface(Typeface.DEFAULT_BOLD);
+            btn.setGravity(Gravity.CENTER);
+            btn.setPadding(dp(14), dp(8), dp(14), dp(8));
+            btn.setBackground(primary
+                ? roundedRect(activePalette.alphaBlue(), 0, 0, dp(18))
+                : roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(18)));
+            btn.setClickable(true);
+            btn.setOnClickListener(v -> {
+                if (turnInFlight || inputField == null) return;
+                inputField.setText(opt.value());
+                submitCurrentInput(false);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (i > 0) lp.setMarginStart(dp(8));
+            row.addView(btn, lp);
+        }
+        return row;
+    }
+
+    private View buildStructuredCardView(Context ctx, AlphaOverlayRichText.CardSpec card, MessageEntry entry) {
+        LinearLayout cardBox = new LinearLayout(ctx);
+        cardBox.setOrientation(LinearLayout.VERTICAL);
+        cardBox.setPadding(dp(14), dp(12), dp(14), dp(12));
+        cardBox.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(16)));
+        cardBox.setOnLongClickListener(v -> {
+            openMessageActions(entry);
+            return true;
+        });
+
+        LinearLayout headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageView icon = new ImageView(ctx);
+        icon.setImageResource(card.isMapsCard() ? R.drawable.ic_navigation : R.drawable.ic_alpha_lucide_file_text);
+        icon.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
+        iconLp.setMarginEnd(dp(8));
+        headerRow.addView(icon, iconLp);
+
+        TextView titleView = new TextView(ctx);
+        titleView.setText(card.title());
+        titleView.setTextColor(activePalette.ink());
+        titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14.5f);
+        titleView.setTypeface(Typeface.DEFAULT_BOLD);
+        headerRow.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        cardBox.addView(headerRow);
+
+        for (String line : card.lines()) {
+            if (line == null || line.isBlank()) continue;
+            TextView lineView = new TextView(ctx);
+            lineView.setText(line);
+            lineView.setTextColor(activePalette.secondary());
+            lineView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            LinearLayout.LayoutParams lineLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            lineLp.topMargin = dp(4);
+            cardBox.addView(lineView, lineLp);
+        }
+
+        if (card.attribution() != null && !card.attribution().isBlank()) {
+            TextView attrView = new TextView(ctx);
+            attrView.setText(card.attribution());
+            attrView.setTextColor(activePalette.secondary());
+            attrView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f);
+            LinearLayout.LayoutParams attrLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            attrLp.topMargin = dp(6);
+            cardBox.addView(attrView, attrLp);
+        }
+
+        String actionLabel = card.actionLabel() != null && !card.actionLabel().isBlank()
+            ? card.actionLabel()
+            : (card.isMapsCard() ? "Open in Maps" : "");
+        if (!actionLabel.isEmpty()) {
+            TextView actionButton = new TextView(ctx);
+            actionButton.setText(actionLabel);
+            actionButton.setContentDescription(actionLabel);
+            actionButton.setTextColor(activePalette.onAlphaBlue());
+            actionButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+            actionButton.setTypeface(Typeface.DEFAULT_BOLD);
+            actionButton.setGravity(Gravity.CENTER);
+            actionButton.setPadding(dp(14), dp(8), dp(14), dp(8));
+            actionButton.setBackground(roundedRect(activePalette.alphaBlue(), 0, 0, dp(18)));
+            actionButton.setClickable(true);
+            actionButton.setOnClickListener(v -> openStructuredCardAction(card));
+            LinearLayout.LayoutParams btnLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            btnLp.topMargin = dp(10);
+            cardBox.addView(actionButton, btnLp);
+        }
+
+        return cardBox;
+    }
+
+    private void openStructuredCardAction(AlphaOverlayRichText.CardSpec card) {
+        if (card == null) return;
+        Context launchContext = fallbackServiceHost != null ? fallbackServiceHost : appContext;
+        collapseSheet();
+        if (card.isMapsCard() || (card.mapsQuery() != null && !card.mapsQuery().isBlank())
+            || (card.latitude() != null && card.longitude() != null)) {
+            Intent targeted = AlphaOverlayRichText.buildOpenMapsIntent(card);
+            try {
+                launchContext.startActivity(targeted);
+                return;
+            } catch (RuntimeException ignored) {
+            }
+            try {
+                launchContext.startActivity(AlphaOverlayRichText.buildOpenMapsFallbackIntent(card));
+            } catch (RuntimeException ignored) {
+            }
+            return;
+        }
+        String uri = card.webUri();
+        if (uri != null && uri.startsWith("https://")) {
+            Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(uri));
+            webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            try {
+                launchContext.startActivity(webIntent);
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     private void toggleMessageActions(MessageEntry entry) {
@@ -4160,7 +6595,8 @@ public final class AlphaFloatingOverlayController implements
         row.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(14)));
 
         row.addView(createMessageActionButton(ctx, "Reply", "Reply", R.drawable.ic_alpha_lucide_corner_up_left, activePalette.ink(), () -> {
-            quotedMessageText = entry.text;
+            String replyText = entry.user ? entry.text : messagePlainText(entry.text);
+            quotedMessageText = replyText;
             editingMessageId = "";
             renderQuoteEditBar();
             closeExpandedMessageActions();
@@ -4171,7 +6607,7 @@ public final class AlphaFloatingOverlayController implements
         }));
 
         row.addView(createMessageActionButton(ctx, "Copy", "Copy", R.drawable.ic_alpha_lucide_copy, activePalette.ink(), () -> {
-            copyTextToClipboard(entry.text);
+            copyTextToClipboard(entry.user ? entry.text : messagePlainText(entry.text));
             closeExpandedMessageActions();
         }));
 
@@ -4203,15 +6639,6 @@ public final class AlphaFloatingOverlayController implements
             }
             row.addView(readWrap);
         }
-
-        row.addView(createMessageActionButton(
-            ctx,
-            "New chat",
-            "New chat from here",
-            R.drawable.ic_alpha_lucide_git_branch,
-            activePalette.ink(),
-            () -> forkConversationFrom(entry)
-        ));
 
         return row;
     }
@@ -4247,15 +6674,30 @@ public final class AlphaFloatingOverlayController implements
         return btn;
     }
 
+    private static String messagePlainText(String raw) {
+        String plain = AlphaOverlayRichText.toPlainText(raw);
+        if (!plain.isEmpty()) return plain;
+        String spoken = AlphaOverlayRichText.toSpokenText(raw);
+        return !spoken.isEmpty() ? spoken : (raw == null ? "" : raw);
+    }
+
     private void toggleReadMessageAloud(MessageEntry entry) {
         if (entry == null || entry.text == null || entry.text.isBlank()) return;
         if (entry.id.equals(readingAloudMessageId)) {
             readingAloudMessageId = "";
             chatClient.stopSpeakingOnly();
             updateMessageReadAloudUi();
-        } else if (chatClient.readMessageAloud(entry.text)) {
-            readingAloudMessageId = entry.id;
-            updateMessageReadAloudUi();
+        } else {
+            String spoken = AlphaOverlayRichText.toSpokenText(entry.text);
+            if (!spoken.isEmpty()) {
+                readingAloudMessageId = entry.id;
+                boolean started = chatClient.readMessageAloud(spoken);
+                if (!started && entry.id.equals(readingAloudMessageId)) {
+                    readingAloudMessageId = "";
+                }
+                updateMessageReadAloudUi();
+                updateSheetComposerMode();
+            }
         }
     }
 
@@ -4273,9 +6715,10 @@ public final class AlphaFloatingOverlayController implements
         StringBuilder priorSummary = new StringBuilder();
         for (int i = 0; i < editIdx; i++) {
             MessageEntry entry = messageEntries.get(i);
-            if (entry.text == null || entry.text.isBlank()) continue;
+            String summaryText = entry.user ? entry.text : messagePlainText(entry.text);
+            if (summaryText == null || summaryText.isBlank()) continue;
             if (priorSummary.length() > 0) priorSummary.append('\n');
-            priorSummary.append(entry.user ? "User: " : "Alpha: ").append(entry.text);
+            priorSummary.append(entry.user ? "User: " : "Alpha: ").append(summaryText);
         }
         for (int i = messageEntries.size() - 1; i >= editIdx; i--) {
             MessageEntry removed = messageEntries.remove(i);
@@ -4316,9 +6759,10 @@ public final class AlphaFloatingOverlayController implements
         StringBuilder summary = new StringBuilder();
         for (int i = 0; i <= idx; i++) {
             MessageEntry entry = messageEntries.get(i);
-            if (entry.text == null || entry.text.isBlank()) continue;
+            String summaryText = entry.user ? entry.text : messagePlainText(entry.text);
+            if (summaryText == null || summaryText.isBlank()) continue;
             if (summary.length() > 0) summary.append('\n');
-            summary.append(entry.user ? "User: " : "Alpha: ").append(entry.text);
+            summary.append(entry.user ? "User: " : "Alpha: ").append(summaryText);
         }
         for (int i = messageEntries.size() - 1; i > idx; i--) {
             MessageEntry removed = messageEntries.remove(i);
@@ -4349,45 +6793,58 @@ public final class AlphaFloatingOverlayController implements
         });
     }
 
+    private boolean sheetWantsKeyboard;
+    private boolean sheetDetachPending;
+    private boolean dockHideBehindSheetPending;
+
     private void setMode(Mode next) {
         setMode(next, false);
     }
 
     private void setMode(Mode next, boolean showKeyboard) {
+        clearLeasePrompt();
         pendingTransientSurface = false;
+        cancelPendingPlacementSettle();
+        cancelDockAnchorTransition();
         boolean leavingSheet = mode == Mode.SHEET && next != Mode.SHEET;
-        if (leavingSheet) endAssist();
+        if (leavingSheet) {
+            capturedScreen = null;
+            endAssist();
+        }
         mode = next;
+        sheetWantsKeyboard = next == Mode.SHEET && showKeyboard;
         sheetPresentation = next == Mode.SHEET ? new Object() : null;
         if (pillRingFrame != null) {
             pillRingFrame.animate().cancel();
-            pillRingFrame.setVisibility(next == Mode.SHEET ? View.GONE : View.VISIBLE);
-            if (leavingSheet) {
-                long pillFadeMs = AlphaOverlayMotion.resolveDuration(appContext, AlphaOverlayMotion.DURATION_FAST_MS);
-                if (pillFadeMs > 0L) {
-                    pillRingFrame.setAlpha(0f);
-                    pillRingFrame.animate()
-                        .alpha(1f)
-                        .setDuration(pillFadeMs)
-                        .setInterpolator(AlphaOverlayMotion.standardInterpolator())
-                        .start();
-                } else {
-                    pillRingFrame.setAlpha(1f);
-                }
+            pillRingFrame.animate().setListener(null);
+            pillRingFrame.setAlpha(1f);
+            pillRingFrame.setScaleX(1f);
+            pillRingFrame.setScaleY(1f);
+            pillRingFrame.setTranslationY(0f);
+            if (sheetWindowRoot == null) {
+                pillRingFrame.setVisibility(next == Mode.SHEET ? View.GONE : View.VISIBLE);
             } else {
-                pillRingFrame.setAlpha(1f);
+                pillRingFrame.setVisibility(View.VISIBLE);
             }
         }
         if (sheetScrim != null) {
             sheetScrim.setVisibility(next == Mode.SHEET ? View.VISIBLE : View.GONE);
         }
         if (next == Mode.SHEET) {
-            registerBackCallback();
+            stopBreathingRingAnimator();
         } else {
             unregisterBackCallback();
+            if (rootView != null && !isWindowHiddenPassThrough() && rootView.getVisibility() != View.VISIBLE) {
+                rootView.setVisibility(View.VISIBLE);
+            }
         }
-        updatePillAppearance();
-        updateWindowParamsForCurrentMode(showKeyboard);
+        if (next != Mode.SHEET || !sheetRising) {
+            updatePillAppearance();
+        }
+        updateWindowParamsForCurrentMode(sheetWantsKeyboard);
+        if (next == Mode.SHEET) {
+            registerBackCallback();
+        }
         applyVisibilityState();
     }
 
@@ -4397,33 +6854,95 @@ public final class AlphaFloatingOverlayController implements
             foregroundAppMode,
             foregroundPackage,
             activeStrip,
-            customPosition
+            customPosition,
+            pillTucked,
+            bottomInteractiveControls
         );
     }
 
     private void updatePillAppearance() {
+        updatePillAppearance(true);
+    }
+
+    private void updatePillAppearance(boolean allowMotion) {
         if (pillContainer == null || pillLabel == null || pillActiveDot == null || pillCancelButton == null || pillMicButton == null) {
             return;
         }
+        AlphaDockLayoutPolicy.ResolvedPlacement previousPlacement = activePlacement;
         activePlacement = resolveCurrentPlacement();
-        animateDockMorphIfReady();
+        boolean anchorChanged = placementAnchorChanged(previousPlacement, activePlacement);
+        boolean animateInPlace = allowMotion && !anchorChanged;
 
         boolean cameraBubble = activePlacement.cameraBubble();
         boolean compactCenter = activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL;
         boolean edgeTucked = activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.BOTTOM_NAV_EDGE_PILL
             || activePlacement.placement() == AlphaDockLayoutPolicy.DockPlacement.USER_DRAGGED_EDGE;
+        boolean voiceBarMode = !controlActive && !voiceTranscribing && !turnInFlight
+            && (voiceListening || voicePaused || voiceSpeaking);
+        int targetWidthPx = computeTargetPillWidthPx(cameraBubble, activePlacement.wideBar());
+        int centerKind;
+        if (cameraBubble) {
+            centerKind = 0;
+        } else if (controlActive) {
+            centerKind = 1;
+        } else if (voiceBarMode) {
+            centerKind = 2;
+        } else if (voiceTranscribing || turnInFlight) {
+            centerKind = 3;
+        } else if (compactCenter || edgeTucked) {
+            centerKind = 4;
+        } else {
+            centerKind = 5;
+        }
+
         int dockRadiusPx = dp(activePlacement.wideBar()
             ? Math.round(AlphaOverlayMotion.DOCK_RADIUS_DP)
             : Math.round(AlphaOverlayMotion.DOCK_COMPACT_RADIUS_DP));
-        pillContainer.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dockRadiusPx));
+        int borderColor = voiceBarMode && voiceSpeaking
+            ? activePalette.voiceSpeaking()
+            : activePalette.border();
+        int borderStrokePx = dp(voiceBarMode && voiceSpeaking ? 2 : 1);
+        pillContainer.setBackground(roundedRect(activePalette.surface(), borderColor, borderStrokePx, dockRadiusPx));
+        pillContainer.setAlpha(1f);
+        pillContainer.setScaleX(1f);
+
+        if (pillRingFrame != null && pillRingFrame.getLayoutParams() instanceof FrameLayout.LayoutParams ringLp) {
+            int nextRingGravity = activePlacement.gravity();
+            if (ringLp.gravity != nextRingGravity) {
+                ringLp.gravity = nextRingGravity;
+                pillRingFrame.setLayoutParams(ringLp);
+            }
+        }
 
         if (pillMarkBadge != null) {
             LinearLayout.LayoutParams markLp = (LinearLayout.LayoutParams) pillMarkBadge.getLayoutParams();
             int markSize = cameraBubble ? dp(44) : dp(42);
             markLp.width = markSize;
             markLp.height = markSize;
-            markLp.setMarginEnd(cameraBubble ? 0 : dp(10));
+            markLp.setMarginEnd(cameraBubble ? 0 : ((compactCenter || edgeTucked) ? dp(4) : dp(10)));
             pillMarkBadge.setLayoutParams(markLp);
+            pillMarkBadge.setAlpha(1f);
+            pillMarkBadge.setVisibility(voiceBarMode ? View.GONE : View.VISIBLE);
+        }
+
+        if (pillWaveform != null) {
+            LinearLayout.LayoutParams waveLp = (LinearLayout.LayoutParams) pillWaveform.getLayoutParams();
+            if (voiceBarMode) {
+                waveLp.width = 0;
+                waveLp.height = dp(28);
+                waveLp.weight = 1f;
+                waveLp.setMarginEnd(dp(10));
+            } else {
+                waveLp.width = dp(72);
+                waveLp.height = dp(28);
+                waveLp.weight = 0f;
+                waveLp.setMarginEnd(dp(8));
+            }
+            pillWaveform.setLayoutParams(waveLp);
+        }
+
+        if (pillCenterSlot != null) {
+            pillCenterSlot.setVisibility(cameraBubble ? View.GONE : View.VISIBLE);
         }
 
         if (cameraBubble) {
@@ -4431,22 +6950,31 @@ public final class AlphaFloatingOverlayController implements
             pillContainer.setMinimumHeight(dp(48));
             pillContainer.setPadding(dp(2), dp(2), dp(2), dp(2));
         } else if (activePlacement.wideBar()) {
-            DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
-            int targetWidth = Math.max(dp(WIDE_DOCK_MIN_WIDTH_DP), Math.min(dp(WIDE_DOCK_MAX_WIDTH_DP), dm.widthPixels - dp(32)));
-            pillContainer.setMinimumWidth(targetWidth);
+            pillContainer.setMinimumWidth(0);
             pillContainer.setMinimumHeight(dp(58));
-            pillContainer.setPadding(dp(8), dp(6), dp(8), dp(6));
+            pillContainer.setPadding(voiceBarMode ? dp(14) : dp(8), dp(6), dp(8), dp(6));
         } else {
             pillContainer.setMinimumWidth(0);
-            pillContainer.setMinimumHeight(dp(52));
-            pillContainer.setPadding(dp(6), dp(5), dp(6), dp(5));
+            pillContainer.setMinimumHeight(dp(54));
+            pillContainer.setPadding(dp(7), dp(5), dp(7), dp(5));
         }
+        pillMicButton.setAlpha(1f);
         pillMicButton.setContentDescription(!controlActive && voiceListening ? "Finish recording" : "Talk");
+        pillCancelButton.setEnabled(!controlActive || !stoppingControl);
         if (controlActive) {
             stopBreathingRingAnimator();
             String target = controlAppLabel.isEmpty() ? "app" : controlAppLabel;
             String progress = controlMaxOps > 0 ? " (" + controlUsedOps + "/" + controlMaxOps + ")" : "";
-            pillLabel.setText("Acting in " + target + progress);
+            if (pillContentRow != null) pillContentRow.setVisibility(View.VISIBLE);
+            if (stoppingControl) {
+                pillLabel.setText("Stopping Phone Use…");
+            } else if (controlStopOutcome == AlphaOverlayChatClient.ControlStopOutcome.REFUSED) {
+                pillLabel.setText("Couldn’t stop Phone Use.");
+            } else if (controlStopOutcome == AlphaOverlayChatClient.ControlStopOutcome.UNKNOWN) {
+                pillLabel.setText("Couldn’t confirm Phone Use stopped.");
+            } else {
+                pillLabel.setText("Acting in " + target + progress);
+            }
             pillLabel.setShimmerColors(activePalette.ink(), activePalette.accent(), activePalette.alphaBlue());
             pillLabel.setShimmerActive(true, false);
             pillLabel.setVisibility(View.VISIBLE);
@@ -4460,54 +6988,55 @@ public final class AlphaFloatingOverlayController implements
             if (pillPauseButton != null) pillPauseButton.setVisibility(View.GONE);
             pillMicButton.setVisibility(View.GONE);
             configureCancelPill("Stop", R.drawable.ic_alpha_lucide_square, true);
+            pillCancelButton.setContentDescription("Cancel control");
             pillCancelButton.setVisibility(View.VISIBLE);
-        } else if (voiceListening) {
-            startBreathingRingAnimator();
-            String text = voicePartialText.isEmpty() ? "Listening" : voicePartialText;
-            pillLabel.setText(text);
+        } else if (voiceBarMode) {
+            if (voiceListening) {
+                startBreathingRingAnimator();
+            } else {
+                stopBreathingRingAnimator();
+            }
+            if (pillContentRow != null) pillContentRow.setVisibility(View.VISIBLE);
             pillLabel.setShimmerActive(false, false);
-            pillLabel.setTextColor(activePalette.ink());
-            pillLabel.setVisibility(View.VISIBLE);
+            pillLabel.setVisibility(View.GONE);
             pillActiveDot.setVisibility(View.GONE);
             if (pillWaveform != null) {
-                pillWaveform.setBarColor(activePalette.alphaBlue());
-                pillWaveform.setPhase(AlphaDockWaveformView.Phase.LISTENING);
+                pillWaveform.setPreferredBarCount(35);
+                if (voiceListening) {
+                    pillWaveform.setBarColor(activePalette.alphaBlue());
+                    pillWaveform.setPhase(AlphaDockWaveformView.Phase.LISTENING);
+                } else if (voicePaused) {
+                    pillWaveform.setBarColor(activePalette.voicePaused());
+                    pillWaveform.setPhase(AlphaDockWaveformView.Phase.PAUSED);
+                } else {
+                    pillWaveform.setBarColor(activePalette.voiceSpeaking());
+                    pillWaveform.setPhase(AlphaDockWaveformView.Phase.SPEAKING);
+                }
                 pillWaveform.setVisibility(View.VISIBLE);
             }
             if (pillKeyboardButton != null) pillKeyboardButton.setVisibility(View.GONE);
-            if (pillMuteButton != null) pillMuteButton.setVisibility(View.GONE);
+            if (pillMuteButton != null) {
+                boolean muted = chatClient.isSpeakerMuted();
+                pillMuteButton.setImageResource(muted ? R.drawable.ic_alpha_lucide_volume_x : R.drawable.ic_alpha_lucide_volume_2);
+                pillMuteButton.setContentDescription(muted ? "Unmute speaker" : "Mute speaker");
+                pillMuteButton.setImageTintList(ColorStateList.valueOf(
+                    muted ? activePalette.secondary() : activePalette.ink()));
+                pillMuteButton.setVisibility(View.VISIBLE);
+            }
             if (pillPauseButton != null) {
-                pillPauseButton.setImageResource(R.drawable.ic_alpha_lucide_pause);
-                pillPauseButton.setContentDescription("Pause voice");
+                pillPauseButton.setImageResource(voicePaused ? R.drawable.ic_alpha_lucide_mic_off : R.drawable.ic_alpha_lucide_mic);
+                pillPauseButton.setContentDescription(voicePaused ? "Unmute microphone" : "Mute microphone");
+                pillPauseButton.setImageTintList(ColorStateList.valueOf(
+                    voicePaused ? activePalette.voicePaused() : activePalette.ink()));
                 pillPauseButton.setVisibility(View.VISIBLE);
             }
             pillMicButton.setVisibility(View.GONE);
             configureCancelPill("", R.drawable.ic_alpha_lucide_square, false);
-            pillCancelButton.setVisibility(View.VISIBLE);
-        } else if (voicePaused) {
-            stopBreathingRingAnimator();
-            pillLabel.setText("Paused");
-            pillLabel.setShimmerActive(false, false);
-            pillLabel.setTextColor(activePalette.voicePaused());
-            pillLabel.setVisibility(View.VISIBLE);
-            pillActiveDot.setVisibility(View.GONE);
-            if (pillWaveform != null) {
-                pillWaveform.setBarColor(activePalette.voicePaused());
-                pillWaveform.setPhase(AlphaDockWaveformView.Phase.PAUSED);
-                pillWaveform.setVisibility(View.VISIBLE);
-            }
-            if (pillKeyboardButton != null) pillKeyboardButton.setVisibility(View.GONE);
-            if (pillMuteButton != null) pillMuteButton.setVisibility(View.GONE);
-            if (pillPauseButton != null) {
-                pillPauseButton.setImageResource(R.drawable.ic_alpha_lucide_play);
-                pillPauseButton.setContentDescription("Resume voice");
-                pillPauseButton.setVisibility(View.VISIBLE);
-            }
-            pillMicButton.setVisibility(View.GONE);
-            configureCancelPill("", R.drawable.ic_alpha_lucide_x, false);
+            pillCancelButton.setContentDescription("Stop voice conversation");
             pillCancelButton.setVisibility(View.VISIBLE);
         } else if (voiceTranscribing || turnInFlight) {
             stopBreathingRingAnimator();
+            if (pillContentRow != null) pillContentRow.setVisibility(View.VISIBLE);
             String labelText = voiceTranscribing ? "Transcribing" : "Thinking";
             pillLabel.setText(labelText);
             pillLabel.setShimmerColors(activePalette.secondary(), activePalette.ink(), activePalette.voiceProcessing());
@@ -4526,31 +7055,11 @@ public final class AlphaFloatingOverlayController implements
             if (pillPauseButton != null) pillPauseButton.setVisibility(View.GONE);
             pillMicButton.setVisibility(View.GONE);
             configureCancelPill("", R.drawable.ic_alpha_lucide_square, false);
-            pillCancelButton.setVisibility(View.VISIBLE);
-        } else if (voiceSpeaking) {
-            stopBreathingRingAnimator();
-            pillLabel.setText("Speaking");
-            pillLabel.setShimmerActive(false, false);
-            pillLabel.setTextColor(activePalette.ink());
-            pillLabel.setVisibility(View.VISIBLE);
-            pillActiveDot.setVisibility(View.GONE);
-            if (pillWaveform != null) {
-                pillWaveform.setBarColor(activePalette.voiceSpeaking());
-                pillWaveform.setPhase(AlphaDockWaveformView.Phase.SPEAKING);
-                pillWaveform.setVisibility(View.VISIBLE);
-            }
-            if (pillKeyboardButton != null) pillKeyboardButton.setVisibility(View.GONE);
-            if (pillMuteButton != null) {
-                boolean muted = chatClient.isSpeakerMuted();
-                pillMuteButton.setImageResource(muted ? R.drawable.ic_alpha_lucide_volume_x : R.drawable.ic_alpha_lucide_volume_2);
-                pillMuteButton.setVisibility(View.VISIBLE);
-            }
-            if (pillPauseButton != null) pillPauseButton.setVisibility(View.GONE);
-            pillMicButton.setVisibility(View.GONE);
-            configureCancelPill("", R.drawable.ic_alpha_lucide_square, false);
+            pillCancelButton.setContentDescription("Stop");
             pillCancelButton.setVisibility(View.VISIBLE);
         } else if (cameraBubble) {
             stopBreathingRingAnimator();
+            if (pillContentRow != null) pillContentRow.setVisibility(View.GONE);
             pillLabel.setShimmerActive(false, false);
             pillLabel.setVisibility(View.GONE);
             pillActiveDot.setVisibility(View.GONE);
@@ -4565,6 +7074,7 @@ public final class AlphaFloatingOverlayController implements
             pillCancelButton.setVisibility(View.GONE);
         } else if (compactCenter || edgeTucked) {
             stopBreathingRingAnimator();
+            if (pillContentRow != null) pillContentRow.setVisibility(View.GONE);
             pillLabel.setShimmerActive(false, false);
             pillLabel.setVisibility(View.GONE);
             pillActiveDot.setVisibility(View.GONE);
@@ -4573,7 +7083,7 @@ public final class AlphaFloatingOverlayController implements
                 pillWaveform.setVisibility(View.GONE);
             }
             if (pillKeyboardButton != null) {
-                pillKeyboardButton.setVisibility(compactCenter ? View.VISIBLE : View.GONE);
+                pillKeyboardButton.setVisibility(View.VISIBLE);
             }
             if (pillMuteButton != null) pillMuteButton.setVisibility(View.GONE);
             if (pillPauseButton != null) pillPauseButton.setVisibility(View.GONE);
@@ -4581,6 +7091,7 @@ public final class AlphaFloatingOverlayController implements
             pillCancelButton.setVisibility(View.GONE);
         } else {
             stopBreathingRingAnimator();
+            if (pillContentRow != null) pillContentRow.setVisibility(View.VISIBLE);
             pillLabel.setText("Ask Alpha");
             pillLabel.setShimmerActive(false, false);
             pillLabel.setTextColor(activePalette.secondary());
@@ -4597,6 +7108,156 @@ public final class AlphaFloatingOverlayController implements
             pillCancelButton.setVisibility(View.GONE);
         }
         updateMicTint();
+        animateDockWidthAndCenterCrossfade(targetWidthPx, centerKind, activePlacement.wideBar(), voiceBarMode, animateInPlace);
+    }
+
+    private int computeTargetPillWidthPx(boolean cameraBubble, boolean wideBar) {
+        if (cameraBubble) {
+            return dp(CAMERA_BUBBLE_WIDTH_DP);
+        }
+        if (wideBar) {
+            DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+            return Math.max(dp(WIDE_DOCK_MIN_WIDTH_DP), Math.min(dp(WIDE_DOCK_MAX_WIDTH_DP), dm.widthPixels - dp(32)));
+        }
+        return dp(TUCKED_PILL_WIDTH_DP);
+    }
+
+    private void applyPillWidthPx(int widthPx) {
+        if (pillContainer == null) return;
+        ViewGroup.LayoutParams lp = pillContainer.getLayoutParams();
+        if (lp != null && lp.width != widthPx) {
+            lp.width = widthPx;
+            pillContainer.setLayoutParams(lp);
+        }
+    }
+
+    private void cancelPillWidthAnimator() {
+        if (pillWidthAnimator != null) {
+            pillWidthAnimator.cancel();
+            pillWidthAnimator = null;
+        }
+        if (rootView != null && rootView.getMinimumWidth() != 0) {
+            rootView.setMinimumWidth(0);
+        }
+    }
+
+    private void animateInnerCenterCrossfade(View enteringView) {
+        if (enteringView == null || enteringView.getVisibility() != View.VISIBLE) return;
+        enteringView.animate().cancel();
+        enteringView.animate().setListener(null);
+        long dur = AlphaOverlayMotion.resolveDuration(appContext, VOICE_CROSSFADE_DURATION_MS);
+        if (dur <= 0L || !pillContainer.isLaidOut()) {
+            enteringView.setAlpha(1f);
+            return;
+        }
+        enteringView.setAlpha(0f);
+        enteringView.animate()
+            .alpha(1f)
+            .setDuration(dur)
+            .setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator())
+            .setListener(new AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(Animator animation) {
+                    enteringView.animate().setListener(null);
+                    enteringView.setAlpha(1f);
+                }
+
+                @Override public void onAnimationCancel(Animator animation) {
+                    enteringView.animate().setListener(null);
+                    enteringView.setAlpha(1f);
+                }
+            })
+            .start();
+    }
+
+    private void animateDockWidthAndCenterCrossfade(
+        int targetWidthPx,
+        int nextCenterKind,
+        boolean nextWideBar,
+        boolean nextVoiceBar,
+        boolean allowMotion
+    ) {
+        if (pillContainer == null) return;
+        boolean initialized = pillMotionInitialized;
+        int prevCenterKind = lastPillCenterKind;
+        int prevTargetWidthPx = lastPillTargetWidthPx;
+        pillMotionInitialized = true;
+        lastRenderedWideBar = nextWideBar;
+        lastRenderedVoiceBar = nextVoiceBar;
+        lastPillCenterKind = nextCenterKind;
+        lastPillTargetWidthPx = targetWidthPx;
+        pillContainer.animate().cancel();
+        pillContainer.setAlpha(1f);
+        pillContainer.setScaleX(1f);
+
+        int currentWidthPx = pillContainer.getLayoutParams() != null && pillContainer.getLayoutParams().width > 0
+            ? pillContainer.getLayoutParams().width
+            : (pillContainer.getWidth() > 0 ? pillContainer.getWidth() : prevTargetWidthPx);
+        boolean widthChanged = allowMotion && initialized && currentWidthPx > 0 && Math.abs(currentWidthPx - targetWidthPx) > 2;
+        boolean centerChanged = allowMotion && initialized && prevCenterKind != nextCenterKind;
+
+        long morphDur = allowMotion ? AlphaOverlayMotion.resolveDuration(appContext, PILL_MORPH_DURATION_MS) : 0L;
+        if (!widthChanged || morphDur <= 0L || !pillContainer.isLaidOut() || mode == Mode.SHEET) {
+            cancelPillWidthAnimator();
+            applyPillWidthPx(targetWidthPx);
+        } else {
+            cancelPillWidthAnimator();
+            int stableHostMinW = Math.max(currentWidthPx, targetWidthPx) + dp(PILL_SHADOW_INSET_H_DP * 2 + 4);
+            if (rootView != null) {
+                rootView.setMinimumWidth(stableHostMinW);
+            }
+            applyPillWidthPx(currentWidthPx);
+            ValueAnimator animator = ValueAnimator.ofInt(currentWidthPx, targetWidthPx);
+            animator.setDuration(morphDur);
+            animator.setInterpolator(AlphaOverlayMotion.dynamicIslandInterpolator());
+            animator.addUpdateListener(anim -> {
+                if (pillContainer != null) {
+                    applyPillWidthPx((Integer) anim.getAnimatedValue());
+                    pillContainer.setAlpha(1f);
+                }
+            });
+            animator.addListener(new AnimatorListenerAdapter() {
+                private boolean cancelled;
+
+                @Override public void onAnimationCancel(Animator animation) {
+                    cancelled = true;
+                    if (rootView != null && rootView.getMinimumWidth() != 0) {
+                        rootView.setMinimumWidth(0);
+                    }
+                    if (pillWidthAnimator == animator) {
+                        pillWidthAnimator = null;
+                    }
+                }
+
+                @Override public void onAnimationEnd(Animator animation) {
+                    if (pillWidthAnimator == animator) {
+                        pillWidthAnimator = null;
+                    }
+                    if (!cancelled && pillContainer != null) {
+                        applyPillWidthPx(targetWidthPx);
+                        pillContainer.setAlpha(1f);
+                    }
+                    if (rootView != null && rootView.getMinimumWidth() != 0) {
+                        rootView.setMinimumWidth(0);
+                    }
+                }
+            });
+            pillWidthAnimator = animator;
+            animator.start();
+        }
+
+        if (centerChanged && mode != Mode.SHEET) {
+            View entering = nextCenterKind == 4 ? pillKeyboardButton : pillContentRow;
+            animateInnerCenterCrossfade(entering);
+        } else {
+            if (pillContentRow != null) {
+                pillContentRow.animate().cancel();
+                pillContentRow.setAlpha(1f);
+            }
+            if (pillKeyboardButton != null) {
+                pillKeyboardButton.animate().cancel();
+                pillKeyboardButton.setAlpha(1f);
+            }
+        }
     }
 
     private void configureCancelPill(String text, int iconRes, boolean dangerStyle) {
@@ -4704,11 +7365,16 @@ public final class AlphaFloatingOverlayController implements
             && AlphaContextRegistryService.hasForegroundAppBarOwner();
     }
 
+    private boolean isAssistantSurfaceActive() {
+        return assistantForegroundHidden
+            || isFullScreenAssistantSurface(AlphaContextRegistryService.currentActiveContextPackage());
+    }
+
     private boolean hidesAmbientPill(Mode candidate) {
         return restsBehindAppBar(candidate) || shouldHideAmbientPillForSurface(
             isOverlayWindowReady() && !keyguardHidden,
             sensitiveHidden,
-            assistantForegroundHidden,
+            isAssistantSurfaceActive(),
             controlActive,
             isVoiceSessionActive(),
             candidate
@@ -4716,12 +7382,25 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean isWindowHiddenPassThrough() {
-        return keyguardHidden || sensitiveHidden || dodging || pickerHidden || restsBehindAppBar(mode);
+        return keyguardHidden
+            || sensitiveHidden
+            || systemOverlayHidden
+            || (isAssistantSurfaceActive() && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
+            || (foregroundAppMode == AppMode.CAMERA && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
+            || (externalImeVisible && mode != Mode.SHEET)
+            || dodging
+            || pickerHidden
+            || restsBehindAppBar(mode);
     }
 
     void applyVisibilityState() {
+        applyVisibilityState(sheetWantsKeyboard);
+    }
+
+    private void applyVisibilityState(boolean showKeyboard) {
         if (rootView == null) return;
         keyguardHidden = isDeviceLocked();
+        if (keyguardHidden || sensitiveHidden) clearLeasePrompt();
         if (keyguardHidden) {
             stopVoiceForProtectedOrLockedState();
             if (mode == Mode.SHEET) {
@@ -4739,7 +7418,7 @@ public final class AlphaFloatingOverlayController implements
             detachWindow();
             return;
         }
-        boolean hidden = isWindowHiddenPassThrough();
+        boolean hidden = isWindowHiddenPassThrough() || externalScreenReveal != null;
         int targetVisibility = hidden ? View.INVISIBLE : View.VISIBLE;
         if (hidden) {
             stopBreathingRingAnimator();
@@ -4750,13 +7429,28 @@ public final class AlphaFloatingOverlayController implements
                 pillWaveform.setPhase(AlphaDockWaveformView.Phase.IDLE);
             }
         }
-        updateWindowParamsForCurrentMode();
-        boolean visibilityChanged = rootView != null && rootView.getVisibility() != targetVisibility;
-        if (visibilityChanged) {
+        boolean wasDockHidden = rootView.getVisibility() != View.VISIBLE;
+        if (mode == Mode.SHEET && sheetWindowRoot != null) {
+            updateWindowParamsForCurrentMode(showKeyboard);
+            if (sheetWindowRoot.getVisibility() != targetVisibility) {
+                sheetWindowRoot.setVisibility(targetVisibility);
+            }
+            if (hidden && rootView != null && rootView.getVisibility() != View.INVISIBLE) {
+                rootView.setVisibility(View.INVISIBLE);
+            }
+            return;
+        }
+        if (!hidden && wasDockHidden && mode != Mode.SHEET) {
+            cancelPendingPlacementSettle();
+            cancelDockAnchorTransition();
+            updatePillAppearance(false);
+        }
+        updateWindowParamsForCurrentMode(showKeyboard);
+        if (rootView != null && rootView.getVisibility() != targetVisibility) {
             rootView.setVisibility(targetVisibility);
         }
-        if (!hidden && visibilityChanged && mode != Mode.SHEET) {
-            updatePillAppearance();
+        if (!hidden && wasDockHidden && mode != Mode.SHEET && voiceListening && !controlActive) {
+            startBreathingRingAnimator();
         }
     }
 
@@ -4793,12 +7487,16 @@ public final class AlphaFloatingOverlayController implements
         if (sheetScrim != null) {
             applyScrimBackdropAlpha(currentScrimAlphaFraction);
         }
+        if (sheetFooterContainer != null) {
+            sheetFooterContainer.setBackgroundColor(palette.sheetSurface());
+        }
         if (sheetCard != null) {
             AlphaOverlaySheetPhysics.SheetBounds bounds = computeSheetBounds();
-            int layoutH = sheetCard.getLayoutParams() != null && sheetCard.getLayoutParams().height > 0
-                ? sheetCard.getLayoutParams().height
-                : (currentSheetHeightPx > 0 ? currentSheetHeightPx : bounds.halfPx());
-            applySheetCardLayout(layoutH, bounds);
+            syncSheetFullContainerLayout(bounds);
+            DisplayMetrics dm = appContext.getResources().getDisplayMetrics();
+            float density = dm.density > 0f ? dm.density : 1f;
+            float offsetY = Math.max(0f, Math.min((float) bounds.fullPx(), sheetCard.getTranslationY()));
+            applySheetGpuOffset(offsetY, bounds, density, computeSheetFloorPx(), false);
         }
         if (sheetGrabberBar != null) {
             sheetGrabberBar.setBackground(roundedRect(palette.border(), palette.border(), 0, dp(2)));
@@ -4815,8 +7513,24 @@ public final class AlphaFloatingOverlayController implements
         if (attachMediaSheet != null) {
             attachMediaSheet.setBackground(roundedRect(palette.surface(), palette.border(), dp(1), dp(20)));
         }
-        if (attachSheetHint != null) {
-            attachSheetHint.setTextColor(palette.secondary());
+        if (sheetSearchBar != null) {
+            sheetSearchBar.setBackground(roundedRect(palette.subtle(), palette.border(), dp(1), dp(16)));
+        }
+        if (sheetSearchInput != null) {
+            sheetSearchInput.setHintTextColor(palette.secondary());
+            sheetSearchInput.setTextColor(palette.ink());
+        }
+        if (sheetSearchCount != null) {
+            sheetSearchCount.setTextColor(palette.secondary());
+        }
+        if (sheetSearchPrevButton != null) {
+            sheetSearchPrevButton.setImageTintList(ColorStateList.valueOf(palette.secondary()));
+        }
+        if (sheetSearchNextButton != null) {
+            sheetSearchNextButton.setImageTintList(ColorStateList.valueOf(palette.secondary()));
+        }
+        if (sheetSearchCloseButton != null) {
+            sheetSearchCloseButton.setImageTintList(ColorStateList.valueOf(palette.secondary()));
         }
         if (quoteEditBar != null) {
             quoteEditBar.setBackground(roundedRect(palette.subtle(), palette.border(), dp(1), dp(14)));
@@ -4887,7 +7601,10 @@ public final class AlphaFloatingOverlayController implements
         if (next == seeScreenEnabled) return;
         seeScreenEnabled = next;
         if (!seeScreenEnabled) {
-            finishScreenReview(false);
+            if (capturedScreen != null) capturedScreen = capturedScreen.withoutContent();
+            if (coreAssistVisit != null) coreAssistVisit.cancelCameraRetarget();
+            finishCoreScreenReview();
+            clearLeasePrompt();
         }
         updatePrivacyBadge();
     }
@@ -4903,6 +7620,51 @@ public final class AlphaFloatingOverlayController implements
             return true;
         }
         return fallback;
+    }
+
+    private boolean isUserSetupIncomplete() {
+        try {
+            return Settings.Secure.getInt(
+                appContext.getContentResolver(),
+                SETTING_USER_SETUP_COMPLETE,
+                1
+            ) == 0;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    static boolean queryOobeIncomplete(Context context) {
+        if (context == null || !AlphaIpcContract.hasCoreSignature(context, NATIVE_SETTINGS_PACKAGE)) {
+            return false;
+        }
+        try (Cursor cursor = context.getContentResolver().query(
+            OOBE_STATUS_URI,
+            new String[] { COLUMN_OOBE_COMPLETED, COLUMN_OOBE_CONFIGURED },
+            null,
+            null,
+            null
+        )) {
+            if (cursor == null || !cursor.moveToFirst()) return false;
+            int completedCol = cursor.getColumnIndex(COLUMN_OOBE_COMPLETED);
+            int configuredCol = cursor.getColumnIndex(COLUMN_OOBE_CONFIGURED);
+            boolean completed = completedCol >= 0 && !cursor.isNull(completedCol) && cursor.getInt(completedCol) != 0;
+            boolean configured = configuredCol >= 0 && !cursor.isNull(configuredCol) && cursor.getInt(configuredCol) != 0;
+            return !completed && !configured;
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private boolean isCurrentSurfaceOnboarding(String packageName, String activityName) {
+        if (isUserSetupIncomplete()) return true;
+        if (isOnboardingOrSetupSurface(packageName, activityName)) return true;
+        String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
+        String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
+        if (pkg.isEmpty() || (NATIVE_SETTINGS_PACKAGE.equals(pkg) && !act.endsWith("alphasettingshubactivity"))) {
+            return isOnboardingOrSetupSurface(packageName, activityName, false, queryOobeIncomplete(appContext));
+        }
+        return false;
     }
 
     private boolean querySeeScreenEnabled() {
@@ -5029,6 +7791,37 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private Runnable revealExternalScreen(Object presentation, AlphaOverlayChatClient.ScreenSnapshot source) {
+        var requested = new CompletableFuture<Runnable>();
+        mainHandler.post(() -> {
+            if (requested.isDone()) return;
+            if (!currentLeaseSource(presentation, source) || mode != Mode.SHEET || rootView == null
+                || activeWindowManager == null || layoutParams == null || externalScreenReveal != null || screenFocusYield != null) {
+                requested.complete(null);
+                return;
+            }
+            var permit = new Object();
+            externalScreenReveal = permit;
+            hideSoftKeyboard();
+            applyVisibilityState(false);
+            Runnable restore = () -> mainHandler.post(() -> {
+                if (externalScreenReveal != permit) return;
+                externalScreenReveal = null;
+                applyVisibilityState(false);
+            });
+            if (!requested.complete(restore)) restore.run();
+        });
+        try {
+            return requested.get(1, TimeUnit.SECONDS);
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException unavailable) {
+        }
+        requested.thenAccept(restore -> { if (restore != null) restore.run(); });
+        requested.cancel(false);
+        return null;
+    }
+
     private Runnable yieldScreenFocus(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
         if (mode != Mode.SHEET || visit != coreAssistVisit || !seeScreenEnabled || rootView == null
             || layoutParams == null || activeWindowManager == null || screenFocusYield != null) return null;
@@ -5043,12 +7836,285 @@ public final class AlphaFloatingOverlayController implements
         };
     }
 
+    private WindowManager.LayoutParams createSheetLayoutParams(int windowType, boolean showKeyboard) {
+        int flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+            | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+        if (screenFocusYield != null) {
+            flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        }
+        int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+            | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
+        WindowManager.LayoutParams params = new WindowManager.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            windowType,
+            flags,
+            PixelFormat.TRANSLUCENT
+        );
+        params.gravity = Gravity.FILL;
+        params.x = 0;
+        params.y = 0;
+        params.softInputMode = softInputMode;
+        params.windowAnimations = 0;
+        if (Build.VERSION.SDK_INT >= 30) {
+            params.setFitInsetsTypes(WindowInsets.Type.ime());
+        }
+        params.setTitle("AskAlphaOverlaySheet");
+        return params;
+    }
+
+    private void cancelPendingWindowHandover() {
+        windowHandoverGeneration++;
+        sheetDetachPending = false;
+        dockHideBehindSheetPending = false;
+        if (pendingWindowHandoverFallback != null) {
+            mainHandler.removeCallbacks(pendingWindowHandoverFallback);
+            pendingWindowHandoverFallback = null;
+        }
+        if (pendingWindowHandoverTarget != null && pendingWindowHandoverPreDraw != null) {
+            ViewTreeObserver vto = pendingWindowHandoverTarget.getViewTreeObserver();
+            if (vto != null && vto.isAlive()) {
+                vto.removeOnPreDrawListener(pendingWindowHandoverPreDraw);
+            }
+        }
+        pendingWindowHandoverTarget = null;
+        pendingWindowHandoverPreDraw = null;
+    }
+
+    private void scheduleAfterFirstDraw(View target, long generation, Runnable action) {
+        if (target == null) {
+            action.run();
+            return;
+        }
+        final boolean[] executed = { false };
+        Runnable executeOnce = () -> {
+            if (executed[0] || generation != windowHandoverGeneration) return;
+            executed[0] = true;
+            if (pendingWindowHandoverFallback != null) {
+                mainHandler.removeCallbacks(pendingWindowHandoverFallback);
+                pendingWindowHandoverFallback = null;
+            }
+            if (pendingWindowHandoverTarget != null && pendingWindowHandoverPreDraw != null) {
+                ViewTreeObserver vto = pendingWindowHandoverTarget.getViewTreeObserver();
+                if (vto != null && vto.isAlive()) {
+                    vto.removeOnPreDrawListener(pendingWindowHandoverPreDraw);
+                }
+            }
+            pendingWindowHandoverTarget = null;
+            pendingWindowHandoverPreDraw = null;
+            action.run();
+        };
+        pendingWindowHandoverFallback = executeOnce;
+        mainHandler.postDelayed(executeOnce, WINDOW_HANDOVER_FALLBACK_MS);
+        ViewTreeObserver vto = target.getViewTreeObserver();
+        if (vto != null && vto.isAlive()) {
+            ViewTreeObserver.OnPreDrawListener preDraw = new ViewTreeObserver.OnPreDrawListener() {
+                @Override public boolean onPreDraw() {
+                    ViewTreeObserver currentVto = target.getViewTreeObserver();
+                    if (currentVto != null && currentVto.isAlive()) {
+                        currentVto.removeOnPreDrawListener(this);
+                    }
+                    if (pendingWindowHandoverPreDraw == this) {
+                        pendingWindowHandoverPreDraw = null;
+                        pendingWindowHandoverTarget = null;
+                    }
+                    if (generation == windowHandoverGeneration) {
+                        target.postOnAnimation(executeOnce);
+                    }
+                    return true;
+                }
+            };
+            pendingWindowHandoverTarget = target;
+            pendingWindowHandoverPreDraw = preDraw;
+            vto.addOnPreDrawListener(preDraw);
+        }
+    }
+
+    private void hideDockWindowBehindSheet() {
+        dockHideBehindSheetPending = false;
+        if (mode != Mode.SHEET || rootView == null || layoutParams == null || activeWindowManager == null) {
+            return;
+        }
+        rootView.setVisibility(View.INVISIBLE);
+        int hiddenFlags = layoutParams.flags
+            | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if (layoutParams.flags != hiddenFlags) {
+            layoutParams.flags = hiddenFlags;
+            try {
+                activeWindowManager.updateViewLayout(rootView, layoutParams);
+            } catch (RuntimeException ignored) {
+            }
+        }
+    }
+
+    private void detachSheetWindowNow() {
+        sheetDetachPending = false;
+        if (activeWindowManager != null && sheetWindowRoot != null && sheetWindowAttached) {
+            try {
+                activeWindowManager.removeViewImmediate(sheetWindowRoot);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        sheetWindowAttached = false;
+    }
+
     private void updateWindowParamsForCurrentMode() {
-        updateWindowParamsForCurrentMode(true);
+        updateWindowParamsForCurrentMode(sheetWantsKeyboard);
     }
 
     private void updateWindowParamsForCurrentMode(boolean showKeyboard) {
         if (activeWindowManager == null || rootView == null || layoutParams == null) return;
+        boolean revealingExternal = externalScreenReveal != null;
+        boolean hiddenPassThrough = isWindowHiddenPassThrough() || revealingExternal;
+        if (sheetWindowRoot != null) {
+            if (mode == Mode.SHEET) {
+                if (sheetDetachPending) {
+                    cancelPendingWindowHandover();
+                }
+                if (sheetLayoutParams == null) {
+                    sheetLayoutParams = createSheetLayoutParams(activeWindowType, showKeyboard);
+                }
+                if (revealingExternal) {
+                    sheetLayoutParams.width = 1;
+                    sheetLayoutParams.height = 1;
+                    sheetLayoutParams.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
+                    sheetLayoutParams.x = 0;
+                    sheetLayoutParams.y = 0;
+                    sheetLayoutParams.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                        | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+                    sheetLayoutParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
+                    sheetLayoutParams.windowAnimations = 0;
+                } else {
+                    int sheetFlags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
+                    if (screenFocusYield != null) {
+                        sheetFlags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                    }
+                    if (hiddenPassThrough) {
+                        sheetFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                    }
+                    int softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                        | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                            : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
+                    sheetLayoutParams.width = ViewGroup.LayoutParams.MATCH_PARENT;
+                    sheetLayoutParams.height = ViewGroup.LayoutParams.MATCH_PARENT;
+                    sheetLayoutParams.gravity = Gravity.FILL;
+                    sheetLayoutParams.x = 0;
+                    sheetLayoutParams.y = 0;
+                    sheetLayoutParams.flags = sheetFlags;
+                    sheetLayoutParams.softInputMode = softInputMode;
+                    sheetLayoutParams.windowAnimations = 0;
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        sheetLayoutParams.setFitInsetsTypes(WindowInsets.Type.ime());
+                    }
+                }
+                sheetWindowRoot.setVisibility(hiddenPassThrough ? View.INVISIBLE : View.VISIBLE);
+                try {
+                    if (!sheetWindowAttached) {
+                        activeWindowManager.addView(sheetWindowRoot, sheetLayoutParams);
+                        sheetWindowAttached = true;
+                        cancelPendingWindowHandover();
+                        long gen = windowHandoverGeneration;
+                        if (hiddenPassThrough) {
+                            hideDockWindowBehindSheet();
+                        } else if (sheetRising) {
+                            revealDockBehindDismissingSheet();
+                        } else {
+                            dockHideBehindSheetPending = true;
+                            scheduleAfterFirstDraw(sheetWindowRoot, gen, this::hideDockWindowBehindSheet);
+                        }
+                    } else {
+                        activeWindowManager.updateViewLayout(sheetWindowRoot, sheetLayoutParams);
+                        if (rootView.getVisibility() == View.VISIBLE && !dockHideBehindSheetPending) {
+                            if (hiddenPassThrough) {
+                                hideDockWindowBehindSheet();
+                            } else if (sheetRising) {
+                                revealDockBehindDismissingSheet();
+                            } else {
+                                cancelPendingWindowHandover();
+                                long gen = windowHandoverGeneration;
+                                dockHideBehindSheetPending = true;
+                                scheduleAfterFirstDraw(sheetWindowRoot, gen, this::hideDockWindowBehindSheet);
+                            }
+                        }
+                    }
+                } catch (RuntimeException failed) {
+                    Log.w(TAG, "Failed to update sheet overlay window: " + failed.getMessage());
+                }
+                return;
+            }
+
+            if (activePlacement == null) {
+                activePlacement = resolveCurrentPlacement();
+            }
+            int gravity = activePlacement.gravity();
+            int x = dp(activePlacement.xMarginDp());
+            int y = (gravity & Gravity.TOP) == Gravity.TOP
+                ? statusTopInsetPx + dp(activePlacement.yMarginDp())
+                : navBottomInsetPx + dp(activePlacement.yMarginDp());
+            int dockFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
+            if (hiddenPassThrough) {
+                dockFlags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            }
+            boolean dockChanged = layoutParams.width != ViewGroup.LayoutParams.WRAP_CONTENT
+                || layoutParams.height != ViewGroup.LayoutParams.WRAP_CONTENT
+                || layoutParams.gravity != gravity
+                || layoutParams.x != x
+                || layoutParams.y != y
+                || layoutParams.flags != dockFlags
+                || layoutParams.softInputMode != WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+            if (dockChanged) {
+                layoutParams.width = ViewGroup.LayoutParams.WRAP_CONTENT;
+                layoutParams.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+                layoutParams.gravity = gravity;
+                layoutParams.x = x;
+                layoutParams.y = y;
+                layoutParams.flags = dockFlags;
+                layoutParams.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+                layoutParams.windowAnimations = 0;
+                if (Build.VERSION.SDK_INT >= 30) {
+                    layoutParams.setFitInsetsTypes(0);
+                }
+                try {
+                    activeWindowManager.updateViewLayout(rootView, layoutParams);
+                } catch (RuntimeException failed) {
+                    Log.w(TAG, "Failed to update dock overlay window layout: " + failed.getMessage());
+                }
+            }
+            if (dockHideBehindSheetPending) {
+                cancelPendingWindowHandover();
+            }
+            if (!hiddenPassThrough && rootView.getVisibility() != View.VISIBLE) {
+                rootView.setVisibility(View.VISIBLE);
+            }
+            if (sheetWindowAttached) {
+                if (hiddenPassThrough) {
+                    cancelPendingWindowHandover();
+                    detachSheetWindowNow();
+                } else if (!sheetDetachPending) {
+                    if (sheetLayoutParams != null) {
+                        sheetLayoutParams.flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                            | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+                        try {
+                            activeWindowManager.updateViewLayout(sheetWindowRoot, sheetLayoutParams);
+                        } catch (RuntimeException ignored) {
+                        }
+                    }
+                    cancelPendingWindowHandover();
+                    long gen = windowHandoverGeneration;
+                    sheetDetachPending = true;
+                    scheduleAfterFirstDraw(rootView, gen, this::detachSheetWindowNow);
+                }
+            }
+            return;
+        }
+
         int width;
         int height;
         int gravity;
@@ -5056,44 +8122,37 @@ public final class AlphaFloatingOverlayController implements
         int y;
         int flags;
         int softInputMode;
-        if (mode == Mode.SHEET) {
-            width = ViewGroup.LayoutParams.MATCH_PARENT;
-            height = ViewGroup.LayoutParams.MATCH_PARENT;
-            gravity = Gravity.FILL;
+        if (revealingExternal) {
+            width = 1;
+            height = 1;
+            gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
             x = 0;
             y = 0;
-            flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
-                | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
-            if (screenFocusYield != null) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
-                | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
-                    : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED);
+            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN;
         } else {
-            activePlacement = resolveCurrentPlacement();
-            width = ViewGroup.LayoutParams.WRAP_CONTENT;
-            height = ViewGroup.LayoutParams.WRAP_CONTENT;
-            gravity = activePlacement.gravity();
-            x = dp(activePlacement.xMarginDp());
-            y = (gravity & Gravity.TOP) == Gravity.TOP
+            width = mode == Mode.SHEET ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+            height = mode == Mode.SHEET ? ViewGroup.LayoutParams.MATCH_PARENT : ViewGroup.LayoutParams.WRAP_CONTENT;
+            gravity = mode == Mode.SHEET ? Gravity.FILL : activePlacement.gravity();
+            x = mode == Mode.SHEET ? 0 : dp(activePlacement.xMarginDp());
+            y = mode == Mode.SHEET ? 0 : ((gravity & Gravity.TOP) == Gravity.TOP
                 ? statusTopInsetPx + dp(activePlacement.yMarginDp())
-                : navBottomInsetPx + dp(activePlacement.yMarginDp());
-            flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
-                | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN;
-            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
+                : navBottomInsetPx + dp(activePlacement.yMarginDp()));
+            flags = mode == Mode.SHEET
+                ? (WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+                    | (screenFocusYield != null ? WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE : 0))
+                : (WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                    | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN);
+            if (hiddenPassThrough) {
+                flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+            }
+            softInputMode = mode == Mode.SHEET
+                ? (WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                    | (screenFocusYield != null ? WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN
+                        : showKeyboard ? WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE : WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED))
+                : WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
         }
-        if (isWindowHiddenPassThrough()) {
-            flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-                | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
-        }
-        boolean surfaceModeChanged = layoutParams.width != width || layoutParams.height != height;
-        boolean changed = surfaceModeChanged
-            || layoutParams.gravity != gravity
-            || layoutParams.x != x
-            || layoutParams.y != y
-            || layoutParams.flags != flags
-            || layoutParams.softInputMode != softInputMode;
-        if (!changed) return;
         layoutParams.width = width;
         layoutParams.height = height;
         layoutParams.gravity = gravity;
@@ -5101,51 +8160,34 @@ public final class AlphaFloatingOverlayController implements
         layoutParams.y = y;
         layoutParams.flags = flags;
         layoutParams.softInputMode = softInputMode;
-        layoutParams.windowAnimations = 0;
-        if (Build.VERSION.SDK_INT >= 30) {
-            layoutParams.setFitInsetsTypes(0);
-        }
         try {
-            if (surfaceModeChanged) {
-                boolean hadBackCallback = backInvokedCallback != null;
-                if (hadBackCallback) {
-                    unregisterBackCallback();
-                }
-                activeWindowManager.removeViewImmediate(rootView);
-                try {
-                    activeWindowManager.addView(rootView, layoutParams);
-                } catch (RuntimeException addFailed) {
-                    Log.w(TAG, "Failed to re-attach overlay window after surface swap: " + addFailed.getMessage());
-                    activeWindowManager = null;
-                    detachWindow();
-                    return;
-                }
-                if (mode == Mode.SHEET) {
-                    registerBackCallback();
-                }
-            } else {
-                activeWindowManager.updateViewLayout(rootView, layoutParams);
-            }
+            activeWindowManager.updateViewLayout(rootView, layoutParams);
         } catch (RuntimeException failed) {
             Log.w(TAG, "Failed to update overlay window layout: " + failed.getMessage());
         }
     }
 
     private void registerBackCallback() {
-        if (Build.VERSION.SDK_INT < 33 || rootView == null || backInvokedCallback != null) return;
-        OnBackInvokedDispatcher dispatcher = rootView.findOnBackInvokedDispatcher();
+        View host = activeSheetHostView();
+        if (Build.VERSION.SDK_INT < 33 || host == null) return;
+        if (backInvokedCallback != null && backCallbackHostView == host) return;
+        unregisterBackCallback();
+        OnBackInvokedDispatcher dispatcher = host.findOnBackInvokedDispatcher();
         if (dispatcher == null) return;
         OnBackInvokedCallback callback = this::handleSheetBackAction;
         backInvokedCallback = callback;
+        backCallbackHostView = host;
         dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
     }
 
     private void unregisterBackCallback() {
         if (Build.VERSION.SDK_INT < 33 || backInvokedCallback == null) return;
         OnBackInvokedCallback callback = backInvokedCallback;
+        View host = backCallbackHostView != null ? backCallbackHostView : activeSheetHostView();
         backInvokedCallback = null;
-        if (rootView != null) {
-            OnBackInvokedDispatcher dispatcher = rootView.findOnBackInvokedDispatcher();
+        backCallbackHostView = null;
+        if (host != null) {
+            OnBackInvokedDispatcher dispatcher = host.findOnBackInvokedDispatcher();
             if (dispatcher != null) {
                 dispatcher.unregisterOnBackInvokedCallback(callback);
             }

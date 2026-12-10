@@ -116,6 +116,7 @@ object SmsProviderMappers {
                         timeLabel = timeFmt.format(Date(row.dateEpochMs)),
                         dateGroup = dateGroup,
                         deliveryLabel = if (fromMe) "Sent · SMS" else null,
+                        timestampEpochMs = row.dateEpochMs,
                     )
                 }
                 val threadTimeLabel = when {

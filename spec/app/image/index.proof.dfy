@@ -80,3 +80,9 @@ lemma lawAHeadlessCoreKeepsEveryAccessButHome_ensures(access: Access)
 {
   ProofLib.FilterMember((a: Access) => (!a.HomeHeld?), launcherAccess, access);
 }
+
+lemma lawANativeSuiteHeadlessCoreHandsDialerAndSmsToNativeApps_ensures(access: Access)
+  ensures (lawANativeSuiteHeadlessCoreHandsDialerAndSmsToNativeApps(access) == true)
+{
+  ProofLib.FilterMember((a: Access) => (((!a.HomeHeld?) && (!a.DialerHeld?)) && (!a.SmsHeld?)), launcherAccess, access);
+}

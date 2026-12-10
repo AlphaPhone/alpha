@@ -51,6 +51,7 @@ function bindWalletPassField(input: HTMLInputElement | null, readSheet: () => HT
         && panel.contains(input) && screenControlVisit(input) === visit && input.value === value
         && peers.every((entry) => panel.contains(entry.peer) && entry.peer.value === entry.value),
       retainedField: true,
+      waitForReadback: true,
     };
   });
   return () => { releaseFill(); releaseVisit(); };

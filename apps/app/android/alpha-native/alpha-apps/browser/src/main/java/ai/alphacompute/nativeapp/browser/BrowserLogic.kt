@@ -3,8 +3,9 @@ package ai.alphacompute.nativeapp.browser
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
-import ai.alphacompute.nativeapp.common.ipc.AssistantAgentReply
+import ai.alphacompute.nativeapp.common.ipc.AlphaContextContract
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
+import ai.alphacompute.nativeapp.common.ipc.BrowserPageContext
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
@@ -44,6 +45,11 @@ data class BrowserTab(
     val errorMessage: String? = null,
     val lastCommand: BrowserNavCommand? = null,
     val updatedEpochMs: Long = 0L,
+    val pageText: String = "",
+    val pageTextTruncated: Boolean = false,
+    val pageTextCapturedAtMs: Long = 0L,
+    val pageTextRevision: Long = 0L,
+    val pageTextSensitive: Boolean = false,
 ) {
     val isBlank: Boolean
         get() = url.isBlank()
@@ -58,7 +64,6 @@ enum class BrowserSheet {
     BOOKMARKS,
     HISTORY,
     MENU,
-    ASK_ALPHA_FALLBACK,
 }
 
 data class FindInPageState(
@@ -83,10 +88,6 @@ data class BrowserUiState(
     val statusBanner: String? = null,
     val privateDataClearNonce: Long = 0L,
     val allDataClearNonce: Long = 0L,
-    val askAlphaLoading: Boolean = false,
-    val askAlphaReply: AssistantAgentReply? = null,
-    val askAlphaPageTitle: String = "",
-    val askAlphaPageUrl: String = "",
 ) {
     val activeTab: BrowserTab?
         get() = tabs.firstOrNull { it.id == activeTabId } ?: tabs.firstOrNull()
@@ -108,6 +109,7 @@ class BrowserStore(
     private val transport: AlphaAgentTransport,
     private val persistence: BrowserPersistence = InMemoryBrowserPersistence(),
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val askAlphaDispatcher: BrowserAskAlphaDispatcher? = null,
 ) {
     private val _uiState: MutableStateFlow<BrowserUiState>
     val uiState: StateFlow<BrowserUiState>
@@ -198,6 +200,10 @@ class BrowserStore(
                             errorMessage = null,
                             lastCommand = cmd,
                             updatedEpochMs = stamp,
+                            pageText = "",
+                            pageTextTruncated = false,
+                            pageTextCapturedAtMs = 0L,
+                            pageTextSensitive = false,
                         )
                     } else {
                         tab
@@ -302,6 +308,13 @@ class BrowserStore(
 
     fun goForward() = dispatchActiveCommand(BrowserNavAction.GoForward)
 
+    fun reloadActiveTab(): Boolean {
+        val active = _uiState.value.activeTab ?: return false
+        if (active.isPrivate || active.isBlank) return false
+        dispatchActiveCommand(BrowserNavAction.Reload)
+        return true
+    }
+
     fun reloadOrStop() {
         val active = _uiState.value.activeTab ?: return
         if (active.isLoading) {
@@ -347,6 +360,10 @@ class BrowserStore(
                         isSecure = BrowserUrlEngine.isSecureUrl(safeUrl),
                         errorMessage = null,
                         updatedEpochMs = nowMs(),
+                        pageText = "",
+                        pageTextTruncated = false,
+                        pageTextCapturedAtMs = 0L,
+                        pageTextSensitive = false,
                     )
                 } else {
                     tab
@@ -419,9 +436,16 @@ class BrowserStore(
             _uiState.value.history
         }
 
+        val effectiveUrlChanged = AlphaContextContract.canonicalHttpUrl(effectiveUrl) !=
+            AlphaContextContract.canonicalHttpUrl(targetBefore.url)
+        val urlSensitive = !targetBefore.isPrivate &&
+            effectiveUrl.isNotBlank() &&
+            BrowserUrlEngine.isSensitivePageUrl(effectiveUrl)
+
         _uiState.update { state ->
             val updatedTabs = state.tabs.map { tab ->
                 if (tab.id == tabId) {
+                    val clearText = tab.isPrivate || urlSensitive || effectiveUrlChanged
                     tab.copy(
                         url = effectiveUrl,
                         title = effectiveTitle,
@@ -431,6 +455,15 @@ class BrowserStore(
                         canGoForward = canGoForward,
                         isSecure = BrowserUrlEngine.isSecureUrl(effectiveUrl),
                         updatedEpochMs = stamp,
+                        pageText = if (clearText) "" else tab.pageText,
+                        pageTextTruncated = if (clearText) false else tab.pageTextTruncated,
+                        pageTextCapturedAtMs = if (clearText) 0L else tab.pageTextCapturedAtMs,
+                        pageTextSensitive = when {
+                            tab.isPrivate -> false
+                            urlSensitive -> true
+                            effectiveUrlChanged -> false
+                            else -> tab.pageTextSensitive
+                        },
                     )
                 } else {
                     tab
@@ -452,7 +485,80 @@ class BrowserStore(
             state.copy(
                 tabs = state.tabs.map { tab ->
                     if (tab.id == tabId) {
-                        tab.copy(isLoading = false, progress = 0, errorMessage = message)
+                        tab.copy(
+                            isLoading = false,
+                            progress = 0,
+                            errorMessage = message,
+                            pageText = "",
+                            pageTextTruncated = false,
+                            pageTextCapturedAtMs = 0L,
+                        )
+                    } else {
+                        tab
+                    }
+                },
+            )
+        }
+    }
+
+    fun onWebPageTextExtracted(
+        tabId: String,
+        url: String,
+        rawText: String,
+        truncated: Boolean = false,
+        sensitiveWithheld: Boolean = false,
+    ) {
+        val current = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        if (current.isPrivate) return
+        val expectedCanonical = AlphaContextContract.canonicalHttpUrl(url) ?: return
+        val tabCanonical = AlphaContextContract.canonicalHttpUrl(current.url) ?: return
+        if (expectedCanonical != tabCanonical) return
+
+        val stamp = nowMs()
+        if (sensitiveWithheld || BrowserUrlEngine.isSensitivePageUrl(expectedCanonical)) {
+            _uiState.update { state ->
+                state.copy(
+                    tabs = state.tabs.map { tab ->
+                        if (tab.id == tabId && !tab.isPrivate) {
+                            tab.copy(
+                                pageText = "",
+                                pageTextTruncated = false,
+                                pageTextCapturedAtMs = 0L,
+                                pageTextSensitive = true,
+                            )
+                        } else {
+                            tab
+                        }
+                    },
+                )
+            }
+            return
+        }
+
+        val sanitized = BrowserPageTextSanitizer.sanitize(rawText, truncated)
+        _uiState.update { state ->
+            state.copy(
+                tabs = state.tabs.map { tab ->
+                    if (tab.id == tabId && !tab.isPrivate) {
+                        val liveCanonical = AlphaContextContract.canonicalHttpUrl(tab.url)
+                        if (liveCanonical != expectedCanonical) {
+                            tab
+                        } else if (sanitized.sensitiveWithheld) {
+                            tab.copy(
+                                pageText = "",
+                                pageTextTruncated = false,
+                                pageTextCapturedAtMs = 0L,
+                                pageTextSensitive = true,
+                            )
+                        } else {
+                            tab.copy(
+                                pageText = sanitized.text,
+                                pageTextTruncated = sanitized.truncated,
+                                pageTextCapturedAtMs = stamp,
+                                pageTextRevision = tab.pageTextRevision + 1L,
+                                pageTextSensitive = false,
+                            )
+                        }
                     } else {
                         tab
                     }
@@ -580,48 +686,23 @@ class BrowserStore(
         return BrowserUrlEngine.buildAskAlphaPrompt(active.title, active.url)
     }
 
-    suspend fun runAskAlphaFallbackForActivePage() {
-        val active = _uiState.value.activeTab ?: return
-        val prompt = buildAskAlphaPromptForActivePage() ?: return
-        _uiState.update {
-            it.copy(
-                activeSheet = BrowserSheet.ASK_ALPHA_FALLBACK,
-                askAlphaLoading = true,
-                askAlphaReply = null,
-                askAlphaPageTitle = active.title,
-                askAlphaPageUrl = active.url,
-            )
-        }
-        val reply = try {
-            transport.sendAssistantPrompt(prompt)
+    suspend fun askAlphaAboutActivePage(): Boolean {
+        val prompt = buildAskAlphaPromptForActivePage() ?: return false
+        val opened = try {
+            askAlphaDispatcher?.openOverlay("browser", prompt, false) == true
         } catch (e: CancellationException) {
-            _uiState.update { it.copy(askAlphaLoading = false) }
             throw e
-        } catch (t: Throwable) {
+        } catch (_: Throwable) {
+            false
+        }
+        if (!opened) {
             _uiState.update {
                 it.copy(
-                    askAlphaLoading = false,
-                    statusBanner = t.message?.takeIf { msg -> msg.isNotBlank() } ?: "Alpha Assistant unavailable.",
+                    statusBanner = "Ask Alpha overlay is not available right now.",
                 )
             }
-            return
         }
-        _uiState.update {
-            it.copy(
-                askAlphaLoading = false,
-                askAlphaReply = reply,
-            )
-        }
-    }
-
-    fun dismissAskAlphaFallback() {
-        _uiState.update {
-            it.copy(
-                activeSheet = if (it.activeSheet == BrowserSheet.ASK_ALPHA_FALLBACK) BrowserSheet.NONE else it.activeSheet,
-                askAlphaLoading = false,
-                askAlphaReply = null,
-            )
-        }
+        return opened
     }
 
     private fun dispatchActiveCommand(action: BrowserNavAction) {
@@ -665,8 +746,49 @@ class BrowserStore(
     private fun nextCommandSeq(): Long = ++commandSeq
 }
 
+data class SanitizedPageText(
+    val text: String,
+    val truncated: Boolean,
+    val sensitiveWithheld: Boolean,
+)
+
+object BrowserPageTextSanitizer {
+    const val MAX_TEXT_CHARS = AlphaContextContract.MAX_BROWSER_PAGE_TEXT_CHARS
+
+    private val SECRET_PATTERN = Regex(
+        """(?:api[\s_-]*key|access[\s_-]*token|refresh[\s_-]*token|bearer[\s_-]*token|client[\s_-]*secret|secret[\s_-]*key|private[\s_-]*key|seed[\s_-]*phrase|recovery[\s_-]*(?:code|key|phrase)s?|backup[\s_-]*codes?|one[\s-]*time[\s-]*(?:password|code)|verification[\s-]*code|security[\s-]*code|password|passcode)\s*(?:is\s*)?[:=]\s*\S|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:sk|rk|pk)_(?:live|test)_[A-Za-z0-9]{12,}|\b(?:ghp|gho|ghs|ghu|github_pat)_[A-Za-z0-9_]{20,}|\bxox[abprs]-[A-Za-z0-9-]{10,}|\bAKIA[0-9A-Z]{16}\b|\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val OTP_DIGITS_PATTERN = Regex("""(?<![\d:/-])(?<!\d[.,])\d{6,8}(?![\d:/-])(?![.,]\d)""")
+
+    fun sanitize(rawText: String, truncatedByExtractor: Boolean = false): SanitizedPageText {
+        val (cleaned, cutFirst) = AlphaContextContract.sanitizeMultilineText(rawText, MAX_TEXT_CHARS)
+        if (cleaned.isEmpty()) {
+            return SanitizedPageText(
+                text = "",
+                truncated = false,
+                sensitiveWithheld = false,
+            )
+        }
+        if (SECRET_PATTERN.containsMatchIn(cleaned)) {
+            return SanitizedPageText(
+                text = "",
+                truncated = false,
+                sensitiveWithheld = true,
+            )
+        }
+        val redacted = OTP_DIGITS_PATTERN.replace(cleaned, "[number]")
+        val (bounded, cutSecond) = AlphaContextContract.sanitizeMultilineText(redacted, MAX_TEXT_CHARS)
+        return SanitizedPageText(
+            text = bounded,
+            truncated = truncatedByExtractor || cutFirst || cutSecond,
+            sensitiveWithheld = false,
+        )
+    }
+}
+
 object BrowserContextBuilder {
-    fun fromState(state: BrowserUiState): ForegroundContextSnapshot {
+    fun fromState(state: BrowserUiState, browserPageShared: Boolean): ForegroundContextSnapshot {
         val active = state.activeTab
         if (active == null || active.isPrivate) {
             return ForegroundContextSnapshot(
@@ -679,6 +801,24 @@ object BrowserContextBuilder {
                     "private" to "true",
                     "tabCount" to state.tabs.size.toString(),
                 ),
+                browserPage = null,
+            )
+        }
+        val canonicalUrl = AlphaContextContract.canonicalHttpUrl(active.url)
+        val publishedUrl = AlphaContextContract.publishableHttpUrl(active.url)
+        val isSensitivePage = active.pageTextSensitive ||
+            (canonicalUrl != null && BrowserUrlEngine.isSensitivePageUrl(canonicalUrl))
+        if (isSensitivePage) {
+            return ForegroundContextSnapshot(
+                view = "browser",
+                route = "/browser/sensitive",
+                screen = "sensitive-page",
+                summary = "Protected page",
+                sensitive = true,
+                metadata = mapOf(
+                    "tabCount" to state.tabs.size.toString(),
+                ),
+                browserPage = null,
             )
         }
         val host = active.displayHost
@@ -687,6 +827,19 @@ object BrowserContextBuilder {
             active.title.isNotBlank() && host.isNotBlank() -> "${active.title} ($host)"
             host.isNotBlank() -> host
             else -> "Browser"
+        }
+        val browserPage = if (browserPageShared && !active.isBlank && publishedUrl != null && state.activeSheet == BrowserSheet.NONE) {
+            BrowserPageContext(
+                tabId = active.id,
+                revision = active.pageTextRevision.coerceAtLeast(1L).toString(),
+                url = publishedUrl,
+                title = active.title.ifBlank { host },
+                text = active.pageText,
+                truncated = active.pageTextTruncated,
+                capturedAtMs = active.pageTextCapturedAtMs.takeIf { it > 0L } ?: active.updatedEpochMs,
+            )
+        } else {
+            null
         }
         return ForegroundContextSnapshot(
             view = "browser",
@@ -705,8 +858,9 @@ object BrowserContextBuilder {
                 put("secure", active.isSecure.toString())
                 put("desktopMode", active.isDesktopMode.toString())
                 if (host.isNotBlank()) put("host", host)
-                if (active.url.isNotBlank()) put("url", active.url.take(96))
+                if (publishedUrl != null) put("url", publishedUrl.take(96))
             },
+            browserPage = browserPage,
         )
     }
 }
@@ -746,6 +900,34 @@ object BrowserAgentOpenHandler {
             "history" -> {
                 store.setActiveSheet(BrowserSheet.HISTORY)
                 verified.reply(true, """{"view":"browser","sheet":"history"}""", null)
+                return true
+            }
+            "back", "forward", "reload", "refresh" -> {
+                val active = store.uiState.value.activeTab
+                if (active == null || active.isPrivate) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                if (active.isBlank) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return false
+                }
+                store.setActiveSheet(BrowserSheet.NONE)
+                val canonicalAction = when (segment) {
+                    "back" -> {
+                        store.goBack()
+                        "back"
+                    }
+                    "forward" -> {
+                        store.goForward()
+                        "forward"
+                    }
+                    else -> {
+                        store.reloadActiveTab()
+                        "reload"
+                    }
+                }
+                verified.reply(true, """{"view":"browser","action":"$canonicalAction","dispatched":true}""", null)
                 return true
             }
             "open", "go", null -> {

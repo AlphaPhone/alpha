@@ -426,6 +426,142 @@ public final class AlphaPlayBridgeTest {
         );
     }
 
+    @Test
+    public void testMultiSplitManifestVerificationRotatedGoogleCertsAndPartialResume() throws Exception {
+        check(
+            AlphaPlayBridge.TRANSACTION_INSTALL_PACKAGE_SPLITS == android.os.IBinder.FIRST_CALL_TRANSACTION + 1,
+            "IPC multi-split transaction code must match AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE_SPLITS"
+        );
+        check(
+            !AlphaPlayBridge.transactInstallSplits(null, null, null).ok(),
+            "null multi-split IPC args refused"
+        );
+        check(
+            SandboxedPlayPolicy.isOfficialGoogleSigner(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256),
+            "rotated v3 Google cert pinned"
+        );
+        check(
+            SandboxedPlayPolicy.isOfficialGoogleSigner(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256),
+            "rotated GMS v3 Google cert pinned"
+        );
+        check(!SandboxedPlayPolicy.isOfficialGoogleSigner(FAKE_CERT), "untrusted cert refused");
+
+        Path staging = Files.createTempDirectory("alpha-play-multisplit-");
+        try {
+            byte[] gsfBytes = "gsf-v34-base".getBytes(StandardCharsets.UTF_8);
+            byte[] gmsBaseBytes = "gms-v263234035-base".getBytes(StandardCharsets.UTF_8);
+            byte[] gmsEnBytes = "gms-v263234035-en".getBytes(StandardCharsets.UTF_8);
+            byte[] storeBaseBytes = "vending-v85312740-base".getBytes(StandardCharsets.UTF_8);
+            byte[] storeAbiBytes = "vending-v85312740-arm64".getBytes(StandardCharsets.UTF_8);
+            Files.write(staging.resolve("gsf__base.apk"), gsfBytes);
+            Files.write(staging.resolve("gms__base.apk"), gmsBaseBytes);
+            Files.write(staging.resolve("gms__split_config.en.apk"), gmsEnBytes);
+            Files.write(staging.resolve("vending__base.apk"), storeBaseBytes);
+            Files.write(staging.resolve("vending__split_config.arm64_v8a.apk"), storeAbiBytes);
+
+            JSONObject multiJson = new JSONObject()
+                .put("schemaVersion", 1)
+                .put("channel", "stable")
+                .put("releaseTimestampEpochSec", 1796837189L)
+                .put("entries", new JSONArray()
+                    .put(new JSONObject()
+                        .put("packageName", SandboxedPlayPolicy.PACKAGE_GSF)
+                        .put("versionCode", 34L)
+                        .put("apkFileName", "gsf__base.apk")
+                        .put("apkSha256", SandboxedPlayPolicy.sha256Hex(gsfBytes))
+                        .put("signerSha256", SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256)
+                        .put("sizeBytes", gsfBytes.length)
+                        .put("splits", new JSONArray()
+                            .put(new JSONObject()
+                                .put("apkFileName", "gsf__base.apk")
+                                .put("apkSha256", SandboxedPlayPolicy.sha256Hex(gsfBytes))
+                                .put("sizeBytes", gsfBytes.length))))
+                    .put(new JSONObject()
+                        .put("packageName", SandboxedPlayPolicy.PACKAGE_GMS)
+                        .put("versionCode", 263234035L)
+                        .put("apkFileName", "gms__base.apk")
+                        .put("apkSha256", SandboxedPlayPolicy.sha256Hex(gmsBaseBytes))
+                        .put("signerSha256", SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256)
+                        .put("sizeBytes", gmsBaseBytes.length)
+                        .put("splits", new JSONArray()
+                            .put(new JSONObject()
+                                .put("apkFileName", "gms__base.apk")
+                                .put("apkSha256", SandboxedPlayPolicy.sha256Hex(gmsBaseBytes))
+                                .put("sizeBytes", gmsBaseBytes.length))
+                            .put(new JSONObject()
+                                .put("apkFileName", "gms__split_config.en.apk")
+                                .put("apkSha256", SandboxedPlayPolicy.sha256Hex(gmsEnBytes))
+                                .put("sizeBytes", gmsEnBytes.length))))
+                    .put(new JSONObject()
+                        .put("packageName", SandboxedPlayPolicy.PACKAGE_VENDING)
+                        .put("versionCode", 85312740L)
+                        .put("apkFileName", "vending__base.apk")
+                        .put("apkSha256", SandboxedPlayPolicy.sha256Hex(storeBaseBytes))
+                        .put("signerSha256", SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256)
+                        .put("sizeBytes", storeBaseBytes.length)
+                        .put("splits", new JSONArray()
+                            .put(new JSONObject()
+                                .put("apkFileName", "vending__base.apk")
+                                .put("apkSha256", SandboxedPlayPolicy.sha256Hex(storeBaseBytes))
+                                .put("sizeBytes", storeBaseBytes.length))
+                            .put(new JSONObject()
+                                .put("apkFileName", "vending__split_config.arm64_v8a.apk")
+                                .put("apkSha256", SandboxedPlayPolicy.sha256Hex(storeAbiBytes))
+                                .put("sizeBytes", storeAbiBytes.length)))));
+
+            SandboxedPlayPolicy.InstallManifestSpec parsed = AlphaPlayBridge.parseManifest(multiJson);
+            check(parsed.entries().get(1).isMultiSplit(), "GMS parsed as multi-split");
+            check(parsed.entries().get(1).effectiveSplits().size() == 2, "GMS has 2 splits");
+            check(AlphaPlayBridge.verifyStagedArtifacts(staging, parsed).ok(), "multi-split staged artifacts pass");
+
+            byte[] corruptedEn = "gms-v263234035-XX".getBytes(StandardCharsets.UTF_8);
+            Files.write(staging.resolve("gms__split_config.en.apk"), corruptedEn);
+            SandboxedPlayPolicy.ValidationOutcome tamperedSplit = AlphaPlayBridge.verifyStagedArtifacts(staging, parsed);
+            check(
+                !tamperedSplit.ok() && "STAGED_APK_SHA256_MISMATCH".equals(tamperedSplit.failureCode()),
+                "corrupted secondary split rejected"
+            );
+
+            Files.deleteIfExists(staging.resolve("vending__split_config.arm64_v8a.apk"));
+            Files.write(staging.resolve("gms__split_config.en.apk"), gmsEnBytes);
+            SandboxedPlayPolicy.ValidationOutcome missingSplit = AlphaPlayBridge.verifyStagedArtifacts(staging, parsed);
+            check(
+                !missingSplit.ok() && "STAGED_APK_MISSING".equals(missingSplit.failureCode()),
+                "missing secondary split rejected"
+            );
+
+            FakeDevice resumeDevice = new FakeDevice();
+            resumeDevice.installed.put(
+                SandboxedPlayPolicy.PACKAGE_GSF,
+                new SandboxedPlayPolicy.PackageInspection(
+                    SandboxedPlayPolicy.PACKAGE_GSF,
+                    true,
+                    34L,
+                    "/data/app/~~gsf/base.apk",
+                    false,
+                    false,
+                    false,
+                    false,
+                    List.of(SandboxedPlayPolicy.OFFICIAL_GOOGLE_SIGNER_V3_SHA256)
+                )
+            );
+            AlphaPlayBridge resumeBridge = resumeDevice.createBridge();
+            JSONObject resumed = resumeBridge.installSuite(multiJson, null);
+            check(resumed.getBoolean("ok"), "partial suite resumes cleanly from GMS");
+            check(
+                List.of(SandboxedPlayPolicy.PACKAGE_GMS, SandboxedPlayPolicy.PACKAGE_VENDING).equals(resumeDevice.installCalls),
+                "already-installed verified GSF skipped on resume"
+            );
+        } finally {
+            Files.deleteIfExists(staging.resolve("gsf__base.apk"));
+            Files.deleteIfExists(staging.resolve("gms__base.apk"));
+            Files.deleteIfExists(staging.resolve("gms__split_config.en.apk"));
+            Files.deleteIfExists(staging.resolve("vending__base.apk"));
+            Files.deleteIfExists(staging.resolve("vending__split_config.arm64_v8a.apk"));
+            Files.deleteIfExists(staging);
+        }
+    }
+
     /** Standalone JVM entry point for fast verification without Gradle overhead. */
     public static void main(String[] args) throws Exception {
         AlphaPlayBridgeTest suite = new AlphaPlayBridgeTest();
@@ -435,5 +571,6 @@ public final class AlphaPlayBridgeTest {
         suite.testStagedManifestFallbackFailsClosedWhenAbsent();
         suite.testStagedApkPathContainmentAndIpcContract();
         suite.testStagedArtifactDigestPreInstallSignerGuardConcurrencyAndLocationValidation();
+        suite.testMultiSplitManifestVerificationRotatedGoogleCertsAndPartialResume();
     }
 }

@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.slack
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
@@ -24,6 +25,7 @@ class SlackAppTest {
         var activeState = "state_valid_1234567890abcdef"
         val postedMessages = mutableListOf<String>()
         val markedChannels = mutableListOf<String>()
+        val requestTimeouts = mutableListOf<Pair<String, Long>>()
         var draftOpen = true
         var approvedDrafts = 0
         var replyDraft: String? = "Looking at the mockups now, will share notes shortly."
@@ -39,6 +41,7 @@ class SlackAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             return when (path) {
                 "/api/slack/accounts" -> {
@@ -398,5 +401,68 @@ class SlackAppTest {
 
         store.selectWorkspace("T1")
         assertFalse(store.uiState.value.workspaceSwitcherOpen)
+    }
+
+    @Test
+    fun bareAgentOpenSucceedsWhenSignedOutWhileChannelAndSearchRequireAuth() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = false }
+        val client = BinderResidentAgentClient(probe, "slack-signed-out")
+        client.connect()
+        val store = SlackStore(SlackApiClient(client))
+        store.refreshAll()
+        assertFalse(store.uiState.value.isConnected)
+
+        val bareReplies = mutableListOf<Pair<Boolean, String?>>()
+        val bareOpen = VerifiedAgentOpen(
+            uri = "alpha://slack/",
+            claimId = "slk-bare",
+            ticket = 1,
+            nonce = "n-bare",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> bareReplies.add(switched to err) },
+        )
+        assertTrue(SlackAgentOpenHandler.apply(store, bareOpen))
+        assertEquals(true to null, bareReplies.single())
+
+        val channelReplies = mutableListOf<Pair<Boolean, String?>>()
+        val channelOpen = VerifiedAgentOpen(
+            uri = "alpha://slack/channel/C1",
+            claimId = "slk-chan",
+            ticket = 2,
+            nonce = "n-chan",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> channelReplies.add(switched to err) },
+        )
+        assertFalse(SlackAgentOpenHandler.apply(store, channelOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, channelReplies.single())
+
+        val searchReplies = mutableListOf<Pair<Boolean, String?>>()
+        val searchOpen = VerifiedAgentOpen(
+            uri = "alpha://slack/?search=release",
+            claimId = "slk-search",
+            ticket = 3,
+            nonce = "n-search",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> searchReplies.add(switched to err) },
+        )
+        assertFalse(SlackAgentOpenHandler.apply(store, searchOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, searchReplies.single())
+    }
+
+    @Test
+    fun oauthEndpointsUseExtendedTimeoutWhileAccountListingKeepsDefaultTimeout() = runTest {
+        val probe = FakeSlackProbe()
+        val client = BinderResidentAgentClient(probe, "slack-timeout")
+        client.connect()
+        val api = SlackApiClient(client)
+
+        api.listAccounts()
+        api.startOAuth()
+        api.completeOAuth("code-1", probe.activeState)
+
+        val byPath = probe.requestTimeouts.toMap()
+        assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/slack/accounts"])
+        assertEquals(SlackApiClient.OAUTH_TIMEOUT_MS, byPath["/api/slack/oauth/start"])
+        assertEquals(SlackApiClient.OAUTH_TIMEOUT_MS, byPath["/api/slack/oauth/complete"])
     }
 }

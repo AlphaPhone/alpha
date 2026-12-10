@@ -303,4 +303,231 @@ class ClockLogicTest {
         assertFalse(afterDismiss.isRinging)
         assertTrue(scheduler.canceledAlarmIds.contains(saved.id))
     }
+
+    @Test
+    fun coldLaunchSetTimerShowTimersAndAlphaTimerUriSwitchToAndPersistTimerTab() {
+        var nowMs = 1_765_240_000_000L
+        val persistence = InMemoryClockPersistence()
+        val scheduler = RecordingScheduler()
+        val store = ClockStore(
+            persistence = persistence,
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+
+        store.openNewAlarmDraft(hour = 8, minute = 0)
+        val setTimer = requireNotNull(
+            ClockIntentParser.parse(
+                action = ClockIntentParser.ACTION_SET_TIMER,
+                lengthSeconds = 300,
+                message = "Tea",
+                skipUi = false,
+            ),
+        )
+        assertFalse(store.applyParsedIntent(setTimer))
+        assertEquals(ClockTab.TIMER, store.uiState.value.selectedTab)
+        assertNull(store.uiState.value.alarmDraft)
+        assertEquals(1, store.uiState.value.timers.size)
+        assertEquals("Tea", store.uiState.value.timers.single().label)
+        assertEquals(300_000L, store.uiState.value.timers.single().durationMs)
+
+        store.reloadFromPersistence()
+        nowMs += 5_000L
+        store.tick()
+        assertEquals(ClockTab.TIMER, store.uiState.value.selectedTab)
+
+        val recreatedAfterPermissionDialog = ClockStore(
+            persistence = persistence,
+            scheduler = scheduler,
+            wallClockMs = { nowMs },
+            zoneProvider = { ZoneOffset.UTC },
+        )
+        assertEquals(ClockTab.TIMER, recreatedAfterPermissionDialog.uiState.value.selectedTab)
+        assertEquals("Tea", recreatedAfterPermissionDialog.uiState.value.timers.single().label)
+
+        recreatedAfterPermissionDialog.selectTab(ClockTab.ALARMS)
+        recreatedAfterPermissionDialog.openAddCitySheet()
+        val showTimers = requireNotNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_SHOW_TIMERS))
+        assertEquals(ParsedClockIntent.ShowTimers, showTimers)
+        assertFalse(recreatedAfterPermissionDialog.applyParsedIntent(showTimers))
+        assertEquals(ClockTab.TIMER, recreatedAfterPermissionDialog.uiState.value.selectedTab)
+        assertFalse(recreatedAfterPermissionDialog.uiState.value.showAddCitySheet)
+
+        recreatedAfterPermissionDialog.selectTab(ClockTab.ALARMS)
+        val setTimerNoLength = requireNotNull(
+            ClockIntentParser.parse(
+                action = ClockIntentParser.ACTION_SET_TIMER,
+                message = "Pasta",
+            ),
+        )
+        assertFalse(recreatedAfterPermissionDialog.applyParsedIntent(setTimerNoLength))
+        assertEquals(ClockTab.TIMER, recreatedAfterPermissionDialog.uiState.value.selectedTab)
+        assertEquals("Pasta", recreatedAfterPermissionDialog.uiState.value.timerCreatorLabel)
+
+        val skipUiTimer = requireNotNull(
+            ClockIntentParser.parse(
+                action = ClockIntentParser.ACTION_SET_TIMER,
+                lengthSeconds = 45,
+                message = "Quick",
+                skipUi = true,
+            ),
+        )
+        assertTrue(recreatedAfterPermissionDialog.applyParsedIntent(skipUiTimer))
+        assertEquals(ClockTab.TIMER, recreatedAfterPermissionDialog.uiState.value.selectedTab)
+        assertEquals(2, recreatedAfterPermissionDialog.uiState.value.timers.size)
+
+        recreatedAfterPermissionDialog.selectTab(ClockTab.ALARMS)
+        val viewTimer = requireNotNull(
+            ClockIntentParser.parse(
+                action = ClockIntentParser.ACTION_VIEW,
+                dataUri = "alpha://clock/timer?seconds=60&label=Untrusted",
+            ),
+        )
+        assertEquals(ParsedClockIntent.ShowTab(ClockTab.TIMER), viewTimer)
+        assertFalse(recreatedAfterPermissionDialog.applyParsedIntent(viewTimer))
+        assertEquals(ClockTab.TIMER, recreatedAfterPermissionDialog.uiState.value.selectedTab)
+        assertEquals(2, recreatedAfterPermissionDialog.uiState.value.timers.size)
+
+        assertEquals(
+            ParsedClockIntent.ShowTab(ClockTab.TIMER),
+            ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://clock/timers"),
+        )
+        assertEquals(
+            ParsedClockIntent.ShowTab(ClockTab.TIMER),
+            ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://clock?tab=timer"),
+        )
+        assertNull(
+            ClockIntentParser.parse(
+                action = "ai.alphacompute.action.AGENT_OPEN",
+                dataUri = "alpha://clock/timers",
+            ),
+        )
+        assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://clock/unknown"))
+        assertNull(ClockIntentParser.parse(action = ClockIntentParser.ACTION_VIEW, dataUri = "alpha://notes/timer"))
+    }
+
+    @Test
+    fun agentOpenClockTimersPersistsTimerTabAcrossReloadAndSecondaryLaunch() {
+        val persistence = InMemoryClockPersistence()
+        val store = ClockStore(
+            persistence = persistence,
+            zoneProvider = { ZoneId.of("UTC") },
+        )
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+
+        val openTimers = VerifiedAgentOpen(
+            uri = "alpha://clock/timers",
+            claimId = "clk-timers-1",
+            ticket = 2,
+            nonce = "n-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(ClockAgentOpenHandler.apply(store, openTimers))
+        assertEquals(ClockTab.TIMER, store.uiState.value.selectedTab)
+        assertEquals(true to null, replies.last())
+
+        store.reloadFromPersistence()
+        assertEquals(ClockTab.TIMER, store.uiState.value.selectedTab)
+
+        val secondaryStore = ClockStore(
+            persistence = persistence,
+            zoneProvider = { ZoneId.of("UTC") },
+        )
+        assertEquals(ClockTab.TIMER, secondaryStore.uiState.value.selectedTab)
+
+        secondaryStore.selectTab(ClockTab.ALARMS)
+        val openQueryTab = VerifiedAgentOpen(
+            uri = "alpha://clock?tab=timer",
+            claimId = "clk-timers-2",
+            ticket = 3,
+            nonce = "n-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(ClockAgentOpenHandler.apply(secondaryStore, openQueryTab))
+        assertEquals(ClockTab.TIMER, secondaryStore.uiState.value.selectedTab)
+        assertEquals(true to null, replies.last())
+
+        val openRootClockPayload = VerifiedAgentOpen(
+            uri = "alpha://clock/",
+            claimId = "clk-root-1",
+            ticket = 4,
+            nonce = "n-4",
+            payload = """{"view":"Clock"}""",
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(ClockAgentOpenHandler.apply(secondaryStore, openRootClockPayload))
+        assertEquals(ClockTab.ALARMS, secondaryStore.uiState.value.selectedTab)
+        assertEquals(true to null, replies.last())
+
+        val openRootClockTabTimers = VerifiedAgentOpen(
+            uri = "alpha://clock/",
+            claimId = "clk-root-2",
+            ticket = 5,
+            nonce = "n-5",
+            payload = """{"view":"Clock","clockTab":"Timers"}""",
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(ClockAgentOpenHandler.apply(secondaryStore, openRootClockTabTimers))
+        assertEquals(ClockTab.TIMER, secondaryStore.uiState.value.selectedTab)
+        assertEquals(true to null, replies.last())
+
+        assertEquals(
+            ClockTab.ALARMS,
+            ClockIntentParser.resolveTabFromUri("alpha://clock/", """{"view":"Clock"}"""),
+        )
+        assertEquals(
+            ClockTab.TIMER,
+            ClockIntentParser.resolveTabFromUri("alpha://clock/", """{"view":"Clock","clockTab":"Timers"}"""),
+        )
+        assertEquals(
+            ClockTab.ALARMS,
+            ClockIntentParser.resolveTabFromUri("alpha://clock?view=clock"),
+        )
+    }
+
+    @Test
+    fun agentOpenClockStopwatchExecutesStartLapStopAndResetActions() {
+        var monoMs = 1_000L
+        val store = ClockStore(
+            persistence = InMemoryClockPersistence(),
+            monotonicClockMs = { monoMs },
+            zoneProvider = { ZoneId.of("UTC") },
+        )
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+
+        fun open(uri: String, claim: String, ticket: Int, payload: String? = null): Boolean {
+            val verified = VerifiedAgentOpen(
+                uri = uri,
+                claimId = claim,
+                ticket = ticket,
+                nonce = "n-$claim",
+                payload = payload,
+                replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+            )
+            return ClockAgentOpenHandler.apply(store, verified)
+        }
+
+        assertTrue(open("alpha://clock/stopwatch?action=start", "sw-1", 1))
+        assertEquals(ClockTab.STOPWATCH, store.uiState.value.selectedTab)
+        assertTrue(store.uiState.value.stopwatch.isRunning)
+        assertEquals(true to null, replies.last())
+
+        monoMs += 2_250L
+        assertTrue(open("alpha://clock/stopwatch?action=lap", "sw-2", 2))
+        assertEquals(1, store.uiState.value.stopwatch.laps.size)
+        assertEquals(2_250L, store.uiState.value.stopwatch.laps.single().totalElapsedMs)
+
+        monoMs += 1_750L
+        assertTrue(open("alpha://clock/stopwatch", "sw-3", 3, payload = """{"op":"stop"}"""))
+        assertFalse(store.uiState.value.stopwatch.isRunning)
+        assertEquals(4_000L, store.uiState.value.stopwatch.currentElapsedMs)
+
+        assertTrue(open("alpha://clock/stopwatch?action=reset", "sw-4", 4))
+        assertFalse(store.uiState.value.stopwatch.isRunning)
+        assertEquals(0L, store.uiState.value.stopwatch.currentElapsedMs)
+        assertTrue(store.uiState.value.stopwatch.laps.isEmpty())
+    }
 }

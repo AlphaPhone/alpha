@@ -1,18 +1,27 @@
 package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
+import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
+import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
+import ai.alphacompute.nativeapp.common.ipc.CallAgentInsight
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.CLEAR_SEARCH_LABEL
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
 import ai.alphacompute.nativeapp.common.screen.SearchPillDrawing
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -23,6 +32,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhoneLogicTest {
+
+    private class SearchPillView {
+        var drawing: SearchPillDrawing? = SearchPillDrawing("", emptyHintVisible = true)
+        val mount = MountedSearchPill { drawing }
+    }
 
     private class ContactDraftView(visit: Long) {
         val mount = MountedContactDraft(visit)
@@ -40,17 +54,31 @@ class PhoneLogicTest {
         private val contactsList: MutableList<ContactEntry> = mutableListOf(),
         private val callLogsList: MutableList<CallLogEntry> = mutableListOf(),
         private val placeOutcome: CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK,
+        private val lookupContacts: List<ContactEntry> = emptyList(),
     ) : PhoneSystemProvider {
         val placedNumbers = mutableListOf<String>()
         val starredMutations = mutableListOf<Pair<String, Boolean>>()
+        val lookedUpNumbers = mutableListOf<String>()
+        var callLogReads = 0
+            private set
+        var contactReads = 0
+            private set
 
         override fun permissionsSnapshot(): PhonePermissionsSnapshot = perms
 
         override fun readSystemContacts(): List<ContactEntry>? {
+            contactReads += 1
             return if (perms.readContacts) contactsList.toList() else null
         }
 
+        override fun lookupContactByNumber(phoneNumber: String): ContactEntry? {
+            lookedUpNumbers += phoneNumber
+            if (!perms.readContacts) return null
+            return ContactsOrganizer.resolveContactByNumber(phoneNumber, lookupContacts)
+        }
+
         override fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>? {
+            callLogReads += 1
             return if (perms.readCallLog) callLogsList.toList() else null
         }
 
@@ -118,14 +146,31 @@ class PhoneLogicTest {
         systemProvider: PhoneSystemProvider = NoOpPhoneSystemProvider(),
         initialContacts: List<ContactEntry> = emptyList(),
         initialRecents: List<CallLogEntry> = emptyList(),
+        blockedNumbersStore: BlockedNumbersStore = InMemoryBlockedNumbersStore(),
+        initialVoicemails: List<VoicemailEntry> = emptyList(),
+        probe: BinderBrokerProbe = object : BinderBrokerProbe {
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
+            override fun unbind() = Unit
+        },
+        ioDispatcher: CoroutineDispatcher = Dispatchers.Unconfined,
+        onRecentLookup: (() -> Unit)? = null,
     ): PhoneStore {
-        val transport = ResilientAlphaAgentTransport(
-            probe = object : BinderBrokerProbe {
-                override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean = false
-                override fun unbind() = Unit
-            },
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        val observed: AlphaAgentTransport = if (onRecentLookup == null) transport else object : AlphaAgentTransport by transport {
+            override suspend fun lookupCallerOrVoicemail(phoneNumber: String, displayName: String?): CallAgentInsight? {
+                onRecentLookup()
+                return transport.lookupCallerOrVoicemail(phoneNumber, displayName)
+            }
+        }
+        return PhoneStore(
+            transport = observed,
+            systemProvider = systemProvider,
+            initialContacts = initialContacts,
+            initialRecents = initialRecents,
+            blockedNumbersStore = blockedNumbersStore,
+            initialVoicemails = initialVoicemails,
+            ioDispatcher = ioDispatcher,
         )
-        return PhoneStore(transport, systemProvider, initialContacts, initialRecents)
     }
 
     @Test
@@ -152,29 +197,38 @@ class PhoneLogicTest {
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun namedSearchTabsAndDraftsFollowTheForegroundWithoutWritingContactsOrDialing() = runTest {
-        val existing = ContactEntry(id = "system-fixture", name = "Fixture Contact", phoneNumber = "4155550101")
+        val existing = ContactEntry(id = "system-fixture", name = "Fixture Contact", phoneNumber = "4155550101", isFavorite = true)
         val systemContacts = mutableListOf(existing)
         val matchedCall = CallLogEntry(
             id = "matched", contactId = existing.id, displayName = existing.name, phoneNumber = existing.phoneNumber,
             direction = CallDirection.INCOMING, groupLabel = "Today", timeLabel = "09:30",
         )
-        val unmatchedCall = matchedCall.copy(id = "unmatched", contactId = null, displayName = null, phoneNumber = "4155550102")
+        val unmatchedCall = matchedCall.copy(id = "unmatched", contactId = null, displayName = null, phoneNumber = "4155550102", groupLabel = "Yesterday")
+        val otherToday = matchedCall.copy(id = "other-today", contactId = null, displayName = null, phoneNumber = "4155550103")
+        val granted = PhonePermissionsSnapshot(readContacts = true, writeContacts = true, readCallLog = true, callPhone = true)
         val provider = FakePhoneSystemProvider(
-            perms = PhonePermissionsSnapshot(readContacts = true, writeContacts = true, readCallLog = true, callPhone = true),
+            perms = granted,
             contactsList = systemContacts,
-            callLogsList = mutableListOf(matchedCall, unmatchedCall),
+            callLogsList = mutableListOf(matchedCall, unmatchedCall, otherToday),
         )
-        val store = createStore(provider)
+        var recentLookups = 0
+        val store = createStore(provider, onRecentLookup = { recentLookups += 1 })
         store.refreshFromSystemProviders()
         val assistant = Any()
         val mounts = PhoneScreenMounts(store::canOpenContactDraft)
+        mounts.foregroundChanged(true)
+        val searchView = SearchPillView()
+        mounts.searchPills.placed(searchView.mount, true)
         val actions = ScreenActions<Any, PhoneScreenFrame> { store.phoneScreenSurface(it, mounts) }
-        fun frame() = mounts.frame(store.uiState.value)
+        fun frame() = store.uiState.value.let {
+            mounts.frame(it, allowsRecentRows = store.canUseRecentRows(it), allowsContactRows = store.canReadContactRows(it))
+        }
         fun offer() = actions.offer(assistant, frame())
         suspend fun perform(id: String, input: ScreenInput) = requireNotNull(actions.perform(assistant, frame(), id, input))
         fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
         fun currentDraft() = requireNotNull(store.uiState.value.newContactDraft)
         fun mountDraft() = ContactDraftView(currentDraft().visit).also { mounts.contactDraft(it.drawn(currentDraft())) }
+        fun drawDetail(visit: Long, body: Boolean = true) = mounts.contactDetail(visit, DrawnContactDetail(visit, true, body))
 
         val recents = requireNotNull(offer())
         val search = "Search contacts & places"
@@ -189,6 +243,88 @@ class PhoneLogicTest {
             ),
             recents.targets.map { it.label to it.role }.toSet(),
         )
+        var openPanelDrawn = false
+        val firstRow = MountedRecentRow(matchedCall.id, 1, { true }, { it == RecentPanel.CLOSED || openPanelDrawn })
+        val laterRow = MountedRecentRow(unmatchedCall.id, 3, { true }, { true })
+        val firstClosed = DrawnRecentRow(firstRow, true, RecentPanel.CLOSED, true)
+        val laterClosed = DrawnRecentRow(laterRow, true, RecentPanel.CLOSED, true)
+        val expandFirst = "Expand recent call in position 1"
+        val expandLater = "Expand recent call in position 3"
+        val collapseFirst = "Collapse recent call in position 1"
+        mounts.recentRow(firstRow, firstClosed)
+        mounts.recentRow(laterRow, laterClosed)
+        val positioned = requireNotNull(offer())
+        assertEquals(listOf(expandFirst, expandLater), positioned.targets.map { it.label }.filter { it.startsWith("Expand") })
+        val wireLabels = positioned.targets.joinToString(" ") { it.label }
+        assertTrue(listOf(existing.name, existing.phoneNumber, matchedCall.id, unmatchedCall.id, matchedCall.timeLabel)
+            .none(wireLabels::contains))
+        mounts.recentRow(laterRow, laterClosed.copy(headlineVisible = false))
+        assertFalse(perform(positioned.id(expandLater), ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).targets.none { it.label == expandLater })
+
+        val offered = requireNotNull(offer())
+        provider.perms = granted.copy(readCallLog = false)
+        assertFalse(perform(offered.id(expandFirst), ScreenInput.Press))
+        assertTrue(requireNotNull(offer()).targets.none { it.label == expandFirst })
+        provider.perms = granted
+        val expanding = async(start = CoroutineStart.UNDISPATCHED) {
+            perform(requireNotNull(offer()).id(expandFirst), ScreenInput.Press)
+        }
+        assertEquals(matchedCall.id, store.uiState.value.expandedRecentId)
+        runCurrent()
+        assertFalse(expanding.isCompleted)
+        val firstOpen = firstClosed.copy(panel = RecentPanel.OPEN)
+        mounts.recentRow(firstRow, firstOpen.copy(panelDrawn = false))
+        runCurrent()
+        assertFalse(expanding.isCompleted)
+        openPanelDrawn = true
+        mounts.recentRow(firstRow, firstOpen)
+        runCurrent()
+        assertTrue("Expansion waits for and settles on the drawn panel", expanding.isCompleted)
+        assertTrue(expanding.await())
+        val expandedRecent = requireNotNull(offer())
+        assertTrue(expandedRecent.targets.any { it.label == collapseFirst })
+        assertTrue(expandedRecent.targets.none { it.label == expandFirst })
+
+        val collapsing = async(start = CoroutineStart.UNDISPATCHED) { perform(expandedRecent.id(collapseFirst), ScreenInput.Press) }
+        assertNull(store.uiState.value.expandedRecentId)
+        runCurrent()
+        assertFalse(collapsing.isCompleted)
+        mounts.recentRow(firstRow, firstClosed)
+        runCurrent()
+        assertTrue("Collapse settles after the panel is removed", collapsing.isCompleted)
+        assertTrue(collapsing.await())
+        val exact = requireNotNull(offer())
+        val competing = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), exact.id(expandFirst), ScreenInput.Press)
+        }
+        assertEquals(matchedCall.id, store.uiState.value.expandedRecentId)
+        store.toggleExpandedRecent(matchedCall.id)
+        store.toggleExpandedRecent(matchedCall.id)
+        mounts.recentRow(firstRow, firstOpen)
+        runCurrent()
+        assertTrue("The owner's intervening changes retire the earlier expansion", competing.isCompleted)
+        assertNull(competing.await())
+        store.toggleExpandedRecent(matchedCall.id)
+        mounts.recentRow(firstRow, firstClosed)
+        val beforeLeaving = requireNotNull(offer())
+        val leaving = async(start = CoroutineStart.UNDISPATCHED) {
+            actions.perform(assistant, frame(), beforeLeaving.id(expandFirst), ScreenInput.Press)
+        }
+        assertEquals(matchedCall.id, store.uiState.value.expandedRecentId)
+        mounts.foregroundChanged(false)
+        mounts.foregroundChanged(true)
+        mounts.recentRow(firstRow, firstOpen)
+        runCurrent()
+        assertTrue("Returning to Phone retires the previous foreground receipt", leaving.isCompleted)
+        assertNull(leaving.await())
+        store.toggleExpandedRecent(matchedCall.id)
+        mounts.recentRow(firstRow, null)
+        mounts.recentRow(laterRow, null)
+        assertEquals(1, provider.callLogReads)
+        assertEquals(0, recentLookups)
+        assertTrue(provider.placedNumbers.isEmpty())
+
         val mounted = MountedRecentContact(RecentContactTarget(matchedCall.id, existing.id))
         val matched = "Contact"
         store.toggleExpandedRecent(matchedCall.id)
@@ -218,46 +354,20 @@ class PhoneLogicTest {
         assertTrue(listOf(existing.name, existing.id, existing.phoneNumber, "favorite").none(publishedWire::contains))
         assertNull(offer())
         assertFalse(opening.isCompleted)
-        mounts.contactDetail(opened.visit + 1, true)
+        drawDetail(opened.visit + 1)
         assertFalse(opening.isCompleted)
-        mounts.contactDetail(opened.visit, true)
+        drawDetail(opened.visit)
         assertTrue(opening.await())
         val openedDetail = requireNotNull(offer())
         assertEquals("phone-contact-details", openedDetail.layer)
         assertTrue(store.closeContactDetail(opened.visit))
-        mounts.contactDetail(opened.visit, false)
+        mounts.contactDetail(opened.visit, null)
         store.toggleExpandedRecent(matchedCall.id)
         mounts.recentContact(remounted, false)
         val returned = requireNotNull(offer())
         assertEquals(recents.layer, returned.layer)
         assertEquals(false, actions.perform(Any(), frame(), returned.id(search), ScreenInput.Fill("Maya")))
-        assertFalse(perform(returned.id(search), ScreenInput.Press))
-        assertFalse(perform(returned.id(search), ScreenInput.Fill("Maya\nLin")))
-        assertTrue(perform(returned.id(search), ScreenInput.Fill("Maya")))
-        assertEquals("Maya", store.uiState.value.searchQuery)
-        assertFalse(perform(returned.id("Contacts"), ScreenInput.Press))
-
-        var searchDrawing = SearchPillDrawing.CLEARABLE
-        val pill = MountedSearchPill({ searchDrawing }) { store.updateSearch("") }
-        mounts.searchPills.placed(pill, true)
-        suspend fun clearDrawnSearch(id: String) {
-            val clearing = async(start = CoroutineStart.UNDISPATCHED) { perform(id, ScreenInput.Press) }
-            assertEquals("", store.uiState.value.searchQuery)
-            assertFalse(clearing.isCompleted)
-            searchDrawing = SearchPillDrawing.EMPTY
-            frame()
-            assertTrue(clearing.await())
-            assertTrue(requireNotNull(offer()).targets.none { it.label == CLEAR_SEARCH_LABEL })
-        }
-        clearDrawnSearch(requireNotNull(offer()).id(CLEAR_SEARCH_LABEL))
-        assertTrue(perform(requireNotNull(offer()).id(search), ScreenInput.Fill("Maya")))
-        searchDrawing = SearchPillDrawing.CLEARABLE
-
-        val filtered = requireNotNull(offer())
-        assertTrue(perform(filtered.id("Contacts"), ScreenInput.Press))
-        assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
-        assertFalse(perform(filtered.id(CLEAR_SEARCH_LABEL), ScreenInput.Press))
-        clearDrawnSearch(requireNotNull(offer()).id(CLEAR_SEARCH_LABEL))
+        checkDrawnSearch(store, mounts, searchView, ::offer) { id, input -> actions.perform(assistant, frame(), id, input) }
         val contacts = requireNotNull(offer())
         assertEquals("phone-contacts", contacts.layer)
         val contact = store.uiState.value.contacts.first()
@@ -265,26 +375,28 @@ class PhoneLogicTest {
         store.openContactDetail(contact)
         val firstVisit = requireNotNull(store.uiState.value.contactDetail).visit
         assertNull(offer())
-        mounts.contactDetail(firstVisit, true)
+        drawDetail(firstVisit)
         val firstDetail = requireNotNull(offer())
         assertEquals("phone-contact-details", firstDetail.layer)
         assertEquals(listOf("Close contact details" to "button"), firstDetail.targets.map { it.label to it.role })
         assertTrue(store.closeContactDetail(firstVisit))
-        mounts.contactDetail(firstVisit, false)
+        mounts.contactDetail(firstVisit, null)
         store.openContactDetail(contact)
         val reopened = requireNotNull(store.uiState.value.contactDetail).visit
         assertFalse(reopened == firstVisit)
-        mounts.contactDetail(reopened, true)
+        drawDetail(reopened)
         assertFalse(perform(firstDetail.id("Close contact details"), ScreenInput.Press))
         val currentDetail = requireNotNull(offer())
         val closing = async { perform(currentDetail.id("Close contact details"), ScreenInput.Press) }
         store.uiState.first { it.contactDetail == null }
         assertNull(offer())
         assertFalse(closing.isCompleted)
-        mounts.contactDetail(reopened, false)
+        mounts.contactDetail(reopened, null)
         assertTrue(closing.await())
         assertEquals(localBefore, store.uiState.value)
         assertFalse(perform(contacts.id("Keypad"), ScreenInput.Press))
+
+        checkContactRowNavigation(store, mounts, provider, offer = { offer() }) { perform(it, ScreenInput.Press) }
 
         val ordinaryContacts = requireNotNull(offer())
         assertTrue(perform(ordinaryContacts.id("New contact"), ScreenInput.Press))
@@ -418,6 +530,137 @@ class PhoneLogicTest {
         assertEquals(listOf(existing), systemContacts)
         assertEquals(listOf(existing), store.uiState.value.contacts)
         assertTrue(provider.placedNumbers.isEmpty())
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun TestScope.checkDrawnSearch(
+        store: PhoneStore,
+        mounts: PhoneScreenMounts,
+        view: SearchPillView,
+        offer: () -> ScreenActions.Offer?,
+        perform: suspend (String, ScreenInput) -> Boolean?,
+    ) {
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        fun current() = requireNotNull(offer())
+        fun draw(text: String, clearVisible: Boolean = text.isNotEmpty()) {
+            view.drawing = SearchPillDrawing(text, clearVisible, emptyHintVisible = text.isEmpty())
+            current()
+        }
+        suspend fun settle(label: String, input: ScreenInput, written: String) {
+            val id = current().id(label)
+            val filling = async(start = CoroutineStart.UNDISPATCHED) { perform(id, input) }
+            assertEquals(written, store.uiState.value.searchQuery)
+            assertFalse(filling.isCompleted)
+            assertTrue(current().targets.none { it.label == PHONE_SEARCH_LABEL || it.label == CLEAR_SEARCH_LABEL })
+            draw(written)
+            runCurrent()
+            assertTrue(filling.isCompleted)
+            assertEquals(true, filling.await())
+        }
+
+        val returned = current()
+        assertEquals(false, perform(returned.id(PHONE_SEARCH_LABEL), ScreenInput.Press))
+        assertEquals(false, perform(returned.id(PHONE_SEARCH_LABEL), ScreenInput.Fill("Maya\nLin")))
+        settle(PHONE_SEARCH_LABEL, ScreenInput.Fill("Maya"), "Maya")
+        assertEquals(false, perform(returned.id("Contacts"), ScreenInput.Press))
+        draw("Maya", clearVisible = false)
+        assertTrue(current().targets.none { it.label == CLEAR_SEARCH_LABEL })
+        assertEquals(true, perform(current().id(PHONE_SEARCH_LABEL), ScreenInput.Fill("Maya")))
+
+        val clipped = current().id(PHONE_SEARCH_LABEL)
+        view.drawing = null
+        assertEquals(false, perform(clipped, ScreenInput.Fill("Hidden field")))
+        assertEquals("Maya", store.uiState.value.searchQuery)
+        draw("Maya")
+
+        val changing = current().id(PHONE_SEARCH_LABEL)
+        val pending = async(start = CoroutineStart.UNDISPATCHED) { perform(changing, ScreenInput.Fill("Pending filter")) }
+        assertEquals("Pending filter", store.uiState.value.searchQuery)
+        assertFalse(pending.isCompleted)
+        mounts.foregroundChanged(false)
+        mounts.foregroundChanged(true)
+        draw("Pending filter")
+        runCurrent()
+        assertTrue(pending.isCompleted)
+        assertNull(pending.await())
+
+        settle(CLEAR_SEARCH_LABEL, ScreenInput.Press, "")
+        assertTrue(current().targets.none { it.label == CLEAR_SEARCH_LABEL })
+        settle(PHONE_SEARCH_LABEL, ScreenInput.Fill("Maya"), "Maya")
+        val filtered = current()
+        assertEquals(true, perform(filtered.id("Contacts"), ScreenInput.Press))
+        assertEquals(PhoneTab.CONTACTS, store.uiState.value.selectedTab)
+        assertEquals(false, perform(filtered.id(CLEAR_SEARCH_LABEL), ScreenInput.Press))
+        settle(CLEAR_SEARCH_LABEL, ScreenInput.Press, "")
+        assertTrue(current().targets.none { it.label == CLEAR_SEARCH_LABEL })
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private suspend fun TestScope.checkContactRowNavigation(
+        store: PhoneStore,
+        mounts: PhoneScreenMounts,
+        provider: FakePhoneSystemProvider,
+        offer: () -> ScreenActions.Offer?,
+        press: suspend (String) -> Boolean,
+    ) {
+        val existing = store.uiState.value.contacts.single()
+        val granted = provider.perms
+        fun ScreenActions.Offer.id(label: String) = targets.single { it.label == label }.id
+        val ordinary = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.CONTACTS, 1))) { true }
+        val favorite = MountedContactRow(PositionedContact(existing, ContactRowPosition(ContactRowSection.FAVORITES, 1))) { true }
+        val ordinaryOpen = "Open contact in position 1"
+        val favoriteOpen = "Open favorite contact in position 1"
+        mounts.contactRow(ordinary, true)
+        mounts.contactRow(favorite, true)
+        val twoSections = requireNotNull(offer())
+        assertEquals(setOf(ordinaryOpen, favoriteOpen), twoSections.targets.map { it.label }.filter { it.startsWith("Open") }.toSet())
+        provider.perms = granted.copy(readContacts = false)
+        assertFalse(press(twoSections.id(favoriteOpen)))
+        assertTrue(requireNotNull(offer()).targets.none { it.label.startsWith("Open") })
+        provider.perms = granted
+
+        suspend fun visitContact(label: String, source: MountedContactRow) {
+            val chosen = requireNotNull(offer()).id(label)
+            val showing = async(start = CoroutineStart.UNDISPATCHED) { press(chosen) }
+            val detail = requireNotNull(store.uiState.value.contactDetail)
+            assertEquals(existing, detail.contact)
+            assertNull(offer())
+            mounts.contactDetail(detail.visit, DrawnContactDetail(detail.visit, closeVisible = true, bodyVisible = false))
+            runCurrent()
+            assertFalse("A drawn close control alone does not confirm the contact body", showing.isCompleted)
+            mounts.contactDetail(detail.visit, DrawnContactDetail(detail.visit, closeVisible = true, bodyVisible = true))
+            runCurrent()
+            assertTrue(showing.isCompleted)
+            assertTrue(showing.await())
+            val shown = requireNotNull(offer())
+            assertEquals(listOf("Close contact details"), shown.targets.map { it.label })
+
+            mounts.contactRow(source, false)
+            val closed = async(start = CoroutineStart.UNDISPATCHED) { press(shown.id("Close contact details")) }
+            assertNull(store.uiState.value.contactDetail)
+            runCurrent()
+            assertFalse(closed.isCompleted)
+            mounts.contactDetail(detail.visit, null)
+            runCurrent()
+            assertFalse("The duplicate in the other section does not confirm the originating row", closed.isCompleted)
+            mounts.contactRow(source, true)
+            runCurrent()
+            assertTrue(closed.isCompleted)
+            assertTrue(closed.await())
+        }
+
+        visitContact(ordinaryOpen, ordinary)
+        visitContact(favoriteOpen, favorite)
+        store.updateSearch(existing.name)
+        val searchResults = requireNotNull(offer())
+        assertTrue(searchResults.targets.any { it.label == ordinaryOpen })
+        assertTrue(searchResults.targets.none { it.label == favoriteOpen })
+        store.updateSearch("")
+        mounts.contactRow(ordinary, false)
+        mounts.contactRow(favorite, false)
+        assertEquals(1, provider.contactReads)
+        assertTrue(provider.placedNumbers.isEmpty())
+        assertTrue(provider.starredMutations.isEmpty())
     }
 
     // spec/app/assistant/context.md, "Story: Let my agent see the screen in front and work its controls"
@@ -636,7 +879,25 @@ class PhoneLogicTest {
 
     @Test
     fun placingCallLogsOutgoingEntryAndEnrichesVoicemailLookup() = runTest {
-        val store = createStore(initialContacts = fixtureContacts(), initialRecents = fixtureCallLogs())
+        val voicemail = VoicemailEntry(
+            id = "vm-1",
+            contactId = "c-priya",
+            displayName = "Dr. Priya Nair",
+            phoneNumber = "(415) 555-0194",
+            groupLabel = "Today",
+            timeLabel = "1:42 PM",
+            durationSec = 38L,
+            durationLabel = "0:38",
+            transcript = "Follow-up appointment confirmed for Thursday at 2:00 PM.",
+            contentUri = "content://com.android.voicemail/voicemail/1",
+            hasAudioContent = true,
+            isRead = false,
+        )
+        val store = createStore(
+            initialContacts = fixtureContacts(),
+            initialRecents = fixtureCallLogs(),
+            initialVoicemails = listOf(voicemail),
+        )
         val initialCount = store.uiState.value.recents.size
         val caller = Any()
         val mounts = PhoneScreenMounts(store::canOpenContactDraft)
@@ -661,6 +922,171 @@ class PhoneLogicTest {
         val voicemailLog = store.uiState.value.recents.first { it.id == "log-2" }
         assertNotNull(voicemailLog.agentInsight)
         assertTrue(voicemailLog.agentInsight!!.isVoicemailSummary)
+        assertEquals("Follow-up appointment confirmed for Thursday at 2:00 PM.", voicemailLog.agentInsight!!.detail)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun enrichRecentInsightUsesOnDeviceProvidersAndNeverCallsDeadPhoneLookupRoute() = runTest {
+        val capturedBinderPaths = mutableListOf<String>()
+        val liveProbe = object : BinderBrokerProbe {
+            override var isConnected: Boolean = false
+            override fun tryBind(onConnected: (String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                isConnected = true
+                onConnected("""{"ready":true,"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() {
+                isConnected = false
+            }
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                capturedBinderPaths += frame.path
+                return BrokerResponseFrame(callId = frame.callId, status = 404, bodyJson = """{"error":"not found"}""")
+            }
+        }
+        val transport = ResilientAlphaAgentTransport(probe = liveProbe)
+        transport.connect()
+        assertEquals(TransportMode.BINDER_LIVE, transport.connectionState.value.mode)
+
+        val provider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, readCallLog = true),
+            lookupContacts = listOf(
+                ContactEntry(
+                    id = "sys-lookup-1",
+                    name = "Alex Rivera",
+                    phoneNumber = "(415) 555-0177",
+                    phoneLabel = "Work",
+                    email = "alex@example.com",
+                    role = "Facilities",
+                ),
+                ContactEntry(
+                    id = "sys-lookup-2",
+                    name = "Jordan Kim",
+                    phoneNumber = "(415) 555-0182",
+                    phoneLabel = "Work",
+                ),
+            ),
+        )
+        val blockedStore = InMemoryBlockedNumbersStore(
+            initialBlocked = listOf(
+                BlockedNumberEntry(
+                    id = "blk-1",
+                    phoneNumber = "(415) 555-0166",
+                    normalizedDigits = "4155550166",
+                ),
+            ),
+        )
+        val recents = listOf(
+            CallLogEntry(
+                id = "log-vm-notranscript",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0191",
+                direction = CallDirection.VOICEMAIL,
+                groupLabel = "Today",
+                timeLabel = "9:15 AM",
+                durationLabel = "0:24",
+            ),
+            CallLogEntry(
+                id = "log-blocked",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0166",
+                direction = CallDirection.INCOMING,
+                groupLabel = "Today",
+                timeLabel = "10:05 AM",
+            ),
+            CallLogEntry(
+                id = "log-provider-rich",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0177",
+                direction = CallDirection.MISSED,
+                groupLabel = "Today",
+                timeLabel = "10:30 AM",
+            ),
+            CallLogEntry(
+                id = "log-provider-basic",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0182",
+                direction = CallDirection.INCOMING,
+                groupLabel = "Today",
+                timeLabel = "10:45 AM",
+            ),
+            CallLogEntry(
+                id = "log-unknown",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 890-2410",
+                direction = CallDirection.MISSED,
+                groupLabel = "Today",
+                timeLabel = "11:18 AM",
+            ),
+        )
+        val voicemails = listOf(
+            VoicemailEntry(
+                id = "vm-notranscript",
+                contactId = null,
+                displayName = null,
+                phoneNumber = "(415) 555-0191",
+                groupLabel = "Today",
+                timeLabel = "9:15 AM",
+                durationSec = 24L,
+                durationLabel = "0:24",
+                transcript = null,
+                contentUri = "content://com.android.voicemail/voicemail/2",
+                hasAudioContent = true,
+                isRead = false,
+            ),
+        )
+        val store = PhoneStore(
+            transport = transport,
+            systemProvider = provider,
+            initialRecents = recents,
+            blockedNumbersStore = blockedStore,
+            initialVoicemails = voicemails,
+            ioDispatcher = UnconfinedTestDispatcher(testScheduler),
+        )
+
+        store.enrichRecentInsight("log-vm-notranscript")
+        val vmLog = store.uiState.value.recents.first { it.id == "log-vm-notranscript" }
+        assertNotNull(vmLog.agentInsight)
+        assertTrue(vmLog.agentInsight!!.isVoicemailSummary)
+        assertEquals("0:24 (9:15 AM)", vmLog.agentInsight!!.detail)
+
+        store.enrichRecentInsight("log-blocked")
+        val blockedLog = store.uiState.value.recents.first { it.id == "log-blocked" }
+        assertNotNull(blockedLog.agentInsight)
+        assertEquals("Blocked number", blockedLog.agentInsight!!.label)
+        assertEquals("Blocked on this device", blockedLog.agentInsight!!.detail)
+        assertFalse(blockedLog.agentInsight!!.isVoicemailSummary)
+
+        assertTrue(store.unblockNumber("(415) 555-0166"))
+        store.enrichRecentInsight("log-blocked")
+        assertNull(store.uiState.value.recents.first { it.id == "log-blocked" }.agentInsight)
+
+        store.enrichRecentInsight("log-provider-rich")
+        val richLog = store.uiState.value.recents.first { it.id == "log-provider-rich" }
+        assertEquals("sys-lookup-1", richLog.contactId)
+        assertEquals("Alex Rivera", richLog.displayName)
+        assertNotNull(richLog.agentInsight)
+        assertEquals("Facilities - alex@example.com", richLog.agentInsight!!.detail)
+        assertTrue(store.uiState.value.contacts.any { it.id == "sys-lookup-1" })
+
+        store.enrichRecentInsight("log-provider-basic")
+        val basicLog = store.uiState.value.recents.first { it.id == "log-provider-basic" }
+        assertEquals("sys-lookup-2", basicLog.contactId)
+        assertEquals("Jordan Kim", basicLog.displayName)
+        assertNotNull(basicLog.agentInsight)
+        assertEquals("Saved contact (Work)", basicLog.agentInsight!!.detail)
+
+        store.enrichRecentInsight("log-unknown")
+        val unknownLog = store.uiState.value.recents.first { it.id == "log-unknown" }
+        assertNull(unknownLog.displayName)
+        assertNull(unknownLog.agentInsight)
+
+        assertTrue(capturedBinderPaths.isEmpty())
     }
 
     @Test

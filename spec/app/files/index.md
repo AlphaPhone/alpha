@@ -904,6 +904,14 @@ pure def agentFilterAt(s: Files, request: int, wanted: S::Filter, openedTrail: L
 
 Whether the preview shows a file is the preview's fact.
 
+An ordinary loaded folder offers **Open audio in position N** and **Open
+video in position N** for fully visible rows. Positions use the drawn list
+or grid order. The offer carries the numbered label and omits the filename.
+The same owner opener binds the selected storage grant to the listed file
+and checks that the media type agrees. The press confirms the matching
+paused player after its media loads. It makes no request to play or open
+another app. Leaving the preview returns to the original listing.
+
 ```quint
 pure def canAgentOpen(s: Files, request: int, file: F::Item, previewing: bool, guarded: bool, by: Actor): bool = by == Agent and request > 0
 

@@ -12,10 +12,11 @@ import android.database.sqlite.SQLiteOpenHelper
  */
 object NotesDbSchema {
     const val DB_NAME = "alpha_notes.db"
-    const val DB_VERSION = 2
+    const val DB_VERSION = 3
 
     const val TABLE_NOTES = "notes"
     const val TABLE_META = "meta"
+    const val TABLE_FOLDERS = "folders"
 
     const val COL_ID = "id"
     const val COL_TITLE = "title"
@@ -26,10 +27,15 @@ object NotesDbSchema {
     const val COL_UPDATED_EPOCH_SEC = "updated_epoch_sec"
     const val COL_EDITED_LABEL = "edited_label"
     const val COL_VOICE_CLIPS_JSON = "voice_clips_json"
+    const val COL_FOLDER_ID = "folder_id"
 
     const val COL_META_KEY = "key"
     const val COL_META_VALUE = "value"
     const val META_KEY_SEEDED = "seeded"
+
+    const val COL_FOLDER_PK_ID = "id"
+    const val COL_FOLDER_NAME = "name"
+    const val COL_FOLDER_CREATED_EPOCH_SEC = "created_epoch_sec"
 
     val CREATE_NOTES_TABLE_SQL = """
         CREATE TABLE IF NOT EXISTS $TABLE_NOTES (
@@ -41,17 +47,29 @@ object NotesDbSchema {
             $COL_TINT TEXT NOT NULL DEFAULT 'DEFAULT',
             $COL_UPDATED_EPOCH_SEC INTEGER NOT NULL,
             $COL_EDITED_LABEL TEXT NOT NULL,
-            $COL_VOICE_CLIPS_JSON TEXT NOT NULL DEFAULT '[]'
+            $COL_VOICE_CLIPS_JSON TEXT NOT NULL DEFAULT '[]',
+            $COL_FOLDER_ID TEXT DEFAULT NULL
         )
     """.trimIndent()
 
     val ALTER_ADD_VOICE_CLIPS_SQL =
         "ALTER TABLE $TABLE_NOTES ADD COLUMN $COL_VOICE_CLIPS_JSON TEXT NOT NULL DEFAULT '[]'"
 
+    val ALTER_ADD_FOLDER_ID_SQL =
+        "ALTER TABLE $TABLE_NOTES ADD COLUMN $COL_FOLDER_ID TEXT DEFAULT NULL"
+
     val CREATE_META_TABLE_SQL = """
         CREATE TABLE IF NOT EXISTS $TABLE_META (
             $COL_META_KEY TEXT PRIMARY KEY NOT NULL,
             $COL_META_VALUE TEXT NOT NULL
+        )
+    """.trimIndent()
+
+    val CREATE_FOLDERS_TABLE_SQL = """
+        CREATE TABLE IF NOT EXISTS $TABLE_FOLDERS (
+            $COL_FOLDER_PK_ID TEXT PRIMARY KEY NOT NULL,
+            $COL_FOLDER_NAME TEXT NOT NULL,
+            $COL_FOLDER_CREATED_EPOCH_SEC INTEGER NOT NULL DEFAULT 0
         )
     """.trimIndent()
 
@@ -106,6 +124,14 @@ object NotesDbSchema {
     fun parseTint(raw: String?): NoteTint {
         return NoteTint.entries.firstOrNull { it.name.equals(raw?.trim(), ignoreCase = true) }
             ?: NoteTint.DEFAULT
+    }
+
+    fun normalizeStoredFolderId(raw: String?): String? {
+        val trimmed = raw?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.length > NoteFolderRules.MAX_ID_LENGTH || trimmed.contains('\u0000')) {
+            return null
+        }
+        return trimmed
     }
 
     private fun splitTopLevelObjects(json: String): List<String> {
@@ -209,6 +235,14 @@ interface NotesPersistence {
     fun upsert(note: NoteEntry)
     fun upsertAll(notes: List<NoteEntry>)
     fun delete(noteId: String)
+    fun loadMeta(key: String): String? = null
+    fun putMeta(key: String, value: String) = Unit
+    fun loadFolders(): List<NoteFolder> = emptyList()
+    fun upsertFolder(folder: NoteFolder) = Unit
+    fun upsertFolders(folders: List<NoteFolder>) {
+        folders.forEach(::upsertFolder)
+    }
+    fun deleteFolder(folderId: String) = Unit
 }
 
 /**
@@ -216,15 +250,24 @@ interface NotesPersistence {
  */
 class InMemoryNotesPersistence : NotesPersistence {
     private val map = LinkedHashMap<String, NoteEntry>()
+    private val meta = LinkedHashMap<String, String>()
+    private val folders = LinkedHashMap<String, NoteFolder>()
 
     override fun loadAll(): List<NoteEntry> = map.values.sortedByDescending { it.updatedEpochSec }
     override fun upsert(note: NoteEntry) { map[note.id] = note }
     override fun upsertAll(notes: List<NoteEntry>) { notes.forEach { map[it.id] = it } }
     override fun delete(noteId: String) { map.remove(noteId) }
+    override fun loadMeta(key: String): String? = meta[key]
+    override fun putMeta(key: String, value: String) { meta[key] = value }
+    override fun loadFolders(): List<NoteFolder> =
+        folders.values.sortedWith(compareBy<NoteFolder> { it.createdEpochSec }.thenBy { it.name.lowercase() })
+    override fun upsertFolder(folder: NoteFolder) { folders[folder.id] = folder }
+    override fun upsertFolders(folders: List<NoteFolder>) { folders.forEach { this.folders[it.id] = it } }
+    override fun deleteFolder(folderId: String) { folders.remove(folderId) }
 }
 
 /**
- * Real Android `SQLiteOpenHelper` storing notes, pin state, checklists, tints, and timestamps
+ * Real Android `SQLiteOpenHelper` storing notes, folders, pin state, checklists, tints, and timestamps
  * durably in `alpha_notes.db` across `am force-stop` and process kills.
  */
 class AlphaNotesDatabase(context: Context) : SQLiteOpenHelper(
@@ -236,12 +279,16 @@ class AlphaNotesDatabase(context: Context) : SQLiteOpenHelper(
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(NotesDbSchema.CREATE_NOTES_TABLE_SQL)
         db.execSQL(NotesDbSchema.CREATE_META_TABLE_SQL)
+        db.execSQL(NotesDbSchema.CREATE_FOLDERS_TABLE_SQL)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         onCreate(db)
         if (oldVersion < 2) {
             runCatching { db.execSQL(NotesDbSchema.ALTER_ADD_VOICE_CLIPS_SQL) }
+        }
+        if (oldVersion < 3) {
+            runCatching { db.execSQL(NotesDbSchema.ALTER_ADD_FOLDER_ID_SQL) }
         }
     }
 }
@@ -265,6 +312,7 @@ class SqliteNotesPersistence(
                 NotesDbSchema.COL_UPDATED_EPOCH_SEC,
                 NotesDbSchema.COL_EDITED_LABEL,
                 NotesDbSchema.COL_VOICE_CLIPS_JSON,
+                NotesDbSchema.COL_FOLDER_ID,
             ),
             null,
             null,
@@ -273,6 +321,7 @@ class SqliteNotesPersistence(
             "${NotesDbSchema.COL_UPDATED_EPOCH_SEC} DESC",
         ).use { cursor ->
             while (cursor.moveToNext()) {
+                val rawFolderId = if (cursor.isNull(9)) null else cursor.getString(9)
                 results += NoteEntry(
                     id = cursor.getString(0),
                     title = cursor.getString(1),
@@ -283,6 +332,7 @@ class SqliteNotesPersistence(
                     updatedEpochSec = cursor.getLong(6),
                     editedLabel = cursor.getString(7),
                     voiceClips = NotesDbSchema.deserializeVoiceClips(cursor.getString(8)),
+                    folderId = NotesDbSchema.normalizeStoredFolderId(rawFolderId),
                 )
             }
         }
@@ -326,6 +376,108 @@ class SqliteNotesPersistence(
         )
     }
 
+    override fun loadMeta(key: String): String? {
+        val db = dbHelper.readableDatabase
+        db.query(
+            NotesDbSchema.TABLE_META,
+            arrayOf(NotesDbSchema.COL_META_VALUE),
+            "${NotesDbSchema.COL_META_KEY} = ?",
+            arrayOf(key),
+            null,
+            null,
+            null,
+        ).use { cursor ->
+            return if (cursor.moveToFirst()) cursor.getString(0) else null
+        }
+    }
+
+    override fun putMeta(key: String, value: String) {
+        val db = dbHelper.writableDatabase
+        val values = ContentValues().apply {
+            put(NotesDbSchema.COL_META_KEY, key)
+            put(NotesDbSchema.COL_META_VALUE, value)
+        }
+        db.insertWithOnConflict(
+            NotesDbSchema.TABLE_META,
+            null,
+            values,
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun loadFolders(): List<NoteFolder> {
+        val db = dbHelper.readableDatabase
+        val results = mutableListOf<NoteFolder>()
+        db.query(
+            NotesDbSchema.TABLE_FOLDERS,
+            arrayOf(
+                NotesDbSchema.COL_FOLDER_PK_ID,
+                NotesDbSchema.COL_FOLDER_NAME,
+                NotesDbSchema.COL_FOLDER_CREATED_EPOCH_SEC,
+            ),
+            null,
+            null,
+            null,
+            null,
+            "${NotesDbSchema.COL_FOLDER_CREATED_EPOCH_SEC} ASC, ${NotesDbSchema.COL_FOLDER_NAME} COLLATE NOCASE ASC",
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                val id = NotesDbSchema.normalizeStoredFolderId(cursor.getString(0)) ?: continue
+                val name = NoteFolderRules.normalizeName(cursor.getString(1)) ?: continue
+                results += NoteFolder(
+                    id = id,
+                    name = name,
+                    createdEpochSec = cursor.getLong(2),
+                )
+            }
+        }
+        return results
+    }
+
+    override fun upsertFolder(folder: NoteFolder) {
+        val db = dbHelper.writableDatabase
+        db.insertWithOnConflict(
+            NotesDbSchema.TABLE_FOLDERS,
+            null,
+            toFolderContentValues(folder),
+            SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun upsertFolders(folders: List<NoteFolder>) {
+        if (folders.isEmpty()) return
+        val db = dbHelper.writableDatabase
+        db.beginTransaction()
+        try {
+            folders.forEach { folder ->
+                db.insertWithOnConflict(
+                    NotesDbSchema.TABLE_FOLDERS,
+                    null,
+                    toFolderContentValues(folder),
+                    SQLiteDatabase.CONFLICT_REPLACE,
+                )
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    override fun deleteFolder(folderId: String) {
+        val db = dbHelper.writableDatabase
+        db.delete(
+            NotesDbSchema.TABLE_FOLDERS,
+            "${NotesDbSchema.COL_FOLDER_PK_ID} = ?",
+            arrayOf(folderId),
+        )
+    }
+
+    private fun toFolderContentValues(folder: NoteFolder): ContentValues = ContentValues().apply {
+        put(NotesDbSchema.COL_FOLDER_PK_ID, folder.id)
+        put(NotesDbSchema.COL_FOLDER_NAME, folder.name)
+        put(NotesDbSchema.COL_FOLDER_CREATED_EPOCH_SEC, folder.createdEpochSec)
+    }
+
     private fun toContentValues(note: NoteEntry): ContentValues = ContentValues().apply {
         put(NotesDbSchema.COL_ID, note.id)
         put(NotesDbSchema.COL_TITLE, note.title)
@@ -336,5 +488,11 @@ class SqliteNotesPersistence(
         put(NotesDbSchema.COL_UPDATED_EPOCH_SEC, note.updatedEpochSec)
         put(NotesDbSchema.COL_EDITED_LABEL, note.editedLabel)
         put(NotesDbSchema.COL_VOICE_CLIPS_JSON, NotesDbSchema.serializeVoiceClips(note.voiceClips))
+        val cleanFolderId = NotesDbSchema.normalizeStoredFolderId(note.folderId)
+        if (cleanFolderId == null) {
+            putNull(NotesDbSchema.COL_FOLDER_ID)
+        } else {
+            put(NotesDbSchema.COL_FOLDER_ID, cleanFolderId)
+        }
     }
 }

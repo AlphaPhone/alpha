@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import ai.alphacompute.ipc.NativeSettingsScreen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
@@ -18,10 +19,13 @@ import ai.alphacompute.os.settings.screens.SandboxedPlayScreen
 import ai.alphacompute.os.settings.screens.SystemUpdatesScreen
 import ai.alphacompute.os.settings.screens.ThemesScreen
 import ai.alphacompute.os.settings.screens.VisibleSettingsChoices
+import android.app.Activity
 import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
@@ -42,6 +46,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
@@ -160,12 +165,16 @@ private fun AlphaSettingsNavApp(
     onRouteChanged: () -> Unit,
 ) {
     val navController = rememberNavController()
+    val confirmation = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        viewModel.coreConfirmationReturned(result.resultCode == Activity.RESULT_OK)
+    }
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val accountState by viewModel.accountState.collectAsStateWithLifecycle()
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
+    val askBeforeActingEnabled by viewModel.askBeforeActingEnabled.collectAsStateWithLifecycle()
     val linuxClipboardFeedback by viewModel.linuxClipboardFeedback.collectAsStateWithLifecycle()
 
     DisposableEffect(navController) {
@@ -226,6 +235,7 @@ private fun AlphaSettingsNavApp(
                     reportHub()
                 },
                 onOpenWelcomeSetup = viewModel::openWelcomeSetup,
+                onOpenAndroidSettings = { viewModel.openAndroidSettings() },
             )
             SideEffect { reportHub() }
         }
@@ -265,8 +275,8 @@ private fun AlphaSettingsNavApp(
         }
 
         composable(AlphaSettingsRoute.UPDATES) { entry ->
-            LaunchedEffect(Unit) {
-                viewModel.refreshSystemUpdates()
+            LaunchedEffect(entry) {
+                entry.lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { viewModel.observeSystemUpdates() }
             }
             SettingsDetail(SettingsHubSection.UPDATES, entry, navController, onRouteRendered) { back ->
                 SystemUpdatesScreen(
@@ -275,6 +285,13 @@ private fun AlphaSettingsNavApp(
                     onRefresh = viewModel::refreshSystemUpdates,
                     onCheckForUpdates = viewModel::checkForSystemUpdates,
                     onInstallUpdate = viewModel::installAvailableUpdate,
+                    onContinueUpdate = { id ->
+                        if (navController.presents(entry)) viewModel.continueCoreUpdate(id) { activation ->
+                            confirmation.launch(Intent().setClassName(AlphaIpcContract.CORE_PACKAGE,
+                                AlphaIpcContract.CORE_UPDATE_CONFIRMATION_ACTIVITY)
+                                .putExtra(AlphaIpcContract.EXTRA_UPDATE_ACTIVATION_ID, activation))
+                        }
+                    },
                     onOpenInstallPermission = viewModel::openUpdateInstallPermission,
                     onOpenAndroidSystemUpdate = viewModel::openAndroidSystemUpdate,
                     onRequestReboot = viewModel::requestRebootConfirmation,
@@ -408,8 +425,10 @@ private fun AlphaSettingsNavApp(
                 PhoneUseScreen(
                     state = state.phoneUse,
                     seeScreenEnabled = seeScreenEnabled,
+                    askBeforeActingEnabled = askBeforeActingEnabled,
                     onBack = back,
                     onSeeScreenToggle = viewModel::setSeeScreenEnabled,
+                    onAskBeforeActingToggle = viewModel::setAskBeforeActingEnabled,
                     onExecutionModeChange = viewModel::setExecutionMode,
                     onAccessibilityToggle = viewModel::setAccessibilityEnabled,
                     onPreviewProfile = viewModel::previewProfile,

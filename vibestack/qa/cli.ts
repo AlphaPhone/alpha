@@ -768,10 +768,11 @@ async function executeQaRun(
   const polyglotBatches = plannedBatches.filter((batch) => batch.runner.id !== "vitest");
   const nodeConcurrency = Math.min(4, Math.max(1, os.availableParallelism()));
   const browserConcurrency = Math.min(2, Math.max(1, Math.floor(os.availableParallelism() / 2)));
+  const polyglotConcurrency = Math.min(4, Math.max(1, os.availableParallelism()));
   const outcomes = await Promise.all([
     pool(nodeBatches, runBatch, nodeConcurrency),
     pool(browserBatches, runBatch, browserConcurrency),
-    pool(polyglotBatches, runBatch, 1),
+    pool(polyglotBatches, runBatch, polyglotConcurrency),
   ]);
 
   for (const { batch, outcome } of outcomes.flat()) {

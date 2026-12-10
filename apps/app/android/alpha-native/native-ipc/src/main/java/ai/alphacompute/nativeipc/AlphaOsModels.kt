@@ -200,6 +200,8 @@ data class NotificationSummaryState(
 /** Lifecycle phase for Sandboxed Google Play installation. */
 enum class PlayInstallPhase {
     IDLE,
+    DOWNLOADING,
+    VERIFYING,
     INSTALLING_GSF,
     INSTALLING_GMS,
     INSTALLING_STORE,
@@ -240,11 +242,15 @@ data class SandboxedPlayState(
     val systemInstalledGoogleCount: Int = 0,
     val liveDeviceAuditSummary: String = "Inspecting PackageManager…",
     val officialGoogleSignerVerified: Boolean = true,
-    val signerPinPrefix: String = "f0fd6c5b…60db83",
+    val signerPinPrefix: String = "f0fd6c5b... / 7ce83c1b... / 5f239127...",
+    val progressDetail: String? = null,
+    val downloadProgressFraction: Float? = null,
     val failureMessage: String? = null,
 ) {
     val isBusy: Boolean
-        get() = phase == PlayInstallPhase.INSTALLING_GSF ||
+        get() = phase == PlayInstallPhase.DOWNLOADING ||
+            phase == PlayInstallPhase.VERIFYING ||
+            phase == PlayInstallPhase.INSTALLING_GSF ||
             phase == PlayInstallPhase.INSTALLING_GMS ||
             phase == PlayInstallPhase.INSTALLING_STORE ||
             phase == PlayInstallPhase.UNINSTALLING

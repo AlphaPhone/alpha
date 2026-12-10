@@ -3,14 +3,15 @@ package ai.alphacompute.nativeapp.browser
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -22,15 +23,19 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     private lateinit var transport: AlphaAgentTransport
+    private lateinit var overlayBridge: AndroidBrowserOverlayBridge
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var database: AlphaBrowserDatabase
     private lateinit var store: BrowserStore
     private lateinit var webViewPool: BrowserWebViewPool
     private var isActivityResumed by mutableStateOf(false)
+    private var browserPageShared by mutableStateOf(false)
     private var displayedState: BrowserUiState? = null
     private val screenFrames = BrowserScreenFrames()
 
@@ -39,11 +44,13 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         transport = AlphaAgentTransportFactory.create(applicationContext)
+        overlayBridge = AndroidBrowserOverlayBridge(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "browser")
         database = AlphaBrowserDatabase(applicationContext)
         store = BrowserStore(
             transport = transport,
             persistence = SqliteBrowserPersistence(database),
+            askAlphaDispatcher = overlayBridge,
         )
         webViewPool = BrowserWebViewPool(
             context = this,
@@ -54,6 +61,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             onNavigationError = store::onWebNavigationError,
             onFindMatches = store::onFindMatchesUpdated,
             onExternalScheme = { uri -> BrowserWebViewPool.launchSafeExternalScheme(this, uri) },
+            onPageTextExtracted = store::onWebPageTextExtracted,
         )
 
         handleIncomingIntent(intent)
@@ -62,7 +70,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = themeMode) {
                 val uiState by store.uiState.collectAsState()
-                val contextSnapshot = remember(uiState) { BrowserContextBuilder.fromState(uiState) }
+                val contextSnapshot = remember(uiState, browserPageShared) { BrowserContextBuilder.fromState(uiState, browserPageShared) }
 
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
@@ -129,7 +137,6 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onFindNext = store::findNext,
                     onCloseFindInPage = store::closeFindInPage,
                     onDismissBanner = store::dismissStatusBanner,
-                    onDismissAskAlphaFallback = store::dismissAskAlphaFallback,
                     onCoverChanged = ::coverChanged,
                 )
 
@@ -150,6 +157,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     override fun onStart() {
         super.onStart()
         transport.connect()
+        overlayBridge.connect()
         contextPublisher.connect()
     }
 
@@ -157,10 +165,14 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
         super.onResume()
         isActivityResumed = true
         webViewPool.onResume()
+        lifecycleScope.launch {
+            browserPageShared = withContext(Dispatchers.IO) { AlphaShareChoices.readBrowserPageAllowed(applicationContext) }
+        }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        browserPageShared = false
         contextPublisher.clear()
         webViewPool.onPause()
         super.onPause()
@@ -168,6 +180,7 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
     override fun onStop() {
         contextPublisher.disconnect()
+        overlayBridge.disconnect()
         transport.disconnect()
         super.onStop()
     }
@@ -193,11 +206,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
     }
 
     private fun triggerAskAlphaAboutActivePage(): Boolean {
-        val prompt = store.buildAskAlphaPromptForActivePage() ?: return false
-        val launched = AlphaCrossAppIntents.launchAskAlpha(this, initialPrompt = prompt)
-        if (!launched) {
-            lifecycleScope.launch { store.runAskAlphaFallbackForActivePage() }
-        }
+        if (store.buildAskAlphaPromptForActivePage() == null) return false
+        lifecycleScope.launch { store.askAlphaAboutActivePage() }
         return true
     }
 
@@ -224,6 +234,11 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             searchQueryExtra = intent.getStringExtra(BrowserIntentParser.EXTRA_QUERY),
         ) ?: return
         val targetUrl = parsed.url ?: return
+        if (BrowserUrlEngine.isAlphaAppLinkCallback(targetUrl) &&
+            BrowserWebViewPool.launchSafeExternalScheme(this, Uri.parse(targetUrl))
+        ) {
+            return
+        }
         if (parsed.openInNewTab) {
             val active = store.uiState.value.activeTab
             if (active != null && active.isBlank && !active.isPrivate) {

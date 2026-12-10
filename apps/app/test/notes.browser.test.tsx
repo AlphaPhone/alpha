@@ -68,7 +68,7 @@ async function sendScreenPress(
 ) {
   const open = dock.getByRole("button", { name: "Open conversation", exact: true });
   if (open.query() !== null) await open.click();
-  await dock.getByRole("textbox", { name: "Message Alpha" }).fill(label === undefined ? "What is on this screen?" : `Press ${label}`);
+  await dock.getByRole("textbox", { name: "Message Alpha" }).fill(label === undefined ? "Help me decide what to do in Notes." : `Press ${label}`);
   session.world.ask.metadata = [];
   session.world.ask.nextReplyChunks = [replyText];
   session.world.ask.nextActions = () => {

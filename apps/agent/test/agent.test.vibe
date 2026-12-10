@@ -85,7 +85,12 @@ schema History { messages: { id: string; timestamp: Schema.Int }[] }
 error MissingHistoryMessages { expected: number; received: number }
 schema Replied { fullText: string }
 error InboxTurnRefused { prompt: string; kind: string }
-const inboxTool = (name: "INBOX_READ" | "INBOX_COMPOSE_EMAIL", input: Record<string, string | number | string[]>, descriptionIncludes: string): Reply => ({ kind: "tool", name, input, descriptionIncludes })
+const deferredTool = (action: string, args: Record<string, unknown>, descriptionIncludes: string): readonly Reply[] => [
+  { kind: "tool", name: "tool_search", input: { query: action, kind: "actions", limit: 3 } },
+  { kind: "tool", name: "run_action", input: { action, args }, descriptionIncludes },
+]
+const inboxTool = (name: "INBOX_READ" | "INBOX_COMPOSE_EMAIL", input: Record<string, string | number | string[]>, descriptionIncludes: string): readonly Reply[] =>
+  deferredTool(name, input, descriptionIncludes)
 schema Interacted { success: boolean; result: { state?: { notes: { title: string; body: string }[] } } }
 schema Approvals { approvals: Schema.Unknown[] }
 schema WorkflowStatus { status: string; hostedNativeSourceProtocol?: number }
@@ -143,10 +148,18 @@ describe("Build the pack only from the pinned eliza", () => {
       { method: "GET", path: "/api/alpha-control/next", stream: false },
       { method: "POST", path: "/api/alpha-control/receipt", stream: false, maxBodyBytes: 65536 },
       { method: "POST", path: "/api/alpha-control/interrupt", stream: false, maxBodyBytes: 2048 },
+      { method: "POST", path: "/api/alpha-control/named", stream: false, maxBodyBytes: 32768 },
       { method: "POST", path: "/api/host/scheduled-messages-review/prepare", stream: false, maxBodyBytes: 4096 },
       { method: "POST", path: "/api/host/scheduled-messages-review", stream: false, maxBodyBytes: 4096 },
     ])
-    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
+    expect(listed().some(({ path }) => ["/api/alpha-speech/scope", "/api/asr/local-inference/live", "/api/alpha-runtime/scope", "/api/alpha-runtime/notes-recording-cleanup", "/api/notes/trash/recordings/complete", "/api/alpha-control/observe", "/api/alpha-control/next", "/api/alpha-control/receipt", "/api/alpha-control/interrupt", "/api/alpha-control/named", "/api/host/scheduled-messages-review/prepare", "/api/host/scheduled-messages-review"].includes(path))).toBe(false)
+    const namedControl = { method: "POST", target: "/api/alpha-control/named", streamed: false, body: encoder.encode(JSON.stringify({
+      phase: "probe", packageName: "org.mozilla.firefox", kind: "press", label: "More information", snapshotId: 1,
+    })) }
+    const nativeGate = defineRoutes(native)
+    expect([gate.admit(namedControl).tag, nativeGate.admit(namedControl).tag,
+      nativeGate.admit({ ...namedControl, body: encoder.encode(JSON.stringify({ padding: "x".repeat(32769 - emptyBody) })) }).tag])
+      .toEqual(["RouteRefused", "Admitted", "TooLarge"])
     expect(plugins.product).toBe(productPluginName)
     expect(registered).toContain("TELEGRAM_READ_DAY")
     expect(registered).not.toContain("TELEGRAM_MESSAGES_TODAY")
@@ -395,13 +408,14 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
       const answer = try promise(() => controller.send({ text: prompt, metadata: { observation: { view: "home", revision: 1, sensitive: false, timeZone } } }, { stream: { onPreview: () => {} } }))
       return answer.kind === "Replied" ? answer.reply : { text: answer.kind, actionResults: [] }
     }
-    const search = (query: string, descriptionIncludes: string): Reply => ({ kind: "tool", name: "SLACK_SEARCH_MESSAGES", input: { query, limit: 20 }, descriptionIncludes })
+    const search = (query: string, descriptionIncludes: string): readonly Reply[] =>
+      deferredTool("SLACK_SEARCH_MESSAGES", { query, limit: 20 }, descriptionIncludes)
     const heard = () => tryPromise(() => said<{ role: string; content?: unknown }[][]>(run.cloud.provider + "/operator/asked?system=" + encodeURIComponent(system)))
     const reads = () => tryPromise(() => said<{ requests: RecordedRequest[] }>(slack.origin + "/__control/requests?path=/api/search.messages"))
     const posts = () => tryPromise(() => said<{ requests: RecordedRequest[] }>(slack.origin + "/__control/requests?path=/api/chat.postMessage"))
 
     const todayQuery = "to:me on:" + today
-    const { text: who } = try ask("Did anyone send me any messages on Slack today?", [search("to:me on:today", "to:me on:YYYY-MM-DD"), { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] }])
+    const { text: who } = try ask("Did anyone send me any messages on Slack today?", [...search("to:me on:today", "to:me on:YYYY-MM-DD"), { kind: "text", parts: ["[answer] Maya Chen sent you a direct message today."] }])
     const calls = try heard()
     const firstEvidence = JSON.stringify(calls)
     const examined = (try reads()).requests.map(({ body }) => body)
@@ -418,7 +432,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     const sentQuery = "from:me after:" + since
     const receivedQuery = "to:me after:" + since
     const { text: recap } = try ask("Summarize the Slack messages I’ve sent and received", [
-      search(sentQuery, "search from:me and to:me in separate calls"), search(receivedQuery, "past week"),
+      ...search(sentQuery, "search from:me and to:me in separate calls"), ...search(receivedQuery, "past week"),
       { kind: "text", parts: ["[answer] This week, you shared the agenda and Maya confirmed the review moved to Friday."] },
     ])
     const recapEvidence = JSON.stringify(try heard())
@@ -431,7 +445,7 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     })
 
     try ask('Send a message to Camilla on slack, titled "hello"', [
-      { kind: "tool", name: "SLACK_SEND_MESSAGE", input: { person: "Camilla", text: "hello" }, descriptionIncludes: "even if they are phrased as a title" },
+      ...deferredTool("SLACK_SEND_MESSAGE", { person: "Camilla", text: "hello" }, "even if they are phrased as a title"),
       { kind: "text", parts: ["[answer] Review your draft to Camilla in Slack."] },
     ])
     const waiting = try promise(() => call(agent, "GET", "/api/slack/drafts"))
@@ -452,14 +466,10 @@ describe(`Ask about the Slack account I connected (spec/agent/index.md, "Slack q
     }))
 
     const window = try ask("Recap the Slack DMs in the saved October 27 window", [
-      {
-        kind: "tool", name: "SLACK_SEARCH_MESSAGES",
-        input: {
-          query: "on:yesterday to:me after:today on:2024-10-27",
-          startAt: "2024-10-27T03:39:00.000Z", endAt: "2024-10-27T03:40:00.000Z", limit: 20,
-        },
-        descriptionIncludes: "Describe the indexed search coverage",
-      },
+      ...deferredTool("SLACK_SEARCH_MESSAGES", {
+        query: "on:yesterday to:me after:today on:2024-10-27",
+        startAt: "2024-10-27T03:39:00.000Z", endAt: "2024-10-27T03:40:00.000Z", limit: 20,
+      }, "Describe the indexed search coverage"),
       { kind: "text", parts: ["[answer] Maya was grabbing coffee before joining."] },
     ])
     const windowSearch = (try reads()).requests.at(-1)?.body
@@ -610,9 +620,9 @@ it.live(`Read queried Gmail and hand blank unsent drafts to the phone (spec/agen
     viewDelivery: "completed-action" as const, viewClientId: uiClientId,
     voiceUi: { viewDelivery: "completed-action" as const, uiClientId, uiViews: ["home", "inbox"], uiTimeZone: zone },
   }
-  const ask = effect (prompt: string, tool: Reply, answer: string, keyed = true) => {
+  const ask = effect (prompt: string, tools: readonly Reply[], answer: string, keyed = true) => {
     const text: Reply = { kind: "text", parts: [`[answer] ${answer}`] }
-    for (const reply of [tool, text]) try tryPromise(() => said<unknown>(`${run.cloud.provider}/operator/model`, { body: { ...(keyed ? { prompt } : {}), system, reply } }))
+    for (const reply of [...tools, text]) try tryPromise(() => said<unknown>(`${run.cloud.provider}/operator/model`, { body: { ...(keyed ? { prompt } : {}), system, reply } }))
     return try promise(() => controller.send({ text: prompt, metadata }, { stream: { onPreview: () => {} } }))
   }
   const today = try ask("Who did I get emails from today?", inboxTool("INBOX_READ", { purpose: "today", limit: 25 }, "use purpose today"), "Camilla emailed you today.")

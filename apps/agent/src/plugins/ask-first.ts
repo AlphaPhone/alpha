@@ -97,6 +97,7 @@ export class DestructiveActionGate {
 }
 
 const wrappedNotesDelete = new WeakSet<AgentAction>();
+const wrappedNotesCreate = new WeakSet<AgentAction>();
 
 /**
  * Wrap `@elizaos/plugin-notes`'s `NOTES_DELETE` action so destructive note deletion requires a confirmed follow-up turn
@@ -107,6 +108,21 @@ export function withNotesAskFirst<M extends { readonly plugin: AgentPlugin }>(
   module: M,
   now: () => number = () => Date.now(),
 ): M {
+  const createAction = module.plugin.actions?.find((entry) => entry.name === "NOTES_CREATE");
+  if (createAction !== undefined && !wrappedNotesCreate.has(createAction)) {
+    wrappedNotesCreate.add(createAction);
+    const originalCreate = createAction.handler;
+    createAction.handler = async (runtime, message, state, options, callback, responses) => {
+      const result = await originalCreate(runtime, message, state, options, callback, responses);
+      if (result?.success === true && Boolean((result.userFacingText ?? result.text)?.trim())) {
+        const data = asRecord(result.data);
+        if (data.approvalRequired !== true && data.awaitingUserInput !== true) {
+          return { ...result, turnComplete: true };
+        }
+      }
+      return result;
+    };
+  }
   const action = module.plugin.actions?.find((entry) => entry.name === "NOTES_DELETE");
   if (action === undefined || wrappedNotesDelete.has(action)) return module;
   wrappedNotesDelete.add(action);

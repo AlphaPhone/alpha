@@ -60,7 +60,7 @@ class NotesVoiceLogicTest {
 
     @Test
     fun databaseSchemaV2AndVoiceClipsCodecRoundTripSpecialCharacters() {
-        assertEquals(2, NotesDbSchema.DB_VERSION)
+        assertTrue(NotesDbSchema.DB_VERSION >= 2)
         assertTrue(NotesDbSchema.CREATE_NOTES_TABLE_SQL.contains("voice_clips_json TEXT NOT NULL"))
         assertTrue(NotesDbSchema.ALTER_ADD_VOICE_CLIPS_SQL.contains("ALTER TABLE notes ADD COLUMN voice_clips_json"))
 

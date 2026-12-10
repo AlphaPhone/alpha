@@ -457,6 +457,14 @@ object AlphaLucideIcons {
         )
     }
 
+    val Search: ImageVector by lazy {
+        lucide(
+            "Search",
+            "M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16z",
+            "m21 21-4.34-4.34",
+        )
+    }
+
     val allIcons: List<ImageVector>
         get() = listOf(
             Starburst,
@@ -506,6 +514,7 @@ object AlphaLucideIcons {
             ArrowLeft,
             FileText,
             Scan,
+            Search,
         )
 
     private fun lucide(name: String, vararg paths: String): ImageVector =

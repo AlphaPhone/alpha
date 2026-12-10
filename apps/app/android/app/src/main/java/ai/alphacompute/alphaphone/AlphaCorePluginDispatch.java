@@ -220,15 +220,35 @@ public final class AlphaCorePluginDispatch {
             return false;
         }
         PackageManager packages = context.getPackageManager();
+        AlphaHeadlessViewOpenHandler.ViewTarget viewRoute =
+            AlphaHeadlessViewOpenHandler.resolveViewRoute(targetPackageOrView);
         for (AlphaSuitePolicy.AppRule rule : candidates) {
             String pkg = rule.applicationId();
             if (!AlphaIpcContract.hasCoreSignature(context, pkg)) continue;
-            Intent intent;
+            Intent intent = null;
             if (parsedUri != null) {
-                intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, parsedUri)
+                Intent agentOpen = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, parsedUri)
                     .setPackage(pkg)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            } else {
+                if (extrasJson != null && !extrasJson.isBlank()) {
+                    agentOpen.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+                }
+                if (packages == null || packages.resolveActivity(agentOpen, 0) != null) {
+                    intent = agentOpen;
+                }
+            }
+            if (intent == null && AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(pkg)) {
+                Intent settingsOpen = new Intent(AlphaHeadlessViewOpenHandler.OS_SETTINGS_OPEN_ACTION)
+                    .setPackage(pkg)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                if (viewRoute != null && viewRoute.settingsRoute() != null && !viewRoute.settingsRoute().isBlank()) {
+                    settingsOpen.putExtra(AlphaHeadlessViewOpenHandler.OS_SETTINGS_EXTRA_ROUTE, viewRoute.settingsRoute());
+                }
+                if (packages != null && packages.resolveActivity(settingsOpen, 0) != null) {
+                    intent = settingsOpen;
+                }
+            }
+            if (intent == null) {
                 intent = packages == null ? null : packages.getLaunchIntentForPackage(pkg);
                 if (intent == null) {
                     intent = new Intent(Intent.ACTION_MAIN)
@@ -236,9 +256,9 @@ public final class AlphaCorePluginDispatch {
                         .setPackage(pkg);
                 }
                 intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            }
-            if (extrasJson != null && !extrasJson.isBlank()) {
-                intent.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+                if (extrasJson != null && !extrasJson.isBlank()) {
+                    intent.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
+                }
             }
             if (candidates.size() > 1 && packages != null && packages.resolveActivity(intent, 0) == null) {
                 continue;
@@ -566,9 +586,9 @@ public final class AlphaCorePluginDispatch {
                     reject.accept("UNAVAILABLE", "Update unavailable");
                 }
             }
-            case "installUpdate" -> resolve.accept(jsonPair("status", "unsupported"));
+            case "installUpdate" -> AlphaDevicePlugin.installUpdateHeadless(context, options, resolve, reject);
             case "activateUpdate" -> resolve.accept(new JSONObject());
-            case "continueUpdate" -> reject.accept("UNAVAILABLE", "Update confirmation unavailable");
+            case "continueUpdate" -> reject.accept("UNAVAILABLE", "Continue the update in Alpha Settings");
             case "openUpdatePermissionSettings" -> {
                 try {
                     resolve.accept(AlphaDevicePlugin.openUpdatePermissionSettingsHeadless(context));
@@ -1673,16 +1693,27 @@ public final class AlphaCorePluginDispatch {
         AlphaSuitePolicy.AppRule byPkg = policy.ruleForPackage(trimmed);
         if (byPkg != null) return List.of(byPkg);
         String normalized = trimmed.toLowerCase(java.util.Locale.ROOT);
+        String aliasedAppKey = AlphaHeadlessViewOpenHandler.resolveAppKeyForView(normalized);
+        String canonicalKey = aliasedAppKey != null ? aliasedAppKey : normalized;
         java.util.ArrayList<AlphaSuitePolicy.AppRule> ordered = new java.util.ArrayList<>(2);
-        AlphaSuitePolicy.AppRule nativeRule = normalized.startsWith("native_")
-            ? policy.ruleForId(normalized)
-            : policy.ruleForId("native_" + normalized);
-        if (nativeRule != null) ordered.add(nativeRule);
+        if ("settings".equals(canonicalKey) || "os_settings".equals(normalized)) {
+            AlphaSuitePolicy.AppRule osSettings = policy.ruleForId("os_settings");
+            if (osSettings != null) ordered.add(osSettings);
+        }
+        AlphaSuitePolicy.AppRule nativeRule = canonicalKey.startsWith("native_")
+            ? policy.ruleForId(canonicalKey)
+            : policy.ruleForId("native_" + canonicalKey);
+        if (nativeRule != null && !containsApplicationId(ordered, nativeRule.applicationId())) {
+            ordered.add(nativeRule);
+        }
         AlphaSuitePolicy.AppRule byView = policy.ruleForView(trimmed);
+        if (byView == null && aliasedAppKey != null) {
+            byView = policy.ruleForView(aliasedAppKey);
+        }
         if (byView != null && !containsApplicationId(ordered, byView.applicationId())) {
             ordered.add(byView);
         }
-        AlphaSuitePolicy.AppRule byId = policy.ruleForId(normalized);
+        AlphaSuitePolicy.AppRule byId = policy.ruleForId(canonicalKey);
         if (byId != null && !containsApplicationId(ordered, byId.applicationId())) {
             ordered.add(byId);
         }

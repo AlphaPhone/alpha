@@ -182,21 +182,24 @@ describe("U2: restored CI cache stamp matching", () => {
     try {
       delete process.env.CI;
       delete process.env.GITHUB_ACTIONS;
-      expect(stampsMatchRestored("1:100:42:1700000000123456789:1700000000123456789", "2:200:42:1700000000123456789:1700000009000000000")).toBe(false);
+      const recorded = "1:100:42:1700000000123456789:1700000000123456789:384";
+      expect(stampsMatchRestored(recorded, "2:200:42:1700000000123456789:1700000009000000000:384")).toBe(false);
 
       process.env.CI = "true";
-      expect(stampsMatchRestored("1:100:42:1700000000123456789:1700000000123456789", "2:200:42:1700000000123456789:1700000009000000000")).toBe(true);
-      expect(stampsMatchRestored("1:100:42:1700000000123456789:1700000000123456789", "2:200:42:1700000000000000000:1700000009000000000")).toBe(true);
-      expect(stampsMatchRestored("1:100:42:1700000000123456789:1700000000123456789", "1:100:42:1700000000123456789:1700000009000000000")).toBe(false);
-      expect(stampsMatchRestored("1:100:42:1700000000123456789:1700000000123456789", "2:200:43:1700000000123456789:1700000009000000000")).toBe(false);
+      expect(stampsMatchRestored(recorded, "2:200:42:1700000000123456789:1700000009000000000:384")).toBe(true);
+      expect(stampsMatchRestored(recorded, "2:200:42:1700000000000000000:1700000009000000000:384")).toBe(true);
+      expect(stampsMatchRestored(recorded, "1:100:42:1700000000123456789:1700000009000000000:384")).toBe(false);
+      expect(stampsMatchRestored(recorded, "2:200:43:1700000000123456789:1700000009000000000:384")).toBe(false);
+
+      expect(stampsMatchRestored(recorded, "2:200:42:1700000000000000000:1700000009000000000:448")).toBe(false);
 
       const dir = makeTempDir();
       const file = path.join(dir, "tool.dll");
       fs.writeFileSync(file, "payload-bytes");
       const stat = fs.statSync(file, { bigint: true });
-      const shiftedStamp = `${stat.dev + 1n}:${stat.ino + 1n}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs + 5000n}`;
+      const shiftedStamp = `${stat.dev + 1n}:${stat.ino + 1n}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs + 5000n}:${stat.mode & 0o700n}`;
       expect(sameParsed(parseStamps([[file, shiftedStamp]]), true)).toBe(true);
-      const inPlaceEdited = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs + 5000n}`;
+      const inPlaceEdited = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs + 5000n}:${stat.mode & 0o700n}`;
       expect(sameParsed(parseStamps([[file, inPlaceEdited]]), true)).toBe(false);
     } finally {
       if (prevCi === undefined) delete process.env.CI;

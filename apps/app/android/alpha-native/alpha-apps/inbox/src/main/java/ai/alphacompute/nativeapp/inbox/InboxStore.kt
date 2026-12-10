@@ -42,6 +42,17 @@ class InboxStore(
 
     val uiState: StateFlow<InboxUiState> = _uiState.asStateFlow()
 
+    fun readSettingsImages(allowed: Boolean) {
+        _uiState.update { it.copy(loadRemoteImages = allowed) }
+    }
+
+    fun showImages(messageId: String) {
+        _uiState.update { state ->
+            val fromGmail = state.threadMessages.any { it.summary.id == messageId && it.bodyHtml != null }
+            if (fromGmail) state.copy(shownImageMessageIds = state.shownImageMessageIds + messageId) else state
+        }
+    }
+
     fun clearStatusNotice() {
         _uiState.update { it.copy(statusNotice = null) }
     }
@@ -149,6 +160,7 @@ class InboxStore(
                 activeAccountId = connectionId,
                 selectedMessageId = null,
                 threadMessages = emptyList(),
+                shownImageMessageIds = emptySet(),
                 messages = cached,
                 nextPageToken = null,
             )
@@ -265,6 +277,7 @@ class InboxStore(
             it.copy(
                 selectedMessageId = messageId,
                 threadMessages = initialMessages,
+                shownImageMessageIds = emptySet(),
                 isLoadingThread = true,
             )
         }
@@ -333,6 +346,7 @@ class InboxStore(
             it.copy(
                 selectedMessageId = null,
                 threadMessages = emptyList(),
+                shownImageMessageIds = emptySet(),
                 isLoadingThread = false,
             )
         }

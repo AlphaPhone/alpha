@@ -139,16 +139,14 @@ final class BorrowedCameraCapture implements AutoCloseable {
         Span span = range == null ? new Span(0, bytes - 1) : span(range);
         if (span == null) return new WebResourceResponse(mime, null, 416, "Range Not Satisfiable",
             Map.of("Content-Range", "bytes */" + bytes, "Cache-Control", "no-store"), empty());
-        long length = span.end() - span.start() + 1;
         var headers = new LinkedHashMap<String, String>();
         headers.put("Cache-Control", "no-store");
         headers.put("Cross-Origin-Resource-Policy", "same-origin");
         headers.put("X-Content-Type-Options", "nosniff");
         headers.put("Accept-Ranges", "bytes");
-        headers.put("Content-Length", Long.toString(length));
         if (range != null) headers.put("Content-Range", "bytes " + span.start() + "-" + span.end() + "/" + bytes);
         return new WebResourceResponse(mime, null, range == null ? 200 : 206,
-            range == null ? "OK" : "Partial Content", headers, head ? empty() : stream(span));
+            range == null ? "OK" : "Partial Content", headers, stream(span, head));
     }
 
     private Span span(String header) {
@@ -166,10 +164,24 @@ final class BorrowedCameraCapture implements AutoCloseable {
         return start <= end ? new Span(start, end) : null;
     }
 
-    private InputStream stream(Span span) {
+    /** WebView seeks from zero and derives its Content-Length before consuming the bounded response body. */
+    private InputStream stream(Span span, boolean head) {
+        long limit = span.end() + 1;
         return new InputStream() {
-            private long at = span.start();
+            private long at;
             private final byte[] one = new byte[1];
+
+            @Override public int available() throws IOException {
+                requireOpen();
+                return Math.toIntExact(limit - at);
+            }
+
+            @Override public long skip(long count) throws IOException {
+                requireOpen();
+                long skipped = Math.min(Math.max(count, 0), limit - at);
+                at += skipped;
+                return skipped;
+            }
 
             @Override public int read() throws IOException {
                 return read(one, 0, 1) == -1 ? -1 : Byte.toUnsignedInt(one[0]);
@@ -177,16 +189,21 @@ final class BorrowedCameraCapture implements AutoCloseable {
 
             @Override public int read(byte[] target, int offset, int count) throws IOException {
                 if (count == 0) return 0;
-                if (at > span.end()) return -1;
-                int read = readAt(target, offset, (int) Math.min(count, span.end() - at + 1), at);
+                if (head || at >= limit) return -1;
+                if (at < span.start()) throw new IOException();
+                int read = readAt(target, offset, (int) Math.min(count, limit - at), at);
                 at += read;
                 return read == 0 ? -1 : read;
             }
         };
     }
 
-    private synchronized int readAt(byte[] target, int offset, int count, long at) throws IOException {
+    private synchronized void requireOpen() throws IOException {
         if (closed) throw new IOException();
+    }
+
+    private synchronized int readAt(byte[] target, int offset, int count, long at) throws IOException {
+        requireOpen();
         try {
             return Os.pread(file.getFileDescriptor(), target, offset, count, at);
         } catch (ErrnoException failure) {

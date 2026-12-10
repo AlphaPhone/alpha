@@ -20,21 +20,22 @@
       "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_REACT_MESSAGE",
       "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
       "SIGNAL_VERIFY_SAFETY_NUMBER", "SIGNAL_MANAGE_DEVICES",
+      "CONTACTS_SEARCH", "WEATHER_LOOKUP",
       "COMPUTER_USE", "WINDOW", "CLIPBOARD", "COMPUTER_USE_AGENT",
       "READ", "WRITE", "EDIT", "FILE", "SHELL", "WORKTREE", "WEB_FETCH", "WEB_SEARCH",
       "PTY_SESSION"
     ],
     "refused": {
-      "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action.",
-      "INBOX": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
-      "INBOX_APPROVE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
-      "INBOX_ARCHIVE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
-      "INBOX_LIST_MESSAGES": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
-      "INBOX_REPLY": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
-      "INBOX_SEARCH": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
-      "INBOX_SNOOZE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
-      "INBOX_SUMMARIZE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
-      "INBOX_TRIAGE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy."
+      "INBOX": "The assistant uses Alpha's individual Inbox read and reviewed draft actions.",
+      "INBOX_APPROVE": "Approving an Inbox operation stays with the owner.",
+      "INBOX_ARCHIVE": "Archiving stays with the owner's Inbox controls.",
+      "INBOX_LIST_MESSAGES": "The assistant lists messages through Alpha's Inbox read action.",
+      "INBOX_REPLY": "The assistant drafts replies for owner review through Alpha's Inbox compose action.",
+      "INBOX_SEARCH": "The assistant searches mail through Alpha's Inbox read action.",
+      "INBOX_SNOOZE": "Snoozing stays with the owner's Inbox controls.",
+      "INBOX_SUMMARIZE": "The assistant starts an Inbox summary with Alpha's Inbox read action.",
+      "INBOX_TRIAGE": "The owner's Inbox controls handle triage.",
+      "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
     }
   },
   "plugins": {

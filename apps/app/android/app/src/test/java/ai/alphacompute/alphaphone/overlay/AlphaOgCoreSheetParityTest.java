@@ -45,6 +45,31 @@ public final class AlphaOgCoreSheetParityTest {
         Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
     }
 
+    @Test
+    public void cameraPickerRequestsRuntimeCameraPermissionBeforeLaunchingCapture() {
+        org.robolectric.shadows.ShadowApplication shadowApp = org.robolectric.Shadows.shadowOf(app);
+        shadowApp.denyPermissions(android.Manifest.permission.CAMERA);
+        String token = AlphaOverlayAttachments.registerPickerSession(2, items -> {});
+        android.content.Intent intent = AlphaOverlayMediaPickerActivity.createIntent(
+            app,
+            AlphaOverlayMediaPickerActivity.MODE_CAMERA,
+            token,
+            2
+        );
+        try (org.robolectric.android.controller.ActivityController<AlphaOverlayMediaPickerActivity> controller =
+                 org.robolectric.Robolectric.buildActivity(AlphaOverlayMediaPickerActivity.class, intent)) {
+            AlphaOverlayMediaPickerActivity activity = controller.create().get();
+            assertFalse(activity.isFinishing());
+            org.robolectric.shadows.ShadowActivity.PermissionsRequest request =
+                org.robolectric.Shadows.shadowOf(activity).getLastRequestedPermission();
+            assertNotNull(request);
+            assertEquals(1, request.requestedPermissions.length);
+            assertEquals(android.Manifest.permission.CAMERA, request.requestedPermissions[0]);
+        } finally {
+            AlphaOverlayAttachments.completePickerSession(token, List.of());
+        }
+    }
+
     private static void drainFrame() {
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
         ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(16));
@@ -369,6 +394,10 @@ public final class AlphaOgCoreSheetParityTest {
             assertNotNull(findByContentDescription(attachSheet, "Photo library"));
             assertNotNull(findByContentDescription(attachSheet, "Take photo"));
             assertNotNull(findByContentDescription(attachSheet, "Files"));
+            assertNotNull(findByContentDescription(attachSheet, "Search chat"));
+            for (TextView tv : collectTextViews(attachSheet)) {
+                assertFalse(tv.getText().toString().contains("attachments"));
+            }
             View screenshotTile = findByContentDescription(attachSheet, "Capture screenshot");
             assertNotNull(screenshotTile);
 
@@ -559,7 +588,7 @@ public final class AlphaOgCoreSheetParityTest {
             assertNotNull(copyBtn);
             assertNotNull(editBtn);
             assertNotNull(replyBtn);
-            assertNotNull(forkBtn);
+            assertNull(forkBtn);
 
             copyBtn.performClick();
             ClipboardManager clipboard = app.getSystemService(ClipboardManager.class);
@@ -604,6 +633,7 @@ public final class AlphaOgCoreSheetParityTest {
             View readAloudBtn = findByContentDescription(messagesList, "Read aloud");
             assertNotNull(assistantReplyBtn);
             assertNotNull(readAloudBtn);
+            assertNull(findByContentDescription(messagesList, "New chat from here"));
 
             assistantReplyBtn.performClick();
             assertEquals("Tiny crystals that emit pure color.", controller.currentQuotedText());
@@ -641,9 +671,37 @@ public final class AlphaOgCoreSheetParityTest {
             assertEquals("", controller.currentReadingAloudMessageId());
             assertNotNull(findByContentDescription(messagesList, "Read aloud"));
 
-            editedUserBubble.performClick();
-            findByContentDescription(messagesList, "New chat from here").performClick();
-            assertEquals(1, messagesList.getChildCount());
+            View attachBtn = root.findViewById(R.id.alpha_overlay_attach);
+            View attachSheet = root.findViewById(R.id.alpha_overlay_attach_sheet);
+            View searchBar = root.findViewById(R.id.alpha_overlay_search_bar);
+            EditText searchInput = root.findViewById(R.id.alpha_overlay_search_input);
+            TextView searchCount = root.findViewById(R.id.alpha_overlay_search_count);
+            View searchNext = root.findViewById(R.id.alpha_overlay_search_next);
+            View searchPrev = root.findViewById(R.id.alpha_overlay_search_prev);
+            View searchClose = root.findViewById(R.id.alpha_overlay_search_close);
+
+            attachBtn.performClick();
+            findByContentDescription(attachSheet, "Search chat").performClick();
+            assertEquals(View.VISIBLE, searchBar.getVisibility());
+            assertTrue(controller.isSheetSearchOpen());
+
+            searchInput.setText("quantum");
+            assertEquals(1, controller.sheetSearchMatchCount());
+            assertEquals("1 of 1", searchCount.getText().toString());
+
+            searchInput.setText("crystals");
+            assertEquals(1, controller.sheetSearchMatchCount());
+            assertEquals("1 of 1", searchCount.getText().toString());
+            searchNext.performClick();
+            searchPrev.performClick();
+
+            searchInput.setText("no-such-match-xyz");
+            assertEquals(0, controller.sheetSearchMatchCount());
+            assertEquals("0 of 0", searchCount.getText().toString());
+
+            searchClose.performClick();
+            assertEquals(View.GONE, searchBar.getVisibility());
+            assertFalse(controller.isSheetSearchOpen());
         } finally {
             controller.setSpeechDispatchForTest(null);
             controller.onAssistantDone("", false);
@@ -680,18 +738,25 @@ public final class AlphaOgCoreSheetParityTest {
             View grabber = root.findViewById(R.id.alpha_overlay_grabber);
             View minimizeBtn = root.findViewById(R.id.alpha_overlay_minimize);
             View messagesScroll = root.findViewById(R.id.alpha_overlay_messages);
+            View footer = controller.debugSheetFooterContainer();
             assertNotNull(sheetCard);
-            assertEquals(0f, sheetCard.getTranslationY(), 0.5f);
+            assertNotNull(footer);
+            assertTrue(sheetCard.getTranslationY() > 0f);
+            assertEquals(-sheetCard.getTranslationY(), footer.getTranslationY(), 1f);
             assertEquals(1f, sheetCard.getAlpha(), 0.05f);
 
+            int layoutUpdatesBeforeDrag = controller.debugSheetLayoutParamsUpdateCount();
+            int initialLayoutH = sheetCard.getLayoutParams().height;
             long t1 = 2000L;
             MotionEvent d1 = MotionEvent.obtain(t1, t1, MotionEvent.ACTION_DOWN, 200f, 200f, 0);
             MotionEvent m1 = MotionEvent.obtain(t1, t1 + 40L, MotionEvent.ACTION_MOVE, 200f, 800f, 0);
             grabber.dispatchTouchEvent(d1);
             grabber.dispatchTouchEvent(m1);
             assertEquals(0, controller.currentSheetHeightPx());
-            assertTrue(sheetCard.getLayoutParams().height > 0);
-            assertTrue(sheetCard.getTranslationY() >= sheetCard.getLayoutParams().height - 1f);
+            assertEquals(initialLayoutH, sheetCard.getLayoutParams().height);
+            assertEquals(layoutUpdatesBeforeDrag, controller.debugSheetLayoutParamsUpdateCount());
+            assertTrue(sheetCard.getTranslationY() >= controller.debugSheetFullHeightPx() - 1f);
+            assertEquals(1f, sheetCard.getAlpha(), 0.01f);
 
             MotionEvent u1 = MotionEvent.obtain(t1, t1 + 80L, MotionEvent.ACTION_UP, 200f, 820f, 0);
             grabber.dispatchTouchEvent(u1);
@@ -707,7 +772,8 @@ public final class AlphaOgCoreSheetParityTest {
             controller.expandFromAssist("launcher", "", false);
             advanceAnimFrames(25);
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
-            assertEquals(0f, sheetCard.getTranslationY(), 0.5f);
+            assertTrue(sheetCard.getTranslationY() > 0f);
+            int layoutUpdatesBeforeDismiss = controller.debugSheetLayoutParamsUpdateCount();
 
             long t2 = 3000L;
             MotionEvent d2 = MotionEvent.obtain(t2, t2, MotionEvent.ACTION_DOWN, 200f, 260f, 0);
@@ -726,13 +792,12 @@ public final class AlphaOgCoreSheetParityTest {
             assertTrue(controller.isSheetDismissing());
             assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
             float initialY = sheetCard.getTranslationY();
-            float initialAlpha = sheetCard.getAlpha();
 
             advanceAnimFrames(4);
             float midY = sheetCard.getTranslationY();
-            float midAlpha = sheetCard.getAlpha();
             assertTrue(midY > initialY);
-            assertTrue(midAlpha < initialAlpha);
+            assertEquals(1f, sheetCard.getAlpha(), 0.01f);
+            assertEquals(layoutUpdatesBeforeDismiss, controller.debugSheetLayoutParamsUpdateCount());
 
             minimizeBtn.performClick();
             assertTrue(sheetCard.getTranslationY() >= midY);
@@ -742,6 +807,7 @@ public final class AlphaOgCoreSheetParityTest {
             assertFalse(controller.isSheetDismissing());
             assertEquals(0f, sheetCard.getTranslationY(), 0.01f);
             assertEquals(1f, sheetCard.getAlpha(), 0.01f);
+            assertEquals(layoutUpdatesBeforeDismiss, controller.debugSheetLayoutParamsUpdateCount());
 
             controller.expandFromAssist("launcher", "", false);
             advanceAnimFrames(25);

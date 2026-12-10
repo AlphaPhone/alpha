@@ -450,7 +450,7 @@ fun FilesScreen(
                 else -> {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(vertical = 6.dp),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp),
                     ) {
                         items(uiState.visibleEntries, key = { it.id }) { entry ->
                             FileRow(
@@ -1252,15 +1252,19 @@ private fun FilesEmptyView(
                     modifier = Modifier.size(34.dp),
                 )
                 Text(
-                    text = if (hasSearch) "No matching files" else "No files in ${section.label}",
+                    text = when {
+                        hasSearch -> "No matching files"
+                        section == FilesSection.TRASH -> "Trash is empty"
+                        else -> "No files in ${section.label}"
+                    },
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
                 Text(
-                    text = if (hasSearch) {
-                        "Try adjusting your search query or switching categories."
-                    } else {
-                        "Scan a paper document to PDF or open files via the system SAF picker."
+                    text = when {
+                        hasSearch -> "Try adjusting your search query or switching categories."
+                        section == FilesSection.TRASH -> "Recently deleted media and trashed files appear here."
+                        else -> "Scan a paper document to PDF or open files via the system SAF picker."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1299,6 +1303,7 @@ private fun sectionIcon(section: FilesSection): ImageVector = when (section) {
     FilesSection.AUDIO -> Icons.Rounded.AudioFile
     FilesSection.DOCUMENTS -> Icons.Rounded.Description
     FilesSection.BROWSE -> Icons.Rounded.Storage
+    FilesSection.TRASH -> Icons.Rounded.DeleteOutline
 }
 
 private fun fileKindIcon(kind: FileKind): ImageVector = when (kind) {

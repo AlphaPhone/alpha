@@ -594,10 +594,14 @@ event shows its people other than the owner, whose own answer it offers
 instead, the organizer named as such and each other's reply in Alpha's
 words.
 
-After the owner opens an event in packaged Calendar, Ask Alpha can use
-Back and open Event actions where the event offers an ordinary local edit.
-The fixed labels name the navigation. The event's title and contents
-stay with Calendar.
+From a loaded single-day phone timeline, Ask Alpha can press **Open event
+in position N** on a fully visible ordinary saved event. The number is its
+position among the timeline's timed rows and stays the same when other
+rows scroll out of view. Calendar checks the same read, row and position
+before opening and confirms when that exact event's detail is drawn.
+Ask Alpha can use **Back to calendar** and open **Event actions** where
+the event offers an ordinary local edit. The screen description keeps
+the event's title, time and contents in Calendar.
 
 ```quint
 pure def canOpenEvent(s: Calendar, id: int, local: bool, web: bool): bool =

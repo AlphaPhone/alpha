@@ -12,7 +12,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -176,7 +176,8 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
       boardConfiguration: board, vendorManifest: vendor,
       patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
-        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" }] } });
+        { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" },
+        { name: "alpha-latinime-default-theme" }] } });
   });
 
   it('pins alpha-shared-storage cleanly for Pixel images without overlapping secure camera or other reviewed patches (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
@@ -230,6 +231,39 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(provisionScript).toContain("row[key] === null ? !existsSync(file)");
   });
 
+  it('stages Alpha\'s dark keyboard overlay and gesture navigation default into every image, with the LatinIME default-theme patch for Pixel images (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
+    const latinIme = pixelImagePatches().find((entry) => entry.name === "alpha-latinime-default-theme");
+    expect(latinIme).toBeDefined();
+    if (latinIme !== undefined) {
+      const releasePin = JSON.parse(readFileSync(place("aosp/pixel10a-release.json"), "utf8")) as { sourceLock: { sha256: string } };
+      const kbManifest = JSON.parse(readFileSync(latinIme.manifestFile, "utf8")) as {
+        project: string; revision: string; baselineLockSha256: string;
+        files: { path: string; beforeSha256: string | null; afterSha256: string }[];
+      };
+      expect(kbManifest.project).toBe("packages/inputmethods/LatinIME");
+      expect(kbManifest.baselineLockSha256).toBe(releasePin.sourceLock.sha256);
+      expect(kbManifest.files.map((row) => row.path)).toEqual([
+        "java/res/values/config.xml",
+        "java/src/com/android/inputmethod/keyboard/KeyboardTheme.java",
+      ]);
+      const kbPatchText = readFileSync(latinIme.patchFile, "utf8");
+      expect(kbPatchText).toContain("config_default_keyboard_theme");
+      expect(kbPatchText).toContain("!prefs.contains(LXX_KEYBOARD_THEME_KEY) && !prefs.contains(KLP_KEYBOARD_THEME_KEY)");
+    }
+    const kbFeatures = scratch();
+    writeFileSync(join(kbFeatures, "product.mk"), "");
+    stageKeyboardAndNavigationDefaults(kbFeatures);
+    const kbMk = readFileSync(join(kbFeatures, "product.mk"), "utf8");
+    expect(kbMk).toContain("PRODUCT_PACKAGE_OVERLAYS += $(alpha_keyboard_overlay_dir)");
+    expect(kbMk).toContain("PRODUCT_ENFORCE_RRO_EXCLUDED_OVERLAYS += $(alpha_keyboard_overlay_dir)");
+    expect(kbMk).toContain("PRODUCT_PRODUCT_PROPERTIES += ro.boot.vendor.overlay.theme?=com.android.internal.systemui.navbar.gestural");
+    const kbXml = readFileSync(join(kbFeatures, "keyboard-overlay/packages/inputmethods/LatinIME/java/res/values/alpha-keyboard.xml"), "utf8");
+    expect(kbXml).toContain('<integer name="config_default_keyboard_theme">4</integer>');
+    expect(kbXml).toContain('<string name="important_notice_suggest_contact_names" translatable="false"></string>');
+    expect(kbXml).toContain('<color name="key_background_lxx_dark">#101010</color>');
+    expect(existsSync(join(kbFeatures, "keyboard-overlay/packages/inputmethods/LatinIME/java/res/drawable/btn_keyboard_spacebar_lxx_dark.xml"))).toBe(true);
+  });
+
   it('stages the Pixel first-stage and recovery mounts and the stock boot chains (spec/app/image/index.md, "A stage puts the launcher into the Cuttlefish phone or the Pixel 10a, as a development or a production build, with the listener and source patches it names")', () => {
     const directory = scratch();
     const vendor = "vendor/google_devices/stallion/proprietary";
@@ -280,7 +314,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
   });
 
   it("refuses an unreviewed or half-configured stage, naming every problem, before it reads any APK or source", async () => {
-    // spec/app/image/index.md, "A production stage, and every listener image, needs a reviewed launcher descriptor and a product with no field unset": the Cuttlefish product's host packages are still UNSET.
+    // spec/app/image/index.md, "A production stage, and every listener image, needs a reviewed launcher descriptor and a product with no field unset": the Cuttlefish product's platform certificate is still UNSET.
     expect(await stage("--target", "cuttlefish")).toMatchObject({ ok: false, tag: "StageRefused", problems: ["NoReviewedDescriptor", "ProductIncomplete"] });
     // spec/app/image/index.md, "A listener image is a Pixel 10a stage with the listener, its qualification record and the chip, ops, protected power and Sense policy patches"
     expect(await stage("--target", "pixel10a", "--factory-image", "factory.zip", "--development", "--listener-apk", "sense.apk", "--listener-qualification", "q.json", "--patch", "chip"))
@@ -423,7 +457,7 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       const work = mkdtempSync(join(directory, "resources-"));
       mkdirSync(join(work, "res/values"), { recursive: true });
       writeFileSync(join(work, "AndroidManifest.xml"), manifest);
-      writeFileSync(join(work, "res/values/values.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${Object.entries(values).map(([key, value]) => key.startsWith("integer/") ? `    <integer name="${key.slice(8)}">${value}</integer>\n` : `    <string name="${key}">${value}</string>\n`).join("")}</resources>\n`);
+      writeFileSync(join(work, "res/values/values.xml"), `<?xml version="1.0" encoding="utf-8"?>\n<resources>\n${Object.entries(values).map(([key, value]) => key.startsWith("integer/") ? `    <integer name="${key.slice(8)}">${value}</integer>\n` : key.startsWith("color/") ? `    <color name="${key.slice(6)}">${value}</color>\n` : `    <string name="${key}">${value}</string>\n`).join("")}</resources>\n`);
       execFileSync(tools.aapt2, ["compile", "--dir", join(work, "res"), "-o", join(work, "res.zip")], { stdio: "pipe" });
       mkdirSync(dirname(join(out, to)), { recursive: true });
       execFileSync(tools.aapt2, ["link", "--manifest", join(work, "AndroidManifest.xml"), "-I", tools.androidJar, "-o", join(out, to), join(work, "res.zip")], { stdio: "pipe" });
@@ -434,6 +468,19 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     resourceApk("system/priv-app/SettingsProvider/SettingsProvider.apk", `<manifest package="example.settings" />\n`, { "integer/def_location_mode": "0" });
     resourceApk("product/overlay/framework-res__stallion__auto_generated_rro_product.apk", overlay("framework", "android", 1), alpha);
     resourceApk("product/overlay/SettingsProvider__stallion__auto_generated_rro_product.apk", overlay("settings", "com.android.providers.settings", 1), { "integer/def_location_mode": "3" });
+    const productProp = join(out, "product/etc/build.prop");
+    const writeProductProp = (body: string) => {
+      mkdirSync(dirname(productProp), { recursive: true });
+      writeFileSync(productProp, body);
+    };
+    const writeLatinIme = (theme: string, darkBg: string, contactsNotice = "") =>
+      resourceApk("product/app/LatinIME/LatinIME.apk", `<manifest package="com.android.inputmethod.latin" />\n`, {
+        "integer/config_default_keyboard_theme": theme,
+        "color/key_background_lxx_dark": darkBg,
+        "important_notice_suggest_contact_names": contactsNotice,
+      });
+    writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
+    writeLatinIme("4", "#101010");
     const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
       resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">${pkg === ALPHA ? launcherRequests.map((name) => `<uses-permission android:name="${name}" />`).join("") : ""}<application ${appAttributes}>${activities}</application></manifest>`, {});
     const filter = (action: string, categories: string[], priority = 0, data = "") =>
@@ -514,9 +561,50 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     core("");
     stock("");
     await refused("after setup the built product's Home would not fall to StockLauncher3 alone", tools.aapt);
+    stock(home(-1));
+    const nativeMarker = join(held.root, "alpha-next-suite/native-suite/native-suite.mk");
+    const nativeRolesXml = join(held.root, "alpha-next-suite/roles/res/values/config.xml");
+    const legacyTelephonyConfig = join(held.root, "features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    const legacyTelephonyBackup = readFileSync(legacyTelephonyConfig, "utf8");
+    rmSync(legacyTelephonyConfig);
+    mkdirSync(dirname(nativeMarker), { recursive: true });
+    writeFileSync(nativeMarker, "# native suite\n");
+    mkdirSync(dirname(nativeRolesXml), { recursive: true });
+    writeFileSync(nativeRolesXml, [
+      '<?xml version="1.0" encoding="utf-8"?>',
+      "<resources>",
+      '    <string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>',
+      '    <string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>',
+      "</resources>",
+      "",
+    ].join("\n"));
+    const nativeRolesApk = "product/overlay/AlphaNextRolesOverlay.apk";
+    resourceApk(nativeRolesApk, overlay("roles", "android", 1000), { config_defaultDialer: "ai.alphacompute.native.phone", config_defaultSms: "ai.alphacompute.native.messages" });
+    expect(await built(tools.aapt)).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    resourceApk(nativeRolesApk, overlay("roles", "android", 1000), { config_defaultDialer: ALPHA, config_defaultSms: "ai.alphacompute.native.messages" });
+    await refused(`the built product's string/config_defaultDialer is "${ALPHA}" from /product/overlay/AlphaNextRolesOverlay.apk, not ai.alphacompute.native.phone`, tools.aapt);
+    rmSync(join(out, nativeRolesApk));
+    rmSync(join(held.root, "alpha-next-suite"), { recursive: true });
+    writeFileSync(legacyTelephonyConfig, legacyTelephonyBackup);
     rmSync(headlessConfig);
     core(activity(".Home", home()));
     stock(home(-1));
+    writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.threebutton\n");
+    await refused("ro.boot.vendor.overlay.theme");
+    writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\nro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
+    await refused("ro.boot.vendor.overlay.theme");
+    writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
+    writeLatinIme("-1", "#101010");
+    expect(await built()).toMatchObject({ ok: true, value: { built: true, problems: [] } });
+    const keyboardTheme = join(held.source, "packages/inputmethods/LatinIME/java/src/com/android/inputmethod/keyboard/KeyboardTheme.java");
+    mkdirSync(dirname(keyboardTheme), { recursive: true });
+    writeFileSync(keyboardTheme, "context.getResources().getInteger(R.integer.config_default_keyboard_theme)\n");
+    await refused("LatinIME integer/config_default_keyboard_theme is -1, not 4 (Alpha dark)");
+    writeLatinIme("4", "#263238");
+    await refused("LatinIME color/key_background_lxx_dark is #ff263238, not #ff101010 (Alpha minimalist dark keyboard)");
+    writeLatinIme("4", "#101010", "Suggest contact names? Touch for info.");
+    await refused('LatinIME string/important_notice_suggest_contact_names is "Suggest contact names? Touch for info.", not "" (suppressed first-boot banner)');
+    writeLatinIme("4", "#101010");
     resourceApk("product/overlay/PixelConfigOverlayCommon.apk", overlay("pixel", "android", 8), { config_defaultDialer: "com.google.android.dialer" });
     expect(await built()).toMatchObject({ ok: false, problems: [`the built product's string/config_defaultDialer is "com.google.android.dialer" from /product/overlay/PixelConfigOverlayCommon.apk, not Alpha`] });
   });
@@ -2651,6 +2739,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/launcher-features/product.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/themes/themes.mk)");
     expect(readFileSync(join(output, "themes/themes.mk"), "utf8")).toContain("AlphaThemeInkDarkFramework");
+    expect(readFileSync(join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"), "utf8"))
+      .toContain('<string name="config_cameraGesturePackage" translatable="false">ai.alphacompute.camera</string>');
     expect(existsSync(join(output, "preferred-apps/alpha-home.xml"))).toBe(false);
     expect(existsSync(join(output, "default-permissions"))).toBe(false);
     expect(bp).not.toContain("prebuilt_priv_app_native {");
@@ -2778,6 +2868,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(readFileSync(join(output, "launcher/Android.bp"), "utf8")).toContain("prebuilt_priv_app_native {");
     const coreDefaults = readFileSync(join(output, "launcher-features/core-provisioning/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
     expect([coreDefaults.includes(`<string name="config_defaultAssistant" translatable="false">${ALPHA}</string>`), coreDefaults.includes(`<string name="config_defaultAutofillService" translatable="false">${ALPHA}/${ALPHA}.AlphaAutofillService</string>`)]).toEqual([true, true]);
+    const telephonyDefaults = readFileSync(join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml"), "utf8");
+    expect([telephonyDefaults.includes(`<string name="config_defaultDialer" translatable="false">${ALPHA}</string>`), telephonyDefaults.includes(`<string name="config_defaultSms" translatable="false">${ALPHA}</string>`)]).toEqual([true, true]);
     const stagedRoles = (JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as { apps: { id: string; defaultRoles: string[] }[] }).apps.filter(({ defaultRoles }) => defaultRoles.length > 0);
     expect(Object.fromEntries(stagedRoles.map(({ id, defaultRoles }) => [id, defaultRoles]))).toEqual({
       core: ["ROLE_ASSISTANT", "ROLE_DIALER", "ROLE_SMS", "ROLE_CREDENTIAL_MANAGER"], browser: ["ROLE_BROWSER"], notes: ["ROLE_NOTES"],
@@ -2873,7 +2965,12 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       ok: true,
       value: {
         skippedThinAppIds: allThinIds,
-        roleOverrides: { BROWSER: "ai.alphacompute.native.browser", NOTES: "ai.alphacompute.native.notes" },
+        roleOverrides: {
+          BROWSER: "ai.alphacompute.native.browser",
+          NOTES: "ai.alphacompute.native.notes",
+          DIALER: "ai.alphacompute.native.phone",
+          SMS: "ai.alphacompute.native.messages",
+        },
       },
     });
 
@@ -2884,7 +2981,7 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const partnerLayout = readFileSync(join(output, "launcher3/partner/res/xml/partner_default_layout.xml"), "utf8");
     const manifestJson = JSON.parse(readFileSync(join(output, "suite-stage-manifest.json"), "utf8")) as {
       nativeApps: { moduleName: string; matchesCoreSigner: boolean; matchesReleaseSigner: boolean; certificateSha256: string }[];
-      apps: { id: string }[];
+      apps: { id: string; defaultRoles: string[] }[];
     };
 
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_suite_dir)/native-suite/native-suite.mk)");
@@ -2903,11 +3000,30 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
       expect(existsSync(join(output, "native-suite/apks", apkName))).toBe(true);
     }
     expect(existsSync(join(output, "permissions/privapp-permissions-alpha-suite.xml"))).toBe(false);
+    expect(existsSync(join(output, "launcher-features/telephony-defaults"))).toBe(false);
     expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
     expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
+    expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
+    const stagedSecureCamera = readFileSync(
+      join(output, "branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-secure-camera.xml"),
+      "utf8",
+    );
+    expect(stagedSecureCamera).toContain('<string name="config_cameraGesturePackage" translatable="false">ai.alphacompute.native.camera</string>');
+    expect(stagedSecureCamera).not.toContain(">ai.alphacompute.camera<");
     expect(manifestJson.nativeApps).toHaveLength(21);
     expect(manifestJson.nativeApps.every((row) => row.matchesCoreSigner && !row.matchesReleaseSigner && row.certificateSha256 === sharedSigner)).toBe(true);
     expect(manifestJson.apps).toHaveLength(1);
+    expect(manifestJson.apps[0]?.defaultRoles).toEqual(["ROLE_ASSISTANT", "ROLE_CREDENTIAL_MANAGER"]);
+    const nativeChecked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
+    expect(nativeChecked).toMatchObject({ ok: true, value: { problems: [] } });
+    const staleTelephony = join(output, "launcher-features/telephony-defaults/overlay/frameworks/base/core/res/res/values/config.xml");
+    mkdirSync(dirname(staleTelephony), { recursive: true });
+    writeFileSync(staleTelephony, `<resources><string name="config_defaultDialer" translatable="false">${ALPHA}</string></resources>\n`);
+    const staleChecked = await run("launcher-check", "--staged", output, "--apk", join(apksDir, "core-debug.apk"), "--aosp-source", source, "--aapt", fakeAapt);
+    expect(staleChecked).toMatchObject({ ok: false });
+    expect(staleChecked.ok ? [] : staleChecked.problems).toContainEqual(expect.stringContaining("config_defaultDialer"));
+    rmSync(join(output, "launcher-features/telephony-defaults"), { recursive: true });
 
     expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
     expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(4);

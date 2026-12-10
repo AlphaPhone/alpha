@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.control.AlphaAccessibilityService;
+import ai.alphacompute.control.AlphaControlPolicy;
 import android.app.Application;
 import java.util.ArrayList;
 import java.util.List;
@@ -156,7 +158,10 @@ public final class AlphaVoiceNoiseGateTest {
     public void browserActiveContextEnrichesScreenSnapshotAndAttachesJpegOnWhatsOnScreen() throws JSONException {
         RecordingListener listener = new RecordingListener();
         byte[] fakeJpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x01, 0x02, 0x03, 0x04 };
-        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, null, () -> fakeJpeg);
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, null,
+            () -> new AlphaAccessibilityService.CapturedObservation(1, "ai.alphacompute.native.browser", "", null,
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 1, 1, List.of()),
+            () -> fakeJpeg);
         try {
             String browserContext = new JSONObject()
                 .put("packageName", "ai.alphacompute.native.browser")

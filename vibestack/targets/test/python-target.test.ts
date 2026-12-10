@@ -71,9 +71,26 @@ async function runPython(cwd: string, script: string): Promise<string> {
 }
 
 async function runRuff(cwd: string, target = "gen"): Promise<void> {
-  const r = await runCommandAsync("ruff", ["check", target], { cwd });
+  const r = await runCommandAsync("ruff", ["check", "--select", "E4,E7,E9,F", target], { cwd });
   if (r.status !== 0) {
     throw new Error(`ruff check failed (exit ${r.status}):\n${r.stdout}\n${r.stderr}`);
+  }
+}
+
+async function runStrictPyrightOnGen(cwd: string): Promise<void> {
+  const ver = await runCommandAsync("pyright", ["--version"], { cwd });
+  if (ver.missing || ver.status !== 0) return;
+  const cfgPath = path.join(cwd, ".pyright-gen-check.json");
+  fs.writeFileSync(
+    cfgPath,
+    JSON.stringify({ include: ["gen"], typeCheckingMode: "strict", extraPaths: ["."], reportMissingTypeStubs: "none" }),
+    "utf8",
+  );
+  try {
+    const pr = await runCommandAsync("pyright", ["-p", cfgPath], { cwd });
+    expect(pr.status, `${pr.stdout}\n${pr.stderr}`).toBe(0);
+  } finally {
+    fs.rmSync(cfgPath, { force: true });
   }
 }
 
@@ -158,6 +175,7 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
     expect(fs.existsSync(path.join(ownerDir, "gen", "test_replay.py"))).toBe(true);
 
     await runRuff(ownerDir, "gen");
+    await runStrictPyrightOnGen(ownerDir);
 
     const script = [
       "import json",
@@ -468,15 +486,20 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
     });
     expect(replayRes.ok, replayRes.detail).toBe(true);
 
-    const tcFailNoPyright = await pythonTarget.typecheck({
+    const realPyrightCheck = await runCommandAsync("pyright", ["--version"], { cwd: ownerDir });
+    const tcInitial = await pythonTarget.typecheck({
       root: ownerDir,
       ownerDir,
       dirPrefix: "",
       owner,
       memory: makeMemory(ownerDir),
     });
-    expect(tcFailNoPyright?.ok).toBe(false);
-    expect(tcFailNoPyright?.detail).toContain("pyright");
+    if (!realPyrightCheck.missing && realPyrightCheck.status === 0) {
+      expect(tcInitial?.ok, tcInitial?.detail).toBe(true);
+    } else {
+      expect(tcInitial?.ok).toBe(false);
+      expect(tcInitial?.detail).toContain("pyright");
+    }
 
     const venvBin = path.join(ownerDir, ".venv", "bin");
     fs.mkdirSync(venvBin, { recursive: true });
@@ -727,7 +750,7 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
     expect(policyFail?.detail).toContain("python/safety");
   });
 
-  it("uses PYTHONPYCACHEPREFIX, PEP 562 lazy imports, batched direct-python replay, ty/basedpyright, pyrightconfig.json, and kind-scoped fingerprints", async () => {
+  it.concurrent("uses PYTHONPYCACHEPREFIX, PEP 562 lazy imports, batched direct-python replay, ty/basedpyright, pyrightconfig.json, and kind-scoped fingerprints", async () => {
     const counterMd = [
       "# Counter",
       "",
@@ -845,7 +868,7 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
 
     const drvFp1 = pythonTarget.inputFingerprint!(ownerDir, "driver", "normal");
     const tstFp1 = pythonTarget.inputFingerprint!(ownerDir, "tests", "normal");
-    fs.writeFileSync(path.join(ownerDir, "tests", "test_app.py"), "def test_ok() -> None:\n    assert 1 == 1\n", "utf8");
+    fs.writeFileSync(path.join(ownerDir, "tests", "test_app.py"), "def test_ok() -> None:\n    x = 1\n    assert x == 1\n", "utf8");
     expect(pythonTarget.inputFingerprint!(ownerDir, "driver", "normal")).toBe(drvFp1);
     expect(pythonTarget.inputFingerprint!(ownerDir, "tests", "normal")).not.toBe(tstFp1);
 
@@ -863,7 +886,11 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
       `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "pyright 1.1.400"; exit 0; fi\nprintf '%s' "$*" > "${pyrightArgsLog}"\nexit 0\n`,
       { mode: 0o755 },
     );
-    fs.writeFileSync(path.join(ownerDir, "pyrightconfig.json"), JSON.stringify({ include: ["src", "tests"], ignore: ["gen"] }), "utf8");
+    fs.writeFileSync(
+      path.join(ownerDir, "pyrightconfig.json"),
+      JSON.stringify({ include: ["src", "tests", "gen"], typeCheckingMode: "strict" }),
+      "utf8",
+    );
     const tcPyright = await pythonTarget.typecheck({ root: ownerDir, ownerDir, dirPrefix: "", owner, memory: makeMemory(ownerDir) });
     expect(tcPyright?.ok, tcPyright?.detail).toBe(true);
     expect(fs.readFileSync(pyrightArgsLog, "utf8")).toBe("");
@@ -881,7 +908,9 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
     const tcTy = await pythonTarget.typecheck({ root: ownerDir, ownerDir, dirPrefix: "", owner: tyOwner, memory: makeMemory(ownerDir) });
     expect(tcTy?.ok, tcTy?.detail).toBe(true);
     expect(tcTy?.summary).toContain("ty");
-    expect(fs.readFileSync(tyArgsLog, "utf8")).toContain("check --python .venv");
+    const tyArgs = fs.readFileSync(tyArgsLog, "utf8");
+    expect(tyArgs).toContain("check --python .venv");
+    expect(tyArgs).toContain("gen");
 
     const bpArgsLog = path.join(ownerDir, "bp-args.txt");
     fs.writeFileSync(
@@ -1033,5 +1062,213 @@ describe("Mode-1 Python native emitter and TargetBackend", () => {
     } finally {
       process.env.PATH = origPath;
     }
+  });
+
+  it.concurrent("enforces hasSecretInState TypeError, AsyncMachineStore, step_inv via/out, structured replay decoding, loud hypothesis check, and Semgrep rules", async () => {
+    const numSpec = parseSpec("", "spec/num.md", fs.readFileSync(STD_NUM_PATH, "utf8"));
+    const richMd = [
+      "# Escrow",
+      "",
+      "## Rules",
+      "",
+      "### Secret vault with via/out step rule and structured law",
+      "",
+      "```quint",
+      'import num.* from "./num"',
+      "",
+      "type SecretPin = str",
+      "type Note = { tag: str, wei: U256 }",
+      "type EvOut = Logged({ amount: int })",
+      "type EscrowState = { balance: int, pin: SecretPin }",
+      "type EscrowStep = { state: EscrowState, out: List[EvOut] }",
+      'pure val initial: EscrowState = { balance: 0, pin: "" }',
+      "pure def alwaysNonNeg(s: EscrowState): bool = s.balance >= 0",
+      "pure def stepViaOut(before: EscrowState, via: str, after: EscrowState, out: List[EvOut]): bool =",
+      '  if (via == "deposit") after.balance > before.balance and out.length() == 1 else after.balance == before.balance',
+      "pure def canDeposit(s: EscrowState, amount: int): bool = amount > 0",
+      "pure def deposit(s: EscrowState, amount: int): EscrowStep = {",
+      "  state: { ...s, balance: s.balance + amount },",
+      "  out: List(Logged({ amount: amount })),",
+      "}",
+      "pure def setPin(s: EscrowState, pin: SecretPin): EscrowState = { ...s, pin: pin }",
+      'pure val nValues = Set({ tag: "a", wei: 1 })',
+      "pure def lawNoteWeiNonNeg(n: Note): bool = n.wei >= 0",
+      "```",
+      "",
+    ].join("\n");
+    const escrowSpec = parseSpec("", "spec/escrow.md", richMd);
+    const publicMd = [
+      "# Meter",
+      "",
+      "## Rules",
+      "",
+      "### Public counter for AsyncMachineStore",
+      "",
+      "```quint",
+      "type MeterState = { ticks: int }",
+      "pure val initial: MeterState = { ticks: 0 }",
+      "pure def alwaysNonNeg(s: MeterState): bool = s.ticks >= 0",
+      "pure def tick(s: MeterState): MeterState = { ticks: s.ticks + 1 }",
+      "```",
+      "",
+    ].join("\n");
+    const meterSpec = parseSpec("", "spec/meter.md", publicMd);
+    const specs = [numSpec, escrowSpec, meterSpec];
+    const models = await compileSpecs(specs);
+    const ownerDir = makeTempDir("vs-py-parity-strict-");
+    const owner = defaultPythonOwner();
+    writeEmittedFiles(ownerDir, {
+      root: ownerDir,
+      ownerDir,
+      namespace: "escrow-py",
+      owner,
+      specs,
+      models,
+      needed: ["num", "escrow", "meter"],
+    });
+
+    await runRuff(ownerDir, "gen");
+    await runStrictPyrightOnGen(ownerDir);
+
+    const semgrepYml = fs.readFileSync(path.join(ownerDir, "gen", "_vibestack.semgrep.yml"), "utf8");
+    expect(semgrepYml).toContain('- "**/egress.py"');
+    expect(semgrepYml).toContain('- "**/*_egress.py"');
+    expect(semgrepYml).toContain("declassify(?:To|_)[A-Za-z0-9_]+");
+    expect(semgrepYml).toContain("cast(Secret[$T], ...)");
+    expect(semgrepYml).toContain("object.__delattr__(...)");
+    expect(semgrepYml).toContain("object.__new__(...)");
+
+    const script = [
+      "import asyncio, importlib.util, sys",
+      "from pathlib import Path",
+      "import pytest",
+      "from gen import escrow, escrow_machine, meter, meter_machine, test_replay",
+      "",
+      "# 1. hasSecretInState raises TypeError on Machine/AsyncMachine store attach or open",
+      "with pytest.raises(TypeError, match='Secret'):",
+      "    escrow_machine.Machine(store=escrow_machine.MemoryStore())",
+      "with pytest.raises(TypeError, match='Secret'):",
+      "    escrow_machine.Machine.open(escrow_machine.MemoryStore())",
+      "with pytest.raises(TypeError, match='Secret'):",
+      "    escrow_machine.AsyncMachine(store=escrow_machine.AsyncMemoryStore())",
+      "async def check_async_secret_and_store() -> None:",
+      "    with pytest.raises(TypeError, match='Secret'):",
+      "        await escrow_machine.AsyncMachine.open(escrow_machine.AsyncMemoryStore())",
+      "    astore = meter_machine.AsyncMemoryStore()",
+      "    am = meter_machine.AsyncMachine(store=astore, key='k1')",
+      "    res = await am.send(meter.Event_tick())",
+      "    assert isinstance(res, meter_machine.Ok) and res.value.state.ticks == 1",
+      "    reopened = await meter_machine.AsyncMachine.open(astore, key='k1')",
+      "    assert isinstance(reopened, meter_machine.Ok) and (await reopened.value.get()).ticks == 1",
+      "asyncio.run(check_async_secret_and_store())",
+      "",
+      "# 2. step_inv enforces via/out rules when provided",
+      "ev_dep = escrow.Event_deposit(amount=5)",
+      "stepped = escrow.step(escrow.initial, ev_dep)",
+      "assert escrow.step_inv(escrow.initial, stepped.state, via='deposit', out=stepped.out)",
+      "assert not escrow.step_inv(escrow.initial, stepped.state, via='deposit', out=())",
+      "assert not escrow.step_inv(escrow.initial, stepped.state, via='setPin', out=())",
+      "",
+      "# 3. Structured replay decoding decodes Note with U256 wide int",
+      "law_trace = [",
+      "    {'state': {'balance': 0, 'pin': ''}},",
+      "    {'law': {'name': 'lawNoteWeiNonNeg', 'args': {'n': {'tag': 'ok', 'wei': '1000000000000000000000000'}}}, 'lawsHold': True},",
+      "]",
+      "test_replay._replay_trace('escrow', law_trace, roundtrip=False)",
+      "",
+      "# 4. test_properties fails loudly when hypothesis is absent",
+      "class _BlockHypothesis:",
+      "    def find_spec(self, fullname: str, path: object = None, target: object = None) -> None:",
+      "        if fullname == 'hypothesis' or fullname.startswith('hypothesis.'):",
+      "            raise ImportError('blocked hypothesis for test')",
+      "blocker = _BlockHypothesis()",
+      "saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k == 'hypothesis' or k.startswith('hypothesis.')}",
+      "sys.meta_path.insert(0, blocker)",
+      "try:",
+      "    spec_obj = importlib.util.spec_from_file_location('gen._test_props_missing_hyp', Path('gen/test_properties.py'))",
+      "    assert spec_obj is not None and spec_obj.loader is not None",
+      "    mod_obj = importlib.util.module_from_spec(spec_obj)",
+      "    with pytest.raises(ImportError, match='faces.hypothesis'):",
+      "        spec_obj.loader.exec_module(mod_obj)",
+      "finally:",
+      "    sys.meta_path.remove(blocker)",
+      "    sys.modules.update(saved)",
+      "print('STRICT_PARITY_OK')",
+    ].join("\n");
+    expect((await runPython(ownerDir, script)).trim()).toBe("STRICT_PARITY_OK");
+  });
+
+  it.concurrent("enforces strict pyright/mypy configs, preserves ruff format on skipLint, applies Ruff baseline select, and probes only active fingerprint tools", async () => {
+    const ownerDir = makeTempDir("vs-py-strict-cfg-");
+    fs.mkdirSync(path.join(ownerDir, "src"), { recursive: true });
+    fs.mkdirSync(path.join(ownerDir, "gen"), { recursive: true });
+    fs.writeFileSync(path.join(ownerDir, "src", "app.py"), "def ok() -> int:\n    return 1\n", "utf8");
+    fs.writeFileSync(path.join(ownerDir, "gen", "stub.py"), "X: int = 1\n", "utf8");
+    fs.writeFileSync(
+      path.join(ownerDir, "pyproject.toml"),
+      '[project]\nname = "strict-demo"\nversion = "0.1.0"\nrequires-python = ">=3.12"\ndependencies = []\n',
+      "utf8",
+    );
+
+    const venvBin = path.join(ownerDir, ".venv", "bin");
+    fs.mkdirSync(venvBin, { recursive: true });
+    const pyrightArgsLog = path.join(ownerDir, "pyright-args.txt");
+    const ruffArgsLog = path.join(ownerDir, "ruff-args.txt");
+    const mypyArgsLog = path.join(ownerDir, "mypy-args.txt");
+    const tyProbeLog = path.join(ownerDir, "ty-probed.txt");
+    const writeFakeBin = (name: string, body: string) => {
+      fs.writeFileSync(path.join(venvBin, name), body, { mode: 0o755 });
+    };
+    writeFakeBin("pyright", `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "pyright 1.1.400"; exit 0; fi\nprintf '%s' "$*" > "${pyrightArgsLog}"\nexit 0\n`);
+    writeFakeBin("ruff", `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "ruff 0.11.0"; exit 0; fi\nprintf '%s\\n' "$*" >> "${ruffArgsLog}"\nexit 0\n`);
+    writeFakeBin("mypy", `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "mypy 1.15.0"; exit 0; fi\nprintf '%s' "$*" > "${mypyArgsLog}"\nexit 0\n`);
+    writeFakeBin("ty", `#!/bin/sh\necho "PROBED" >> "${tyProbeLog}"\necho "ty 1.0.0"\nexit 0\n`);
+
+    const owner = defaultPythonOwner();
+
+    // 1. Without pyrightconfig.json, strict temp config (-p) is passed, Ruff gets --extend-select, and inactive `ty` is NOT probed
+    const tcNoCfg = await pythonTarget.typecheck({ root: ownerDir, ownerDir, dirPrefix: "", owner, memory: makeMemory(ownerDir) });
+    expect(tcNoCfg?.ok, tcNoCfg?.detail).toBe(true);
+    const pyArgs = fs.readFileSync(pyrightArgsLog, "utf8");
+    expect(pyArgs).toMatch(/^-p .+pyright-strict-[a-f0-9]+\.json$/);
+    const generatedCfg = JSON.parse(fs.readFileSync(pyArgs.slice(3), "utf8")) as { typeCheckingMode: string; include: string[] };
+    expect(generatedCfg.typeCheckingMode).toBe("strict");
+    expect(generatedCfg.include.some((p) => p.endsWith(`${path.sep}gen`))).toBe(true);
+    const ruffCalls = fs.readFileSync(ruffArgsLog, "utf8");
+    expect(ruffCalls).toContain("--extend-select E,F,B,S,UP,SIM,BLE,ARG,RUF");
+    expect(ruffCalls).toContain("format --check src");
+    expect(fs.existsSync(tyProbeLog)).toBe(false);
+
+    // 2. skipLint must NOT drop ruff format --check
+    fs.writeFileSync(ruffArgsLog, "", "utf8");
+    const skipLintOwner = { ...owner, stages: { ...owner.stages, lint: "skip" } } as ResolvedOwnerConfig;
+    const tcSkipLint = await pythonTarget.typecheck({ root: ownerDir, ownerDir, dirPrefix: "", owner: skipLintOwner, memory: makeMemory(ownerDir) });
+    expect(tcSkipLint?.ok, tcSkipLint?.detail).toBe(true);
+    expect(tcSkipLint?.summary).toContain("ruff-format");
+    expect(tcSkipLint?.summary).not.toMatch(/\bruff\b(?!-format)/);
+    expect(fs.readFileSync(ruffArgsLog, "utf8")).toContain("format --check src");
+
+    // 3. pyrightconfig.json ignoring gen/ or using basic mode fails
+    fs.writeFileSync(path.join(ownerDir, "pyrightconfig.json"), JSON.stringify({ include: ["src"], ignore: ["gen"], typeCheckingMode: "strict" }), "utf8");
+    const tcIgnoreGen = await pythonTarget.typecheck({ root: ownerDir, ownerDir, dirPrefix: "", owner, memory: makeMemory(ownerDir) });
+    expect(tcIgnoreGen?.ok).toBe(false);
+    expect(tcIgnoreGen?.detail).toContain("gen/");
+
+    fs.writeFileSync(path.join(ownerDir, "pyrightconfig.json"), JSON.stringify({ include: ["src", "gen"], typeCheckingMode: "basic" }), "utf8");
+    const tcBasic = await pythonTarget.typecheck({ root: ownerDir, ownerDir, dirPrefix: "", owner, memory: makeMemory(ownerDir) });
+    expect(tcBasic?.ok).toBe(false);
+    expect(tcBasic?.detail).toContain("strict");
+
+    // 4. mypy runs with --strict and includes gen
+    fs.rmSync(path.join(ownerDir, "pyrightconfig.json"), { force: true });
+    const mypyOwner: ResolvedOwnerConfig = {
+      ...owner,
+      stages: { ...owner.stages, types: "mypy" as ResolvedOwnerConfig["stages"]["types"] },
+    };
+    const tcMypy = await pythonTarget.typecheck({ root: ownerDir, ownerDir, dirPrefix: "", owner: mypyOwner, memory: makeMemory(ownerDir) });
+    expect(tcMypy?.ok, tcMypy?.detail).toBe(true);
+    const mypyArgs = fs.readFileSync(mypyArgsLog, "utf8");
+    expect(mypyArgs).toContain("--strict");
+    expect(mypyArgs).toContain("gen");
   });
 });

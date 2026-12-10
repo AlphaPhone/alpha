@@ -7,10 +7,11 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Deterministic per-app dock placement and user drag-reposition persistence policy.
- * Keeps the iconic centered OG dock bar on Home and scroll-content screens while morphing cleanly
- * to a top-right starburst bubble in Camera (clearing the shutter) and an edge-tucked compact pill
- * above bottom navigation bars in Clock, Photos, Browser, Phone, and Messages.
+ * User-owned dock placement and drag-reposition persistence policy.
+ * Keeps the Ask Alpha dock horizontally centered at the bottom across Home and apps without
+ * automatic app-switch shifting, tucking, or right-edge shoving. Only transitions between the wide
+ * bar, centered 3-icon compact pill, or custom user-dragged edge when the user explicitly swipes
+ * or drags it (or during active voice/control sessions).
  */
 final class AlphaDockLayoutPolicy {
     static final String PREFS_NAME = "alpha_overlay_dock_position";
@@ -22,20 +23,54 @@ final class AlphaDockLayoutPolicy {
     static final int EDGE_MARGIN_DP = 12;
     static final int CAMERA_TOP_MARGIN_DP = 76;
     static final int DEFAULT_BOTTOM_MARGIN_DP = 8;
-    static final int SWIPE_UP_THRESHOLD_DP = 36;
+    static final int SWIPE_UP_THRESHOLD_DP = 32;
+    static final int SWIPE_DOWN_TUCK_THRESHOLD_DP = 24;
+    static final float SWIPE_UP_FLICK_DP_PER_SEC = 520f;
+    static final float SWIPE_DOWN_FLICK_DP_PER_SEC = 480f;
     static final int DRAG_SLOP_DP = 10;
+    static final int BUTTON_DRAG_SLOP_DP = 16;
+
+    private static final Set<String> HOME_LAUNCHER_PACKAGES = Set.of(
+        "ai.alphacompute.launcher",
+        "com.android.launcher3",
+        "com.android.launcher",
+        "com.google.android.apps.nexuslauncher",
+        "com.google.android.googlequicksearchbox"
+    );
+
+    private static final Set<String> BROWSER_PACKAGES = Set.of(
+        "ai.alphacompute.native.browser",
+        "ai.alphacompute.browser",
+        "com.android.chrome",
+        "com.chrome.beta",
+        "com.chrome.dev",
+        "org.mozilla.firefox",
+        "org.mozilla.firefox_beta",
+        "org.mozilla.fenix",
+        "com.brave.browser",
+        "com.microsoft.emmx",
+        "com.duckduckgo.mobile.android",
+        "com.opera.browser",
+        "com.vivaldi.browser",
+        "com.sec.android.app.sbrowser"
+    );
 
     private static final Set<String> BOTTOM_NAV_PACKAGES = Set.of(
         "ai.alphacompute.native.clock",
         "ai.alphacompute.clock",
+        "com.google.android.deskclock",
+        "com.android.deskclock",
         "ai.alphacompute.native.photos",
         "ai.alphacompute.photos",
-        "ai.alphacompute.native.browser",
-        "ai.alphacompute.browser",
         "ai.alphacompute.native.phone",
         "ai.alphacompute.phone",
+        "com.google.android.dialer",
+        "com.android.dialer",
         "ai.alphacompute.native.messages",
-        "ai.alphacompute.messages"
+        "ai.alphacompute.messages",
+        "ai.alphacompute.native.telegram",
+        "ai.alphacompute.native.slack",
+        "ai.alphacompute.native.signal"
     );
 
     enum DockPlacement {
@@ -68,6 +103,25 @@ final class AlphaDockLayoutPolicy {
 
     private AlphaDockLayoutPolicy() {}
 
+    static boolean isHomeLauncherPackage(String packageName) {
+        if (packageName == null || packageName.isBlank()) return false;
+        String clean = packageName.trim().toLowerCase(Locale.ROOT);
+        return HOME_LAUNCHER_PACKAGES.contains(clean)
+            || clean.endsWith(".launcher")
+            || clean.contains("launcher3")
+            || clean.contains("nexuslauncher");
+    }
+
+    static boolean isBrowserPackage(String packageName) {
+        if (packageName == null || packageName.isBlank()) return false;
+        String clean = packageName.trim().toLowerCase(Locale.ROOT);
+        return BROWSER_PACKAGES.contains(clean) || clean.endsWith(".browser");
+    }
+
+    static boolean isHomeOrBrowserPackage(String packageName) {
+        return isHomeLauncherPackage(packageName) || isBrowserPackage(packageName);
+    }
+
     static boolean hasBottomNavBar(String packageName) {
         if (packageName == null || packageName.isBlank()) return false;
         return BOTTOM_NAV_PACKAGES.contains(packageName.trim().toLowerCase(Locale.ROOT));
@@ -79,6 +133,27 @@ final class AlphaDockLayoutPolicy {
         boolean voiceOrControlActive,
         PersistedPosition customPosition
     ) {
+        return resolvePlacement(appMode, packageName, voiceOrControlActive, customPosition, false, false);
+    }
+
+    static ResolvedPlacement resolvePlacement(
+        AlphaFloatingOverlayController.AppMode appMode,
+        String packageName,
+        boolean voiceOrControlActive,
+        PersistedPosition customPosition,
+        boolean pillTucked
+    ) {
+        return resolvePlacement(appMode, packageName, voiceOrControlActive, customPosition, pillTucked, false);
+    }
+
+    static ResolvedPlacement resolvePlacement(
+        AlphaFloatingOverlayController.AppMode appMode,
+        String packageName,
+        boolean voiceOrControlActive,
+        PersistedPosition customPosition,
+        boolean pillTucked,
+        boolean bottomInteractiveControls
+    ) {
         if (voiceOrControlActive) {
             return new ResolvedPlacement(
                 DockPlacement.BOTTOM_WIDE_BAR,
@@ -88,17 +163,6 @@ final class AlphaDockLayoutPolicy {
                 true,
                 false,
                 false
-            );
-        }
-        if (appMode == AlphaFloatingOverlayController.AppMode.CAMERA) {
-            return new ResolvedPlacement(
-                DockPlacement.TOP_RIGHT_CAMERA_BUBBLE,
-                Gravity.TOP | Gravity.END,
-                EDGE_MARGIN_DP,
-                CAMERA_TOP_MARGIN_DP,
-                false,
-                true,
-                true
             );
         }
         if (customPosition != null && customPosition.hasCustom() && customPosition.edge() != SnappedEdge.BOTTOM_CENTER) {
@@ -114,18 +178,7 @@ final class AlphaDockLayoutPolicy {
                 false
             );
         }
-        if (hasBottomNavBar(packageName)) {
-            return new ResolvedPlacement(
-                DockPlacement.BOTTOM_NAV_EDGE_PILL,
-                Gravity.BOTTOM | Gravity.END,
-                EDGE_MARGIN_DP,
-                BOTTOM_NAV_CLEARANCE_DP,
-                false,
-                true,
-                false
-            );
-        }
-        if (appMode != null && appMode.compactPill()) {
+        if (pillTucked) {
             return new ResolvedPlacement(
                 DockPlacement.COMPACT_CENTER_PILL,
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
@@ -150,14 +203,18 @@ final class AlphaDockLayoutPolicy {
     static SnappedEdge resolveSnappedEdge(float centerX, int screenWidthPx, int yFromBottomDp) {
         if (screenWidthPx <= 0) return SnappedEdge.BOTTOM_CENTER;
         float ratio = centerX / (float) screenWidthPx;
-        if (yFromBottomDp <= 48 && ratio >= 0.32f && ratio <= 0.68f) {
+        if (yFromBottomDp <= 64 && ratio >= 0.28f && ratio <= 0.72f) {
             return SnappedEdge.BOTTOM_CENTER;
         }
         return ratio < 0.5f ? SnappedEdge.START : SnappedEdge.END;
     }
 
     static boolean isSwipeUpToOpenSheet(float deltaX, float deltaY, float thresholdPx) {
-        return deltaY <= -thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.35f;
+        return deltaY <= -thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.15f;
+    }
+
+    static boolean isSwipeDownToTuckPill(float deltaX, float deltaY, float thresholdPx) {
+        return deltaY >= thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.15f;
     }
 
     static PersistedPosition load(Context context) {

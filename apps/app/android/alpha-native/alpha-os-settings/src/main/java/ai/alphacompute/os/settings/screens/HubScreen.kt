@@ -67,6 +67,7 @@ internal fun HubScreen(
     onLinkPlaced: (MountedSettingsHubLink, LayoutCoordinates) -> Unit,
     onLinkRemoved: (MountedSettingsHubLink) -> Unit,
     onOpenWelcomeSetup: () -> Unit = {},
+    onOpenAndroidSettings: () -> Unit = {},
 ) {
     val phoneUseSummary = buildString {
         val activeProfile = state.phoneUse.activeProfile
@@ -330,10 +331,12 @@ internal fun HubScreen(
                 item {
                     SettingsActionRow(
                         title = "Android Settings homepage",
-                        summary = "Injected via IA_SETTINGS into com.android.settings",
+                        summary = "Open Android system settings (Wi-Fi, Bluetooth, Display, Security)",
                         leadingIcon = Icons.Rounded.SettingsSuggest,
+                        showChevron = true,
+                        onClick = onOpenAndroidSettings,
                         trailingContent = {
-                            StatusPill(label = "IA_SETTINGS", tone = StatusTone.Neutral)
+                            StatusPill(label = "System", tone = StatusTone.Neutral)
                         },
                     )
                 }

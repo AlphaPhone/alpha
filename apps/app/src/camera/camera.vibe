@@ -1,6 +1,6 @@
 // spec/app/camera/index.md, "Story: Open the camera"; spec/app/camera/index.md, "Story: Leave and come back"; spec/app/camera/index.md, "Story: Frame the shot"; spec/app/camera/index.md, "Story: Take photos and videos"; spec/app/camera/index.md, "Story: Let Alpha take a photo"
 // spec/app/camera/index.md, "Alpha confirms a Camera setting on the viewfinder that accepted its press"
-import { MediaId, type PhotosClient } from "@elizaos/os-bridges"
+import { MediaId, type MediaPage, type PhotosClient } from "@elizaos/os-bridges"
 import * as Camera from "../../gen/app__camera.effect.vibe"
 import { type Proven, fileReceipt } from "../../gen/_machine.ts"
 import * as Film from "../../gen/app__camera__recording.effect.vibe"
@@ -9,7 +9,7 @@ import * as Shell from "../../gen/app__shell.effect.vibe"
 import * as Layers from "../../gen/app__shell__layers.effect.vibe"
 import { allows } from "../../gen/kit__permission.effect.vibe"
 import { Device } from "../platform/index.vibe"
-import { CameraPort, ownedCaptureId, playable, type CameraMedia, type Flash, type LensFacts, type Point } from "../platform/index.vibe"
+import { CameraPort, ownedCaptureId, playable, type CameraCaptureDescriptor, type CameraMedia, type Flash, type LensFacts, type Point } from "../platform/index.vibe"
 import { PhotosPort, latestBrowserCapture, saveBrowserCapture, type CameraCaptureReadback, type PhotoHandoff } from "../platform/index.vibe"
 import type { CapturedPhotoOffer } from "../assistant/attachments.vibe"
 import { SystemSettings } from "../platform/index.vibe"
@@ -20,6 +20,7 @@ import { From } from "../runtime/index.vibe"
 type Phone = SentBy<"Phone">
 type CameraJob = Job<Camera.Event, CameraPort | Camera.Machine | CameraAssets | Shell.Machine | Layers.Machine | Device | SystemSettings | PhotosPort, Phone>
 type Outcome = Camera.Camera["agent"]["result"]
+type CameraAsset = CameraMedia & { readonly ownedCapture?: CameraCaptureDescriptor }
 
 export const zoomStops = [[5, ".5", "Zoom 0.5x"], [10, "1×", "Zoom 1x"], [20, "2", "Zoom 2x"], [50, "5", "Zoom 5x"]] as const
 export type ZoomSetting = typeof zoomStops[number][2]
@@ -60,8 +61,8 @@ export service CameraAssets {
   readonly shutter: Semaphore.Semaphore
   newest(): number!!
   clearNewest(previous: number): void!!
-  store(media: CameraMedia): number!!
-  read(id: number): (CameraMedia | undefined)!!
+  store(media: CameraAsset): number!!
+  read(id: number): (CameraAsset | undefined)!!
   readonly thumbnails: CameraThumbnails
   setThumbnail(id: number, image: string): void!!
   setLens(ticket: number, lens: LensFacts): void!!
@@ -80,7 +81,7 @@ const assets = Layer.effect(CameraAssets, effect {
   const zoomWrites = try SubscriptionRef.make<ControlReceipt<number> | undefined>(undefined)
   const port = try CameraPort
   const shutter = try Semaphore.make(1)
-  const captures = new Map<number, CameraMedia>()
+  const captures = new Map<number, CameraAsset>()
   const thumbnailListeners = new Set<() => void>()
   const points = new Map<number, Point>()
   let serial = 0
@@ -101,7 +102,7 @@ const assets = Layer.effect(CameraAssets, effect {
     shutter,
     newest: () => sync(() => newest),
     clearNewest: (previous: number) => sync(() => { if (newest === previous) newest = 0 }),
-    effect store(media: CameraMedia): number!! {
+    effect store(media: CameraAsset): number!! {
       const id = ++serial
       captures.set(id, media)
       newest = id
@@ -193,6 +194,13 @@ effect function saved(media: CameraMedia, elapsed: number): (CameraMedia | undef
   return libraryId === undefined ? undefined : { ...media, libraryId }
 }
 
+function capturedAsset(media: CameraMedia): CameraAsset {
+  const video = media.mime.startsWith("video/")
+  if (ownedCaptureId(media.path, video) === undefined) return media
+  return { ...media, ownedCapture: { kind: video ? "video" : "photo", path: media.path,
+    ...(media.libraryId === undefined ? {} : { libraryId: media.libraryId }) } }
+}
+
 effect function captureFrame(save: boolean, still: (state: Camera.Camera) => boolean): (CameraMedia | undefined)!!(CameraPort | CameraAssets | Camera.Machine) {
   const port = try CameraPort
   const camera = try Camera.Machine
@@ -206,7 +214,7 @@ effect function take(ticket: number): Camera.Event!!(CameraPort | CameraAssets |
   const captured = try captureFrame(true, (state) => state.shot === ticket && Camera.ready(state))
   const media = captured === undefined ? undefined : try saved(captured, 0)
   if (captured !== undefined && media === undefined) try port.release(captured)
-  const id = media === undefined ? 0 : try (try CameraAssets).store(media)
+  const id = media === undefined ? 0 : try (try CameraAssets).store(capturedAsset(media))
   return { type: "captured", ticket, photo: id }
 }
 
@@ -235,7 +243,7 @@ effect function finish(): Camera.Event!!(CameraPort | CameraAssets | Camera.Mach
   if (captured?.size !== undefined) try observeSize(captured.size)
   const media = captured === undefined ? undefined : try saved(captured, before.film.elapsed)
   if (captured !== undefined && media === undefined) try port.release(captured)
-  const id = media === undefined ? 0 : try (try CameraAssets).store(media)
+  const id = media === undefined ? 0 : try (try CameraAssets).store(capturedAsset(media))
   return { type: "recordingEnded", ok: media !== undefined, video: id, now: untimed }
 }
 
@@ -395,15 +403,32 @@ const approval = started(effect {
   })
 }, "Camera capture review")
 
-effect function latestFromPhone(phone: PhotosClient): (CameraMedia | null | undefined)!! {
+function ownedCatalogCapture(row: MediaPage["items"][number], access: MediaPage["access"]): CameraCaptureDescriptor | undefined {
+  if (row.path) return undefined
+  const video = row.kind === "video"
+  const canonical = /^m:(?!external:|internal:)[A-Za-z0-9_-]{1,80}:([iv]):([1-9][0-9]{0,18})$/u.exec(row.id)
+  const legacy = /^(v:)?([1-9][0-9]{0,18})$/u.exec(row.id)
+  const ordinal = canonical?.[2] ?? legacy?.[2]
+  if (ordinal === undefined || (ordinal.length === 19 && ordinal > "9223372036854775807")) return undefined
+  const ownedWithKind = canonical === null
+    ? access === undefined && (legacy?.[1] !== undefined) === video
+    : row.owned === true && canonical[1] === (video ? "v" : "i")
+  if (!ownedWithKind) return undefined
+  return { kind: video ? "video" : "photo", path: "", libraryId: row.id }
+}
+
+effect function latestFromPhone(phone: PhotosClient): (CameraAsset | null | undefined)!! {
   const page = tryPromise(() => phone.list({ album: "camera", limit: 1, thumbnails: true })) catch () => undefined
   if (page === undefined) return undefined
   const row = page.items[0]
-  return row === undefined ? null : {
+  if (row === undefined) return null
+  const media: CameraMedia = {
     libraryId: row.id, path: row.path ?? "", source: row.image || (row.path ? playable(row.path) : ""),
-    mime: row.kind === "video" ? "video/mp4" : "image/jpeg", width: row.width, height: row.height,
-    duration: row.duration, thumbnail: row.image,
+    mime: row.kind === "video" ? "video/mp4" : "image/jpeg", width: row.width, height: row.height, duration: row.duration, thumbnail: row.image,
   }
+  if (row.owned === false || row.trashed === true) return media
+  const ownedCapture = ownedCatalogCapture(row, page.access)
+  return ownedCapture === undefined ? capturedAsset(media) : { ...media, ownedCapture }
 }
 
 effect function latestFromBrowser(photos: PhotosPort.Shape, known?: string): (CameraMedia | null | undefined)!! {

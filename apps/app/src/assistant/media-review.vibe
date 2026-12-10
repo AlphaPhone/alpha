@@ -137,6 +137,11 @@ interface BoundRead { readonly origin: ReadOrigin; readonly pageTicket: number }
 
 type Proposal = typeof listed.Type.proposals[number]
 
+function deviceProposal<Operation extends DeviceOperation>(proposal: Proposal, expiresAt: number, operation: Operation) {
+  const { id, digest, payload: { requestMessageId } } = proposal
+  return { id, digest, expiresAt, operation, ...(requestMessageId === undefined ? {} : { requestMessageId }) }
+}
+
 /** The device's proposal as it can be shown in the owner's Settings journal. */
 export interface ActivityProposal {
   readonly proposal: string
@@ -179,7 +184,7 @@ interface DirectFiles {
   readonly report: (note: string) => void
 }
 
-type DirectFilesTarget = Pick<MediaCard, "id" | "digest" | "expiresAt" | "operation" | "files">
+type DirectFilesTarget = Pick<MediaCard, "id" | "digest" | "expiresAt" | "operation" | "files"> & { readonly requestMessageId: string }
 
 export interface FilesOrigin {
   readonly source: View[]
@@ -1083,7 +1088,7 @@ export effect function coreScreenEnrollment(runtime: Runtime, current: () => Pro
         const operation = execute.validate(proposal.payload.operation)
         const expiresAt = Date.parse(proposal.expiresAt)
         return operation === undefined || !Number.isFinite(expiresAt) ? []
-          : [{ id: proposal.id, digest: proposal.digest, expiresAt, operation, direct: kind === "Direct" }]
+          : [{ ...deviceProposal(proposal, expiresAt, operation), direct: kind === "Direct" }]
       })
     },
   }
@@ -1165,11 +1170,11 @@ function filesActions(context: FilesReviewContext) {
     if (!canAgentOpenFilesFrom(current, current.trail, current.assistant, current.route, spoken)) return undefined
     return { source: [...current.trail], destination: agentOpenView(current, "Files").trail, panel: current.assistant, route: current.route, spoken }
   }
-  effect function executeDirectFiles(opened: Session, proposal: { id: string; digest: string; expiresAt: number; operation: DeviceOperation },
+  effect function executeDirectFiles(opened: Session, proposal: Omit<DirectFilesTarget, "files">,
     active: Effect.Effect<boolean>, current: Effect.Effect<boolean>, report: (note: string) => void,
     files?: FileReview, foregroundFiles?: Effect.Effect<ForegroundFiles | undefined>): boolean!! {
     if (!(try active)) return false
-    const { id, digest, expiresAt, operation } = proposal
+    const { id, digest, expiresAt, operation, requestMessageId } = proposal
     const checked = readOperation(operation)
     const requestEligible = checked !== undefined && mayRunDirectly(checked, "NoBinding", true)
     const forceReview = Prefs.asksBeforeActing(try preferences.get(), "FilesAction")
@@ -1177,7 +1182,8 @@ function filesActions(context: FilesReviewContext) {
     let filesOutcome: FileActionReport | undefined
     scopes.set(id, { active, reportFiles: (outcome) => { filesOutcome = outcome }, ...(files === undefined ? {} : { files }),
       ...(foregroundFiles === undefined ? {} : { foregroundFiles }) })
-    const done = (tryPromise(() => opened.execute.approve({ id, digest, expiresAt, operation }, {
+    const approval = { id, digest, expiresAt, operation, requestMessageId }
+    const done = (tryPromise(() => opened.execute.approve(approval, {
         live: true, nonsensitive: true, exact: true, forceReview, requestEligible, reviewed: false,
       })) |> ensuring(%, sync(() => { scopes.delete(id) }))) catch () => undefined
     if (done?.kind === "noAuthority" || done?.kind === "invalid") return false
@@ -1209,7 +1215,8 @@ function filesActions(context: FilesReviewContext) {
       const { view, revision, moved, open, changes } = steps
       const checked = readOperation(proposal.payload.operation)
       const operation = checked === undefined ? undefined : askedFiles(checked.operation, "Outside")
-      if (operation === undefined) return false
+      const requestMessageId = proposal.payload.requestMessageId
+      if (operation === undefined || requestMessageId === undefined) return false
       const expiresAt = Date.parse(proposal.expiresAt)
       const live = effect {
         return isLatest(opened) && (try request.current) && !(try view.get()).context.sensitive
@@ -1254,7 +1261,7 @@ function filesActions(context: FilesReviewContext) {
           && ((shown.route === origin.route && sameTrail(origin.source, shown.trail))
             || (try atDestination))
       }
-      return try executeDirectFiles(opened, { id: proposal.id, digest: proposal.digest, expiresAt, operation }, active, report, request.report, undefined, foreground)
+      return try executeDirectFiles(opened, { id: proposal.id, digest: proposal.digest, expiresAt, operation, requestMessageId }, active, report, request.report, undefined, foreground)
     })
   }
   effect function spokenFiles(opened: Session, message: string, request: DirectFiles, results: DeviceActionReply["actionResults"]): boolean!! {
@@ -1273,7 +1280,7 @@ function filesActions(context: FilesReviewContext) {
     if (exact === undefined || op === undefined || !mayRunDirectly(exact, "NoBinding", true)) return false
     const files = op.type === "files_open" ? try executors.reviewFiles(op) : undefined
     if (op.type === "files_open" && files === undefined) return false
-    return try actOnFiles(opened, { id: offer.id, digest: offer.digest, expiresAt: Date.parse(offer.expiresAt), operation: op,
+    return try actOnFiles(opened, { id: offer.id, digest: offer.digest, expiresAt: Date.parse(offer.expiresAt), operation: op, requestMessageId: message,
       ...(files === undefined ? {} : { files }) }, request)
   }
   effect function spokenFilesFrom(opened: Session, message: string, request: FilesContinuation, route: FilesRouteSteps, results: DeviceActionReply["actionResults"]): boolean!! {
@@ -1306,13 +1313,13 @@ function askedOpens(context: AskedOpenContext): MediaReview.Shape["openAsked"] {
       for (const offer of steps) {
         const exact = readOperation(offer.payload.operation)
         if (exact === undefined || !mayRunDirectly(exact, "NoBinding", true)) return false
-        const { id, digest } = offer
+        const { id } = offer
         const expiresAt = Date.parse(offer.expiresAt)
         const sameDraft = () => exact.operation.type !== "screen_fill" || inboxDraft === undefined || sameInboxScreenDraft(inboxDraft, false)
         const active = effect { return isLatest(opened) && (try current) && sameDraft() && opensAtOnceAsAsked(exact.operation, try atOnce, visit) && (try enrollmentIsCurrent(opened)) && (try Clock.currentTimeMillis) < expiresAt }
         if (!(try active)) return false
         scopes.set(id, { active, ...(visit !== undefined && isScreenOperation(exact.operation) ? { screenVisit: visit } : {}) })
-        const done = (tryPromise(() => opened.execute.approve({ id, digest, expiresAt, operation: exact.operation }, {
+        const done = (tryPromise(() => opened.execute.approve(deviceProposal(offer, expiresAt, exact.operation), {
             live: true, nonsensitive: true, exact: true, forceReview: false, requestEligible: true, reviewed: false,
           })) |> ensuring(%, sync(() => { scopes.delete(id) }))) catch () => undefined
         if (done?.kind !== "settled" || done.result.tag !== "Applied") return false
@@ -1347,7 +1354,7 @@ function spokenReadRunner(context: SpokenReadContext): MediaReview.Shape["spoken
         }
         if (!(try active)) return undefined
         scopes.set(proposal.id, { active })
-        const result = (tryPromise(() => opened.execute.approve({ id: proposal.id, digest: proposal.digest, expiresAt, operation: op }, {
+        const result = (tryPromise(() => opened.execute.approve(deviceProposal(proposal, expiresAt, op), {
           live: true, nonsensitive: true, exact: true, forceReview: false, requestEligible: true, reviewed: false,
         })) |> ensuring(%, sync(() => { scopes.delete(proposal.id) }))) catch () => undefined
         if (result?.kind === "noAuthority" || result?.kind === "invalid") return undefined
@@ -1558,7 +1565,7 @@ function pendingProposals(context: PendingReviewContext): MediaReview.Shape["pen
     const [direct] = directs
     if (direct === undefined || directs.length !== 1) return visible
     const current = effect { return (try owner.current) && (try reviewContext(revision, view)) }
-    return (try actOnFiles(opened, direct, { ...owner, current })) ? visible.filter((card) => card !== direct) : visible
+    return (try actOnFiles(opened, { ...direct, requestMessageId: message }, { ...owner, current })) ? visible.filter((card) => card !== direct) : visible
   }
 }
 
@@ -2123,7 +2130,8 @@ export const mediaReview = Layer.effect(MediaReview, effect {
           ...(isScreenOperation(card.operation) ? { ...(card.screenVisit === undefined ? {} : { screenVisit: card.screenVisit }), ...(card.screen === undefined ? {} : { reviewed: card.screen }) } : {}) })
         const { id, digest, expiresAt, operation } = card
         const reviewed = card.asked !== true
-        const result = (tryPromise(() => held.execute.approve({ id, digest, expiresAt, operation }, { live: true, nonsensitive: true, exact: true, forceReview: reviewed, requestEligible: true, reviewed }))
+        const approval = { id, digest, expiresAt, operation, ...(reviewed ? {} : { requestMessageId: card.message }) }
+        const result = (tryPromise(() => held.execute.approve(approval, { live: true, nonsensitive: true, exact: true, forceReview: reviewed, requestEligible: true, reviewed }))
           |> ensuring(%, sync(() => { scopes.delete(card.id) }))) catch () => undefined
         if (card.read !== undefined) {
           const refusedRead = result?.kind === "settled" && result.result.tag === "NoEffect"

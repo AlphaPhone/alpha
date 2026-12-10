@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.telegram
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.JsonParser
 import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
+import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
@@ -28,6 +29,7 @@ class TelegramAppTest {
         val sentPayloads = mutableListOf<String>()
         val readCalls = mutableListOf<String>()
         val frontCalls = mutableListOf<String>()
+        val requestTimeouts = mutableListOf<Pair<String, Long>>()
         var proposalPending = false
         var proposalApproved = false
         var proposalDeclined = false
@@ -59,6 +61,7 @@ class TelegramAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             return when (path) {
                 "/api/telegram/account/status" -> BrokerResponseFrame(frame.callId, 200, statusBody())
@@ -77,6 +80,7 @@ class TelegramAppTest {
                     }
                     BrokerResponseFrame(frame.callId, 200, statusBody())
                 }
+                "/api/telegram/account/sign-in/resend" -> BrokerResponseFrame(frame.callId, 200, statusBody())
                 "/api/telegram/account/sign-in/password" -> {
                     if (body?.stringOrNull("password") == "hunter2") {
                         trouble = "Fine"
@@ -446,5 +450,78 @@ class TelegramAppTest {
         val parsedChat = requireNotNull(TelegramApiClient.parseChat(parsedChatJson))
         assertEquals(25L, parsedChat.readOutboxMaxId)
         assertEquals(true, parsedChat.lastMessage?.read)
+    }
+
+    @Test
+    fun bareAgentOpenSucceedsWhenSignedOutWhileChatUsernameAndSearchRequireAuth() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "NeedsPhone" }
+        val client = BinderResidentAgentClient(probe, "tg-signed-out")
+        client.connect()
+        val store = TelegramStore(TelegramApiClient(client))
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isSignedIn)
+
+        val bareReplies = mutableListOf<Pair<Boolean, String?>>()
+        val bareOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/",
+            claimId = "tg-bare",
+            ticket = 1,
+            nonce = "n-bare",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> bareReplies.add(switched to err) },
+        )
+        assertTrue(TelegramAgentOpenHandler.apply(store, bareOpen))
+        assertEquals(true to null, bareReplies.single())
+
+        val chatReplies = mutableListOf<Pair<Boolean, String?>>()
+        val chatOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/chats/user:2",
+            claimId = "tg-chat",
+            ticket = 2,
+            nonce = "n-chat",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> chatReplies.add(switched to err) },
+        )
+        assertFalse(TelegramAgentOpenHandler.apply(store, chatOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, chatReplies.single())
+
+        val userReplies = mutableListOf<Pair<Boolean, String?>>()
+        val userOpen = VerifiedAgentOpen(
+            uri = "alpha://telegram/?username=sam_alpha",
+            claimId = "tg-user",
+            ticket = 3,
+            nonce = "n-user",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> userReplies.add(switched to err) },
+        )
+        assertFalse(TelegramAgentOpenHandler.apply(store, userOpen))
+        assertEquals(false to ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY, userReplies.single())
+    }
+
+    @Test
+    fun signInEndpointsUseExtendedTimeoutWhileStatusAndBackKeepDefaultTimeout() = runTest {
+        val probe = FakeTelegramProbe()
+        val client = BinderResidentAgentClient(probe, "tg-timeout")
+        client.connect()
+        val api = TelegramApiClient(client)
+
+        api.getStatus()
+        api.submitPhone("+14155550199")
+        api.resendCode()
+        api.submitCode("12345")
+        api.submitPassword("hunter2")
+        api.startQrSignIn()
+        api.backToPhone()
+        api.signOut()
+
+        val byPath = probe.requestTimeouts.toMap()
+        assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/telegram/account/status"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/phone"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/resend"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/code"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/password"])
+        assertEquals(TelegramApiClient.SIGN_IN_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/qr"])
+        assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/back"])
+        assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/telegram/account/sign-out"])
     }
 }

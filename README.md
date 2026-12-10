@@ -28,17 +28,11 @@ on Effect, and the interface in React on one design system.
 The on-device agent, the Android device package and the hosted services
 are the open-source [elizaOS](https://github.com/elizaOS/eliza) packages on
 its `develop` branch, eliza's Vibestack line, at a pinned commit.
-`eliza.lock.json` records the current pin. The `b106ad2ed046` qualification
-on the resident compatibility branch completed `pnpm eliza`, then
-`pnpm --filter @repo/agent build` stopped in `LoadPlugins` with
-`ModuleRefused` for the assembled route list. That revision declares four
-Inbox parameter routes with `:id`. The resident accepts `{id}` in route
-segments. Eliza candidate `9b9b860e25c3` fixes those routes. With that
-candidate, Alpha compatibility checkout `8da14b7c529d` built and booted
-the production agent, registered Inbox and Alpha's app routes, and served
-the route inventory. The shipping pin remains `32593d70b1b8` while the
-fix is outside Eliza's released `develop` ancestry.
-[Eliza Inbox repair](https://github.com/elizaOS/eliza/commit/9b9b860e25c3be9ac8fb5b9a1af77c9c414e54bc)
+The [SDK lock](eliza.lock.json) pins the production build. At
+`5d83ada8add`, Alpha's production agent starts and serves its route inventory
+with the merged [Inbox route fix](https://github.com/elizaOS/eliza/pull/41775).
+Run `pnpm --filter @repo/agent build` after a pin change to check the bundled
+agent and its allowed actions.
 
 ## Setup and checks
 
@@ -376,10 +370,27 @@ and back to **1 of 2**. **Close find in page** closed the bar and kept the
 same public page open. The Browser APK uses the lab Eliza build from
 `68bdd807b6`. Its parent `e0819d84b9` already has the native match steps.
 The lab revision repairs the Inbox route declarations so the resident can
-start. At Alpha's production pin `32593d70b1`, Ask Alpha offers the Find
-field and Close. The arrows become available with a compatible Eliza pin.
+start. At the former pin `32593d70b1`, Ask Alpha offered the Find field
+and Close. The current pin `5d83ada8add` provides the native match-step
+interface used for both arrows.
 [Eliza Inbox route fix](https://github.com/elizaOS/eliza/pull/41775) ·
 [Android WebView find listener](https://developer.android.com/reference/android/webkit/WebView.FindListener)
+
+Signed Core and Browser from `7f664d5083` passed the Find replay on
+Android 35 with the official Eliza pin. Ask Alpha opened the menu and
+Find, filled its search field, and described the available controls.
+The query, page address and match count stayed private. **Previous match**
+and **Next match** each returned an applied native receipt as the displayed
+position moved from **1 of 2** to **2 of 2** and back. **Close find in page**
+kept the same document open. The lab removed its fixture tab and restored
+the original Android roles.
+
+With signed Core from `952733ff15` and Browser from `aad30f4187`,
+Ask Alpha described **Open tab in position 3** in the retained tab switcher
+on Android 35. It confirmed the press. The selected WebView kept its document
+and navigation identity, and the other fixture tab stayed open. The
+description kept both fixture titles and addresses private. The lab
+closed its two fixtures after the check.
 
 The launcher and its optional per-view Android tasks share the React
 renderer. The 18 companion APKs package views from that renderer in
@@ -502,6 +513,43 @@ At `7f49a77f98`, all 18 companion debug APKs again matched their build
 records for package ID, version, byte length, SHA-256 and signing
 certificate. All 18 lab-signed copies reached their own foreground activity
 on Android 35 with the installed APK digests verified.
+At `c8a4b9577e`, all 18 companion debug APKs passed package ID, byte length,
+SHA-256 and signing certificate verification against their build manifest.
+The unfiltered Reminders and shared Launcher-control Chromium files passed
+all 65 tests at that revision.
+At `7f664d5083`, all 18 companion debug APKs again matched their build
+records and reached their mounted views in separate foreground activities
+on Android 35. The Android lab verified each installed digest. The shared
+Launcher-control, Reminders and Calendar Chromium journeys passed all
+71 tests at the same revision.
+
+The signed monolithic Launcher from `4ba2f96f55` served as Android 35's
+selected Home on the isolated lab device. With Calendar access granted,
+Ask Alpha described the Calendar day and the blank editor, opened **New
+event**, filled **Title**, and pressed **Back to calendar**. A new screen
+description omitted the title value. The day showed no saved event. The
+lab reopened the exact unsaved draft, discarded it, and restored the
+original Calendar grants and Android roles.
+
+Android's permission dialog can take focus while the Calendar form
+remains visible behind it. While the dialog held focus, the Launcher had
+the exact pending Title proposal but Android refused foreground
+authority and the Launcher left the form unchanged. After the owner
+chose **Don’t allow** in the system dialog, both Calendar permissions
+remained denied. On the same signed Launcher, Ask Alpha described the
+form, filled **Title**, and pressed **Back to calendar**. Each direct
+action had an applied device receipt. The next description omitted the
+title value, and the draft reopened with the exact unsaved title. The
+lab discarded only that draft and restored the original Android roles
+and Calendar permission flags.
+
+Signed Launcher from `7f664d5083` passed the nested Calendar editor
+journey as Android 35's selected Home with Calendar access granted.
+Ask Alpha opened the new-event form, filled the synthetic Title and
+returned to the Calendar day. The description left out the title value.
+The exact draft reopened unsaved, the lab discarded it, and the original
+Android roles and denied Calendar permissions returned.
+
 At `2e16409690`, the Launcher also built with `--view-tasks`. Its downloaded
 debug APK matched the build manifest and passed signature and package
 checks for ARM64 and x86-64.
@@ -616,6 +664,14 @@ Recents, Phone Contacts and Messages. The reply confirmed each press after
 the field emptied and its clear button disappeared. Screen descriptions
 named the controls without exposing the query. The lab restored all
 four queries and the original Phone tab.
+
+With signed Core from `a33de18dba` and native Notes, Phone and Messages
+from `14cf817e66`, Ask Alpha filled the mounted search field in Notes,
+Phone Recents, Phone Contacts, and Messages. Each view showed the exact
+synthetic query and the corresponding no-match state. **Clear search**
+emptied the same field. Descriptions named the controls without exposing
+the query. The lab restored the original queries, Phone tab, and
+permissions.
 
 With signed Core from `7f49a77f98` and Notes from `8e817359fe`, the owner
 opened analysis for a synthetic note. Ask Alpha reported only **Close
@@ -773,6 +829,13 @@ back to 15. **Cancel** returned to Alarms. Reopening showed the original
 saved revision and the alarm still disabled. The lab removed the synthetic
 alarm after the check.
 
+With signed Core and Clock from `49a294fb8f`, Ask Alpha increased the minute
+in a disabled alarm and showed review for **Cancel** and **Save**. Declining
+kept the draft open. Approving Cancel restored the original saved time and
+revision. Approving Save on the next edit saved one new revision at 07:16.
+Reopening showed the new time, the alarm stayed off, and Android held no
+pending alarm for it. The lab removed the synthetic alarm.
+
 With signed Core and Clock from `793424d0b4` on Android 35, the owner
 started a countdown in **Timers** and asked Alpha to **Press Pause**.
 Core returned **Done.** The same Clock activity showed **Resume** on
@@ -889,18 +952,51 @@ and then held its position. The description kept the filename and folder
 private. The lab verified the original file hash, removed the fixture, and
 restored storage access.
 
-In the same signed Files build, **Move page 1 later** showed the owner the
+With signed Core from `f3eddf1168` and Files from `6589a74b9f`, Android 35
+showed **Open audio in position 1** and **Open video in position 2** in the
+descriptions of a folder with two synthetic recordings. Ask Alpha confirmed
+each opening after the exact player loaded at position zero. Both players
+stayed paused. The Close commands returned to the same listing order.
+The descriptions omitted filenames and paths. The lab checked both file
+hashes, removed the fixtures, and restored the original storage access.
+
+With signed Core from `4ba2f96f55` and Files from `0985f2b6d5`, Ask Alpha
+opened **Open image in position 1** and **Open image in position 2**. Both
+previews decoded the exact PNG, with distinct dimensions and pixel values.
+Each **Close** confirmed the same listing order. The descriptions withheld
+filenames and paths. The lab verified both hashes, removed its fixtures,
+and restored the original storage access.
+
+In the earlier signed Files build from `b0a59c83f6`, **Move page 1 later**
+showed the owner the
 two positions and said it would save the draft. Declining preserved the
 page order and draft revision. Approving saved exactly one swap. The lab
 closed the scanner, reopened it, and resumed the reversed draft. Both
 synthetic pages decoded in the saved order. The isolated lab copy removed
 its synthetic draft and restored its storage access.
 
+With signed Core and Files from `64b2c03838`, Ask Alpha described and
+confirmed **Mute audio**, **Unmute audio**, **Mute video**, and **Unmute
+video** on synthetic WAV and WebM previews. A separate WebView readback
+confirmed the mute flag changed on each same mounted player while its
+nonzero paused position held. The descriptions withheld file details.
+The lab checked both hashes, removed the fixtures, and restored storage
+access.
+
 With signed Core and Maps from `48d039997d`, **Press Search** opened the
 signed-out Maps search view. **Fill Search Maps with Alpha synthetic
 query** put the literal query in the real mounted field. **Press Back**
 returned to the same Maps activity. All three actions returned **Done.**
 No search was submitted and no account was connected.
+
+With signed Core from `37c696f013` and Maps from `05358782b0`, Ask Alpha
+filled and cleared the signed-out search draft. The owner opened a local
+pin from synthetic coordinates. Ask Alpha then opened **Rename place**,
+described the form without exposing its name or coordinates, and pressed
+**Cancel** after the owner edited its name. Reopening confirmed **Dropped
+pin** was unchanged. **Close place** and **Back** returned to the same Maps
+activity. Both Android location permissions stayed denied.
+
 With Core from `81289d1a81` and Calendar from `a63be0e143`, **Press
 Calendars** and **Press Close calendars** both returned **Done.** in the
 same conversation. The Calendar activity returned to the same Week and
@@ -911,6 +1007,15 @@ Calendar retained the same unsaved reminder. **What do you see?** then
 reported **Calendar reminder draft**, keeping the private draft title
 out of both answers. Android calendar read and write permissions stayed
 denied. The owner discarded the synthetic draft after the check.
+
+With signed Core from `2e63c64ed8` and Calendar from `e5df3c230f`, the owner
+saved two synthetic events to the phone's calendar on a stock Android 35
+copy with zero accounts. Ask Alpha offered both event positions. **Open
+event in position 2** confirmed the exact later event and Calendar drew
+its saved time. **Back to calendar** returned to the same day and activity
+with both events intact. The screen descriptions kept the titles and
+times in Calendar.
+
 With Core and Photos from `fba2c26ee6`, **Crop** opened the decoded test
 image and **Cancel crop** returned to the same original preview. Core
 confirmed both actions. With the same Core and Clock from `1faa737179`,
@@ -928,6 +1033,11 @@ offered **Move up** without the city name. **Move up** and **Move down**
 each returned **Done.** The same World Clock activity showed both new
 orders. The lab removed only its two fixture pins and restored the original
 list.
+With signed Core from `4ba2f96f55` and Clock from `c8a4b9577e`, Ask Alpha
+opened the exact second city's options and confirmed **Move up**. The same
+mounted list showed that city at position one. The descriptions withheld
+both names. The lab removed only its fixture pins and verified the
+original empty list.
 With signed Core and Clock from `046f2707d3`, **Remove** opened a local
 review that named Osaka. Declining kept every pin. Approving a fresh
 review returned **Done.** after the same World Clock showed that only its
@@ -947,6 +1057,29 @@ video** each returned **Done.** The same decoded player reported its
 sound state changing to muted and back while paused at the same position.
 The fixture's bytes stayed unchanged. The lab restored media permission
 grants and removed the fixture.
+
+With signed Core and Photos from `8d26527227`, Ask Alpha described Albums,
+pressed **Open Videos album**, and confirmed after the exact synthetic clip
+appeared. **Back to albums** restored the same Photos activity and Albums
+tab. The descriptions kept the clip private. The lab checked the file and
+MediaStore row, removed the fixture, and restored the media permissions.
+The browser journeys also exercise a same-named custom album and confirm
+when an empty Favorites album's message is visible in a short viewport.
+
+With signed Core from `952733ff15` and Photos from `a120345b9f`,
+Ask Alpha described **Open media in position 2** and confirmed opening the
+exact synthetic video. The decoder opened the expected clip and stayed at
+the beginning without playback. **Back from photo** returned to the same
+Videos grid and both rows. An additional **Back to albums** reached Albums
+and returned an unconfirmed reply. The descriptions omitted the file names. The lab restored the media grants and removed both fixtures.
+
+With signed Core from `f3eddf1168` and Photos from `4ba2f96f55`, Ask Alpha
+confirmed the exact second video in the same Videos grid while keeping it
+paused at zero. **Back from photo** restored both rows. **Back to albums**
+then confirmed the Albums overview after its catalog loaded. The lab
+removed both synthetic videos and their MediaStore rows and restored media
+permissions.
+
 In launcher Chromium at `65e9b1306e`, Ask Alpha pressed **Open last photo**
 and **Open last video** after a Camera capture. Each confirmation waited
 for Photos to decode the exact fixture. **Back to Camera** returned to
@@ -963,6 +1096,20 @@ display setting. The dedicated Photos viewer decoded the new Camera
 capture, and its stream matched the original file's SHA-256. The lab
 restored its original 420 dpi display and Camera permission, then removed
 the synthetic capture; Photos library access stayed denied.
+At 420 dpi with signed Core, Camera and Photos from `49a294fb8f`, Ask Alpha
+pressed **Open last photo** and **Back to Camera** in the same open sheet.
+The separate Photos viewer decoded the exact file from Camera and returned
+to the original Camera activity. Ordinary Photos kept its original task
+and lost access to the retired capture stream. The lab removed the photo
+and restored the Camera grant. Photos library access stayed denied.
+
+With the same signed Core and Camera and Photos from `2b2b5079bf`, Ask
+Alpha opened a video restored from Camera's catalog. Photos decoded the
+exact MP4. The lab compared four byte ranges against the saved file and
+verified that a HEAD request had no body. **Mute video**, **Unmute video**,
+**Play video**, **Pause video** and **Back to Camera** worked in the same
+open sheet. Back retired the stream and returned to the original Camera
+activity. The lab removed the synthetic video and restored the Camera grant.
 A signed Notes options request reached the resident's
 `reply_ready` frame about 4.5 seconds after the stream opened. Its `done`
 frame arrived 42 seconds later, then the mounted Notes screen rejected the
@@ -995,6 +1142,14 @@ Alpha described the visible **Contacts access** screen with Accessibility
 off. Android still showed both contact permissions denied after Ask Alpha
 closed.
 
+With signed Core from `37c696f013` and Contacts from `522acbe3a8`, Ask
+Alpha described three fully visible list rows by position at the Android
+viewport boundary. **Open contact in position 3** opened the exact
+synthetic card. **Back to contacts** restored the original list and the
+same activity. Both descriptions kept names and phone numbers private.
+Contacts' write permission stayed denied, and the lab restored its read
+permission afterward.
+
 In Reminders, Ask Alpha opened Today, Scheduled, All, Overdue and Completed,
 and returned from each list to the overview through Core. With signed Core
 from `fba2c26ee6` and Reminders from `5588e9303b`, **Quick add reminder**
@@ -1017,10 +1172,32 @@ Alpha described **Sort and filter**, including **Sort by Due date** and
 and restored **Sort by Due date** on the same list with the original
 priority and completion preferences.
 
+With signed Core from `f3eddf1168` and Reminders from `0985f2b6d5`, Ask
+Alpha described the two positions in a synthetic custom list, opened the
+second saved reminder and confirmed **Back** to the same list order. It
+filled **Search reminders** and opened the exact second result. The editor
+showed both saved fields and the descriptions kept their values private.
+The Search return restored the query and both results, and Ask Alpha
+reported a failure. The synthetic reminders remained on the isolated lab
+copy after owner deletion attempts.
+
+With signed Core from `4ba2f96f55` and Reminders from `c8a4b9577e`, Ask
+Alpha filled the search, opened the exact second result, and confirmed
+**Back** to the same query and both ordered results. Restarting showed
+both saved reminders intact and the search field blank.
+
 On Android, a text-only manual Workflows run finished with its expected
 output. Ask Alpha described Run details and pressed Done to return to the
 same Run history. The standalone app's first-page Back left the task.
 Reopening it showed the same finished run and output.
+With signed Core and Workflows from `d00aae1fff`, Ask Alpha described
+**Open finished run in position 1**, opened the existing synthetic run,
+and confirmed after the exact output appeared. **Done** returned to the
+same history in the same activity. The screen descriptions omitted the
+routine title and output. The Launcher journey also confirmed the exact
+mounted result after a delayed read and kept run dates, identities and
+output out of its screen context.
+
 Linked Inbox, Slack and Telegram composers have mounted integration
 journeys. Their installed signed-in journeys require linked test accounts.
 Signed Core from `ca3984e02a` on Android 35 first described and changed the
@@ -1030,6 +1207,12 @@ screen** over unlinked Slack, and **What do you see?** over signed-out
 Telegram each got the phone's unavailable answer. Dismissing Ask Alpha
 left each companion in the same activity. The earlier Core from
 `da28b9f844` had answered those screens using the Reminders exchange.
+
+With signed Core and Inbox from `0ed62d52ae` and again from `7f664d5083`,
+the standalone Inbox on Android 35 described the public **Sign in to
+Alpha** screen and issued zero action handles. When the owner opened Account, the screen
+offer expired. Android Back returned to the public description. The lab
+restored the original HOME and Assistant roles. No account was linked.
 
 With signed Core from `79ffbd889e` and native Settings from `0acac0f296`,
 Ask Alpha described the owner-opened **Cellular download confirmation**
@@ -1076,11 +1259,35 @@ attachments** in the same conversation. The same SMS composer still held
 the unsent synthetic draft after closing the sheet. SMS read, SMS send
 and Contacts accesses were denied throughout.
 
+With signed Core from `40ade956fd` and native Messages from `163981e5e6`,
+Ask Alpha described a filtered list and pressed **Start chat**. It filled
+**Recipient** and **Phone number** in the mounted **New conversation**
+editor. Declining the **Message (optional)** review left the field empty.
+Approving it filled the exact synthetic draft. **Cancel** returned to the
+same filtered list. Descriptions withheld the field values, and SMS and
+Contacts access stayed denied.
+
+With those APKs, **Open conversation in position 1** opened an already
+read synthetic SMS. Ask Alpha described **Back**, **Text message** and
+**Attach**, keeping the sender and message private. Declining the reply
+review left the field empty, and approving it filled the exact unsent
+draft. Reviewed **Back** discarded the draft and restored the same list.
+The lab verified the SMS record and default SMS app were unchanged,
+restored the read grant, and kept send permission denied.
+
 With signed native Phone and Core from `a1735f723e`, Ask Alpha described
 the open **Contact details** sheet without sharing the contact's name or
 number. In the same conversation, **Press Close contact details** returned
 **Done.** Android showed the same Contacts search and matching synthetic
 row after the sheet closed. Contacts and call permissions were denied.
+
+With signed native Phone and Core from `a33de18dba`, Ask Alpha opened
+**Open contact in position 2** in a filtered list and **Open favorite
+contact in position 1** with the filter cleared. Both opened the same
+synthetic card. **Close contact details** restored the originating list
+each time. The lab verified both provider records and the favorite state,
+then restored the prior search and read permission. Contact write
+permission stayed denied.
 
 With signed Core from `5ce54d23f7` and standalone Phone from `630fec5b55`,
 Ask Alpha opened **Keypad** on Android 35. With Phone state denied, it
@@ -1112,6 +1319,13 @@ you see on screen?** and **What controls are visible right now?** both named
 the fields and **Cancel** in the same mounted contact editor. The prefilled
 number stayed out of both replies. **Press Cancel** returned to Phone.
 
+With signed Core and native Phone from `37c696f013`, Ask Alpha described
+**Expand recent call in position 1** without naming the caller. It expanded
+and collapsed the same synthetic row in the same Phone activity. The
+call log stayed unchanged, Android's stock Dialer kept its role, and the
+Phone broker recorded no write request. The lab removed the fixture and
+restored the read permission.
+
 Native Phone's **Add to contacts** on Keypad and **Save** on an expanded,
 unmatched recent call open the same prefilled **New contact** draft. Ask
 Alpha confirms the mounted draft while keeping the number on the phone.
@@ -1128,7 +1342,8 @@ need their own supported integration for dependable named control.
 Android Assist can provide a screen structure or screenshot when a session
 starts. Availability depends on the user's settings, device policy and
 the app window. Android UI Automator provides cross-app instrumentation
-for device tests. Alpha's named actions use fresh Direct Actions offers.
+for device tests. Alpha's cooperating activities offer current controls
+through Direct Actions.
 [Android Assist session](https://developer.android.com/reference/android/service/voice/VoiceInteractionSession#onHandleAssist(android.service.voice.VoiceInteractionSession.AssistState)) ·
 [Android UI Automator](https://developer.android.com/training/testing/other-components/ui-automator)
 
@@ -1172,11 +1387,46 @@ media surface or third-party web document needs its own semantics for precise
 labeled control. Account linking, Android permission prompts, passwords and
 payment surfaces retain their existing owner controls.
 
-The existing Phone Use flow can complement these controls with separately
-approved actions. Android AppFunctions runs functions that apps explicitly
-publish. Cross-app execution needs Android 16 and an eligible permission
-grant. The app still needs to describe the labels on its current screen.
+Phone Use can complement these controls with a separate owner-approved
+lease for a foreground Android app. With **See screen** already on, open
+Core's Ask Alpha over the app and enter **Describe the screen**, **Press**
+followed by a visible label, or **Fill** followed by the field label and
+`with` plus the value. **Allow** grants the displayed lease. Repeat the
+command to use it. Ask Alpha confirms a press after Android accepts the
+action and the resulting screen is observed. Text entry requires Android's
+**Set text** action and a local readback in the same field. An unconfirmed
+result needs a fresh observation. Pressing a submit button is a separate
+action.
+
+On stock Android 35 with signed Core from `09604bca42`, Ask Alpha
+reported the live **Search contacts** control. **Allow** left Search
+closed at zero used steps. A separate **Press Search contacts** opened the
+actual blank Search field and confirmed the press with one used step.
+Opening and dismissing the focused Android notification shade retired a
+fresh grant early. The next press required new approval and the lab
+declined it.
+
+With signed Core from `5519795ca1`, the stock Contacts replay also passed
+two **Fill Search contacts** requests with distinct synthetic values after
+a successful named press. Android rendered the exact text in the same
+field and window both times. The single approved grant reported zero used
+steps on approval, one after the press, and two and three after the fills.
+**Stop** ended the grant. The clipboard stayed unchanged and the lab
+restored the original Contacts list.
+
+Signed Core from `0ed62d52ae` passed this journey again on Android 35.
+The first observation of the newly focused Contacts window returned no
+visible nodes. The settled screen described **Search contacts** and the
+owner approved a fresh lease. The press and two distinct fills advanced it
+from zero to three used steps on the same stock Contacts window. **Stop**
+ended the lease. Clipboard paste stayed blank before and after, and the
+lab restored the Contacts list, Android roles and permission flags.
+
+Android AppFunctions runs functions that apps explicitly publish. Cross-app
+execution needs Android 16 and an eligible permission grant. The app still
+needs to describe the labels on its current screen.
 [Phone Use rules](spec/app/control/index.md) ·
+[Android accessibility actions](https://developer.android.com/reference/android/view/accessibility/AccessibilityNodeInfo.AccessibilityAction) ·
 [Android AppFunctions](https://developer.android.com/reference/android/app/appfunctions/AppFunctionManager)
 
 ### The public site
@@ -1300,9 +1550,9 @@ because signed apps use them for sign-in and verified App Links.
   first deploy. A conflict is resolved in Cloudflare, never by renaming.
 - **Each deploy, in order:** `pnpm cloud check`, `preflight`, `migrate`,
   `register`, `prices`, `deploy` (`--component api|edge` for one Worker; the
-  API first) and `smoke`, whose every gate must pass. Then by hand: `/api/health`,
-  `/api/v1/subscriptions/plans` (Plus and Pro) and `/api/v1/auth/methods` on
-  the API host and `/.well-known/assetlinks.json` (naming
+  API first), `smoke` and `smoke --messaging`, whose every gate must pass.
+  Then by hand: `/api/health`, `/api/v1/subscriptions/plans` (Plus and Pro)
+  and `/api/v1/auth/methods` on the API host and `/.well-known/assetlinks.json` (naming
   `ai.alphacompute.alphaphone`) on the web host answer. Check that Stripe's
   test webhook returns 200 and that Cloudflare Email Sending records the
   delivered code. Sign in, chat, talk and subscribe with a test card on a
@@ -1450,6 +1700,13 @@ route. A change to what the agent sends shows:
 
 ### Building the image
 
+For a routine release, merge the change into `main`. Once its checks pass,
+GitHub signs and publishes the launcher, then queues the Pixel factory image
+and full OTA on GCP. The [release operator guide](docs/development.md#cut-a-pixel-release-from-github)
+covers the versioned GitHub downloads and recovery of a failed job. The
+[device guide](docs/development.md#check-the-update-channels-and-a-phone)
+covers the first launcher update, unattended install receipts and OS enrollment.
+
 `pnpm --filter @repo/app aosp` stages, signs, records, verifies and enrolls
 Alpha's image from a launcher APK on eliza's image tools; it never flashes a
 phone or publishes an update.
@@ -1537,7 +1794,13 @@ or conversation text.
   rename and Share. Saved rows from Google, or from a provider that cannot be
   verified, stay readable and removable, without rename, sharing or
   directions, and out of route-origin choices, also after a provider outage
-  or change.
+  or change. The badge is Google's unmodified `GoogleMaps_Logo_DarkGray.svg`
+  from its [attribution assets](https://developers.google.com/static/maps/documentation/images/Google_Maps_Attribution_Assets.zip),
+  kept as `apps/app/src/maps/google-maps-attribution.svg`.
+  These checks cover the Maps screen alone: Google-derived answers the
+  assistant speaks or keeps from a Maps read need provider-aware speech and
+  retention qualified under the operator's Google agreement before the
+  pilot accepts them.
 - **Evidence:** the APK digest, the Cloud API and admission versions, the
   device's Android build, the connectivity, each journey checked and its
   result; a rollout is complete only once the operator's live checks and the

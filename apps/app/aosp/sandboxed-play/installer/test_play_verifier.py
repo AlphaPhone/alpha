@@ -293,6 +293,71 @@ public final class PlayVerifierUnitTest {
                 "binder IPC descriptor matches AlphaPlayBridge");
         check(AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE == android.os.IBinder.FIRST_CALL_TRANSACTION,
                 "binder IPC install transaction code matches FIRST_CALL_TRANSACTION");
+        check(AlphaPlayInstallerService.TRANSACTION_INSTALL_PACKAGE_SPLITS == android.os.IBinder.FIRST_CALL_TRANSACTION + 1,
+                "binder IPC multi-split install transaction code matches FIRST_CALL_TRANSACTION + 1");
+
+        String v3Cert = PlayPackageVerifier.OFFICIAL_GOOGLE_SIGNER_V3_SHA256;
+        String gmsV3Cert = PlayPackageVerifier.OFFICIAL_GOOGLE_SIGNER_GMS_V3_SHA256;
+        check(PlayPackageVerifier.isOfficialGoogleSigner(googleCert), "legacy Google cert pinned");
+        check(PlayPackageVerifier.isOfficialGoogleSigner(v3Cert), "v3 Google cert pinned");
+        check(PlayPackageVerifier.isOfficialGoogleSigner(gmsV3Cert), "GMS v3 Google cert pinned");
+        check(!PlayPackageVerifier.isOfficialGoogleSigner(attackerCert), "attacker cert rejected");
+
+        Path splitDir = Files.createTempDirectory("alpha-play-splits-");
+        Path gmsBase = splitDir.resolve("gms__base.apk");
+        Path gmsEn = splitDir.resolve("gms__split_config.en.apk");
+        Path gmsDpi = splitDir.resolve("gms__split_config.xxhdpi.apk");
+        byte[] gmsBaseBytes = "official-gms-base-split-payload".getBytes(StandardCharsets.UTF_8);
+        byte[] gmsEnBytes = "official-gms-en-split-payload".getBytes(StandardCharsets.UTF_8);
+        byte[] gmsDpiBytes = "official-gms-xxhdpi-split-payload".getBytes(StandardCharsets.UTF_8);
+        Files.write(gmsBase, gmsBaseBytes);
+        Files.write(gmsEn, gmsEnBytes);
+        Files.write(gmsDpi, gmsDpiBytes);
+
+        var sBase = new PlayPackageVerifier.SplitApkEntry(
+                "gms__base.apk", PlayPackageVerifier.sha256File(gmsBase), gmsBaseBytes.length);
+        var sEn = new PlayPackageVerifier.SplitApkEntry(
+                "gms__split_config.en.apk", PlayPackageVerifier.sha256File(gmsEn), gmsEnBytes.length);
+        var sDpi = new PlayPackageVerifier.SplitApkEntry(
+                "gms__split_config.xxhdpi.apk", PlayPackageVerifier.sha256File(gmsDpi), gmsDpiBytes.length);
+        var multiGms = new PlayPackageVerifier.MultiSplitPackageEntry(
+                PlayPackageVerifier.PACKAGE_GMS, 263234035L, gmsV3Cert, List.of(sBase, sEn, sDpi));
+        var validSplitFacts = List.of(
+                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)),
+                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)),
+                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)));
+        check(PlayPackageVerifier.verifySplitPackage(multiGms, List.of(gmsBase, gmsEn, gmsDpi), validSplitFacts).ok(),
+                "valid multi-split GMS package with rotated v3 Google cert passes");
+
+        var wrongSignerSplitFacts = List.of(
+                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)),
+                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(v3Cert)),
+                new PlayPackageVerifier.ApkArchiveFacts(PlayPackageVerifier.PACKAGE_GMS, 263234035L, false, List.of(gmsV3Cert)));
+        var mismatchedSplitCert = PlayPackageVerifier.verifySplitPackage(multiGms, List.of(gmsBase, gmsEn, gmsDpi), wrongSignerSplitFacts);
+        check(!mismatchedSplitCert.ok() && "SIGNING_CERT_MISMATCH".equals(mismatchedSplitCert.failureCode()),
+                "split signed by different cert than manifest entry rejected");
+
+        var dupSplits = new PlayPackageVerifier.MultiSplitPackageEntry(
+                PlayPackageVerifier.PACKAGE_GMS, 263234035L, gmsV3Cert, List.of(sBase, sBase));
+        var dupResult = PlayPackageVerifier.validateMultiSplitEntry(dupSplits);
+        check(!dupResult.ok() && "DUPLICATE_SPLIT_FILENAME".equals(dupResult.failureCode()),
+                "duplicate split filename rejected");
+
+        java.util.List<PlayPackageVerifier.SplitApkEntry> tooMany = new java.util.ArrayList<>();
+        for (int i = 0; i <= PlayPackageVerifier.MAX_SPLITS_PER_PACKAGE; i++) {
+            tooMany.add(new PlayPackageVerifier.SplitApkEntry("split_" + i + ".apk", sBase.apkSha256(), 16L));
+        }
+        var tooManyResult = PlayPackageVerifier.validateMultiSplitEntry(
+                new PlayPackageVerifier.MultiSplitPackageEntry(PlayPackageVerifier.PACKAGE_GMS, 263234035L, gmsV3Cert, tooMany));
+        check(!tooManyResult.ok() && "INVALID_SPLIT_COUNT".equals(tooManyResult.failureCode()),
+                "excessive split count rejected");
+
+        byte[] tamperedEn = gmsEnBytes.clone();
+        tamperedEn[0] ^= 0x01;
+        Files.write(gmsEn, tamperedEn);
+        var tamperedSplit = PlayPackageVerifier.verifySplitPackage(multiGms, List.of(gmsBase, gmsEn, gmsDpi), validSplitFacts);
+        check(!tamperedSplit.ok() && "APK_DIGEST_MISMATCH".equals(tamperedSplit.failureCode()),
+                "tampered split APK digest rejected");
 
         System.out.println("PASS sandboxed-play compile and verifier unit suite");
     }

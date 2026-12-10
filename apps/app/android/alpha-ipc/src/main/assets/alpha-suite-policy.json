@@ -383,8 +383,7 @@
       "applicationId": "ai.alphacompute.native.phone",
       "allowedAgentRoutePrefixes": [
         "/api/health",
-        "/api/status",
-        "/api/views/phone/lookup"
+        "/api/status"
       ],
       "allowedCloudRoutePrefixes": [],
       "allowedSecureStoreSlots": [],
@@ -412,6 +411,9 @@
       "allowedAgentRoutePrefixes": [
         "/api/health",
         "/api/status",
+        "/api/notes/state",
+        "/api/notes/interact",
+        "/api/notes/trash",
         "/api/notes/ask",
         "/api/alpha/notes/transcription"
       ],

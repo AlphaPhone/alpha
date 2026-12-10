@@ -15,14 +15,16 @@ phone are idle. A page that opens or is open during an update is
 
 ### A release names its variant, signer, version, download address, digest, size, version name and notes
 
-The manifest describes each release by its variant (the launcher is the only
-one Alpha installs), the digest of the certificate that signs it, its
-version, its download address (whether it is HTTPS, carries credentials, and
-its length), the digest and size of the APK, and the lengths of its version
-name and notes, with the name and notes themselves as the feed gives them. A
-digest or signer is a positive number standing for 64 lowercase hexadecimal
-characters; anything else is 0. A feed is one release, or an index of
-releases, with the digest of the manifest's bytes.
+The manifest describes each release by its variant (the integrated launcher is
+the variant this web settings machine installs, while Android's native updater
+also selects Core releases for Headless Core installations and ignores other
+variants), the digest of the
+certificate that signs it, its version, its download address (whether it is
+HTTPS, carries credentials, and its length), the digest and size of the APK,
+and the lengths of its version name and notes, with the name and notes
+themselves as the feed gives them. A digest or signer is a positive number
+standing for 64 lowercase hexadecimal characters; anything else is 0. A feed is
+one release, or an index of releases, with the digest of the manifest's bytes.
 
 ```quint
 import read as R from "../../kit/read"
@@ -99,6 +101,35 @@ pure def offerFrom(f: Feed, signer: int): Offer =
   val r = launcherFor(f.releases, signer)
   if (r.variant == Launcher and r.signer == signer and signer > 0 and wellFormed(r)) { release: r, manifest: f.manifest }
   else noOffer
+```
+
+### Each installed flavor selects only the well-formed release matching its own flavor and signing root
+
+Headless Core and the integrated launcher share an application ID and signing
+certificate, so a complete manifest may carry both alongside other variants.
+Android's updater distinguishes `LauncherApk` and `CoreApk` releases, selects
+only the well-formed release whose flavor matches the installed package flavor
+and signing root, and ignores other variants in a complete index.
+
+```quint
+type PackageFlavor = LauncherApk | CoreApk | OtherApk
+type FlavorRelease = { flavor: PackageFlavor, signer: int, version: int, wellFormed: bool }
+
+pure val noFlavorRelease: FlavorRelease = { flavor: OtherApk, signer: 0, version: 0, wellFormed: false }
+
+pure def installableFlavor(v: PackageFlavor): bool = v == LauncherApk or v == CoreApk
+
+pure def releaseForFlavor(rs: List[FlavorRelease], flavor: PackageFlavor, signer: int): FlavorRelease =
+  rs.foldl(noFlavorRelease, (found, r) => if (r.flavor == flavor and r.signer == signer) r else found)
+
+pure def offerForFlavor(rs: List[FlavorRelease], flavor: PackageFlavor, signer: int): FlavorRelease =
+  val r = releaseForFlavor(rs, flavor, signer)
+  if (installableFlavor(flavor) and r.flavor == flavor and r.signer == signer and signer > 0 and r.version > 0 and r.wellFormed) r
+  else noFlavorRelease
+
+pure def lawOfferForFlavorMatchesInstalledFlavorAndSigner(flavorReleases: List[FlavorRelease], flavor: PackageFlavor, signer: int): bool =
+  val r = offerForFlavor(flavorReleases, flavor, signer)
+  r.version > 0 implies (installableFlavor(flavor) and r.flavor == flavor and r.signer == signer and r.wellFormed)
 ```
 
 ### Alpha notes the newest launcher release a complete manifest offers builds signed by another root
@@ -745,6 +776,24 @@ pure def lawManualInstallIgnoresBackgroundQuarantine(s: Updates, failures: int):
   backgroundQuarantined(failures) implies (canInstall(s) == (applies(s) and free(s) and s.permission != Required))
 ```
 
+### A staged APK is admitted only when its parsed package flavor matches the installed flavor
+
+Before creating an Android install session, Alpha classifies both the installed
+package and the staged APK from their manifest components: Headless Core has a
+non-exported main activity, an exported IPC-protected floating overlay service
+and an exported autofill service, while the integrated launcher has an exported
+main activity without that overlay. Any staged archive whose parsed flavor
+differs from the installed flavor, or is unrecognized, is refused and deleted.
+
+```quint
+pure def archiveFlavorAdmitted(installedFlavor: PackageFlavor, archiveFlavor: PackageFlavor): bool =
+  installableFlavor(installedFlavor) and archiveFlavor == installedFlavor
+
+pure def lawCrossedOrUnknownArchiveFlavorIsRefused(installedFlavor: PackageFlavor, archiveFlavor: PackageFlavor): bool =
+  (not(installableFlavor(installedFlavor)) or archiveFlavor != installedFlavor)
+    implies not(archiveFlavorAdmitted(installedFlavor, archiveFlavor))
+```
+
 ### Every check and every install ends, so Settings never waits on one for ever
 
 A check that never answers within a minute is answered as unreadable, by
@@ -873,6 +922,23 @@ pure def noteIsTrouble(s: Updates): bool =
     or (s.note == NothingNew and signedForAnotherBuild(s))
 ```
 
+### Native Settings shows when no compatible Core update is offered
+
+When Headless Core checks a complete channel response that has no well-formed
+Core release for its signing root, Core answers without a selected offer and
+native Settings reports "No compatible Core update offered" with no install
+action instead of picking another flavor's release.
+
+```quint
+pure def coreSettingsHeadline(hasSelectedOffer: bool, upToDate: bool): str =
+  if (hasSelectedOffer and not(upToDate)) "Update available"
+  else if (hasSelectedOffer) "Alpha Core is up to date"
+  else "No compatible Core update offered"
+
+pure def lawMissingCoreOfferShowsNoCompatibleCoreUpdate(upToDate: bool): bool =
+  coreSettingsHeadline(false, upToDate) == "No compatible Core update offered"
+```
+
 ## Story: Ask Alpha about my version and updates
 
 > As the owner, I want Alpha to tell me which version I am on and what its
@@ -917,6 +983,15 @@ pure def good(signer: int, version: int): Release =
 
 pure val installedValues = Set(0, 1, 2, 3)
 pure val signerValues = Set(1, 2)
+pure val flavorValues = Set(LauncherApk, CoreApk, OtherApk)
+pure val installedFlavorValues = Set(LauncherApk, CoreApk, OtherApk)
+pure val archiveFlavorValues = Set(LauncherApk, CoreApk, OtherApk)
+pure val flavorReleasesValues =
+  Set(List({ flavor: LauncherApk, signer: 1, version: 2, wellFormed: true }, { flavor: CoreApk, signer: 1, version: 3, wellFormed: true }, { flavor: OtherApk, signer: 1, version: 4, wellFormed: true }))
+    .union(Set(List({ flavor: LauncherApk, signer: 1, version: 2, wellFormed: true })))
+    .union(Set(List({ flavor: CoreApk, signer: 2, version: 3, wellFormed: true })))
+    .union(Set(List({ flavor: CoreApk, signer: 1, version: 3, wellFormed: false })))
+pure val upToDateValues = Set(false, true)
 pure val ticketValues = 1.to(20)
 pure val nowValues = Set(0, 30000, 60000, 900000, 2000000)
 pure val quiet: Activity = { ...unknownActivity, home: true, front: true, audio: true }

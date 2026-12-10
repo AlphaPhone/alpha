@@ -5,6 +5,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,7 +62,7 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun binderLiveDispatchesRealChatControlNotificationsAndNotesRequests() = runTest {
+    fun binderLiveDispatchesRealChatAndControlRequestsWithoutCallingRemovedRoutes() = runTest {
         val probe = FakeBinderProbe(
             bindSucceeds = true,
             statusJson = """{"ready":true,"localModel":"Gemma 4 E2B (Q4)"}""",
@@ -70,17 +71,12 @@ class AlphaAgentTransportTest {
                     AlphaBinderContract.PATH_CHAT -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
-                        bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar · Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
+                        bodyJson = """{"reply":"Moved sync to 4:30 PM on system calendar.","toolTitle":"Calendar Event moved","toolSummary":"Design Sync -> 4:30 PM","executionTier":"AppFunctions"}""",
                     )
                     AlphaBinderContract.PATH_CONTROL_STATE -> BrokerResponseFrame(
                         callId = frame.callId,
                         status = 200,
                         bodyJson = """{"mode":"VirtualDisplay ready"}""",
-                    )
-                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
-                        callId = frame.callId,
-                        status = 200,
-                        bodyJson = """{"status":"Zero-GMS local summarizer active"}""",
                     )
                     AlphaBinderContract.PATH_NOTES_ASK -> BrokerResponseFrame(
                         callId = frame.callId,
@@ -98,7 +94,8 @@ class AlphaAgentTransportTest {
 
         transport.refreshRuntimeStatus()
         assertEquals("VirtualDisplay ready", transport.connectionState.value.controlBridgeStatus)
-        assertEquals("Zero-GMS local summarizer active", transport.connectionState.value.notificationsStatus)
+        assertEquals("Local privacy filter ready", transport.connectionState.value.notificationsStatus)
+        assertFalse(probe.capturedRequests.any { it.path == AlphaBinderContract.PATH_NOTIFICATIONS_STATUS })
 
         val chatReply = transport.sendAssistantPrompt("Move design sync", threadId = "thread-today")
         assertEquals("Moved sync to 4:30 PM on system calendar.", chatReply.text)
@@ -219,19 +216,20 @@ class AlphaAgentTransportTest {
     }
 
     @Test
-    fun callerLookupAndNoteAnalysisReturnGroundedResults() = runTest {
-        val transport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
+    fun callerLookupDoesNotFabricateResultsOrCallRemovedAgentRouteAndNoteAnalysisStaysGrounded() = runTest {
+        val localTransport = ResilientAlphaAgentTransport(FakeBinderProbe(bindSucceeds = false))
 
-        val businessInsight = transport.lookupCallerOrVoicemail("(415) 890-2410", null)
-        assertNotNull(businessInsight)
-        assertEquals("Blue Bottle Roasters", businessInsight!!.label)
-        assertFalse(businessInsight.isVoicemailSummary)
+        assertNull(localTransport.lookupCallerOrVoicemail("(415) 890-2410", null))
+        assertNull(localTransport.lookupCallerOrVoicemail("(415) 555-0194", "Dr. Priya Nair"))
 
-        val voicemailInsight = transport.lookupCallerOrVoicemail("(415) 555-0194", "Dr. Priya Nair")
-        assertNotNull(voicemailInsight)
-        assertTrue(voicemailInsight!!.isVoicemailSummary)
+        val liveProbe = FakeBinderProbe(bindSucceeds = true)
+        val liveTransport = ResilientAlphaAgentTransport(liveProbe)
+        liveTransport.connect()
+        assertEquals(TransportMode.BINDER_LIVE, liveTransport.connectionState.value.mode)
+        assertNull(liveTransport.lookupCallerOrVoicemail("(415) 890-2410", null))
+        assertTrue(liveProbe.capturedRequests.isEmpty())
 
-        val noteAnalysis = transport.analyzeNote(
+        val noteAnalysis = localTransport.analyzeNote(
             title = "Weekend Packing",
             body = "",
             uncheckedItems = listOf("USB-C PD charger", "Passport"),
@@ -273,11 +271,6 @@ class AlphaAgentTransportTest {
                         status = 200,
                         bodyJson = """{"mode":"TierAccessibility"}""",
                     )
-                    AlphaBinderContract.PATH_NOTIFICATIONS_STATUS -> BrokerResponseFrame(
-                        callId = frame.callId,
-                        status = 200,
-                        bodyJson = """{"status":"Local privacy filter active"}""",
-                    )
                     else -> null
                 }
             }
@@ -294,11 +287,11 @@ class AlphaAgentTransportTest {
 
         transport.refreshRuntimeStatus()
         assertEquals(
-            listOf(AlphaBinderContract.PATH_CONTROL_STATE, AlphaBinderContract.PATH_NOTIFICATIONS_STATUS),
+            listOf(AlphaBinderContract.PATH_CONTROL_STATE),
             capturedPaths,
         )
         assertEquals("TierAccessibility", transport.connectionState.value.controlBridgeStatus)
-        assertEquals("Local privacy filter active", transport.connectionState.value.notificationsStatus)
+        assertEquals("Local privacy filter ready", transport.connectionState.value.notificationsStatus)
     }
 
     @Test

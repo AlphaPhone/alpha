@@ -27,6 +27,7 @@ class WalletLogicTest {
         val recordedCalls = mutableListOf<Pair<String, String>>()
         val recordedBodies = mutableListOf<String?>()
         var pendingRequestsJson: String = "[]"
+        var approvalsRootKey: String = "approvals"
         var approvalsJson: String = "[]"
         var operationsJson: String = "[]"
 
@@ -92,11 +93,17 @@ class WalletLogicTest {
                     BrokerResponseFrame(frame.callId, 200, """{"operations":$operationsJson}""")
                 }
                 frame.method == "GET" && frame.path == WalletApiPaths.APPROVALS_PENDING -> {
-                    BrokerResponseFrame(frame.callId, 200, """{"approvals":$approvalsJson}""")
+                    BrokerResponseFrame(frame.callId, 200, """{"$approvalsRootKey":$approvalsJson}""")
                 }
                 frame.method == "POST" && frame.path.startsWith("/api/approvals/") -> {
                     approvalsJson = "[]"
-                    BrokerResponseFrame(frame.callId, 200, """{"decision":"approve","kind":"succeeded"}""")
+                    val rejected = frame.bodyJson?.contains(""""decision":"reject"""") == true
+                    val responseJson = if (rejected) {
+                        """{"decision":"reject","kind":"rejected","text":"Declined."}"""
+                    } else {
+                        """{"decision":"approve","kind":"succeeded","text":""}"""
+                    }
+                    BrokerResponseFrame(frame.callId, 200, responseJson)
                 }
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":"not_found"}""")
             }
@@ -239,7 +246,13 @@ class WalletLogicTest {
 
         assertTrue(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = true))
         assertEquals(1, bio.promptsShown)
-        assertTrue(probe.recordedCalls.any { it.second == WalletApiPaths.resolveApproval("appr-1") })
+        val resolveIdx = probe.recordedCalls.indexOfLast { it.second == WalletApiPaths.resolveApproval("appr-1") }
+        assertTrue(resolveIdx >= 0)
+        val resolveBody = requireNotNull(probe.recordedBodies[resolveIdx])
+        assertEquals(
+            """{"decision":"approve","revision":"r1"}""",
+            resolveBody,
+        )
 
         val assistant = Any()
         val frames = WalletScreenFrames()
@@ -316,6 +329,56 @@ class WalletLogicTest {
         assertEquals(1, payload.holdings.size)
         assertEquals("1", payload.holdings.single().formattedAmount)
         assertEquals(listOf(WalletFamily.SOLANA), payload.unreadFamilies)
+    }
+
+    @Test
+    fun approvalsParserHandlesApprovalsAndProposalsAndResolvePayloadMatchesLiveSchema() = runTest {
+        val fromApprovals = WalletJsonCodec.parseApprovals(
+            """{"ownerEntityId":"owner-1","approvals":[{"id":"appr-live","state":"pending","action":"wallet_swap","revision":"rev-7","summary":"Swap 0.1 ETH"}]}""",
+        )
+        assertEquals(1, fromApprovals.size)
+        assertEquals("appr-live", fromApprovals.single().id)
+        assertEquals("rev-7", fromApprovals.single().revision)
+
+        val fromProposals = WalletJsonCodec.parseApprovals(
+            """{"proposals":[{"proposalId":"prop-9","state":"pending","operation":"send_usdc","target":"wallet","description":"Send 25 USDC"}]}""",
+        )
+        assertEquals(1, fromProposals.size)
+        assertEquals("prop-9", fromProposals.single().id)
+        assertEquals("Send 25 USDC", fromProposals.single().summary)
+
+        assertEquals(
+            """{"decision":"approve","revision":"r1"}""",
+            WalletJsonCodec.buildAgentApprovalResolveBody("r1", approve = true),
+        )
+        assertEquals(
+            """{"decision":"reject","revision":"r\"2"}""",
+            WalletJsonCodec.buildAgentApprovalResolveBody("""r"2""", approve = false),
+        )
+        assertEquals(
+            """{"decision":"reject","revision":"1"}""",
+            WalletJsonCodec.buildAgentApprovalResolveBody("   ", approve = false),
+        )
+
+        val probe = FakeWalletAgentBroker(connected = true, custody = "ready").apply {
+            approvalsRootKey = "proposals"
+            approvalsJson = """[{"id":"appr-2","state":"pending","action":"wallet_transfer","revision":"r2","summary":"Send 5 SOL"}]"""
+        }
+        val transport = ResilientAlphaAgentTransport(probe = probe)
+        transport.connect()
+        val store = WalletStore(
+            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            biometricAuthenticator = FakeBiometric(),
+        )
+        store.refresh()
+        assertEquals(1, store.uiState.value.pendingAgentApprovals.size)
+        assertTrue(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = false))
+        val declineIdx = probe.recordedCalls.indexOfLast { it.second == WalletApiPaths.resolveApproval("appr-2") }
+        assertTrue(declineIdx >= 0)
+        assertEquals(
+            """{"decision":"reject","revision":"r2"}""",
+            probe.recordedBodies[declineIdx],
+        )
     }
 
     @Test

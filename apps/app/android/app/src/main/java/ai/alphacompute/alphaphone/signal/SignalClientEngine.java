@@ -4,11 +4,14 @@ import android.content.Context;
 import android.util.Log;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
@@ -86,7 +89,17 @@ public final class SignalClientEngine {
         }
     }
 
-    /** Pluggable backend interface powering {@link AlphaSignalBridge}'s 7 loopback endpoints. */
+    /** Outbound unencrypted attachment payload submitted to {@link SignalBackend#sendMediaMessage}. */
+    public record OutboundAttachment(
+        String contentType,
+        String fileName,
+        byte[] data,
+        int width,
+        int height,
+        String caption
+    ) {}
+
+    /** Pluggable backend interface powering {@link AlphaSignalBridge}'s loopback endpoints. */
     public interface SignalBackend {
         JSONObject status() throws JSONException;
         JSONObject startLinking(String deviceName, int timeoutMs) throws BridgeException, JSONException;
@@ -94,6 +107,13 @@ public final class SignalClientEngine {
         JSONObject listMessages(String chatId, int limit, long beforeMs) throws JSONException;
         JSONObject searchMessages(String query, int limit) throws JSONException;
         JSONObject sendMessage(String chatId, String text) throws BridgeException, JSONException;
+        default JSONObject sendMediaMessage(String chatId, String text, List<OutboundAttachment> attachments)
+            throws BridgeException, JSONException {
+            throw new BridgeException(501, "Not Implemented", "NOT_IMPLEMENTED", "Signal media send not supported");
+        }
+        default JSONObject getAttachment(String attachmentId) throws BridgeException, JSONException {
+            throw new BridgeException(501, "Not Implemented", "NOT_IMPLEMENTED", "Signal attachment download not supported");
+        }
         JSONObject disconnect(boolean wipe) throws JSONException;
         void close();
     }
@@ -119,6 +139,7 @@ public final class SignalClientEngine {
         private static final int INITIAL_ONE_TIME_PREKEYS = 20;
 
         private final SignalEncryptedStore store;
+        private final SignalAttachmentCdnClient cdnClient;
         private final SecureRandom random = new SecureRandom();
         private final ScheduledExecutorService scheduler = Executors.newSingleThreadScheduledExecutor(task -> {
             Thread thread = new Thread(task, "AlphaSignalEngine");
@@ -140,7 +161,12 @@ public final class SignalClientEngine {
         private volatile int reconnectAttempt;
 
         public LibSignalClientEngine(SignalEncryptedStore store) {
+            this(store, new SignalAttachmentCdnClient.HttpSignalAttachmentCdnClient());
+        }
+
+        LibSignalClientEngine(SignalEncryptedStore store, SignalAttachmentCdnClient cdnClient) {
             this.store = Objects.requireNonNull(store, "store");
+            this.cdnClient = Objects.requireNonNull(cdnClient, "cdnClient");
             SignalEncryptedStore.AccountState existing = store.account();
             if (existing != null && existing.isLinked()) {
                 this.state = "connected";
@@ -148,6 +174,17 @@ public final class SignalClientEngine {
                 scheduler.execute(this::connectAuthenticatedChatQuietly);
             }
         }
+
+        @FunctionalInterface
+        interface UploadFormProvider {
+            SignalAttachmentCdnClient.UploadForm fetchUploadForm() throws IOException;
+        }
+
+        record UploadedAttachmentBundle(
+            List<SignalProtoWire.AttachmentPointer> pointers,
+            List<SignalEncryptedStore.AttachmentRecord> records,
+            Map<String, byte[]> plaintextById
+        ) {}
 
         private Network ensureNetwork() {
             Network current = network;
@@ -573,61 +610,153 @@ public final class SignalClientEngine {
                     ? envelope.serverGuid()
                     : "sig-" + ts + "-" + Math.abs((senderId == null ? "" : senderId).hashCode());
 
-                if (decoded.dataMessage() != null && decoded.dataMessage().body() != null
-                    && !decoded.dataMessage().body().isBlank()) {
-                    SignalProtoWire.DataMessage dm = decoded.dataMessage();
-                    String chatId = dm.groupMasterKey() != null
-                        ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
-                        : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
-                    if (chatId != null && !chatId.isBlank()) {
-                        String chatType = dm.groupMasterKey() != null ? "group" : "direct";
-                        String label = senderE164 != null && !senderE164.isBlank() ? senderE164 : chatId;
-                        store.recordMessage(
-                            chatId,
-                            chatType,
-                            label,
-                            senderE164,
-                            senderId,
-                            msgId,
-                            senderId != null ? senderId : chatId,
-                            label,
-                            "inbound",
-                            dm.body(),
-                            dm.timestamp() > 0L ? dm.timestamp() : ts,
-                            false
-                        );
-                    }
-                }
-                if (decoded.syncSentMessage() != null && decoded.syncSentMessage().message() != null
-                    && decoded.syncSentMessage().message().body() != null
-                    && !decoded.syncSentMessage().message().body().isBlank()) {
-                    SignalProtoWire.SyncSentMessage sent = decoded.syncSentMessage();
-                    SignalProtoWire.DataMessage dm = sent.message();
-                    String targetId = sent.destinationServiceId() != null && !sent.destinationServiceId().isBlank()
-                        ? sent.destinationServiceId()
-                        : sent.destinationE164();
-                    if (targetId != null && !targetId.isBlank()) {
-                        String label = sent.destinationE164() != null ? sent.destinationE164() : targetId;
-                        store.recordMessage(
-                            targetId,
-                            "direct",
-                            label,
-                            sent.destinationE164(),
-                            sent.destinationServiceId(),
-                            "sync-" + (sent.timestamp() > 0L ? sent.timestamp() : ts),
-                            acct.aci(),
-                            "You",
-                            "outbound",
-                            dm.body(),
-                            sent.timestamp() > 0L ? sent.timestamp() : ts,
-                            true
-                        );
-                    }
-                }
+                ingestDecodedContent(acct, decoded, senderId, senderE164, msgId, ts);
                 store.touchLastSync(System.currentTimeMillis());
             } catch (Exception failed) {
                 Log.w(TAG, "Failed to process incoming Signal envelope", failed);
             }
+        }
+
+        void ingestDecodedContent(
+            SignalEncryptedStore.AccountState acct,
+            SignalProtoWire.DecodedContent decoded,
+            String senderId,
+            String senderE164,
+            String msgId,
+            long ts
+        ) {
+            if (decoded == null) return;
+            if (decoded.dataMessage() != null && hasMessageContent(decoded.dataMessage())) {
+                SignalProtoWire.DataMessage dm = decoded.dataMessage();
+                String chatId = dm.groupMasterKey() != null
+                    ? "group:" + Base64.getUrlEncoder().withoutPadding().encodeToString(dm.groupMasterKey())
+                    : (senderId != null && !senderId.isBlank() ? senderId : senderE164);
+                if (chatId != null && !chatId.isBlank()) {
+                    String chatType = dm.groupMasterKey() != null ? "group" : "direct";
+                    String label = senderE164 != null && !senderE164.isBlank() ? senderE164 : chatId;
+                    List<SignalEncryptedStore.AttachmentRecord> attachments = convertPointersToRecords(msgId, dm.attachments());
+                    store.recordMessage(
+                        chatId,
+                        chatType,
+                        label,
+                        senderE164,
+                        senderId,
+                        msgId,
+                        senderId != null ? senderId : chatId,
+                        label,
+                        "inbound",
+                        dm.body() == null ? "" : dm.body(),
+                        dm.timestamp() > 0L ? dm.timestamp() : ts,
+                        false,
+                        attachments
+                    );
+                }
+            }
+            if (decoded.syncSentMessage() != null && decoded.syncSentMessage().message() != null
+                && hasMessageContent(decoded.syncSentMessage().message())) {
+                SignalProtoWire.SyncSentMessage sent = decoded.syncSentMessage();
+                SignalProtoWire.DataMessage dm = sent.message();
+                String targetId = sent.destinationServiceId() != null && !sent.destinationServiceId().isBlank()
+                    ? sent.destinationServiceId()
+                    : sent.destinationE164();
+                if (targetId != null && !targetId.isBlank()) {
+                    String label = sent.destinationE164() != null ? sent.destinationE164() : targetId;
+                    String syncMsgId = "sync-" + (sent.timestamp() > 0L ? sent.timestamp() : ts);
+                    List<SignalEncryptedStore.AttachmentRecord> attachments = convertPointersToRecords(syncMsgId, dm.attachments());
+                    store.recordMessage(
+                        targetId,
+                        "direct",
+                        label,
+                        sent.destinationE164(),
+                        sent.destinationServiceId(),
+                        syncMsgId,
+                        acct.aci(),
+                        "You",
+                        "outbound",
+                        dm.body() == null ? "" : dm.body(),
+                        sent.timestamp() > 0L ? sent.timestamp() : ts,
+                        true,
+                        attachments
+                    );
+                }
+            }
+        }
+
+        private static boolean hasMessageContent(SignalProtoWire.DataMessage dm) {
+            return (dm.body() != null && !dm.body().isBlank())
+                || (dm.attachments() != null && !dm.attachments().isEmpty());
+        }
+
+        private static List<SignalEncryptedStore.AttachmentRecord> convertPointersToRecords(
+            String msgId,
+            List<SignalProtoWire.AttachmentPointer> pointers
+        ) {
+            if (pointers == null || pointers.isEmpty()) return List.of();
+            List<SignalEncryptedStore.AttachmentRecord> records = new ArrayList<>(pointers.size());
+            for (int i = 0; i < pointers.size(); i++) {
+                SignalProtoWire.AttachmentPointer ptr = pointers.get(i);
+                if (ptr == null) continue;
+                String attId = buildDeterministicAttachmentId(msgId, i, ptr);
+                records.add(
+                    new SignalEncryptedStore.AttachmentRecord(
+                        attId,
+                        ptr.contentType() == null || ptr.contentType().isBlank()
+                            ? "application/octet-stream"
+                            : ptr.contentType().trim(),
+                        sanitizeOptionalFileName(ptr.fileName()),
+                        Math.max(0, ptr.size()),
+                        Math.max(0, ptr.width()),
+                        Math.max(0, ptr.height()),
+                        ptr.caption() == null || ptr.caption().isBlank() ? null : ptr.caption(),
+                        ptr.cdnNumber(),
+                        ptr.cdnKey(),
+                        ptr.cdnId(),
+                        ptr.key() != null && ptr.key().length > 0 ? Base64.getEncoder().encodeToString(ptr.key()) : null,
+                        ptr.digest() != null && ptr.digest().length > 0 ? Base64.getEncoder().encodeToString(ptr.digest()) : null,
+                        ptr.uploadTimestamp()
+                    )
+                );
+            }
+            return records;
+        }
+
+        private static String buildDeterministicAttachmentId(
+            String msgId,
+            int index,
+            SignalProtoWire.AttachmentPointer ptr
+        ) {
+            String seed = msgId + ":" + index + ":" + ptr.cdnNumber() + ":"
+                + (ptr.cdnKey() == null ? ptr.cdnId() : ptr.cdnKey()) + ":"
+                + (ptr.digest() == null ? "" : Base64.getEncoder().encodeToString(ptr.digest()));
+            try {
+                byte[] hash = SignalAttachmentCrypto.sha256(seed.getBytes(StandardCharsets.UTF_8));
+                StringBuilder hex = new StringBuilder(36);
+                hex.append("att_");
+                for (int i = 0; i < 16; i++) {
+                    hex.append(String.format(Locale.ROOT, "%02x", hash[i] & 0xff));
+                }
+                return hex.toString();
+            } catch (GeneralSecurityException impossible) {
+                return "att_" + UUID.randomUUID().toString().replace("-", "");
+            }
+        }
+
+        private static String sanitizeOptionalFileName(String raw) {
+            if (raw == null) return null;
+            String cleaned = raw.trim().replace('\\', '/');
+            int slash = cleaned.lastIndexOf('/');
+            if (slash >= 0) {
+                cleaned = cleaned.substring(slash + 1);
+            }
+            StringBuilder out = new StringBuilder(Math.min(cleaned.length(), 180));
+            for (int i = 0; i < cleaned.length() && out.length() < 180; i++) {
+                char ch = cleaned.charAt(i);
+                if (ch >= 0x20 && ch != 0x7f) {
+                    out.append(ch);
+                }
+            }
+            String result = out.toString().trim();
+            return result.isEmpty() ? null : result;
         }
 
         @Override public JSONObject listChats(int limit) throws JSONException {
@@ -641,7 +770,7 @@ public final class SignalClientEngine {
         @Override public JSONObject listMessages(String chatId, int limit, long beforeMs) throws JSONException {
             JSONArray messagesArr = new JSONArray();
             for (SignalEncryptedStore.MessageRecord msg : store.listMessages(chatId, limit, beforeMs)) {
-                messagesArr.put(msg.toJson());
+                messagesArr.put(store.toPublicMessageJson(msg));
             }
             return new JSONObject()
                 .put("ok", true)
@@ -661,6 +790,208 @@ public final class SignalClientEngine {
         }
 
         @Override public JSONObject sendMessage(String chatId, String text) throws BridgeException, JSONException {
+            return deliverEncryptedMessage(chatId, text, List.of());
+        }
+
+        @Override public JSONObject sendMediaMessage(String chatId, String text, List<OutboundAttachment> attachments)
+            throws BridgeException, JSONException {
+            if (attachments == null || attachments.isEmpty()) {
+                throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "At least one attachment is required");
+            }
+            if (attachments.size() > 4) {
+                throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "At most 4 attachments per Signal message");
+            }
+            return deliverEncryptedMessage(chatId, text == null ? "" : text, attachments);
+        }
+
+        @Override public JSONObject getAttachment(String attachmentId) throws BridgeException, JSONException {
+            SignalEncryptedStore.AccountState acct = store.account();
+            if (acct == null || !acct.isLinked()) {
+                throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
+            }
+            if (!SignalAttachmentCrypto.isValidAttachmentId(attachmentId)) {
+                throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Invalid attachment id");
+            }
+            String safeId = attachmentId.trim();
+            SignalEncryptedStore.AttachmentRecord record = store.findAttachment(safeId);
+            if (record == null) {
+                throw new BridgeException(404, "Not Found", "ATTACHMENT_NOT_FOUND", "Attachment not found");
+            }
+            byte[] plaintext = store.getAttachmentBlob(safeId);
+            if (plaintext == null) {
+                plaintext = downloadAndDecryptAttachment(record);
+                store.putAttachmentBlob(safeId, plaintext);
+            }
+            return new JSONObject()
+                .put("ok", true)
+                .put("attachment", record.toPublicJson(true))
+                .put("dataBase64", Base64.getEncoder().encodeToString(plaintext));
+        }
+
+        byte[] downloadAndDecryptAttachment(SignalEncryptedStore.AttachmentRecord record) throws BridgeException {
+            if (record.keyBase64() == null || record.digestBase64() == null) {
+                throw new BridgeException(502, "Bad Gateway", "ATTACHMENT_METADATA_INCOMPLETE", "Attachment missing E2EE key or digest");
+            }
+            byte[] key64;
+            byte[] digest32;
+            try {
+                key64 = Base64.getDecoder().decode(record.keyBase64());
+                digest32 = Base64.getDecoder().decode(record.digestBase64());
+            } catch (IllegalArgumentException invalid) {
+                throw new BridgeException(502, "Bad Gateway", "ATTACHMENT_METADATA_INCOMPLETE", "Corrupt attachment key or digest");
+            }
+            byte[] ciphertext;
+            try {
+                ciphertext = cdnClient.download(
+                    record.cdnNumber(),
+                    record.cdnKey(),
+                    record.cdnId(),
+                    SignalAttachmentCrypto.MAX_CIPHERTEXT_BYTES
+                );
+            } catch (IOException failed) {
+                throw new BridgeException(
+                    502,
+                    "Bad Gateway",
+                    "ATTACHMENT_DOWNLOAD_FAILED",
+                    failed.getMessage() == null ? "Signal CDN download failed" : failed.getMessage()
+                );
+            }
+            try {
+                return SignalAttachmentCrypto.decrypt(
+                    ciphertext,
+                    key64,
+                    digest32,
+                    record.size(),
+                    SignalAttachmentCrypto.MAX_DOWNLOAD_PLAINTEXT_BYTES
+                );
+            } catch (GeneralSecurityException | IllegalArgumentException invalid) {
+                throw new BridgeException(
+                    502,
+                    "Bad Gateway",
+                    "ATTACHMENT_DECRYPT_FAILED",
+                    invalid.getMessage() == null ? "Attachment integrity or decryption failed" : invalid.getMessage()
+                );
+            }
+        }
+
+        UploadedAttachmentBundle prepareAndUploadAttachments(
+            List<OutboundAttachment> attachments,
+            UploadFormProvider uploadFormProvider
+        ) throws BridgeException {
+            long totalRawBytes = 0L;
+            for (OutboundAttachment item : attachments) {
+                if (item == null || item.data() == null || item.data().length == 0) {
+                    throw new BridgeException(400, "Bad Request", "INVALID_ARGUMENT", "Attachment payload must not be empty");
+                }
+                totalRawBytes += item.data().length;
+                if (totalRawBytes > SignalAttachmentCrypto.MAX_MESSAGE_UPLOAD_PLAINTEXT_BYTES) {
+                    throw new BridgeException(413, "Payload Too Large", "PAYLOAD_TOO_LARGE", "Attachments in one message exceed the 4 MiB total");
+                }
+            }
+
+            List<SignalProtoWire.AttachmentPointer> pointers = new ArrayList<>(attachments.size());
+            List<SignalEncryptedStore.AttachmentRecord> records = new ArrayList<>(attachments.size());
+            Map<String, byte[]> plaintextById = new LinkedHashMap<>();
+
+            for (OutboundAttachment item : attachments) {
+                String contentType = (item.contentType() == null || item.contentType().isBlank())
+                    ? "application/octet-stream"
+                    : item.contentType().trim();
+                String safeName = sanitizeOptionalFileName(item.fileName());
+                String safeCaption = (item.caption() == null || item.caption().isBlank()) ? null : item.caption().trim();
+                SignalAttachmentCrypto.EncryptedAttachment encrypted;
+                try {
+                    encrypted = SignalAttachmentCrypto.encrypt(item.data());
+                } catch (GeneralSecurityException | IllegalArgumentException failed) {
+                    throw new BridgeException(500, "Internal Server Error", "ATTACHMENT_ENCRYPT_FAILED", failed.getMessage());
+                }
+
+                SignalAttachmentCdnClient.UploadResult uploaded;
+                try {
+                    SignalAttachmentCdnClient.UploadForm form = uploadFormProvider.fetchUploadForm();
+                    uploaded = cdnClient.upload(form, encrypted.ciphertext());
+                } catch (IOException failed) {
+                    throw new BridgeException(
+                        502,
+                        "Bad Gateway",
+                        "ATTACHMENT_UPLOAD_FAILED",
+                        failed.getMessage() == null ? "Signal CDN attachment upload failed" : failed.getMessage()
+                    );
+                }
+
+                SignalProtoWire.AttachmentPointer pointer = new SignalProtoWire.AttachmentPointer(
+                    uploaded.cdnId(),
+                    uploaded.cdnKey(),
+                    uploaded.cdnNumber(),
+                    contentType,
+                    encrypted.key(),
+                    encrypted.plaintextSize(),
+                    encrypted.digest(),
+                    safeName,
+                    0,
+                    Math.max(0, item.width()),
+                    Math.max(0, item.height()),
+                    safeCaption,
+                    uploaded.uploadTimestamp()
+                );
+                String attId = "att_" + UUID.randomUUID().toString().replace("-", "");
+                SignalEncryptedStore.AttachmentRecord record = new SignalEncryptedStore.AttachmentRecord(
+                    attId,
+                    contentType,
+                    safeName,
+                    encrypted.plaintextSize(),
+                    Math.max(0, item.width()),
+                    Math.max(0, item.height()),
+                    safeCaption,
+                    uploaded.cdnNumber(),
+                    uploaded.cdnKey(),
+                    uploaded.cdnId(),
+                    Base64.getEncoder().encodeToString(encrypted.key()),
+                    Base64.getEncoder().encodeToString(encrypted.digest()),
+                    uploaded.uploadTimestamp()
+                );
+                pointers.add(pointer);
+                records.add(record);
+                plaintextById.put(attId, item.data());
+            }
+            return new UploadedAttachmentBundle(pointers, records, plaintextById);
+        }
+
+        private SignalAttachmentCdnClient.UploadForm requestUploadForm(AuthenticatedChatConnection conn) throws IOException {
+            String[] endpoints = new String[] { "/v4/attachments/form/upload", "/v3/attachments/form/upload" };
+            int[] defaultCdns = new int[] { 3, 2 };
+            IOException lastFailure = null;
+            for (int i = 0; i < endpoints.length; i++) {
+                try {
+                    ChatConnection.Request req = new ChatConnection.Request(
+                        "GET",
+                        endpoints[i],
+                        Collections.emptyMap(),
+                        null,
+                        NETWORK_OP_TIMEOUT_MS
+                    );
+                    ChatConnection.Response resp = conn.send(req).get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                    if (resp.status() == 404 && i + 1 < endpoints.length) {
+                        continue;
+                    }
+                    if (resp.status() < 200 || resp.status() >= 300) {
+                        lastFailure = new IOException("Signal upload form request failed with HTTP " + resp.status());
+                        continue;
+                    }
+                    JSONObject json = new JSONObject(new String(resp.body(), StandardCharsets.UTF_8));
+                    return SignalAttachmentCdnClient.parseUploadForm(defaultCdns[i], json);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new IOException("Interrupted requesting Signal attachment upload form", interrupted);
+                } catch (Exception failed) {
+                    lastFailure = new IOException("Failed requesting Signal attachment upload form", failed);
+                }
+            }
+            throw lastFailure != null ? lastFailure : new IOException("Signal attachment upload form unavailable");
+        }
+
+        private JSONObject deliverEncryptedMessage(String chatId, String text, List<OutboundAttachment> attachments)
+            throws BridgeException, JSONException {
             SignalEncryptedStore.AccountState acct = store.account();
             if (acct == null || !acct.isLinked()) {
                 throw new BridgeException(409, "Conflict", "NOT_LINKED", "Signal account is not linked");
@@ -688,14 +1019,23 @@ public final class SignalClientEngine {
                 );
             }
 
+            final AuthenticatedChatConnection activeConn = conn;
+            UploadedAttachmentBundle uploaded = attachments.isEmpty()
+                ? new UploadedAttachmentBundle(List.of(), List.of(), Map.of())
+                : prepareAndUploadAttachments(attachments, () -> requestUploadForm(activeConn));
+
             long timestamp = System.currentTimeMillis();
-            byte[] paddedContent = SignalProtoWire.padMessage(SignalProtoWire.encodeTextDataContent(text, timestamp));
+            String safeText = text == null ? "" : text;
+            String wireBody = safeText.isEmpty() && !uploaded.pointers().isEmpty() ? null : safeText;
+            byte[] paddedContent = SignalProtoWire.padMessage(
+                SignalProtoWire.encodeDataContent(wireBody, timestamp, uploaded.pointers())
+            );
             SignalProtocolAddress localAddress = new SignalProtocolAddress(acct.aci(), acct.deviceId());
 
             try {
                 List<Integer> targetDevices = store.getAllDeviceSessionIds(recipientServiceId.toServiceIdString());
                 if (targetDevices.isEmpty()) {
-                    AuthKeysService keysService = new AuthKeysService(conn);
+                    AuthKeysService keysService = new AuthKeysService(activeConn);
                     RequestResult<Pair<IdentityKey, List<PreKeyBundle>>, ?> preKeysResult = keysService
                         .getPreKeys(recipientServiceId, DeviceSpecifier.AllDevices.INSTANCE)
                         .get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -722,7 +1062,7 @@ public final class SignalClientEngine {
                     outbound.add(new SingleOutboundMessage<>(targetDeviceId, remoteRegId, encrypted));
                 }
 
-                AuthMessagesService messagesService = new AuthMessagesService(conn);
+                AuthMessagesService messagesService = new AuthMessagesService(activeConn);
                 RequestResult<?, ?> sendResult = messagesService
                     .sendMessage(recipientServiceId, timestamp, outbound, false, false)
                     .get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
@@ -731,14 +1071,19 @@ public final class SignalClientEngine {
                 }
 
                 sendSyncCopyToOwnDevicesQuietly(
-                    conn,
+                    activeConn,
                     acct,
                     localAddress,
                     recipientServiceId.toServiceIdString(),
                     existingChat != null ? existingChat.number() : null,
-                    text,
-                    timestamp
+                    wireBody,
+                    timestamp,
+                    uploaded.pointers()
                 );
+
+                for (Map.Entry<String, byte[]> entry : uploaded.plaintextById().entrySet()) {
+                    store.putAttachmentBlob(entry.getKey(), entry.getValue());
+                }
 
                 String targetChatId = existingChat != null ? existingChat.id() : recipientServiceId.toServiceIdString();
                 SignalEncryptedStore.MessageRecord saved = store.recordMessage(
@@ -751,14 +1096,15 @@ public final class SignalClientEngine {
                     acct.aci(),
                     "You",
                     "outbound",
-                    text,
+                    safeText,
                     timestamp,
-                    true
+                    true,
+                    uploaded.records()
                 );
                 return new JSONObject()
                     .put("ok", true)
                     .put("sent", true)
-                    .put("message", saved.toJson());
+                    .put("message", store.toPublicMessageJson(saved));
             } catch (BridgeException known) {
                 throw known;
             } catch (InterruptedException interrupted) {
@@ -777,13 +1123,14 @@ public final class SignalClientEngine {
             String recipientAci,
             String recipientE164,
             String text,
-            long timestamp
+            long timestamp,
+            List<SignalProtoWire.AttachmentPointer> pointers
         ) {
             try {
                 List<Integer> ownDevices = store.getAllDeviceSessionIds(acct.aci());
                 if (ownDevices.isEmpty()) return;
                 byte[] syncPadded = SignalProtoWire.padMessage(
-                    SignalProtoWire.encodeSyncSentContent(recipientAci, recipientE164, text, timestamp)
+                    SignalProtoWire.encodeSyncSentContent(recipientAci, recipientE164, text, timestamp, pointers)
                 );
                 List<SingleOutboundMessage<CiphertextMessage>> syncOutbound = new ArrayList<>();
                 for (int ownDeviceId : ownDevices) {

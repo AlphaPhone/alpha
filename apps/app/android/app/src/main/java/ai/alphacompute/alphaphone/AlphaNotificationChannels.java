@@ -44,11 +44,41 @@ final class AlphaNotificationChannels {
   return channel;
  }
 
+ static String deduplicateTitlePrefix(CharSequence title, CharSequence text) {
+  if (text == null) return null;
+  String rawText = text.toString().trim();
+  if (title == null || rawText.isEmpty()) return rawText;
+  String rawTitle = title.toString().trim();
+  if (rawTitle.isEmpty()) return rawText;
+  String lowerText = rawText.toLowerCase(java.util.Locale.US);
+  String lowerTitle = rawTitle.toLowerCase(java.util.Locale.US);
+  String stripped = null;
+  if (lowerText.startsWith(lowerTitle + " is ") && rawText.length() > rawTitle.length() + 4) {
+   stripped = rawText.substring(rawTitle.length() + 4).trim();
+  } else if (lowerText.startsWith(lowerTitle + " ") && rawText.length() > rawTitle.length() + 1) {
+   stripped = rawText.substring(rawTitle.length() + 1).trim();
+  }
+  if (stripped == null || stripped.isEmpty()) return rawText;
+  if (stripped.endsWith(".") && stripped.indexOf('.') == stripped.length() - 1) {
+   stripped = stripped.substring(0, stripped.length() - 1).trim();
+  }
+  if (stripped.isEmpty()) return rawText;
+  return Character.toUpperCase(stripped.charAt(0)) + stripped.substring(1);
+ }
+
  static Notification configureAgentStatusNotification(Context context, Notification base) {
   Notification.Builder builder = Notification.Builder.recoverBuilder(context, base)
    .setCategory(Notification.CATEGORY_SERVICE)
    .setVisibility(Notification.VISIBILITY_SECRET)
    .setLocalOnly(true);
+  if (base.extras != null) {
+   CharSequence title = base.extras.getCharSequence(Notification.EXTRA_TITLE);
+   CharSequence text = base.extras.getCharSequence(Notification.EXTRA_TEXT);
+   String normalized = deduplicateTitlePrefix(title, text);
+   if (normalized != null && (text == null || !normalized.equals(text.toString()))) {
+    builder.setContentText(normalized);
+   }
+  }
   if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
    builder.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED);
   }

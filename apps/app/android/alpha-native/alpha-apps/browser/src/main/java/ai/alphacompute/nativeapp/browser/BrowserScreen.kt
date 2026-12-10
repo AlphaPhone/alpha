@@ -11,10 +11,13 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -54,7 +57,6 @@ import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -76,6 +78,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -118,7 +121,6 @@ fun BrowserScreen(
     onFindNext: (Boolean) -> Unit,
     onCloseFindInPage: () -> Unit,
     onDismissBanner: () -> Unit,
-    onDismissAskAlphaFallback: () -> Unit,
     onCoverChanged: (Any, Boolean) -> Unit,
 ) {
     val activeTab = uiState.activeTab
@@ -326,24 +328,10 @@ fun BrowserScreen(
                 )
             }
         }
-        BrowserSheet.ASK_ALPHA_FALLBACK -> {
-            ModalBottomSheet(
-                onDismissRequest = onDismissAskAlphaFallback,
-                containerColor = colors.surfaceContainerLow,
-                contentColor = colors.onSurface,
-            ) {
-                AskAlphaFallbackSheetContent(
-                    title = uiState.askAlphaPageTitle,
-                    url = uiState.askAlphaPageUrl,
-                    isLoading = uiState.askAlphaLoading,
-                    replyText = uiState.askAlphaReply?.text,
-                    modelLabel = uiState.askAlphaReply?.modelLabel,
-                    onDismiss = onDismissAskAlphaFallback,
-                )
-            }
-        }
     }
 }
+
+internal val BROWSER_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
 
 @Composable
 private fun BrowserBottomChrome(
@@ -361,6 +349,8 @@ private fun BrowserBottomChrome(
 ) {
     val colors = MaterialTheme.colorScheme
     val focusManager = LocalFocusManager.current
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     val isPrivate = activeTab?.isPrivate == true
     val displayValue = if (uiState.isEditingOmnibox) {
         uiState.omniboxText
@@ -369,7 +359,9 @@ private fun BrowserBottomChrome(
     }
 
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = if (imeVisible) 0.dp else BROWSER_ASK_ALPHA_DOCK_CLEARANCE),
         color = colors.background,
         tonalElevation = 0.dp,
     ) {
@@ -1351,69 +1343,5 @@ private fun MenuActionRow(
             style = MaterialTheme.typography.bodyLarge,
             color = if (destructive) colors.error else colors.onSurface,
         )
-    }
-}
-
-@Composable
-private fun AskAlphaFallbackSheetContent(
-    title: String,
-    url: String,
-    isLoading: Boolean,
-    replyText: String?,
-    modelLabel: String?,
-    onDismiss: () -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
-            .padding(bottom = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = colors.primary)
-            Text("Ask Alpha", style = MaterialTheme.typography.titleLarge, color = colors.onSurface)
-        }
-        Text(
-            text = title.ifBlank { url },
-            style = MaterialTheme.typography.titleSmall,
-            color = colors.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        Text(
-            text = url,
-            style = MaterialTheme.typography.bodySmall,
-            color = colors.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        HorizontalDivider(color = colors.outlineVariant)
-        if (isLoading) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                modifier = Modifier.padding(vertical = 12.dp),
-            ) {
-                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.primary)
-                Text("Analyzing page context...", style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
-            }
-        } else if (!replyText.isNullOrBlank()) {
-            Text(text = replyText, style = MaterialTheme.typography.bodyMedium, color = colors.onSurface)
-            if (!modelLabel.isNullOrBlank()) {
-                Text(text = modelLabel, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
-            }
-        }
-        Button(
-            onClick = onDismiss,
-            modifier = Modifier.align(Alignment.End),
-            colors = ButtonDefaults.buttonColors(containerColor = colors.primary, contentColor = colors.onPrimary),
-        ) {
-            Text("Done")
-        }
     }
 }

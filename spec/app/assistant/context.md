@@ -550,14 +550,22 @@ does not admit the activity for actions.
 Nothing hidden is described: not what is not drawn, what a page or sheet
 covers, the Home screen behind an open view, the content of a frame from
 another origin (a frame of Alpha's own adds only its visible text) or of a
-native surface that provides no app-owned screen description. On the native
-Notes list and editor, the elected Alpha assistant and Notes verify each
+native surface that provides no app-owned screen description. The signed
+standalone Inbox describes **Sign in to Alpha** while its empty signed-out
+landing is in front. This offer carries no action handles and retires when
+search, Account or another view covers or replaces the landing. The owner
+opens sign-in directly.
+
+On the native Notes list and editor, the elected Alpha assistant and Notes verify each
 other's app identity and signer. The list offers its search, layout and
 New note controls. Native Notes, Phone Recents and Contacts, and the
-native Messages list offer **Clear search** when the drawn field holds
-text and the clear button is fully visible. The press uses the owner's
-clear handler and confirms after the same field draws empty and the
-button disappears. The offer carries the label and omits the query.
+native Messages list offer their search field while it is fully visible.
+A fill uses the owner's query handler and confirms when the same field
+draws the exact query on the current list. They offer **Clear search**
+when the drawn field holds text and the clear button is fully visible.
+The press uses the owner's clear handler and confirms after the same
+field draws empty and the button disappears. The offer carries the
+label and omits the query.
 Ask Alpha can use **Open note in position 2** for a
 saved note with content when its whole card is visible and unobstructed.
 Positions count the entire filtered list, with pinned notes first. Ask
@@ -597,16 +605,30 @@ pre-call Keypad offers its enabled fixed digits and symbols and Backspace
 when shown. A press changes only its local draft through the same handler as the owner's
 tap. The number readout, T9 matches, search values, contact records, and
 live-call and review surfaces stay on the phone. Native Messages offers
-its list search and the button that opens the new conversation. The new
-conversation offers the recipient and phone number draft fields and Cancel.
-While its Message (optional) field is drawn, Ask Alpha can fill that field
-after review. The receipt follows the requested text appearing in the same
-draft without changing the recipient or number. Start stays with the owner.
-A conversation offers Back and its Text message or RCS message field.
+its list search and the drawn Start chat button. Start chat confirms when
+the new conversation dialog is drawn. The dialog offers Recipient, Phone
+number, Message (optional) and Cancel when each control is drawn. Filling
+Message (optional) requires review. A fill confirms after its own mounted
+field shows the requested text in the same draft. The other draft fields
+keep their text. Cancel confirms after that dialog closes and the same
+filtered list is drawn. Start stays with the owner.
+A fully visible, already-read conversation in the native Messages list
+can offer **Open conversation in position N**. The position counts the
+whole filtered conversation list from the top, including rows Ask Alpha
+cannot open. Only ordinary conversations from the phone's allowed
+message list qualify. The press opens the exact drawn row without marking
+messages read or sending anything and confirms when its conversation
+draws. The screen offer and the context of that opening share no sender,
+address, thread identifier or message content. Verification conversations
+stay hidden. Back from that opening confirms after the conversation
+closes and the same filtered list draws again.
+A conversation offers Back and its own fully visible Text message or RCS message field.
 Both require review because leaving or replacing the draft can discard
-unsent text. The review shows what the owner asked to fill. The phone fills
-only the current draft after approval. The attachment sheet, a different
-dialog, or a verification-code conversation withholds the whole offer.
+unsent text. The review shows what the owner asked to fill. After approval,
+the fill confirms when that same reply field draws the exact requested text,
+including line breaks. It leaves the reply unsent and the phone's messages
+unchanged. The attachment sheet, a different dialog, or a verification-code
+conversation withholds the whole offer.
 It shares no address, typed value, conversation content, attachment, or send
 control.
 The packaged WebView Notes app can report the visible list heading and its public header
@@ -990,10 +1012,17 @@ the active screen, Core requires visible text or labeled controls from the
 current visit, or a permitted visual description of that screen. An app name
 alone is insufficient. When a signed app has a current offer, Core answers
 an explicit screen read on the phone using the offer's visible text,
-labels and public control states. It keeps the values attached to field
-controls, Android action handles and the prompt out of the answer. With no
-current evidence, Core answers locally that the screen is unavailable or
-asks the owner to turn on See screen. It does
+labels and public control states, including while the resident is unavailable.
+Named presses and fills still need the live resident and the current offer.
+Core keeps the values attached to field
+controls, Android action handles and the prompt out of the answer. In a
+supported external Android app, an explicit read briefly exposes the
+underlying app while **See screen** is on. Core reads the current visible
+text and labeled controls only after the original primary app window has
+focus again and the same sheet visit is still allowed. The answer stays
+local and keeps editable values, cached page addresses, and accessibility
+handles out. With no current evidence, Core answers locally
+that the screen is unavailable or asks the owner to turn on See screen. It does
 not use a previous screen from the conversation to answer the request.
 The launcher handles the same explicit request in its composer and in Talk,
 including “What do you see on screen?” and “What controls are visible?”
@@ -1134,14 +1163,41 @@ pure def statesSensitive(sensitive: bool, shown: ScreenView): bool = sensitive o
 pure def lawAWithheldViewIsStatedSensitive(sensitive: bool): bool = statesSensitive(sensitive, WithheldView)
 ```
 
+### The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear
+
+The overlay never adds an Alpha app's picture or identifies that app from its
+screenshot context on its own. The owner can choose Screen in the composer to
+attach a picture. Android must observe the same clear, unblocked app before
+and after taking it. If either observation is missing, the target changes or
+capture returns no usable picture, no picture is attached. A successful
+choice adds just that picture from this source, without the app's name.
+Other attachments already chosen stay in the draft.
+
+```quint
+type OwnedScreenSource = ImplicitScreen | ComposerScreen
+type OwnedScreenPart = NoOwnedScreen | ChosenPictureWithoutAppName
+
+pure def ownedScreenPart(source: OwnedScreenSource, sameClearBefore: bool, captured: bool, sameClearAfter: bool): OwnedScreenPart =
+  if (source == ComposerScreen and sameClearBefore and captured and sameClearAfter) ChosenPictureWithoutAppName else NoOwnedScreen
+
+pure def lawAnOwnedScreenAddsNothingImplicitly(before: bool, captured: bool, after: bool): bool =
+  ownedScreenPart(ImplicitScreen, before, captured, after) == NoOwnedScreen
+
+pure def lawAnOwnedScreenChoiceSendsOnlyItsCapturedPicture(before: bool, captured: bool, after: bool): bool =
+  (ownedScreenPart(ComposerScreen, before, captured, after) == ChosenPictureWithoutAppName) == (before and captured and after)
+```
+
 ### A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review
 
 The phone declares `screen.control.v1`, and the agent proposes a
 `screen_press` or a `screen_fill` that names a control by the label the
 turn's description gave it
 (eliza's device operations, `spec/agent/deviceActions/operations.md`
-there, has the rule the agent and the phone share). The phone finds the control again on
-the screen as it is now, by the same reading and the same matching, and
+there, has the rule the agent and the phone share). A direct proposal has
+the same owner message identifier as the reply that offered it. The phone
+passes that identifier to Eliza's executor, so actions in the same reply
+share its execution limit. The phone finds the control again on the
+screen as it is now, by the same reading and the same matching, and
 does nothing when the label names none or several, when the control is
 disabled, on a sensitive or withheld view, or once the owner's request or
 the described screen visit is no longer current. The phone binds the control

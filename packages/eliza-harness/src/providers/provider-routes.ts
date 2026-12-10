@@ -76,7 +76,12 @@ class InvalidJsonError extends Error {
 }
 
 const standaloneHostNote = /^Note from the agent host(?:, not the person)?: /u;
-const ownerWords = (text: string) => text.split(/(?:^|\n+)Note from the agent host\b/u, 1)[0].trimEnd();
+const pathEMessageTimestamp = /^\[message_at=[^\]]*\]\s*/u;
+const ownerWords = (text: string) =>
+  text
+    .replace(pathEMessageTimestamp, "")
+    .split(/(?:^|\n+)(?:Note from the agent host\b|\[(?:ctx\b|mode=|turn\b))/u, 1)[0]
+    .trimEnd();
 const repeated = (said: string) => `[answer] You said: ${ownerWords(said)}`;
 
 const uniformTools = (tools: readonly Tool[]): Tool[] =>
@@ -367,7 +372,10 @@ export async function startProvider(
     if (reply.kind === "tool" && reply.descriptionIncludes !== undefined) {
       const tools = input.tools as readonly Tool[] | undefined;
       const description = tools?.find((tool) => tool.function.name === reply.name)?.function.description;
-      if (!description?.includes(reply.descriptionIncludes)) {
+      const discovered = reply.name === "run_action"
+        ? messages.filter(({ role }) => role === "tool").map(({ content }) => (typeof content === "string" ? content : JSON.stringify(content))).join("\n")
+        : undefined;
+      if (!description?.includes(reply.descriptionIncludes) && !discovered?.includes(reply.descriptionIncludes)) {
         return json(outgoing, 400, { error: { message: `${reply.name} did not offer the expected instructions.` } });
       }
     }

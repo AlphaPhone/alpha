@@ -156,10 +156,10 @@ function scratch(files: Record<string, string>): string {
   }
   return root;
 }
-/** `root`, starting with its own copies of the tool runs earlier selftests kept, each as old as its last use, and leaving its own for later ones: only for a test that does not observe a tool running. */
-function shared(root: string): string {
-  sharing.add(root);
-  keepRuns(STORE, path.join(root, ".spec-cache"), SHARED_BACKDATE_MS);
+/** A scratch project with copies of the store's tool runs. Projects using the suite store leave their own runs for later tests. Only for tests that do not observe a tool running. */
+function shared(root: string, store = STORE): string {
+  if (store === STORE) sharing.add(root);
+  keepRuns(store, path.join(root, ".spec-cache"), SHARED_BACKDATE_MS);
   return root;
 }
 /** A scratch project whose specs are the named fixtures, with their proof files, each changed by `edit` if it is given. */
@@ -1013,6 +1013,20 @@ pure def sometimesMarked(n: int): bool = n == -1`);
     assert.deepEqual(alive(), [], "no worker outlives the process that started it");
   });
 
+  test("a program in the only command slot can start its child while the next worker waits", { skip: process.platform !== "linux" }, async () => {
+    const root = scratch({
+      "run.ts": read("vibestack/run.ts").replace(/^const SLOTS = .*;$/m, "const SLOTS = 1;"),
+      "memory.ts": read("vibestack/memory.ts").replace('limitedLevels(read("/proc/self/cgroup") ?? "", read)', 'limitedLevels("0::/", read, path.join(import.meta.dirname, "group"))'),
+      "remote/project.ts": read("vibestack/remote/project.ts"),
+      "scenario.mjs": read("vibestack/fixtures/nested-memory.mjs"),
+      "group/memory.max": String(1536 * 1024 ** 2),
+      "group/memory.current": "0",
+      "memory/peaks.json": JSON.stringify({ parent: 16 * 1024 ** 2, queued: 520 * 1024 ** 2, child: 520 * 1024 ** 2 }),
+    });
+    const result = await exec(process.execPath, ["scenario.mjs"], root, { ...process.env, VIBESTACK_MEMORY_DIR: path.join(root, "memory"), XDG_CACHE_HOME: path.join(root, "cache") });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+  });
+
   test("a check that is interrupted, or that exits, ends each tool it started and what the tool started, in its process group or out of it, as it ends a tool that writes too much", { skip: process.platform === "win32" }, async () => {
     const root = scratch({
       "short-watchdog.ts": read("vibestack/run.ts")
@@ -1384,7 +1398,7 @@ pure def sometimesSubmitted(j: Job): bool = j.stage == Pending`);
   });
 
   test("a run of a tool is remembered under the version of what it holds, recorded with the digest of the code that decides it", () => {
-    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "24d25143f01bf3422dd5be6a7fec5ed27c79fffdee169dc052f74ecea3417c1c" },
+    assert.deepEqual({ ANSWERS, code: answeringCode() }, { ANSWERS: 2, code: "982daf7785186e3735c3d173deb2eb3f18caf4be05745e3d5463674c72d71285" },
       "the code that decides what a kept run of a tool holds changed (cache.ts, `answeringCode`): raise ANSWERS in action.ts if what a kept run holds changed, and either way record its digest here");
   });
 }
@@ -1750,6 +1764,77 @@ function eachCheckD() {
       }), /tool installation changed/);
     `], left.root);
     assert.equal(publication.status, 0, publication.stderr);
+    const hardlinked = install("first");
+    fs.symlinkSync("cli.cjs", path.join(hardlinked.root, "node_modules/@informalsystems/quint/linked-cli.cjs"));
+    const managerFile = path.join(hardlinked.root, "node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js");
+    fs.mkdirSync(path.dirname(managerFile), { recursive: true });
+    fs.writeFileSync(managerFile, 'export const QUINT_EVALUATOR_VERSION = "0.1.0";\n');
+    const quintHome = scratch({ "rust-evaluator-0.1.0/quint_evaluator": "#!/bin/sh\nexit 0\n" });
+    fs.chmodSync(path.join(quintHome, "rust-evaluator-0.1.0/quint_evaluator"), 0o755);
+    const xdgCache = scratch({});
+    const peerDir = scratch({});
+    for (const pass of ["fresh", "warm"] as const) {
+      const linkRun = await exec(process.execPath, ["--input-type=module", "--eval", `
+        import assert from "node:assert/strict";
+        import fs from "node:fs";
+        import path from "node:path";
+        import { entry, installedProgram, recall, steady, store } from "./vibestack/cache.ts";
+        import { installedEvaluator, stampsMatchRestored } from "./vibestack/installed.ts";
+        import { formatStamp } from "./vibestack/run.ts";
+        import { sameFiles } from "./vibestack/toolchain.ts";
+        const memory = { root: ".", fresh: false, used: new Set() };
+        const source = fs.realpathSync("node_modules/@informalsystems/quint/cli.cjs");
+        const manager = fs.realpathSync("node_modules/@informalsystems/quint/dist/src/rust/binaryManager.js");
+        const peerDir = ${JSON.stringify(peerDir)};
+        const item = await entry(".", "action", ${JSON.stringify(`hardlink-${pass}`)}, { key: ${JSON.stringify(pass)} });
+        const evaluator = installedEvaluator(".");
+        assert.ok(evaluator);
+        await steady(async () => {
+          const program = installedProgram(".", "quint");
+          assert.ok(program.id);
+          store(memory, item, ${JSON.stringify(`ok-${pass}`)}, { program, began: performance.now() });
+          const peerCli = path.join(peerDir, ${JSON.stringify(`peer-cli-${pass}.cjs`)});
+          const peerMgr = path.join(peerDir, ${JSON.stringify(`peer-mgr-${pass}.js`)});
+          fs.linkSync(source, peerCli);
+          fs.linkSync(manager, peerMgr);
+          assert.equal(evaluator.unchanged(), true, "a hardlink ctime bump on binaryManager.js keeps the evaluator unchanged");
+        });
+        assert.equal(recall(memory, item), ${JSON.stringify(`ok-${pass}`)}, "a hardlink ctime bump on a pnpm store file keeps the program certified");
+        if (${JSON.stringify(pass)} === "warm") {
+          const original = installedProgram(".", "quint");
+          assert.ok(original.id);
+          const previous = fs.statSync(source, { bigint: true });
+          const peerCli = path.join(peerDir, "peer-cli-tamper.cjs");
+          fs.linkSync(source, peerCli);
+          await assert.rejects(steady(async () => {
+            installedProgram(".", "quint");
+            fs.chmodSync(source, 0o700);
+          }), /tool installation changed/);
+          const current = fs.statSync(source, { bigint: true });
+          const sameTick = formatStamp({ ...current, mode: previous.mode });
+          assert.equal(sameFiles([[source, sameTick]], []), false, "a mode change is observed even within one filesystem timestamp");
+          const actual = formatStamp(current);
+          const restored = { ...current, ino: current.ino + 1n };
+          assert.equal(stampsMatchRestored(formatStamp(restored), actual), true);
+          assert.equal(stampsMatchRestored(formatStamp({ ...restored, mode: previous.mode }), actual), false);
+          assert.equal(sameFiles([[source, actual.split(":").slice(0, 5).join(":")]], []), false, "historical stamps must reobserve permissions");
+          const executable = installedProgram(".", "quint");
+          assert.ok(executable.id);
+          assert.notEqual(executable.id, original.id, "a changed source mode selects a new installation");
+          assert.equal(fs.statSync(executable.isolated.entry).mode & 0o700, 0o700);
+          const linked = path.join(path.dirname(executable.isolated.entry), "linked-cli.cjs");
+          assert.equal(fs.realpathSync(linked), fs.realpathSync(executable.isolated.entry));
+          assert.equal(fs.statSync(linked).mode & 0o700, 0o700);
+          fs.chmodSync(source, Number(previous.mode & 0o777n));
+          assert.equal(installedProgram(".", "quint").id, original.id);
+          const eval2 = installedEvaluator(".");
+          assert.ok(eval2);
+          fs.appendFileSync(manager, "// edited\\n");
+          assert.equal(eval2.unchanged(), false, "editing binaryManager.js invalidates the evaluator");
+        }
+      `], hardlinked.root, { ...process.env, CI: "true", QUINT_HOME: quintHome, XDG_CACHE_HOME: xdgCache });
+      assert.equal(linkRun.status, 0, linkRun.stderr);
+    }
     const results = [];
     for (const selection of ["left", "right"]) {
       const project = install("first", selection);
@@ -2626,13 +2711,11 @@ pure def selected(which: bool): Set[Field] = {
 }
 
 function eachCheckB() {
-  test("lists, nested helpers, an imported library, laws, step rules and the proof ledger work together", async () => {
+  test("lists, nested helpers, an imported library, laws and step rules work together", async () => {
     const shop = (edit?: (files: Record<string, string>) => void) => fixtures(["lib", "shop"], edit);
     const plainRoot = shop();
-    const recorded = shop((f) => { f["src/count.ts"] = 'import { type Cart } from "../gen/shop.ts";\n//@ pure\nexport function count(c: Cart): number {\n  //@ ensures \\result === c.count\n  return c.count;\n}\n'; });
-    const [plain, recording, wrongStep, wrongLaw, importsMachine, circle] = await Promise.all([
+    const [plain, wrongStep, wrongLaw, importsMachine, circle] = await Promise.all([
       run(plainRoot),
-      run(recorded, "unproved"),
       run(shop((f) => { f["spec/shop.md"] = f["spec/shop.md"].replace("count: c.count }", "count: c.count - 1 }"); })),
       run(shop((f) => { f["spec/lib.md"] = f["spec/lib.md"].replace("total(List(n)) == n", "total(List(n)) == n + 1"); })),
       run(shop((f) => { f["spec/other.md"] = ruleSpec('import shop.* from "./shop"\npure val two = 2', "Uses a machine", "Other", "Group"); })),
@@ -2644,6 +2727,15 @@ function eachCheckB() {
     // `every` reaches Dafny as a quantifier over the members, as `some` does, not as Std.Collections.Seq.All (print.ts, LIST_HELPERS).
     assert.match(fs.readFileSync(path.join(plainRoot, "gen/proof/shop/shop.dfy"), "utf8"), /\n  !\(\(exists l :: l in c\.lines && !\(\(exists t :: t in l\.tags && \(exists m :: m in c\.lines/);
     assert.match(read("gen/proof/shop/shop.scaffold.dfy", plainRoot), /^lemma (\w+)_ensures\((\w+): Cart(?:, (\w+): \w+)*\)\n(?:  ensures .*\n)+\{\n  if inv\(\2\)(?: && \w+\(.*\))? \{\n    var after := \1\(\2.*\);\n  \}\n\}$/m, plain.text);
+    assert.equal(wrongStep.said("always", /^a step breaks/)?.ok, false, wrongStep.text);
+    assert.equal(wrongLaw.said("always", /^the law .* is false for \{"n":/)?.ok, false, wrongLaw.text);
+    assert.ok(importsMachine.said("model", /is imported under a name/), importsMachine.text);
+    assert.ok(circle.said("model", /import each other in a circle/), circle.text);
+  });
+
+  test("the proof ledger records unproved shop obligations, propagates them to src contracts, and invalidates on spec edits", async () => {
+    const recorded = fixtures(["lib", "shop"], (f) => { f["src/count.ts"] = 'import { type Cart } from "../gen/shop.ts";\n//@ pure\nexport function count(c: Cart): number {\n  //@ ensures \\result === c.count\n  return c.count;\n}\n'; });
+    const recording = await run(recorded, "unproved");
     // Once the unproved obligations are recorded, only the review is left.
     // Hand-written code proved against the shop says that it rests on what is simulated only there.
     assert.match(recording.said("proof", /^spec\/lock\.json: [1-9]\d* added, 0 removed\n/)?.detail ?? "", /^    \+ shop\.ts: /m, recording.text);
@@ -2657,10 +2749,6 @@ function eachCheckB() {
     fs.appendFileSync(path.join(recorded, "spec/lib.md"), `\n### Two\n\n${F}quint\npure val two = 2\n${F}\n`);
     const moved = await run(recorded);
     assert.equal(moved.said("proof", /^shop\.ts: \d+ of \d+ obligations not proved; the \d+ accepted earlier were accepted for another text/)?.ok, false, moved.text);
-    assert.equal(wrongStep.said("always", /^a step breaks/)?.ok, false, wrongStep.text);
-    assert.equal(wrongLaw.said("always", /^the law .* is false for \{"n":/)?.ok, false, wrongLaw.text);
-    assert.ok(importsMachine.said("model", /is imported under a name/), importsMachine.text);
-    assert.ok(circle.said("model", /import each other in a circle/), circle.text);
   });
 
   test("a proof cannot be forged through what an earlier check left in gen/proof", async () => {
@@ -3728,7 +3816,7 @@ for (let i = 0; i < actions; i++) console.log("00:00.00" + i + " click");
       'const task = await toolchainFingerprint();',
       'const proof = await entry(".", "prove", "same obligation", { key: "same obligation" }).then(() => "accepted", (error) => error.message);',
       'console.log(JSON.stringify({ task, proof }));',
-    ].join("\n")], root, { ...process.env, PATH: path.join(root, "without-verifiers") });
+    ].join("\n")], root, { ...process.env, HOME: root, USERPROFILE: root, XDG_CACHE_HOME: path.join(root, "cache"), PATH: path.join(root, "without-verifiers") });
     assert.equal(unavailable.status, 0, unavailable.stderr);
     const omitted = JSON.parse(unavailable.stdout);
     assert.equal(omitted.task.dafny, null);
@@ -5998,12 +6086,13 @@ pure def lawOwn(own: int): bool = shadowOwn(own) == own`));
 
   test("a shared scratch project starts with the tool runs an earlier one kept and runs none of them again, and the copies of the order project carry only the runs it used", async () => {
     const began = Date.now() - 1000;
-    const first = shared(fixtures(["door"]));
+    const first = fixtures(["door"]);
+    const store = path.join(first, "shared-tool-runs");
     assert.deepEqual((await runIsolated(first)).failed, ["review"]);
-    keepRuns(path.join(first, ".spec-cache"), STORE);
-    const second = shared(fixtures(["door"]));
+    keepRuns(path.join(first, ".spec-cache"), store);
+    const second = shared(fixtures(["door"]), store);
     const runs = toolRuns(path.join(first, ".spec-cache")).filter((f) => !unused(first, began).includes(f));
-    assert.ok(runs.length > 0 && runs.every((f) => fs.readFileSync(path.join(second, ".spec-cache", f)).equals(fs.readFileSync(path.join(STORE, f)))), runs.join());
+    assert.ok(runs.length > 0 && runs.every((f) => fs.readFileSync(path.join(second, ".spec-cache", f)).equals(fs.readFileSync(path.join(first, ".spec-cache", f)))), runs.join());
     const again = await runIsolated(second);
     assert.deepEqual(again.failed, ["review"], again.text);
     assert.ok(!fs.existsSync(path.join(second, "gen/traces")) && !["gen", "check", "verify", "audit"].some((ran) => fs.existsSync(path.join(second, "gen/proof/door", ran))), again.text);
@@ -7083,7 +7172,7 @@ function eachCheck() {
     const hasCreateCli = fs.existsSync(createCli);
     const plugin = scratch({});
     if (hasCreateCli) {
-      const scaffolded = spawnSync(process.execPath, [createCli, "probe", "--target", "everything-dev", "--no-install", "--no-dev", "--vibestack-version", "0.0.0"], { cwd: plugin, encoding: "utf8" });
+      const scaffolded = spawnSync(process.execPath, [createCli, "probe", "--target", "everything-dev", "--no-install", "--no-dev", "--vibestack-version", "0.0.0"], { cwd: plugin, encoding: "utf8", env: { ...process.env, CREATE_VIBESTACK_BOS: path.join(project, "packages/create-vibestack/test/fixtures/bos-init-stub.mjs") } });
       assert.equal(scaffolded.status, 0, scaffolded.stderr);
       fs.symlinkSync(scratchModules, path.join(plugin, "probe/node_modules"), "dir");
     }
@@ -7109,7 +7198,7 @@ function eachCheck() {
       checkLint(linted(vibeConfig.replace(options.replace("tseslint }", "tseslint, vibelang }"), `${options.replace("tseslint }", "tseslint, vibelang }")}\n  ignores: ["packages/flows/src/"],`), true, { "packages/flows/package.json": '{"name":"@repo/flows"}\n', "packages/flows/src/greeter.vibe": "" })),
       checkLint(built),
       checkLint(away),
-      hasCreateCli ? checkLint(path.join(plugin, "probe")) : Promise.resolve({ status: "ok" as const, detail: "" }),
+      hasCreateCli ? checkLint(path.join(plugin, "probe")) : Promise.resolve(undefined),
       checkLint(hidden),
       checkLint(unbuilt),
       checkLint(linted(TS_ESLINT_CONFIG_JS, true, nest)),
@@ -7134,7 +7223,7 @@ function eachCheck() {
     const advice = 'apply vibestackConfig from vibestack/eslint to all of the project\'s own code, ignore none of it, and keep the code/*, barrel/*, machine/* and no-console rules at "error" (only the user may loosen the lint)';
     assert.deepEqual([ignoring?.status, ignoring?.detail], ["fail", `apps/app/src/main.ts is ignored by eslint.config.js: ${advice}`], "an ignores entry that covers the project's own code fails, naming the file");
     assert.deepEqual([narrowed?.status, narrowed?.detail], ["fail", "eslint.config.js applies vibestackConfig but its own option leaves out packages/kit/src/index.ts, so its rules for the project's own code never reach it: add \"packages/kit/**\" to vibestackConfig's own option, which names the project's own code (only the user may loosen the lint)"], "an own that leaves a package out fails, naming its file and telling to add its directory to own");
-    assert.deepEqual([everything?.status, ignoredParent?.status, ignoredParent?.detail.startsWith("eslint.config.js lints apps/app/src/main.ts, packages/kit/src/index.ts with no-console off: "), unbuiltOutput?.status], ["ok", "fail", true, "ok"], "a new everything-dev project holds its plugins to the rules, a project inside a directory its parent repository ignores is still judged, and outside git, build output .gitignore leaves out is not the project's own code");
+    assert.deepEqual([everything?.status, ignoredParent?.status, ignoredParent?.detail.startsWith("eslint.config.js lints apps/app/src/main.ts, packages/kit/src/index.ts with no-console off: "), unbuiltOutput?.status], [undefined, "fail", true, "ok"], "a new everything-dev project lints with the shell's Biome (typescript-eslint does not support its TypeScript 7), so doctor has no ESLint config to judge, a project inside a directory its parent repository ignores is still judged, and outside git, build output .gitignore leaves out is not the project's own code");
     assert.deepEqual([nested?.detail, nestedIgnored?.detail], ["code/* and no-console are errors in the 3 source files of the workspace packages", `packages/kit/sub/src/s.ts is ignored by eslint.config.js: ${advice}`], "a file of a package nested in another is asked about and named once");
     assert.match(overridden?.detail ?? "", /^eslint\.config\.js lints apps\/app\/src\/main\.ts, packages\/kit\/src\/index\.ts with code\/secrets, barrel\/no-subpath-imports off and no-console warn: /, "a rule turned off or to a warning after vibestackConfig fails, naming the files it fails together");
     assert.deepEqual([foreign?.status, foreign?.detail.startsWith("eslint.config.js lints apps/app/src/main.ts, packages/kit/src/index.ts with code/comments, code/effects, code/tests, code/secrets, code/hazards, code/console not set: ")], ["fail", true], "a config that does not use vibestackConfig fails");
@@ -7615,6 +7704,9 @@ function eachCheck() {
     fs.mkdirSync(path.join(installed, "node_modules"));
     for (const entry of fs.readdirSync(nodeModules).filter((name) => name !== ".bin"))
       fs.symlinkSync(path.join(nodeModules, entry), path.join(installed, "node_modules", entry), fs.statSync(path.join(nodeModules, entry)).isDirectory() ? "dir" : "file");
+    const driverImport = await exec(process.execPath, ["--input-type=module", "-e",
+      'import assert from "node:assert/strict"; import { effectDriver } from "vibestack/testing/conformance"; assert.equal(typeof effectDriver, "function");'], consumer);
+    assert.equal(driverImport.status, 0, driverImport.stderr);
     const binaries = path.join(consumer, "node_modules/.bin");
     fs.mkdirSync(binaries, { recursive: true });
     fs.symlinkSync(path.join(nodeModules, ".pnpm"), path.join(consumer, "node_modules/.pnpm"), "dir");
@@ -10707,7 +10799,7 @@ await win.close();
   test("vibestack emulate and qa CLI commands audit, capture, verify, plan, record, and invalidate cache", verifyEmulateAndQaCli);
 }
 
-const LANES = process.env.CI ? Math.min(4, os.availableParallelism()) : Math.max(4, Math.min(8, os.availableParallelism()));
+const LANES = process.env.CI ? Math.max(4, Math.min(6, os.availableParallelism() * 2)) : Math.max(4, Math.min(8, os.availableParallelism()));
 const REST_LANES = LANES;
 const SHARDS = {
   [toolShards.a]: () => { eachCheckA(); eachCheckD(); },

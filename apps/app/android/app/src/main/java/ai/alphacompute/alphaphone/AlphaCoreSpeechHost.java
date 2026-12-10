@@ -206,7 +206,7 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
             return false;
         }
 
-        @Override protected void notifyListeners(String eventName, JSObject data, boolean retainUntilConsumed) {
+        @Override protected void deliverPluginEvent(String eventName, JSObject data, boolean retainUntilConsumed) {
             events.accept(eventName, data == null ? new JSONObject() : data);
         }
     }

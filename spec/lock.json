@@ -251,7 +251,7 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "096623addad9",
+        "3ff30f7652f0",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
@@ -271,8 +271,8 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "df89e048401b",
-        "9e7cb041663f",
+        "fdf3953c9e62",
+        "d8183bc3e375",
         "5c5599d3bc0d"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
@@ -320,52 +320,52 @@
       ],
       "Story: Run Alpha's agent on the phone / The page reaches exactly the routes its platform services call, and nothing else": [
         "e9b4c2868127",
-        "874228603524"
+        "c1d7e8f4a1da"
       ],
       "Story: Run Alpha's agent on the phone / Signal's resident account contract reserves its four actions and account routes for Alpha's Signal plugin": [
         "7c2c69d7a621",
-        "eeaf29300808",
-        "88173c85c590"
+        "0db06e4d8922",
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / The local browser can request a private transcription of a reviewed note": [
         "db92a6bc67d0",
         "ff98bb9d4aff",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native speech transport can call the resident recognizer": [
         "dbec7b4f08a1",
         "ab70a2c6afa7",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Android's digest inbox verifies the launch before admitting results": [
         "9d632bdbf825",
         "c468c6340334",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / A browser can confirm only its own recording cleanup": [
         "3585f69a5637",
         "8e2d0eb2311d",
-        "88173c85c590"
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's native channel can verify that a reviewed recording was erased": [
-        "429cf7e30424",
-        "a4c446b61f97",
-        "cbf7f53581cf"
+        "759c8226595b",
+        "156996ac25e9",
+        "52a607529efc"
       ],
       "Story: Run Alpha's agent on the phone / Only Android's native control executor can post UI observations, poll queued operations, submit receipts, or fire native interrupts": [
-        "a0e6594c1123",
+        "ded78383e1ab",
         "bcd1b83a0537",
-        "bf1872961ddb"
+        "010dca89e53a"
       ],
       "Story: Run Alpha's agent on the phone / Only the phone's own review of a recap's Phone Messages can prepare or record it": [
         "a5e5b6d3d0f8",
         "0304fb76fcd3",
-        "33ff433ecf2d"
+        "8ad0662a737b"
       ],
       "Story: Run Alpha's agent on the phone / The page names the query values each gated route can receive": [
-        "484e9c1a508f",
-        "fd74962ed0f6",
-        "88173c85c590"
+        "b5c51c14bbe7",
+        "7772dfc0daf5",
+        "d4214736ec5f"
       ],
       "Story: Run Alpha's agent on the phone / The agent keeps its memory across restarts, without embeddings": [
         "7e7151f98cf5",
@@ -403,12 +403,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "cebf0b7dc552"
+        "afbc32edff64"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "cebf0b7dc552"
+        "afbc32edff64"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
@@ -4297,12 +4297,16 @@
         "e1b8a82e361b"
       ],
       "Story: Let my agent see the screen in front and work its controls / A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": [
-        "bce4a4cd7cc5",
+        "b63783bab47d",
         "357025e750fc",
         "e74ec73b2f8e"
       ],
+      "Story: Let my agent see the screen in front and work its controls / The Android overlay attaches a picture of an Alpha app only when the owner chooses Screen and the same app stays clear": [
+        "0fd349db66e8",
+        "7a8a8092e880"
+      ],
       "Story: Let my agent see the screen in front and work its controls / A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review": [
-        "5ece668f986b",
+        "68667400badc",
         "c64f79cef094",
         "0e43c039a31a"
       ],
@@ -5533,7 +5537,7 @@
         "f572a25ad185"
       ],
       "Story: Open, pick and close tabs / Picking another open tab shows it and uncovers the page": [
-        "e3b0c44298fc",
+        "c4961a88472b",
         "5664e20b0478",
         "f572a25ad185"
       ],
@@ -6997,7 +7001,7 @@
         "6cfb96992678"
       ],
       "Story: Look at an event / An event opens from the rows shown, with what it offers": [
-        "87c6eb2888a9",
+        "3829c6b7dc1e",
         "4d607a2a7ac8",
         "c52489901244"
       ],
@@ -8010,7 +8014,7 @@
         "687d7cf48e9b"
       ],
       "Story: Take photos and videos / The last capture opens in Photos": [
-        "20f3b1676e33",
+        "627a000a5968",
         "621d4e93ad9a",
         "687d7cf48e9b"
       ],
@@ -8113,7 +8117,7 @@
         "0935c4000ef5"
       ],
       "## Story: Manage my alarms": [
-        "b67a70e3af0a"
+        "6749b4a4bf12"
       ],
       "Story: Manage my alarms / Alarms are bounded and keep valid wall times, repeat masks, snooze lengths, and ringing phases": [
         "e3b0c44298fc",
@@ -8322,7 +8326,7 @@
         "b5aaff0965aa"
       ],
       "Story: Track times around the world / Moving a city places it immediately before or after another pinned city without changing the set of cities": [
-        "7e01fecff37b",
+        "7eaa16fefa0f",
         "9e74a79f5153",
         "b5aaff0965aa"
       ],
@@ -8609,7 +8613,7 @@
         "861cd78b9a75"
       ],
       "Story: Look at one contact / Opening a contact reads it from the phone afresh": [
-        "260ef90a3e41",
+        "042ecff79bb8",
         "a2a86cdb4a96",
         "f5885884c91b"
       ],
@@ -8788,51 +8792,51 @@
         "a2ca8fb00661"
       ],
       "## Story: Control a third-party app within an owner-approved lease": [
-        "4e88d1e5bc08"
+        "ad360c93510a"
       ],
       "Story: Control a third-party app within an owner-approved lease / The control state tracks the active capability tier, latest observation, dual-mode bounded lease, single in-flight operation, reconciliation flag, takeover pause, and kill-switch": [
         "e3b0c44298fc",
-        "85c26ca2bc6e"
+        "59be429c0583"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone reports its native control tier, and losing access or privilege revokes any incompatible active lease, releases any virtual display, and halts pending work": [
         "e3b0c44298fc",
         "b95c0cb37bd7",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / Each phone observation advances the snapshot id, reconciles post-interrupt state once clear, preempts in-flight work if the screen turns protected, blocked, or leaves the bound app, and revokes any lease on screen lock": [
         "e3b0c44298fc",
         "2b48220240c6",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / Only the owner may grant a bounded dual-mode lease for a target app while the screen is clear, unblocked, idle, reconciled, and backed by a matching tier": [
         "49ef5737097e",
         "6471b59319b2",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / The agent dispatches one operation at a time only under an active reconciled lease on a clear unblocked screen with no takeover pause, binding the exact live snapshot for every UI operation": [
-        "adf316ab298f",
-        "a31200d2c65e",
-        "7d0968140ce4"
+        "9bff55b077e1",
+        "7d610f6c4848",
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / The phone finishes an in-flight operation only with observed post-action readback for UI steps, and preemption flags state reconciliation before any retry": [
-        "e3b0c44298fc",
-        "cedaf83b5ce2",
-        "7d0968140ce4"
+        "28ddd9e82137",
+        "e20021ef21c3",
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / Detecting sign-in, payment, permission, or ambiguous targets pauses actuation for human takeover, revokes a virtual-display lease while surfacing its job to the foreground, and requires reconciliation before resuming": [
         "51ce2b1886be",
         "e1c00360294a",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / An expired lease is revoked, releases any virtual display, and halts any in-flight operation": [
         "e3b0c44298fc",
         "35b93de69f0a",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Control a third-party app within an owner-approved lease / The kill-switch immediately revokes any active lease, clears any in-flight operation, releases any virtual display, and signals the native bridge and overlay": [
         "e3b0c44298fc",
         "26525490786f",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "## Story: Enforce formal safety guarantees over external app control": [
         "e0805454456c"
@@ -8840,42 +8844,42 @@
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active on a protected screen, while killed, unreconciled, paused for takeover, or without a live control tier": [
         "e3b0c44298fc",
         "219d08307632",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / No operation is ever active over a blocked package, and snapshot-bound operations only run over an allowed foreground app": [
         "b63fbf79ba45",
         "4d0c202fcc11",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every active snapshot-bound operation matches the foreground app and carries a positive snapshot id no newer than the current observation": [
         "e3b0c44298fc",
         "78f5327871be",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / Every lease stays within its operation budget, virtual display mode requires privileged tier and positive display id, and any active operation belongs to the active lease": [
         "e3b0c44298fc",
         "018eb63e61bf",
-        "7d0968140ce4"
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / The kill-switch and takeover pause halt immediately, and every dispatched effect honors exact live snapshot, reconciliation, takeover, dual-mode, lease, and screen safety": [
         "e3b0c44298fc",
-        "5b108edd210b",
-        "7d0968140ce4"
+        "6f68ca5978c8",
+        "6531c3c0e176"
       ],
       "Story: Enforce formal safety guarantees over external app control / Protected screens, blocked apps, stale snapshots, exhausted leases, and engaged kill-switches always refuse dispatch": [
         "e3b0c44298fc",
         "a7cad231e91c",
-        "233a66cf997c"
+        "a33863e23aca"
       ],
-      "Story: Enforce formal safety guarantees over external app control / Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and a UI step completes only with observed readback": [
+      "Story: Enforce formal safety guarantees over external app control / Unreconciled interrupts and takeover pauses refuse dispatch, a virtual display needs the privileged tier, and completing a UI step requires observed readback and verification for named presses and text entry": [
         "e3b0c44298fc",
-        "f4232126a54a",
-        "ad9931ca906f"
+        "d8c517876370",
+        "2a4836c924d5"
       ],
       "Story: Enforce formal safety guarantees over external app control / The model can dispatch foreground and virtual-display actions, launch before foregrounding, pause and resume human takeover, exhaust a lease, and halt on the kill-switch": [
         "e3b0c44298fc",
-        "36c66851137b",
-        "7d0968140ce4"
+        "d410768bcaac",
+        "6531c3c0e176"
       ]
     },
     "spec/app/control/overlay.md": {
@@ -9790,7 +9794,7 @@
         "7b6a9e49caee"
       ],
       "Story: Let the agent read my files / The agent opens a file the owner is shown, as listed or found now, when no file is open over Files; otherwise it is told it failed": [
-        "e8371233204a",
+        "378bedd40564",
         "b94b9e83857b",
         "3c29a3530277"
       ],
@@ -9929,7 +9933,7 @@
         "1532c6a00728"
       ],
       "## Story: Look at a file": [
-        "9c6673a1c01e"
+        "bac066c33b25"
       ],
       "Story: Look at a file / The preview holds the viewer showing, the file it shows and the names beside it, what was read of it, the page drawn, the handoff to Inbox under way and what it carries": [
         "3de91b955fe5",
@@ -9981,7 +9985,7 @@
         "7ce75e8eb493"
       ],
       "Story: Look at a file / The owner plays and pauses a recording or a video once it is read": [
-        "cb651efb8f24",
+        "07f8b58fc5c1",
         "ffd88eb08a7b",
         "e7619ef8a467"
       ],
@@ -12266,14 +12270,14 @@
         "fbe4389b1678"
       ],
       "Story: Keep the phone and messages on Alpha's phone / A suite image with Launcher3 may stage a headless Alpha Core, which keeps every access but Home, and a headless core without Launcher3 is refused": [
-        "d1444e89e328",
-        "fa8482ebd0e6",
+        "23a6078a678b",
+        "294e7480506e",
         "df48d0c1f9a3"
       ],
       "Story: Keep the phone and messages on Alpha's phone / Once setup is done, a built image's Home falls to its Home app alone: Alpha's core, or Launcher3 beside a headless core": [
         "2e6503603011",
         "7f77bd323cb4",
-        "970840db3f99"
+        "22361a9d2332"
       ],
       "## Story: Let a handed-over phone update its launcher on its own": [
         "4debed8a00a9"
@@ -14078,7 +14082,7 @@
         "25bbc2c1bcbe"
       ],
       "Story: Move between the screen's modes / The sheet can be raised or lowered in search, on a place and on directions": [
-        "aa181dcc5dac",
+        "f13cf0bd3f19",
         "4573a0e747d1",
         "25bbc2c1bcbe"
       ],
@@ -18371,7 +18375,7 @@
     },
     "spec/app/phone/index.md": {
       "@document": [
-        "4bbe9c6a0d23"
+        "2cd677ef75c3"
       ],
       "## Domain": [
         "e3b0c44298fc"
@@ -18391,7 +18395,7 @@
         "317ef8dbfbde"
       ],
       "## Story: See my recent calls": [
-        "01c180eb504c"
+        "b37ee0f303dd"
       ],
       "Story: See my recent calls / Phone reads the call log whenever Recents comes to the front": [
         "96ecbe8593c7",
@@ -19184,7 +19188,7 @@
         "7061f662d324"
       ],
       "Story: Browse the library / An album opens from the albums listed, and closes back to them": [
-        "e3b0c44298fc",
+        "8dd6d221fccc",
         "37247d7eba70",
         "7061f662d324"
       ],
@@ -19566,12 +19570,12 @@
         "921b3474479e"
       ],
       "Story: Look at a photo or video / An item opens from what Photos lists, and is read from the phone; from the lock screen only one of that session's captures opens": [
-        "af2a55973f25",
+        "3e765b6ccbaa",
         "83dde4f8b62a",
         "325db788c59d"
       ],
       "Story: Look at a photo or video / Back from a Camera capture returns to Camera": [
-        "a9786294c734",
+        "98b292f679b4",
         "022b9d9ef5ce",
         "4e52d09b4eac"
       ],
@@ -20038,7 +20042,7 @@
         "e907f8576bcf"
       ],
       "Story: Create and edit a reminder safely / Opening the editor for a new or existing reminder shows its form and resets its draft onto that item's base revision": [
-        "14dee2ef4bae",
+        "e2e7359f4192",
         "daec3362354a",
         "a2b1d3c42d0d"
       ],
@@ -20096,7 +20100,7 @@
         "581e991688b4"
       ],
       "Story: Organize reminders across smart views and custom lists / Switching smart views, custom lists, sort, filter, search and item selection keeps every reference valid": [
-        "dc53b10f44c1",
+        "a537afb955c7",
         "138fa21850c3",
         "a60c7bb3a782"
       ],
@@ -22923,7 +22927,7 @@
         "9f358cce8935"
       ],
       "Story: Read the update channel / A release names its variant, signer, version, download address, digest, size, version name and notes": [
-        "0f9669290b94",
+        "a0019c2fdfdb",
         "f1007c0442ed",
         "0f633232a670"
       ],
@@ -22950,6 +22954,11 @@
       "Story: Read the update channel / Of a complete manifest, Alpha keeps only the well-formed launcher release signed by the phone's own signing root": [
         "e4abfada61f1",
         "90f9a719d679",
+        "398bf4a5c2e9"
+      ],
+      "Story: Read the update channel / Each installed flavor selects only the well-formed release matching its own flavor and signing root": [
+        "d18f515aadfc",
+        "b05baa915178",
         "398bf4a5c2e9"
       ],
       "Story: Read the update channel / Alpha notes the newest launcher release a complete manifest offers builds signed by another root": [
@@ -23001,7 +23010,7 @@
       "Story: Start again where Alpha left off / An offer kept across a restart can wait for a check": [
         "e3b0c44298fc",
         "b185f55cb798",
-        "77ea5fb65d0f"
+        "6ea0be2709cf"
       ],
       "## Story: Check for updates": [
         "cb5ef8e30a52"
@@ -23069,7 +23078,7 @@
       "Story: Check for updates / Settings can say that no compatible update was offered, that the newer one is signed for another build, or that the check failed": [
         "e3b0c44298fc",
         "c8d3e5210bf2",
-        "805880b56282"
+        "d2ff7358efb5"
       ],
       "## Story: Install an update": [
         "0f85522e51d9"
@@ -23142,7 +23151,7 @@
       "Story: Install an update / An automatic update can wait to be tried again": [
         "e3b0c44298fc",
         "4880f06f3aa6",
-        "b3d08bf990b4"
+        "9de1e37c9268"
       ],
       "Story: Install an update / A background update commits only on Android 12 or newer after startup, while the phone is unlocked, asleep, quiet and silently updatable": [
         "442728b2f434",
@@ -23152,6 +23161,11 @@
         "acb7a6460898",
         "0b8675d24223",
         "605c537843d5"
+      ],
+      "Story: Install an update / A staged APK is admitted only when its parsed package flavor matches the installed flavor": [
+        "ef368bdc5d88",
+        "a630d3565f67",
+        "ea21205cff31"
       ],
       "Story: Install an update / Every check and every install ends, so Settings never waits on one for ever": [
         "b1a75d4a2173",
@@ -23209,6 +23223,10 @@
         "6956d8e3fd89",
         "50686ff59465"
       ],
+      "Story: Settings rows / Native Settings shows when no compatible Core update is offered": [
+        "c0ce705e734f",
+        "9caeb16ff179"
+      ],
       "## Story: Ask Alpha about my version and updates": [
         "e025943d4820"
       ],
@@ -23219,8 +23237,8 @@
       ],
       "Story: Ask Alpha about my version and updates / What the simulator tries": [
         "e3b0c44298fc",
-        "7f3077a16e41",
-        "41822b364183"
+        "5bc55bda1263",
+        "d84367a0c088"
       ]
     },
     "spec/app/update/page.md": {
@@ -23520,29 +23538,29 @@
         "d7a94c77daeb"
       ],
       "Story: Hold a spoken conversation / Voice holds the conversation's phase, its session and turn, the microphone, what was heard, the reply being spoken, and the recorder, permission and route it shares": [
-        "c009ac01f1ec",
-        "a58050967631",
+        "4f775b736d39",
+        "c0c698133d7e",
         "11a049b36de5"
       ],
       "Story: Hold a spoken conversation / What voice asks the phone and the voice service to do": [
         "8098266d3af3",
-        "6fae8e674b3e",
-        "61db4215322c"
+        "343c5a1b3c7f",
+        "38a3e68e1e35"
       ],
       "Story: Hold a spoken conversation / On-device Talk audio stays in the current owner's native capture and resident recognizer": [
-        "b7b0618403d2",
+        "a98470af7064",
         "bfe5cc521209",
-        "59b493580655"
+        "c449f9dbccab"
       ],
       "Story: Hold a spoken conversation / The speech pipeline warms on startup, foreground return and account readiness without opening the microphone": [
         "a1a7cd92f3e3",
         "d326ec7ff6f6",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / Starting asks for the microphone the first time, opens it once it is allowed, and holds the speech engine while talking": [
         "f1218927ffa5",
-        "622df56eb63e",
-        "e6c513d53d65"
+        "c55f068f5c67",
+        "177512255b09"
       ],
       "Story: Hold a spoken conversation / Talk started from the bar or the pill stays there with speech on the phone; with Cloud speech or while typing it brings up the sheet": [
         "c060b3fca4bb",
@@ -23551,149 +23569,149 @@
       "Story: Hold a spoken conversation / Before audio first leaves the phone, the owner is shown what is sent and where, and decides": [
         "78e4bf136b02",
         "8925805f9c93",
-        "cc7b4d002528"
+        "ea1e318a1523"
       ],
       "Story: Hold a spoken conversation / Android's answer to the prompt opens the microphone, or ends the start quietly when it was denied": [
         "31372e00fcae",
         "e1a38ae4865c",
-        "9d374f674a3e"
+        "61dade0ff3f5"
       ],
       "Story: Hold a spoken conversation / The prompt hiding Alpha does not end a start that waits on it": [
         "9487f575ea2c",
         "9197ce35f8ba",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / The microphone opens for the current session only, and a microphone that cannot open fails the conversation": [
-        "b1b0322a92da",
+        "f2a4fdbfaf63",
         "d5bc71e902db",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / What the owner says is shown as it is heard": [
-        "5dd438fe4f5d",
-        "351dc6632995",
-        "f2eb8d1bec6c"
+        "7a93dd4e6ce1",
+        "7d400a09161a",
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": [
-        "16cd38a84ebb",
-        "d0b03362f73b",
-        "731b278a3cf4"
+        "98c1720287b3",
+        "8c5b79b73bc5",
+        "52a4c13f24c3"
+      ],
+      "Story: Hold a spoken conversation / Pressing Send while listening commits what was captured at once without waiting for silence": [
+        "298bf8c55f37",
+        "24ebed3b470c",
+        "dadc62a86a3a"
       ],
       "Story: Hold a spoken conversation / What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": [
         "01a635563b9c",
         "0b7b76e0ffbc",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A microphone that cannot be closed sends nothing, and shuts the conversation down": [
         "e3b0c44298fc",
         "fb4788a594a7",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / Alpha's reply is spoken a sentence at a time, sentences streamed before the reply is complete included, and only for the current turn": [
-        "e91b00a7c0d2",
-        "5219205e2f75",
-        "15e0259914e2"
+        "c6c5acfab953",
+        "4a4b1b05d4c9",
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A spoken reply says a written date, clock time, range and percentage in words": [
         "7e23cc79d7fc",
         "a75e4e9887a5"
       ],
       "Story: Hold a spoken conversation / When the whole reply has been heard, Alpha listens for the next turn": [
-        "ef08cfb28214",
-        "64d53ec3c139",
-        "f2eb8d1bec6c"
+        "a9059b96b806",
+        "5bd724b61709",
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A reply that needs the owner's review in chat keeps voice listening with the microphone open": [
-        "e220883a62ea",
+        "66644b322e02",
         "035c2c11f951",
-        "f25f05cd9ae1"
+        "9cfcd4ee7ad1"
       ],
       "Story: Hold a spoken conversation / A turn Cloud refuses because the account is out of funds ends voice quietly, as Stop does": [
         "ab97bff61497",
         "ed4d62baa3cd",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Hold a spoken conversation / The conversation can be answered aloud, keep listening while review is pending, and listen again": [
         "e3b0c44298fc",
         "2123558e21ff",
-        "59b493580655"
+        "c449f9dbccab"
       ],
       "Story: Hold a spoken conversation / The microphone is off while Alpha transcribes or is stopping, and while it thinks unless its capture cancels Alpha's voice": [
         "e3b0c44298fc",
         "0fbec9340a79",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / Only the conversation's own start waits on Android's prompt": [
         "e3b0c44298fc",
         "f8c437c6b83c",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A quiet or stopping conversation holds nothing: no disclosure, no speech, no engine hold, no review notice and no claim, and a quiet one no microphone": [
         "4cf3edf5de56",
         "8fadfeb27a4f",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / Talk keeps what it sends in the selected Ask Alpha conversation": [
-        "cca62a80e823",
+        "0b8668b46da1",
         "36129c722b9b",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Hold a spoken conversation / A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s": [
         "fe9b40cc145a",
         "14cdf6676a4c",
-        "4f112dbeb700"
+        "03fecff2fe2c"
       ],
       "Story: Hold a spoken conversation / What was heard but not sent is never counted as sent": [
         "8fc2838260f9",
-        "62f60153e8ee",
-        "59b493580655"
+        "c4ceab371dbc",
+        "c449f9dbccab"
       ],
       "Story: Hold a spoken conversation / Alpha is speaking exactly while sentences of the current turn are queued": [
         "84d87dc76581",
         "d0e460fd50b6",
-        "59b493580655"
+        "c449f9dbccab"
       ],
       "## Story: Mute, interrupt and stop": [
         "6beae32c8a97"
       ],
       "Story: Mute, interrupt and stop / Mute turns the microphone off and discards what was said and not yet sent, and unmuting opens it again only where Alpha listens": [
-        "42aa08249ada",
-        "abdc4fda1bc4",
-        "15e0259914e2"
+        "24b0f464596d",
+        "7392e2547cd0",
+        "4a4a6694fd74"
       ],
       "Story: Mute, interrupt and stop / Speaker mute is offered after the current speech bridge confirms gain control": [
         "e63c06b854f7",
         "44b8a09ad847",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Mute, interrupt and stop / Only admitted speech interrupts Alpha's thinking or spoken reply": [
-        "cb1d241a6de8",
-        "e86f2cd31aaa",
-        "f25f05cd9ae1"
+        "e4953c8e9290",
+        "e7fda1ed1b79",
+        "9cfcd4ee7ad1"
       ],
       "Story: Mute, interrupt and stop / Interrupt stops Alpha speaking and listens for the next turn": [
-        "9b6acb85d107",
+        "e3b0c44298fc",
         "86a9cf09c36c",
-        "f25f05cd9ae1"
-      ],
-      "Story: Mute, interrupt and stop / Stop while the owner is speaking still sends what they said, Alpha answers it, and then Talk ends": [
-        "dd085ed9fab8",
-        "1f06145fd0d7",
-        "15e0259914e2"
+        "9cfcd4ee7ad1"
       ],
       "Story: Mute, interrupt and stop / Stop shuts the conversation down, and a stop asked for the keyboard then hands it over": [
-        "260216f854d1",
-        "a0169370ae72",
-        "346aea0aa0ad"
+        "6ae1ab1ef208",
+        "ac09f29789c5",
+        "bfa8b5f68abb"
       ],
       "Story: Mute, interrupt and stop / A stop that could not be confirmed keeps voice closed until the microphone and speech are confirmed off": [
         "b107fa9f8b1c",
         "b09cd24cfe45",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Mute, interrupt and stop / A failed conversation ends quietly: why it failed is kept only until voice returns to idle, and nothing is shown": [
         "7d138a398517",
         "94d4cc4467c4",
-        "3f00d44bbe8e"
+        "07a144060145"
       ],
       "## Story: Pause for a phone call": [
         "86e8318a5aff"
@@ -23701,25 +23719,25 @@
       "Story: Pause for a phone call / A phone call ends Talk quietly, and only the owner starts it again": [
         "ef3672025664",
         "773623ddaf8e",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "## Story: Keep talking when speech fails": [
         "22fe46193b87"
       ],
       "Story: Keep talking when speech fails / A network failure moves the conversation to the phone at once: a turn not yet sent is not sent again, and a reply under way finishes in the phone's voice": [
-        "00b43a06238c",
-        "6ca1198d6818",
-        "6346e7629fb7"
+        "dfa72abe0f0d",
+        "1b18a0e801ab",
+        "d346178753f8"
       ],
       "Story: Keep talking when speech fails / A microphone that fails while Alpha thinks loses only itself, and Alpha's reply still comes": [
         "a6568513851e",
         "0aabbccb0b09",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Keep talking when speech fails / A brief refusal is retried quietly after the server's wait, at most twice; a long wait or a third refusal ends voice calmly": [
         "97407b1c371b",
         "152b9c3b8f7b",
-        "cc7b4d002528"
+        "ea1e318a1523"
       ],
       "## Story: Go where the conversation takes me": [
         "ea6d381a81f2"
@@ -23727,22 +23745,22 @@
       "Story: Go where the conversation takes me / An active voice conversation may ask the shell to open Home or any admitted screen": [
         "ccefe1733c12",
         "1144ee2b0655",
-        "6618954631d7"
+        "fd943ef4f5c3"
       ],
       "Story: Go where the conversation takes me / An exact spoken Files request may follow its own leased navigation once": [
         "cc1cbe285f73",
         "a5adb4eca0b1",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Go where the conversation takes me / A navigation claim is released when the shell does not open its destination": [
         "e3b0c44298fc",
         "9feb7cfcea3c",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Go where the conversation takes me / Talk keeps talking wherever the owner or the conversation goes, and follows only the navigation it asked for": [
         "dac282755a6e",
         "a24089bf7c42",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "## Story: Choose where my speech goes": [
         "fa3c3f901a75"
@@ -23750,22 +23768,22 @@
       "Story: Choose where my speech goes / Signing in, out or to another account changes the route, invalidates warmup, and ends a running conversation": [
         "be164c79a769",
         "b21a8bfd2550",
-        "f2eb8d1bec6c"
+        "fa3ca25f5f4a"
       ],
       "Story: Choose where my speech goes / Cloud's plan and rate limits are recorded on the route": [
         "e3b0c44298fc",
         "9382b8eeba04",
-        "61db4215322c"
+        "38a3e68e1e35"
       ],
       "Story: Choose where my speech goes / The owner can agree to network speech, or withdraw, in Settings while no conversation runs": [
         "e3b0c44298fc",
         "447bd809cb87",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Choose where my speech goes / Audio leaves the phone only on a route the owner agreed to": [
         "e3b0c44298fc",
         "b0a42df09ea5",
-        "15e0259914e2"
+        "4a4a6694fd74"
       ],
       "Story: Choose where my speech goes / A page served by Alpha's development server talks through that server's own Cloud speech relay, and a page that names none offers no Talk": [
         "9aa940f624a6",
@@ -23774,7 +23792,7 @@
       "Story: Choose where my speech goes / After a restart only the account and the owner's answer to the disclosure remain": [
         "36ced2622bc8",
         "a39c93cc7da1",
-        "e85515ccfa77"
+        "7cd880915798"
       ],
       "## Story: Dictate into a field": [
         "49145a3cae1d"
@@ -23782,42 +23800,42 @@
       "Story: Dictate into a field / The recorder opens only while no conversation is running, and a conversation starts only while the recorder is closed": [
         "05d8b2524a97",
         "da9e5705bebe",
-        "805dab595ade"
+        "ed9b06ce5cee"
       ],
       "Story: Dictate into a field / Only the current Ask Alpha recorder takes the answer to its recognition check": [
         "e3b0c44298fc",
         "b0389bab6e31",
-        "28d2d556c6d5"
+        "343d1a938213"
       ],
       "Story: Dictate into a field / Recording asks for the microphone the first time, like a conversation": [
         "e3b0c44298fc",
         "0771c6fbb65e",
-        "19bbe0aff59a"
+        "3e9814f6eb5c"
       ],
       "Story: Dictate into a field / A clip is transcribed on the route speech takes now": [
         "3e83939ef9c8",
         "07cdea47f088",
-        "45ed3edfdc70"
+        "376357187e22"
       ],
       "Story: Dictate into a field / Ask Alpha can review typed words for the clip that recognition could not transcribe": [
         "e3b0c44298fc",
         "031facd35cee",
-        "4210d294ac7e"
+        "60a240742077"
       ],
       "Story: Dictate into a field / Using the transcript fills the field dictation started in, and dictation never sends": [
         "1d02f9b69304",
         "1ca5af4b9020",
-        "cac27c517a35"
+        "fb632a456f9e"
       ],
       "Story: Dictate into a field / Closing the recorder abandons any recording or transcription it was waiting for": [
         "4a762b81d9bd",
         "399f4a4d9250",
-        "09a514a6f3b4"
+        "a11c825e6929"
       ],
       "Story: Dictate into a field / The recorder Voice holds keeps the recorder's own rules": [
         "e3b0c44298fc",
         "919c4bed861f",
-        "c66010cfeb0f"
+        "6c140c9de401"
       ]
     },
     "spec/app/voice/listener.md": {
@@ -25453,7 +25471,7 @@
         "a0d6624c4406"
       ],
       "Story: Read a run's sheet / Opening a run reads its output, and notes the workflow's newest version": [
-        "e3b0c44298fc",
+        "df9b5b4e128c",
         "e883d6465ad3",
         "4a612115b34c"
       ],
@@ -25665,7 +25683,7 @@
         "0b500869e0f6"
       ],
       "Story: Deploy an environment without reading a secret into the repository / Reading the secrets generates each missing internal secret once, except in a frozen rollout, and they are complete only when every one is there and fits its environment": [
-        "f4362562d0c2",
+        "16079a010a7c",
         "e56a761b2233",
         "0b500869e0f6"
       ],
@@ -25776,7 +25794,7 @@
         "08db638f58b8"
       ],
       "## Story: Tell whether a deployed environment is ready": [
-        "2d17203f2d0b"
+        "05ffb5d096c2"
       ],
       "Story: Tell whether a deployed environment is ready / Alpha's own cloud is ready only when each public gate passes: the provisioning smoke reads, then the entitlement keys, Alpha's sign-in configuration, the plans and the sign-in return page on the App Link host": [
         "5b084e723fc5",

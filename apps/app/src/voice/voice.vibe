@@ -17,21 +17,21 @@ import { mapsDirectionsIn } from "../assistant/maps-context.vibe"
 import { Views, delivery, openingReceipt, pageIn, placeOf, preparedIn, resendWithoutMode, viewOfPlace } from "../assistant/views.vibe"
 export { placeOf, viewOfPlace }
 import { screenReadCommand, screenReadCurrent, screenReadReply, screenVisit, type CapturedScreen, type ScreenRead } from "../assistant/screen-control.vibe"
-import { MediaReview, proposedReview, ranDirect, sameFiles } from "../assistant/media-review.vibe"
+import { MediaReview, proposedReview, ranDirect } from "../assistant/media-review.vibe"
 import {
   applyPendingReviewDecisions, capturePendingReviews, emptyPendingReviews, hasPendingEmailDraftForReply,
   hasSlackSendDraft, hasTelegramSendProposal, parsePendingReviewDecisions,
 } from "../assistant/pending-reviews.vibe"
-import { Talk, type Attached, type DraftSeat } from "../assistant/talk.vibe"
+import { Talk, recentVoiceTurnsPayload, type Attached, type DraftSeat } from "../assistant/talk.vibe"
 import { filedRequests } from "../calendar/asked.ts"
 import { CalendarReviews } from "../calendar/reviews.vibe"
 import { SlackDesk } from "../slack/desk.vibe"
 import { TelegramDesk } from "../telegram/desk.vibe"
 import { executeVoiceModeCommand, voiceModeCommand } from "../settings/voice-command.vibe"
 import type { MessageSmsRequest } from "../messages/agent-sim.vibe"
-import { SystemSettings, classifyVoiceFault, interruptedByCall, nativeReadingAvailable, refusedForFunds, type NativePageSpeech, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
+import { AI_MODE_KEY, LLM_MODE_KEY, SystemSettings, classifyVoiceFault, interruptedByCall, nativeReadingAvailable, readStoredLlmMode, refusedForFunds, subscribeSharedPreferences, type AiMode, type NativePageSpeech, type UnifiedTurnMessage, type VoiceEvent, type VoiceMode, type VoicePreview, VoiceBridge } from "../platform/index.vibe"
 import { fresh } from "../runtime/index.vibe"
-import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed } from "../runtime/index.vibe"
+import { type Job, Time, answer, applying, contained, due, filledStore, following, hearing, reacting, run, started, stream, together, untimed, withoutFields } from "../runtime/index.vibe"
 import { createShelf } from "../runtime/index.vibe"
 import { signedIn } from "./account.vibe"
 import { replyBlocks } from "../assistant/words.ts"
@@ -69,9 +69,10 @@ export interface SpokenChatLease {
   readonly retired: Stream.Stream<void>
   settle(result: Extract<TurnResult, { kind: "Replied" }>, spoken: string, resent: boolean): void!!
   settleCommand(spoken: string, resolveAnswer: string!!, sourceCurrent: boolean!!, readAfterSwitch: boolean): SpokenCommandSettlement!!
+  settleUnified(spoken: string, answer: string): void!!
 }
 
-export type SpokenChatContext = Agent | Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker | Shell.Machine | Conversation | Chats | Phone | Views | Talk | MediaReview
+export type SpokenChatContext = Agent | Device | VoiceBridge | VoiceWords | Voice.Machine | Speaker | Shell.Machine | Conversation | Chats | Phone | Views | Talk | MediaReview | KeyValueStore.KeyValueStore
 
 interface SpokenChat {
   readonly context: Context.Context<SpokenChatContext>
@@ -122,6 +123,8 @@ export interface VoiceMemory {
   prepareInterim: ((session: number) => (InterimCapture | undefined)!!) | undefined
   interimCapture: InterimCapture | undefined
   interimSnapshot(): InterimWords | undefined
+  lastInterimSnapshot(): InterimWords | undefined
+  clearLastInterim(): void
   subscribeInterim(listener: () => void): () => void
   publishInterim(value: InterimWords | undefined): void
   /** What the owner said for the turn Alpha is answering, shown as their message until the conversation records it. */
@@ -139,6 +142,10 @@ export interface VoiceMemory {
   clearedThrough: number
   playbackEpoch: number
   activeTurn: { readonly turn: number; readonly stop: () => void!! } | undefined
+  armedTurn: { readonly session: number; readonly turn: number; readonly turnId: string } | undefined
+  autoCommittedTurn: { readonly session: number; readonly turn: number; readonly turnId: string } | undefined
+  cachedLlmMode: AiMode | undefined
+  cachedLlmKnown: boolean
   readonly playLock: Semaphore.Semaphore
   dictatedText: string
   dictatedDurationMs: number | undefined
@@ -160,12 +167,19 @@ export interface VoiceMemory {
   setHeard(value: { readonly session: number; readonly turn: number; readonly text: string } | undefined): void
   abortTurn(): void!!
   enqueueSentence(turn: number, text: string, screenCurrent?: boolean!!): void
+  enqueueStreamAudio(turn: number): (() => void) | undefined
   enqueueCue(turn: number, text: string, kind: "acknowledgment" | "progress"): SpokenCue | undefined
   dequeueSentence(turn: number): (SpeechPiece & { readonly append: boolean }) | undefined
   clearQueued(through?: number): void
 }
 
-type SpeechPiece = { readonly text: string; readonly cue?: SpokenCue; readonly screenCurrent?: boolean!! }
+type SpeechPiece = {
+  readonly text: string
+  readonly cue?: SpokenCue
+  readonly screenCurrent?: boolean!!
+  readonly streamEnded?: Promise<void>
+  readonly endStream?: () => void
+}
 
 interface SpokenCue {
   readonly turn: number
@@ -194,20 +208,27 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
     shelf.set({ dictatedText: memory.dictatedText, dictatedDurationMs: memory.dictatedDurationMs, heardText: memory.heardText?.text ?? "" })
   }
   let interim: InterimWords | undefined
+  let lastInterim: InterimWords | undefined
   const interimListeners = new Set<() => void>()
   let waiting: SpeechPiece[] = []
   let dispatched = 0
+  const activeStreamEnds = new Set<() => void>()
   let said: SaidWords | undefined
   const saidListeners = new Set<() => void>()
   const memory: VoiceMemory = {
     prepareInterim: undefined,
     interimCapture: undefined,
     interimSnapshot: () => interim,
+    lastInterimSnapshot: () => lastInterim,
+    clearLastInterim() {
+      lastInterim = undefined
+    },
     subscribeInterim: (listener) => {
       interimListeners.add(listener)
       return () => { interimListeners.delete(listener) }
     },
     publishInterim(value) {
+      if (value !== undefined && value.text.trim() !== "") lastInterim = value
       if (interim?.session === value?.session && interim?.turn === value?.turn && interim?.text === value?.text) return
       interim = value
       for (const listener of interimListeners) listener()
@@ -238,6 +259,10 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
     clearedThrough: 0,
     playbackEpoch: 0,
     activeTurn: undefined,
+    armedTurn: undefined,
+    autoCommittedTurn: undefined,
+    cachedLlmMode: undefined,
+    cachedLlmKnown: false,
     playLock,
     dictatedText: "",
     dictatedDurationMs: undefined,
@@ -270,10 +295,22 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
       waiting = waiting.filter((piece) => piece.cue === undefined || piece.cue.navigation)
       waiting.push(screenCurrent === undefined ? { text } : { text, screenCurrent })
     },
+    enqueueStreamAudio(turn) {
+      if (!prepareTurn(turn)) return undefined
+      const { promise, resolve } = Promise.withResolvers<void>()
+      const end = () => {
+        activeStreamEnds.delete(end)
+        resolve()
+      }
+      activeStreamEnds.add(end)
+      waiting.push({ text: "", streamEnded: promise, endStream: end })
+      return end
+    },
     enqueueCue(turn, text, kind) {
       if (!prepareTurn(turn)) return undefined
       if (kind === "acknowledgment") {
         if (dispatched > 0) return undefined
+        for (const piece of waiting) piece.endStream?.()
         waiting = []
       } else {
         waiting = waiting.filter((piece) => piece.cue === undefined || piece.cue.navigation)
@@ -295,7 +332,12 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
       memory.playbackEpoch += 1
       const retired = through ?? Math.max(memory.playbackTurn, memory.activeTurn?.turn ?? 0)
       if (retired > memory.clearedThrough) memory.clearedThrough = retired
+      if (memory.armedTurn !== undefined && memory.armedTurn.turn <= retired) memory.armedTurn = undefined
+      if (memory.autoCommittedTurn !== undefined && memory.autoCommittedTurn.turn <= retired) memory.autoCommittedTurn = undefined
+      for (const piece of waiting) piece.endStream?.()
       waiting = []
+      for (const end of [...activeStreamEnds]) end()
+      activeStreamEnds.clear()
       dispatched = 0
       if (memory.cue !== undefined) endCue(memory.cue, "Dropped")
     },
@@ -304,6 +346,7 @@ export const voiceWords = Layer.effect(VoiceWords, effect {
     if (turn <= memory.clearedThrough || turn < memory.playbackTurn) return false
     if (memory.playbackTurn !== turn) {
       memory.playbackTurn = turn
+      for (const piece of waiting) piece.endStream?.()
       waiting = []
       dispatched = 0
     }
@@ -394,9 +437,14 @@ export const interimLiveness = started(effect {
   const changes = Stream.mergeAll(sources, { concurrency: "unbounded" })
   const watch = Stream.runForEach(changes, effect (visible) => {
     const capture = memory.interimCapture
-    if (capture === undefined) return
-    if (visible === false) { capture.retire(); return }
+    if (visible === false) {
+      memory.clearLastInterim()
+      capture?.retire()
+      return
+    }
     const state = try voice.get()
+    if (state.muted || !Voice.talking(state)) memory.clearLastInterim()
+    if (capture === undefined) return
     if (!capture.current(state)) capture.retire()
     else if (state.phase !== "Listening" || state.mic !== "On" || memory.interimSnapshot()?.turn !== state.turn) capture.clear()
   })
@@ -488,8 +536,41 @@ module pure {
   const unfinishedClock = new RegExp(String.raw`${clockStart}${clock}[ \t]*[ap](?:\.|\.?[ \t]*m\.(?:[ \t]+t(?:o)?)?)[ \t]*$`, "iu")
   const abbreviation = /\b(?:Dr|Mr|Mrs|Ms|Prof|Jr|Sr|St|vs|e\.g|i\.e)\./gi
 
+  const FIRST_CLAUSE_MIN_CHARS = 20
+  const phoneAppOrToolPattern = /\b(?:calendar|my\s+schedule|am\s+i\s+free|anything\s+(?:today|tomorrow|on\s+my|scheduled)|what(?:'s|\s+is)\s+on\s+my\s+(?:calendar|schedule|agenda|list)|meetings?|appointments?|reminders?|to-?do|alarms?|timers?|stopwatch|emails?|gmail|inbox|sms|text\s+message|voicemails?|dial(?:ing)?|missed\s+calls?|who\s+called|call\s+back|redial|make\s+a\s+call|phone\s+call|directions\s+to|navigate|navigation|nearby|nearest|near\s+me|where\s+am\s+i|take\s+me\s+(?:home|to\b)|how\s+far\s+(?:is|am\s+i)|(?:how(?:'s|\s+is)\s+(?:the\s+)?)?traffic(?:\s+(?:to|on|home|right\s+now))?|eta\s+to|downloads?|slack|telegram|signal|workflows?|brightness|wi-?fi|bluetooth|airplane\s+mode|do\s+not\s+disturb|flashlight|torch|screenshot|dark\s+mode|light\s+mode|text\s+size|font\s+size|ringer|silent\s+mode|hotspot|weather|forecast|temperature\s+outside|(?:rain|snow)(?:ing)?\s+(?:today|tomorrow|outside|here)|(?:latest|today(?:'s)?|breaking)\s+news|news\s+(?:today|about|on)|what(?:'s|\s+is)\s+in\s+the\s+news|(?:stock|share|crypto|bitcoin)\s+price|score\s+of|who\s+won\s+(?:the|last|today|tonight))\b/i
+  const contextualDevicePattern = /\b(?:call(?:ing)?\s+(?:my\s+|the\s+)?(?!it\b|that\b|this\b|a\b|an\b|them\b|those\b)\w+|text(?:ing)?\s+(?:back\b|that\b|this\b|it\b|my\b|him\b|her\b|them\b|to\s+\w+)|text\s+(?!message|messages|size|me\s+back|back|it|this|that|to\b|the\b|a\b|an\b|is\b|was\b|are\b|of\b|in\b|on\b|for\b|with\b|from\b)[A-Za-z]+\s+\S+|(?:send|write)\s+(?:a\s+)?text\b|(?:take|make|add|create|write|open|read|find|check|show|save|delete|edit|update|my|the|this|that)\s+(?:a\s+|new\s+)?notes?\b|notes\s+app|(?:my|next|upcoming|today(?:'s)?|tomorrow(?:'s)?|calendar|create\s+an?|add\s+an?|schedule\s+an?|cancel\s+(?:the|my)|move\s+(?:the|my)|reschedule\s+(?:the|my))\s+events?\b|(?:browsing|browser|call|search|chat|message|watch)\s+history|(?:turn|set|raise|lower|mute|unmute|increase|decrease|adjust|change|check|my|the|phone|media|ring|alarm)\s+(?:the\s+)?volume|volume\s+(?:up|down|to\s+\d+|off|on|max|min)|(?:my|the|phone(?:'s)?|check)\s+battery|battery\s+(?:level|life|percent|percentage|status|saver|low)|(?:my|the|daily|morning|evening|news|email)\s+digest|transfer\s+(?:money|funds|crypto|eth|usdc|sol|btc|\$?\d|to\s+\w+|from\s+my)|(?:photo|my|create\s+an?|open\s+(?:my|the))\s+album|(?:my|this)\s+phone|phone\s+(?:number|settings|app|screen|battery|volume|storage|mode)|(?:software|system|app|os|phone)\s+updates?|(?:open|close|switch\s+to|launch|install|uninstall|update|my|the)\s+apps?|(?:my|the|open|check|show|send|read|find|search|delete|take|saved|recent|new)\s+(?:files?|folders?|documents?|photos?|pictures?|camera|maps|wallet|bookmarks?|passwords?|mail|messages?|texts|contacts?|settings)|what\s+did\s+i\s+(?:tell|say|mention|ask)|do\s+you\s+remember|remember\s+what\s+i|my\s+(?:wife|husband|partner|mom|mother|dad|father|brother|sister|address|birthday|favorite|email\s+address|phone\s+number)|what\s+about\s+(?:tomorrow|next\s+week|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|move\s+(?:the|my|that|this)\s+\w+(?:\s+\w+)?\s+to\s+\d)\b/i
+  const screenOrActionPattern = /\b(?:on\s+(?:my\s+|the\s+)?screen|this\s+(?:page|screen|tab|email|note|photo|contact|chat|thread|message|article|link|document|file)|what(?:'s|\s+is)\s+on\s+(?:my\s+|the\s+)?screen|(?:summarize|read)\s+(?:this|that|it|the\s+(?:page|screen|email|message|article|note))\s*(?:aloud|out\s+loud|to\s+me)?|what\s+does\s+(?:this|that|it)\s+say|who\s+sent\s+(?:this|that|it)|(?:tap|click|press)\s+(?:on\s+)?(?:the|that|this|back|home|send|play|pause|stop|mute|button|link|icon|menu)|open(?:\s+up)?\s+(?:my\s+|the\s+|this\s+|that\s+)?(?:[a-z]+\s+)?(?:app|page|site|link|url|tab|browser|settings|calendar|mail|email|inbox|messages|notes|reminders|clock|alarm|timer|camera|photos|gallery|files|downloads|maps|contacts|phone|slack|telegram|signal|wallet|workflows|it|that|this)|open\s+[a-z0-9-]+\.[a-z]{2,}|close\s+(?:the\s+|this\s+|that\s+|my\s+)?(?:app|tab|window|browser|page|note|email|chat|drawer|sheet|settings|it)|go\s+(?:back|home)|switch\s+to|turn\s+(?:on|off|up|down)|louder|quieter|brighter|dimmer|send\s+(?:that|this|it|a|an|the|my|to\b)|reply\s+to\s+(?:that|this|it|the|my|him|her|them|\w+)|(?:draft|compose)\s+(?:a|an|the|my)\s+(?:email|message|text|reply|note|letter)|create\s+(?:a|an|new|my)\s+(?:note|reminder|event|meeting|alarm|timer|task|to-?do|folder|file|email|draft|contact|workflow|calendar|album)|add\s+(?:to\s+(?:my|the)\b|(?:a|an|new|this|that|it)\s+(?:event|meeting|reminder|task|to-?do|note|alarm|timer|contact|item|bookmark|folder|file)|(?:that|this|it)\s+to\b)|(?:delete|remove|archive|pin|snooze|dismiss|approve|decline|confirm|reschedule)\s+(?:that|this|it|the|my|all)\b|move\s+(?:this|that|it|the|my)\s+(?:file|folder|note|email|message|photo|event|meeting|appointment|reminder|item)|cancel\s+(?:that|it|my|the)|set\s+(?:a|an|my)\s+(?:alarm|timer|reminder|meeting|event|volume|brightness|limit|schedule|password)|remind\s+me|(?:save|remember|share|copy|email)\s+(?:that|this|it)|write\s+(?:that|this|it)\s+down|(?:book|reserve)\s+(?:a|an|me|us|the|my)\s+(?:table|flight|hotel|room|ride|cab|taxi|uber|lyft|trip|tickets?|appointment|meeting|slot|restaurant|dinner|lunch)|look\s+(?:that|this|it)?\s*up|google\s+\w+|search\s+(?:online|the\s+web|my|for|the))\b/i
+
+  /** Whether a spoken request asks for a phone app, device tool, action, live web info, or screen inspection that requires the resident agent. @throws {never} */
+  export function needsResidentAgent(spoken: string): boolean {
+    const trimmed = spoken.trim()
+    if (trimmed === "") return false
+    return phoneAppOrToolPattern.test(trimmed) || contextualDevicePattern.test(trimmed) || screenOrActionPattern.test(trimmed)
+  }
+
+  /** Format current local date, time, and timezone for Alpha's unified voice system prompt. @throws {never} */
+  export function currentLocalDateTime(): string {
+    try {
+      return new Intl.DateTimeFormat("en-US", {
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        timeZoneName: "short",
+      }).format(new Date())
+    } catch {
+      return ""
+    }
+  }
+
   function hidePeriods(text: string): string {
     return text.replaceAll(".", "·")
+  }
+
+  function hideClauseBreaks(text: string): string {
+    return text.replace(/[.,;:]/g, "·")
   }
 
   /** What kind of failure ended a Talk turn, by its tag or class alone, never its message. @throws {never} */
@@ -502,23 +583,34 @@ module pure {
     return typeof made === "function" ? made.name : "object"
   }
 
-  /** Returns complete written sentences and how much of the unchanged input they consumed. @throws {never} */
-  export function takeCompleteSentences(buffer: string, final: boolean): { readonly ready: readonly string[]; readonly consumed: number } {
+  /** Returns complete written sentences (or an opening clause of at least 20 characters when streaming the first phrase) and how much of the unchanged input they consumed. @throws {never} */
+  export function takeCompleteSentences(buffer: string, final: boolean, firstClause = false): { readonly ready: readonly string[]; readonly consumed: number } {
     const scan = (final ? buffer : buffer
       .replace(unfinishedWeekday, (tail, month?: string) =>
         month === undefined || months.some((name) => name.startsWith(month) || name.toUpperCase().startsWith(month)) ? hidePeriods(tail) : tail)
       .replace(unfinishedMonth, hidePeriods)
       .replace(unfinishedClock, hidePeriods))
       .replace(abbreviation, hidePeriods)
-      .replace(namedDate, hidePeriods)
-      .replace(clockRange, hidePeriods)
-      .replace(clockWithMeridiem, hidePeriods)
+      .replace(namedDate, hideClauseBreaks)
+      .replace(clockRange, hideClauseBreaks)
+      .replace(clockWithMeridiem, hideClauseBreaks)
+      .replace(bareClockTime, hideClauseBreaks)
     const ready: string[] = []
     let consumed = 0
     for (const boundary of scan.matchAll(/[.!?](?=\s|$)\s*/g)) {
       if (!final && boundary[0] === "." && boundary.index + 1 === scan.length && /\d/.test(scan.charAt(boundary.index - 1))) break
       ready.push(buffer.slice(consumed, boundary.index + 1).trim())
       consumed = boundary.index + boundary[0].length
+    }
+    if (firstClause && !final && ready.length === 0) {
+      for (const boundary of scan.matchAll(/(?:[,;:\u2014](?=\s)|\n)\s*/g)) {
+        const phrase = buffer.slice(0, boundary.index + 1).trim()
+        if (phrase.length >= FIRST_CLAUSE_MIN_CHARS) {
+          ready.push(phrase)
+          consumed = boundary.index + boundary[0].length
+          break
+        }
+      }
     }
     if (final) {
       const tail = buffer.slice(consumed).trim()
@@ -562,8 +654,8 @@ module pure {
       .replace(/\s+/g, " ")
   }
 }
-import { failureName, speakableText, spokenForm, takeCompleteSentences } from pure
-export { speakableText, spokenForm }
+import { currentLocalDateTime, failureName, needsResidentAgent, speakableText, spokenForm, takeCompleteSentences } from pure
+export { needsResidentAgent, speakableText, spokenForm }
 
 interface VoicePost {
   readonly session: number
@@ -629,13 +721,15 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
   const literal = screenCurrent !== undefined
   let shown = ""
   let said = 0
+  let spokenAny = false
   const say = (sentence: string) => {
     if (turn <= memory.clearedThrough || turn < memory.playbackTurn) return
+    spokenAny = true
     memory.enqueueSentence(turn, spokenForm(literal ? sentence : replyWords(sentence, true)), screenCurrent)
     Queue.offerUnsafe(queue, { type: "sentence", session, turn })
   }
   const sayFrom = (written: string, final: boolean) => {
-    const split = takeCompleteSentences(written.slice(said), final)
+    const split = takeCompleteSentences(written.slice(said), final, !spokenAny)
     said += split.consumed
     for (const sentence of split.ready) say(sentence)
   }
@@ -662,9 +756,11 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
   let replyReady = false
   let proposing = false
   let usedDirect = false
+  let toolRan = false
   const feed = (written: string, provisional: boolean) => {
     if (provisional || proposing || turn <= memory.clearedThrough) return
     const clean = speakableText(replyBlocks(written, true).words, true)
+    if (clean === "") return
     if (!advance(clean, false)) return
     // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it": v119 45f6bed30 agent-adapter.ts:2253-2254 set the spoken text and the chat text in the same frame.
     memory.showSpoken(session, turn, written)
@@ -684,12 +780,12 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
     if (kind === "acknowledgment") initialCue = feedback
     if (feedback !== undefined) Queue.offerUnsafe(queue, { type: "sentence", session, turn })
   }
-  let toolRan = false
   const cue = (text: string) => {
     if (cued || toolRan || turn <= memory.clearedThrough || text.trim() === "" || text.length > ackLimit) return
     cued = true
     shown = ""
     said = 0
+    spokenAny = false
     announce(text, "acknowledgment")
   }
   const ran = (name: string) => {
@@ -720,6 +816,9 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
   }
   return {
     hooks,
+    streamAnswer(written: string) {
+      feed(written, false)
+    },
     opening(text: string) {
       cue(text)
       if (initialCue !== undefined) initialCue.navigation = true
@@ -731,6 +830,7 @@ function voiceTurnOutput({ session, turn, queue, memory }: VoiceOutput, screenCu
       awaitingFiles = false
       shown = ""
       said = 0
+      spokenAny = false
       toolRan = false
     },
     get usedDirect() { return usedDirect },
@@ -1012,6 +1112,100 @@ effect function syncSpokenNavigation(input: {
   return { expectedRoute, navigatedByTurn }
 }
 
+interface SpokenFilesInput {
+  readonly usedDirect: boolean
+  readonly awaitingFiles: boolean
+  readonly direct: Effect.Success<ReturnType<MediaReview.Shape["session"]>>
+  readonly review: MediaReview.Shape | undefined
+  readonly files: Effect.Success<ReturnType<MediaReview.Shape["filesContext"]>>
+  readonly origin: Effect.Success<ReturnType<MediaReview.Shape["filesOrigin"]>>
+  readonly streamed: boolean
+  readonly result: TurnResult | undefined
+  readonly conversation: Conversation.Shape | undefined
+  readonly screen: Effect.Success<ReturnType<Conversation.Shape["get"]>> | undefined
+  readonly session: number
+  readonly turn: number
+  readonly atSource: boolean!!
+  readonly stillTalking: boolean!!
+  readonly memory: VoiceMemory
+  readonly voice: Voice.Machine.Shape
+  readonly shell: Shell.Machine.Shape
+}
+
+effect function runSpokenFiles(input: SpokenFilesInput): { readonly filesRan: boolean; readonly filesReport?: string }!! {
+  const { usedDirect, awaitingFiles, direct, review, files, origin, streamed, result, conversation, screen, session, turn, atSource, stillTalking, memory, voice, shell } = input
+  if (!usedDirect || direct === undefined || review === undefined || !awaitingFiles || !streamed
+    || result?.kind !== "Replied" || result.reply.userMessageId === undefined || result.reply.failureKind !== undefined) {
+    return { filesRan: false }
+  }
+  const message = result.reply.userMessageId
+  let filesReport: string | undefined
+  let filesRan = false
+  const report = (note: string) => { filesReport = note }
+  if (files !== undefined) filesRan = try review.spokenFiles(direct, message, { files, current: atSource, report }, result.reply.actionResults)
+  if (origin !== undefined && conversation !== undefined && screen !== undefined && (try atSource)) {
+    const open = (source: Effect.Effect<boolean>) => openRouteForVoice(placeOf("Files"), origin.route, session, turn, effect {
+      return (try source) && Shell.canAgentOpenFilesFrom(try shell.get(), origin.source, origin.panel, origin.route, true)
+    }, memory, voice, shell, "Keep")
+    const changes = Stream.merge(Stream.map(conversation.changes, () => undefined), Stream.map(voice.changes, () => undefined))
+    filesRan = try review.spokenFilesFrom(direct, message, { origin, current: stillTalking, report },
+      { view: conversation, revision: screen.context.revision, moved: succeed(true), open, changes }, result.reply.actionResults)
+  }
+  return { filesRan, ...(filesReport === undefined ? {} : { filesReport }) }
+}
+
+effect function presentSpokenSms(input: {
+  readonly smsText: {
+    readonly opened: NonNullable<Effect.Success<ReturnType<MediaReview.Shape["session"]>>>
+    readonly selection?: MessageSmsRequest["selection"]
+    readonly room: ConversationRecord
+    readonly conversation: number
+    readonly revision: number
+  } | undefined
+  readonly smsReview: MediaReview.Shape | undefined
+  readonly chat: Talk.Shape["board"] | undefined
+  readonly streamed: boolean
+  readonly result: TurnResult | undefined
+  readonly smsCurrent: boolean!!
+  readonly smsCardCurrent: boolean!!
+  readonly leaseCurrent: boolean!!
+  readonly followed: ReturnType<Talk.Shape["board"]["snapshot"]>["media"][number] | undefined
+  readonly session: number
+  readonly turn: number
+  readonly smsRoute: number
+  readonly advanceSmsRoute: void!!
+  readonly shell: Shell.Machine.Shape
+  readonly voice: Voice.Machine.Shape
+}): { readonly smsShown: boolean; readonly smsRoute: number }!! {
+  const { smsText, smsReview, chat, streamed, result, smsCurrent, smsCardCurrent, leaseCurrent, followed, session, turn, advanceSmsRoute, shell, voice } = input
+  let smsRoute = input.smsRoute
+  if (smsText === undefined || smsReview === undefined || chat === undefined || !streamed || result?.kind !== "Replied"
+    || result.reply.userMessageId === undefined || result.reply.failureKind !== undefined || !(try smsCurrent)) {
+    return { smsShown: false, smsRoute }
+  }
+  const message = result.reply.userMessageId
+  const actions = result.reply.actionResults
+  const source = { ...smsText, current: smsCardCurrent, session, turn }
+  const again = followed === undefined ? [] : try smsReview.spokenSms(smsText.opened, message, actions, source, followed)
+  const cards = again.length > 0 ? again : try smsReview.spokenSms(smsText.opened, message, actions, source)
+  if (cards.length > 0 && (try smsCurrent) && (try shell.get()).assistant === "Bar"
+    && (try contained(shell.send({ type: "raise", detent: "Sheet" }, (state) => state.route === smsRoute
+      && state.assistant === "Bar" && Effect.runSync(leaseCurrent)), "showing the text review from Talk"))) {
+    smsRoute += 1
+    try advanceSmsRoute
+  }
+  const where = try shell.get()
+  let smsShown = false
+  if (cards.length > 0 && (where.assistant === "Sheet" || where.assistant === "Full")
+    && (try smsCurrent) && Voice.canSentence(try voice.get(), session, turn)) {
+    const currentMedia = chat.snapshot().media
+    const fresh = cards.filter((card) => !currentMedia.some((one) => one.id === card.id && one.digest === card.digest))
+    if (fresh.length > 0) chat.change({ media: [...currentMedia, ...fresh] })
+    smsShown = true
+  }
+  return { smsShown, smsRoute }
+}
+
 function createVoiceTurnTransport(runtime: TurnTransport) {
   const state = { streamed: false }
   const transport: TurnTransport = {
@@ -1059,18 +1253,12 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   })
   const screenRead = carriesDocument ? undefined : screenReadCommand(spoken, observed?.captured)
   if (screenRead !== undefined) return try spokenCommand(post, { kind: "screen", read: screenRead, revision: screen?.context.revision }, sourceRoute)
-  const pendingBeforeTurn = !told || chat === undefined || screen === undefined || shownChat === undefined
-    ? emptyPendingReviews
-    : try capturePendingReviews({
-      board: chat, conversation: shownChat, conversationId: record.id, revision: screen.context.revision, sensitive: screen.context.sensitive,
-    })
   const existing = chat?.snapshot().media
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": pending spoken SMS reviews stay live during the turn for DECIDE_PENDING_REVIEW and are settled or withdrawn once the reply returns.
   const priorSpokenSms = existing?.filter((card) => card.spokenSms !== undefined && card.decision !== "Deciding") ?? []
   const pageReady = (page: { readonly around: number; readonly page: { readonly status: string } } | undefined) =>
     page !== undefined && page.around === 0 && page.page.status !== "Failed"
   const room = chatPage?.chosen === lease.conversation && pageReady(chatPage) ? record : undefined
-  const selection = observed?.sms?.selection
   // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": whether a spoken turn asks for a text is the model's to read, from Messages or from any non-sensitive screen using the phone's default texting SIM.
   const smsReview = room === undefined ? undefined
     : Option.getOrUndefined(try Effect.serviceOption(MediaReview))
@@ -1093,14 +1281,9 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   const smsCurrent = effect {
     return (views === undefined || (try views.current()) === asked) && (try smsCardCurrent)
   }
-  const smsSession = smsReview !== undefined && (try smsCurrent) ? try smsReview.session() : undefined
-  const smsText = smsSession !== undefined && smsSession.capabilities.has("sms.send.v1") && (try smsCurrent)
-    && room !== undefined && chatPage !== undefined && screen !== undefined
-    ? { opened: smsSession, ...(selection === undefined ? {} : { selection }), room, conversation: chatPage.chosen, revision: screen.context.revision } : undefined
   const { transport, state: transportState } = createVoiceTurnTransport(runtime)
   const controller = new TurnController(transport)
   memory.activeController = controller
-  try ignore(tryPromise(() => controller.bind(record)))
   let settled = false
   const stopActive = () => effect {
     if (settled) return
@@ -1123,16 +1306,29 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   })
   if (!currentTurn) return undefined
   const images = entailsAttachment && file !== undefined ? [{ data: file.data, mimeType: file.mimeType, name: file.name }] : []
-  // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view"
   const alreadyInFiles = showing?.tag === "App" && showing.view === "Files"
   const selected = observation?.metadata?.observation?.selectedObject
   const mayAskFiles = sameScreen && images.length === 0 && selected?.kind !== "document"
   const review = sameScreen ? Option.getOrUndefined(try Effect.serviceOption(MediaReview)) : undefined
-  const files = review === undefined || !mayAskFiles || !alreadyInFiles ? undefined : try review.filesContext()
-  const origin = review === undefined || !mayAskFiles || alreadyInFiles ? undefined : try review.filesOrigin(true)
-  const enrolled = review === undefined ? undefined : try review.session()
-  const target = review === undefined || enrolled === undefined ? undefined : try review.messageTarget()
-  const voicemail = review === undefined || enrolled === undefined ? undefined : try review.voicemailTarget()
+  const sharedMediaReview = review ?? smsReview
+  const [pendingBeforeTurn, sharedSession, files, origin, leaseOk] = try Effect.all([
+    !told || chat === undefined || screen === undefined || shownChat === undefined
+      ? succeed(emptyPendingReviews)
+      : capturePendingReviews({
+        board: chat, conversation: shownChat, conversationId: record.id, revision: screen.context.revision, sensitive: screen.context.sensitive,
+      }),
+    effect { return sharedMediaReview !== undefined && (review !== undefined || (try smsCurrent)) ? try sharedMediaReview.session() : undefined },
+    review === undefined || !mayAskFiles || !alreadyInFiles ? succeed(undefined) : review.filesContext(),
+    review === undefined || !mayAskFiles || alreadyInFiles ? succeed(undefined) : review.filesOrigin(true),
+    lease.verified,
+    ignore(tryPromise(() => controller.bind(record))),
+  ], { concurrency: "unbounded" })
+  const smsSession = smsReview !== undefined && (try smsCurrent) ? sharedSession : undefined
+  const enrolled = review !== undefined ? sharedSession : undefined
+  const selection = observed?.sms?.selection
+  const smsText = smsSession !== undefined && smsSession.capabilities.has("sms.send.v1") && (try smsCurrent)
+    && room !== undefined && chatPage !== undefined && screen !== undefined
+    ? { opened: smsSession, ...(selection === undefined ? {} : { selection }), room, conversation: chatPage.chosen, revision: screen.context.revision } : undefined
   const sameTurn = effect {
     return (try lease.current)
       && Voice.canSentence(try voice.get(), session, turn)
@@ -1146,26 +1342,32 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     return now.observing && !now.context.sensitive && (try currentRequest)
   }
   const atSource = effect { return (try stillTalking) && conversation !== undefined && (try conversation.get()).context.revision === screen?.context.revision }
-  const readyToSend = review !== undefined && (files !== undefined ? sameFiles(files, try review.filesContext())
-    : origin !== undefined && (try review.filesOrigin(true))?.route === origin.route)
+  const readyToSend = review !== undefined && (files !== undefined || origin !== undefined)
   const direct = enrolled !== undefined && readyToSend && (try atSource) ? enrolled : undefined
   const refused: VoiceCompletion = { type: "replyEnds", session, turn, asks: false, says: true }
   const refusedAt = (guard: TalkTurnGuard) => Effect.as(noteTalkTurn(guard, session, turn), refused)
-  if (!(try lease.verified) || !(try currentRequest)) return try refusedAt("LeaseRefused")
+  if (!leaseOk || !(try currentRequest)) return try refusedAt("LeaseRefused")
+  const targetsFiber = review === undefined || enrolled === undefined
+    ? undefined
+    : try fork.detached Effect.all([review.messageTarget(), review.voicemailTarget()], { concurrency: "unbounded" })
   // spec/app/assistant/reply.md, "A failed reply offers the fix the agent named, and a limit reached shows its live wait, never sending the message again"; spec/app/assistant/index.md, "When another conversation is shown, the last turn stays behind with its own"
   if (chat?.snapshot().failure !== undefined) chat.change({ failure: undefined })
   if (conversation !== undefined && canLeave(try conversation.get())) try contained(conversation.send({ type: "leave" }), "moving past the last typed turn")
   const admittedScreen = direct === undefined ? sameScreen : try atSource
   const visit = screenVisit(admittedScreen ? observation?.captured : undefined, spoken)
+  const recentVoice = chat === undefined ? { turns: [], ids: [] } : recentVoiceTurnsPayload(chat.unsyncedUnifiedLinesFor(record.id))
   const sent = effect (directTurn: typeof direct) => {
     output.beginAttempt(directTurn !== undefined)
-    const metadata = admittedScreen
-      ? {
-        ...observation?.metadata,
-        ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")),
-        ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
-      }
-      : {}
+    const metadata = {
+      ...(admittedScreen
+        ? {
+          ...observation?.metadata,
+          ...(views === undefined ? {} : delivery(views.clientId, try views.shown(), directTurn === undefined ? undefined : "direct-files-only-v1")),
+          ...(pendingBeforeTurn.summaries.length > 0 ? { pendingReviews: pendingBeforeTurn.summaries } : {}),
+        }
+        : {}),
+      ...(recentVoice.turns.length > 0 ? { recentVoiceTurns: recentVoice.turns } : {}),
+    }
     const headers = review === undefined ? undefined
       : directTurn !== undefined ? try review.turnHeaders(directTurn, files !== undefined)
       : enrolled !== undefined && (try atSource) ? try review.turnHeaders(enrolled, false) : undefined
@@ -1187,29 +1389,22 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     if (controller.pending) try stopActive()
     else settled = true
   })
-  if (!(result?.kind === "ConversationLost" ? (try sameTurn) && controller.conversation === null : try currentRequest)) return try refusedAt("ReplyStale")
+  if (!(result?.kind === "ConversationLost" ? (try sameTurn) && controller.conversation === null : try currentRequest)) {
+    if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
+    return try refusedAt("ReplyStale")
+  }
   if (isCloudFundsRefusal(result)) {
+    if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
     memory.lastReply = ""
     return try stopForFunds(session, turn, result?.kind === "AgentFailed" ? result.reply?.messageId : undefined)
   }
   const { streamed } = transportState
+  if (result?.kind === "Replied" && recentVoice.ids.length > 0) chat?.markUnifiedSynced(record.id, recentVoice.ids)
   try settleSpokenOutcome(lease, result, spoken, streamed, chat, chats, memory)
-  let filesReport: string | undefined
-  let filesRan = false
-  if (output.usedDirect && direct !== undefined && review !== undefined && output.awaitingFiles && streamed
-    && result?.kind === "Replied" && result.reply.userMessageId !== undefined && result.reply.failureKind === undefined) {
-    const message = result.reply.userMessageId
-    const report = (note: string) => { filesReport = note }
-    if (files !== undefined) filesRan = try review.spokenFiles(direct, message, { files, current: atSource, report }, result.reply.actionResults)
-    if (origin !== undefined && conversation !== undefined && screen !== undefined && (try atSource)) {
-      const open = (source: Effect.Effect<boolean>) => openRouteForVoice(placeOf("Files"), origin.route, session, turn, effect {
-        return (try source) && Shell.canAgentOpenFilesFrom(try shell.get(), origin.source, origin.panel, origin.route, true)
-      }, memory, voice, shell, "Keep")
-      const changes = Stream.merge(Stream.map(conversation.changes, () => undefined), Stream.map(voice.changes, () => undefined))
-      filesRan = try review.spokenFilesFrom(direct, message, { origin, current: stillTalking, report },
-        { view: conversation, revision: screen.context.revision, moved: succeed(true), open, changes }, result.reply.actionResults)
-    }
-  }
+  const { filesRan, filesReport } = try runSpokenFiles({
+    usedDirect: output.usedDirect, awaitingFiles: output.awaitingFiles, direct, review, files, origin, streamed, result,
+    conversation, screen, session, turn, atSource, stillTalking, memory, voice, shell,
+  })
   // spec/app/browser/index.md, "A page the owner's whole message asked for opens at once, typed or spoken, and any other page waits for the owner's Open"
   const { pageOpened, readRan, readReport } = try runSpokenDirects({ review, opener: output.usedDirect ? direct : enrolled, canRead: !output.usedDirect || files === undefined, streamed, result, recordId: record.id, conversation: lease.conversation, chat, chats, pageTicket: chatPage?.page.ticket, atSource, stillTalking, visit })
   if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
@@ -1226,30 +1421,12 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     chat.change({ media: chat.snapshot().media.filter((card) => !undecidedPriorSms.includes(card)) })
   }
   const followed = undecidedPriorSms.length === 1 ? undecidedPriorSms[0] : undefined
-  let smsShown = false
-  let expectedRoute = sourceRoute
-  if (smsText !== undefined && smsReview !== undefined && chat !== undefined && streamed && result?.kind === "Replied"
-    && result.reply.userMessageId !== undefined && result.reply.failureKind === undefined && (try smsCurrent)) {
-    const message = result.reply.userMessageId
-    const actions = result.reply.actionResults
-    const source = { ...smsText, current: smsCardCurrent, session, turn }
-    const again = followed === undefined ? [] : try smsReview.spokenSms(smsText.opened, message, actions, source, followed)
-    const cards = again.length > 0 ? again : try smsReview.spokenSms(smsText.opened, message, actions, source)
-    if (cards.length > 0 && (try smsCurrent) && (try shell.get()).assistant === "Bar"
-      && (try contained(shell.send({ type: "raise", detent: "Sheet" }, (state) => state.route === smsRoute
-        && state.assistant === "Bar" && Effect.runSync(lease.current)), "showing the text review from Talk"))) {
-      smsRoute += 1
-      expectedRoute = smsRoute
-    }
-    const where = try shell.get()
-    if (cards.length > 0 && (where.assistant === "Sheet" || where.assistant === "Full")
-      && (try smsCurrent) && Voice.canSentence(try voice.get(), session, turn)) {
-      const currentMedia = chat.snapshot().media
-      const fresh = cards.filter((card) => !currentMedia.some((one) => one.id === card.id && one.digest === card.digest))
-      if (fresh.length > 0) chat.change({ media: [...currentMedia, ...fresh] })
-      smsShown = true
-    }
-  }
+  const smsOutcome = try presentSpokenSms({
+    smsText, smsReview, chat, streamed, result, smsCurrent, smsCardCurrent, leaseCurrent: lease.current, followed, session, turn, smsRoute,
+    advanceSmsRoute: effect { smsRoute += 1 }, shell, voice,
+  })
+  const smsShown = smsOutcome.smsShown
+  let expectedRoute = smsOutcome.smsRoute
   const hasNonMediaReview = try syncNonMediaVoiceReviews(chat, lease.conversation, record.id, result)
   const finalText = filesReport ?? readReport ?? decisionResult.note ?? (result?.kind === "Replied" ? result.reply.text : "")
   let navigatedByTurn = false
@@ -1260,8 +1437,13 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
     expectedRoute = nav.expectedRoute
     navigatedByTurn = nav.navigatedByTurn
   }
-  if (!Voice.canSentence(try voice.get(), session, turn)) return undefined
-  // spec/app/files/index.md, "An explicit request to open or filter Files may act directly on the same idle Files view": a turn that asked Files directly from Files shows a page open's card alone; from another screen it still omits Files review cards while keeping other cards.
+  if (!Voice.canSentence(try voice.get(), session, turn)) {
+    if (targetsFiber !== undefined) fork.detached Fiber.interrupt(targetsFiber)
+    return undefined
+  }
+  const [target, voicemail] = targetsFiber === undefined
+    ? [undefined, undefined]
+    : try Fiber.join(targetsFiber)
   const reviewScreen = navigatedByTurn && conversation !== undefined ? try conversation.get() : screen
   const reviewAtSource = navigatedByTurn ? stillTalking : atSource
   const presented = try presentSpokenReviews({
@@ -1282,21 +1464,293 @@ effect function postVoiceTurn(post: VoicePost, output: ReturnType<typeof voiceTu
   return { type: "replyEnds", session, turn, asks, says }
 }
 
+const MAX_UNIFIED_HISTORY_MESSAGES = 20
+const UNIFIED_VOICE_SYSTEM_PROMPT =
+  "You are Alpha, the personal voice assistant on Alpha Phone, made by Alpha Compute. "
+  + "Address the person as \"you\". Give clear, accurate, concise spoken answers in plain conversational prose "
+  + "without markdown formatting, bullet lists, or code fences unless asked. "
+  + "Never claim you performed a phone action, opened an app, sent a message, or read their screen when you did not."
+
+/** Builds Alpha's unified voice system prompt with the current local date, time, and timezone. */
+function unifiedSystemPrompt(): string {
+  const now = currentLocalDateTime()
+  return now === "" ? UNIFIED_VOICE_SYSTEM_PROMPT : `${UNIFIED_VOICE_SYSTEM_PROMPT} Current local date and time: ${now}.`
+}
+
+/** Builds compact recent conversation messages (with Alpha's voice system prompt) for a unified streaming voice turn. */
+function recentUnifiedMessages(
+  chat: Talk.Shape["board"] | undefined,
+  chatPage: Effect.Success<ReturnType<Chats.Shape["get"]>> | undefined,
+): ReadonlyArray<UnifiedTurnMessage> {
+  const system: UnifiedTurnMessage = { role: "system", content: unifiedSystemPrompt() }
+  if (chat === undefined || chatPage === undefined || chatPage.chosen <= 0 || chatPage.around !== 0) return [system]
+  const pageLines = chat.page(chatPage.page.ticket)
+  const recordId = chat.known(chatPage.chosen)?.record.id
+  const persisted = recordId === undefined
+    ? []
+    : chat.unifiedLinesFor(recordId).filter((line) => !pageLines.some((other) => other.id === line.id))
+  const combined = [...pageLines, ...persisted]
+    .filter((line) => line.text.trim() !== "")
+    .slice(-MAX_UNIFIED_HISTORY_MESSAGES)
+    .map((line): UnifiedTurnMessage => ({
+      role: line.mine ? "user" : "assistant",
+      content: line.text,
+    }))
+  return [system, ...combined]
+}
+
+/** Reads the cached LLM mode to avoid per-turn IPC or storage reads, refreshed on preference change. */
+effect function resolvedLlmMode(memory: VoiceMemory): (AiMode | undefined)!!KeyValueStore.KeyValueStore {
+  if (memory.cachedLlmKnown) return memory.cachedLlmMode
+  const mode = try readStoredLlmMode()
+  memory.cachedLlmMode = mode
+  memory.cachedLlmKnown = true
+  return mode
+}
+
+/** Whether the current chat and screen state admit a unified single-hop streaming voice turn. */
+effect function unifiedStateEligible(
+  memory: VoiceMemory,
+  chat: Talk.Shape["board"] | undefined,
+  chatPage: Effect.Success<ReturnType<Chats.Shape["get"]>> | undefined,
+  screen: Effect.Success<ReturnType<Conversation.Shape["get"]>> | undefined,
+): boolean!!KeyValueStore.KeyValueStore {
+  const llmMode = try resolvedLlmMode(memory)
+  if (llmMode === "local" || llmMode === "own-key") return false
+  if (screen?.context.showing.tag === "App" && screen.context.showing.view === "Files") return false
+  if (try hasPendingVoiceReview(chat)) return false
+  if (chat?.draftSeat === undefined || ((chatPage?.chosen ?? 0) === 0 && chat.snapshot().typed !== "")) return false
+  const lastLine = chatPage !== undefined && chatPage.chosen > 0 && chatPage.around === 0 ? chat.page(chatPage.page.ticket).at(-1) : undefined
+  if (lastLine?.untold !== undefined && lastLine.untold.length > 0) return false
+  return true
+}
+
+/** Whether any pending review card or draft requires resident-agent decision handling instead of unified streaming. */
+effect function hasPendingVoiceReview(chat: Talk.Shape["board"] | undefined): boolean!! {
+  if (chat !== undefined) {
+    const snap = chat.snapshot()
+    if (snap.media.some((card) => card.decision !== "Deciding") || snap.emailDrafts.some((draft) => draft.status === "pending")) return true
+  }
+  const telegram = Option.getOrUndefined(try Effect.serviceOption(TelegramDesk))
+  if (telegram?.shown.get().proposal !== undefined) return true
+  const slack = Option.getOrUndefined(try Effect.serviceOption(SlackDesk))
+  if (slack?.shown.get().drafts.some((draft) => draft.phase === "open") === true) return true
+  const calendar = Option.getOrUndefined(try Effect.serviceOption(CalendarReviews))?.asked.snapshot()
+  if (calendar?.shown === "ChangeUnderWay") return true
+  return false
+}
+
+type UnifiedAttempt =
+  | { readonly kind: "handled"; readonly completion: VoiceCompletion | undefined; readonly lateSettle?: boolean }
+  | { readonly kind: "fallback"; readonly leaseFiber: Fiber.Fiber<SpokenChatLease | "TurnRetired" | undefined>; readonly transcript: string }
+
+/** Attempts a single-hop unified streaming voice turn (Cloud Voice `tts: true` or Local Voice + Cloud LLM `tts: false`), falling back cleanly when resident-agent execution is required. */
+effect function tryUnifiedVoiceTurn(input: {
+  readonly session: number
+  readonly turn: number
+  readonly network: boolean
+  readonly spoken: string
+  readonly queue: Queue.Queue<Voice.Event, Cause.Done>
+  readonly shared: SpokenChat
+  readonly retired: Effect.Effect<Option.Option<Voice.Voice>>
+  readonly output: ReturnType<typeof voiceTurnOutput>
+}): (UnifiedAttempt | undefined)!!SpokenChatContext {
+  const { session, turn, network, spoken, queue, shared, retired, output } = input
+  const bridge = try VoiceBridge
+  const streamUnifiedTurn = bridge.streamUnifiedTurn
+  if (streamUnifiedTurn === undefined) return undefined
+  const { memory } = try VoiceWords
+  const voice = try Voice.Machine
+  const chat = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
+  const chats = Option.getOrUndefined(try Effect.serviceOption(Chats))
+  const conversation = Option.getOrUndefined(try Effect.serviceOption(Conversation))
+  const views = Option.getOrUndefined(try Effect.serviceOption(Views))
+  const screen = conversation === undefined ? undefined : try conversation.get()
+  const chatPage = chats === undefined ? undefined : try chats.get()
+  const shownViews = views !== undefined && screen !== undefined && !screen.context.sensitive ? try views.shown() : undefined
+  const autoCommitted = memory.autoCommittedTurn?.session === session && memory.autoCommittedTurn.turn === turn ? memory.autoCommittedTurn : undefined
+  memory.autoCommittedTurn = undefined
+  if (memory.armedTurn?.session === session && memory.armedTurn.turn === turn) memory.armedTurn = undefined
+  const cancelAutoIfNeeded = effect {
+    if (autoCommitted !== undefined) try bridge.hush(turn)
+  }
+  if (!(try unifiedStateEligible(memory, chat, chatPage, screen))) {
+    try cancelAutoIfNeeded
+    return undefined
+  }
+  const requiresResidentAgent = (text: string): boolean => {
+    if (text === "") return false
+    if (screen?.context.sensitive === false && voiceModeCommand(text) !== undefined) return true
+    if (screenReadCommand(text, undefined) !== undefined) return true
+    if (needsResidentAgent(text)) return true
+    if (shownViews !== undefined && openingReceipt(text, shownViews) !== undefined) return true
+    return false
+  }
+  if (requiresResidentAgent(spoken)) {
+    try cancelAutoIfNeeded
+    return undefined
+  }
+  const messages = recentUnifiedMessages(chat, chatPage)
+  const sessionCurrent = effect {
+    const live = try voice.get()
+    return live.session === session && Voice.talking(live)
+  }
+  const sessionEnded = Stream.runHead(Stream.filter(voice.changes, (live) => live.session !== session || !Voice.talking(live)))
+  const leaseFiber = try fork.detached Effect.raceFirst(shared.begin(session, turn, sessionCurrent), Effect.as(sessionEnded, "TurnRetired" as const))
+  const tts = network
+  const turnId = autoCommitted !== undefined ? autoCommitted.turnId : `voice-${session}-${turn}-${fresh()}`
+  const fallbackRequested = try Deferred.make<string>()
+  let transcriptText = spoken
+  let accumulated = ""
+  let endStreamAudio: (() => void) | undefined
+  let audioStarted = false
+  let streamedLocally = false
+  if (spoken === "") memory.publishSaid({ session, turn, text: "" })
+  const releaseAudio = () => {
+    const end = endStreamAudio
+    endStreamAudio = undefined
+    end?.()
+  }
+  const active = {
+    turn,
+    stop: () => effect {
+      releaseAudio()
+      try bridge.hush(turn)
+    },
+  }
+  memory.activeTurn = active
+  const runStream = effect {
+    return effect {
+      const result = try streamUnifiedTurn({
+        session,
+        turn,
+        turnId,
+        ...(spoken === "" ? {} : { text: spoken }),
+        messages,
+        tts,
+        onTranscript: (text) => {
+          const normalized = normalizeSpokenDomains(text.trim())
+          if (normalized === "") return
+          transcriptText = normalized
+          const live = memory.saidSnapshot()
+          memory.publishSaid({
+            session,
+            turn,
+            text: normalized,
+            ...(live?.session === session && live.turn === turn && live.reply !== undefined ? { reply: live.reply } : {}),
+          })
+          if (spoken === "" && !audioStarted && !streamedLocally && requiresResidentAgent(normalized)) {
+            runFork(Deferred.succeed(fallbackRequested, normalized))
+          }
+        },
+        onTextDelta: (delta) => {
+          if (delta === "" || turn <= memory.clearedThrough) return
+          accumulated += delta
+          if (tts) {
+            memory.showSpoken(session, turn, accumulated)
+          } else {
+            streamedLocally = true
+            output.streamAnswer(accumulated)
+          }
+        },
+        ...(tts ? {
+          onAudioStart: () => {
+            if (audioStarted || turn <= memory.clearedThrough) return
+            audioStarted = true
+            const end = memory.enqueueStreamAudio(turn)
+            if (end !== undefined) {
+              endStreamAudio = end
+              Queue.offerUnsafe(queue, { type: "sentence", session, turn })
+            }
+          },
+          onAudioEnd: releaseAudio,
+        } : {}),
+      })
+      return { kind: "ok" as const, result }
+    } catch (failure) => ({ kind: "error" as const, failure })
+  }
+  const outcome = try Effect.ensuring(
+    Effect.raceFirst(
+      runStream,
+      Effect.raceFirst(
+        Effect.as(retired, { kind: "retired" as const }),
+        Effect.map(Deferred.await(fallbackRequested), (transcript) => ({ kind: "transcriptFallback" as const, transcript })),
+      ),
+    ),
+    effect {
+      releaseAudio()
+      if (memory.activeTurn === active) memory.activeTurn = undefined
+    },
+  )
+  if (outcome.kind === "retired" || !Voice.canSentence(try voice.get(), session, turn)) {
+    fork.detached Fiber.interrupt(leaseFiber)
+    return { kind: "handled", completion: undefined }
+  }
+  if (outcome.kind === "transcriptFallback") {
+    try bridge.hush(turn)
+    return { kind: "fallback", leaseFiber, transcript: outcome.transcript }
+  }
+  if (outcome.kind === "error") {
+    if (refusedForFunds(outcome.failure.cause)) {
+      fork.detached Fiber.interrupt(leaseFiber)
+      memory.lastReply = ""
+      return { kind: "handled", completion: try stopForFunds(session, turn) }
+    }
+    if (!audioStarted && !streamedLocally) {
+      return { kind: "fallback", leaseFiber, transcript: transcriptText || spoken }
+    }
+    fork.detached Fiber.interrupt(leaseFiber)
+    return { kind: "handled", completion: { type: "replyEnds", session, turn, asks: false, says: true } }
+  }
+  if (outcome.result.fallbackToAgent === true && !audioStarted && !streamedLocally) {
+    return { kind: "fallback", leaseFiber, transcript: (outcome.result.transcript || transcriptText || spoken).trim() }
+  }
+  const finalTranscript = normalizeSpokenDomains((outcome.result.transcript || transcriptText || spoken).trim())
+  const finalReply = (outcome.result.text || accumulated).trim()
+  if (finalReply !== "") {
+    memory.lastReply = finalReply
+    if (!tts || !outcome.result.playedAudio) output.finishSpeech(finalReply)
+    else memory.showSpoken(session, turn, finalReply)
+  }
+  let lateSettle = false
+  if (finalTranscript !== "" || finalReply !== "") {
+    const settled = try Effect.timeoutOption(Fiber.join(leaseFiber), "2 seconds")
+    if (Option.isSome(settled)) {
+      if (settled.value !== undefined && settled.value !== "TurnRetired") {
+        try settled.value.settleUnified(finalTranscript, finalReply)
+      }
+      memory.retireSaid(session, turn)
+    } else {
+      lateSettle = true
+      fork.detached Effect.ensuring(effect {
+        const late = try Fiber.join(leaseFiber)
+        if (late !== "TurnRetired" && late !== undefined) try late.settleUnified(finalTranscript, finalReply)
+      }, sync(() => memory.retireSaid(session, turn)))
+    }
+  } else {
+    fork.detached Fiber.interrupt(leaseFiber)
+    memory.retireSaid(session, turn)
+  }
+  return { kind: "handled", completion: { type: "replyEnds", session, turn, asks: false, says: true }, lateSettle }
+}
+
 // spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"; spec/app/voice/index.md, "A heard turn waits for the send in hand, is sent once after it, and is given up quietly only after 30 s"
-function sendVoiceTurn(session: number, turn: number): Stream.Stream<Voice.Event, never, Agent | VoiceWords | Voice.Machine | Shell.Machine> {
+function sendVoiceTurn(session: number, turn: number, network: boolean): Stream.Stream<Voice.Event, never, VoiceWords> {
   const send = (queue: Queue.Queue<Voice.Event, Cause.Done>, shared: SpokenChat) => effect {
     const { memory } = try VoiceWords
     const voice = try Voice.Machine
+    const bridge = try VoiceBridge
     const heard = memory.heardText
     memory.setHeard(undefined)
     const spoken = heard?.session === session && heard.turn === turn ? heard.text.trim() : ""
+    const bufferedAudio = spoken === "" && network && bridge.streamUnifiedTurn !== undefined && bridge.hasBufferedAudio?.(session) === true
     // spec/app/voice/index.md, "A reply that needs the owner's review in chat keeps voice listening with the microphone open": a review is decided only by the owner's touch on it.
     const finishLocally = (guard?: TalkTurnGuard) => effect {
       if (guard !== undefined) try noteTalkTurn(guard, session, turn)
       Queue.offerUnsafe(queue, { type: "replyEnds", session, turn, asks: false, says: true })
       Queue.endUnsafe(queue)
     }
-    if (spoken === "") return try finishLocally("NothingHeard")
+    if (spoken === "" && !bufferedAudio) return try finishLocally("NothingHeard")
     if (!Voice.canSentence(try voice.get(), session, turn)) return try finishLocally("TurnRetired")
     const current = effect { return Voice.canSentence(try voice.get(), session, turn) }
     const decided = try Deferred.make<void>()
@@ -1312,29 +1766,50 @@ function sendVoiceTurn(session: number, turn: number): Stream.Stream<Voice.Event
         if (!(try shared.free)) return undefined
         if (!(try Deferred.succeed(decided, undefined))) return try Effect.never
         const output = voiceTurnOutput({ session, turn, queue, memory })
+        const unified = try tryUnifiedVoiceTurn({ session, turn, network, spoken, queue, shared, retired, output })
+        if (unified?.kind === "handled") return { completion: unified.completion, lateSettle: unified.lateSettle }
+        const fallbackSpoken = unified?.kind === "fallback" ? unified.transcript : spoken
+        if (fallbackSpoken === "") {
+          if (unified?.kind === "fallback") fork.detached Fiber.interrupt(unified.leaseFiber)
+          return "NothingHeard" as const
+        }
         const views = Option.getOrUndefined(try Effect.serviceOption(Views))
         const conversation = Option.getOrUndefined(try Effect.serviceOption(Conversation))
         if (views !== undefined && conversation !== undefined && !(try conversation.get()).context.sensitive) {
-          const opening = openingReceipt(spoken, try views.shown())
+          const opening = openingReceipt(fallbackSpoken, try views.shown())
           if (opening !== undefined) output.opening(opening)
         }
-        const lease = try Effect.raceFirst(shared.begin(session, turn, current), Effect.as(retired, "TurnRetired" as const))
-        if (lease === "TurnRetired" || lease === undefined) return lease ?? "NoChat" as const
-        return { completion: try postVoiceTurn({ session, turn, queue, lease, spoken }, output) }
+        const lease = unified?.kind === "fallback"
+          ? try Effect.raceFirst(Fiber.join(unified.leaseFiber), Effect.as(retired, "TurnRetired" as const))
+          : try Effect.raceFirst(shared.begin(session, turn, current), Effect.as(retired, "TurnRetired" as const))
+        if (lease === "TurnRetired" || lease === undefined) {
+          if (unified?.kind === "fallback") fork.detached Fiber.interrupt(unified.leaseFiber)
+          return lease ?? "NoChat" as const
+        }
+        return { completion: try postVoiceTurn({ session, turn, queue, lease, spoken: fallbackSpoken }, output) }
       })
     }
     const posted = Effect.map(Stream.runHead(Stream.filter(Stream.mapEffect(shared.changes, () => taken), (outcome) => outcome !== undefined)),
       (outcome) => Option.isSome(outcome) && outcome.value !== undefined ? outcome.value : "NoChat" as const)
     const carried = try Effect.raceFirst(posted, Effect.raceFirst(abandoned, expired))
-    if (typeof carried === "string") return try finishLocally(carried === "NoChat" ? undefined : carried)
+    if (typeof carried === "string") {
+      try finishLocally(carried === "NoChat" ? undefined : carried)
+      return false
+    }
     if (carried.completion !== undefined) Queue.offerUnsafe(queue, carried.completion)
     Queue.endUnsafe(queue)
+    return carried.lateSettle === true
   }
   return Stream.callback<Voice.Event, never, VoiceWords>((queue) => effect {
     const { memory } = try VoiceWords
     const shared = memory.chat
     if (shared !== undefined) {
-      try Effect.ensuring(Effect.provideContext(send(queue, shared), shared.context), sync(() => memory.retireSaid(session, turn)))
+      let deferRetire = false
+      try Effect.ensuring(effect {
+        deferRetire = (try Effect.provideContext(send(queue, shared), shared.context)) === true
+      }, sync(() => {
+        if (!deferRetire) memory.retireSaid(session, turn)
+      }))
       return
     }
     try noteTalkTurn("NoChat", session, turn)
@@ -1448,10 +1923,59 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
       return { type: "speakerSet", session, speakerTicket, muted, confirmed }
     }, { type: "speakerSet", session, speakerTicket, muted, confirmed: false });
     when { tag: "CloseMicrophone", let session, let keep }: answer("mic", effect {
-      const closed = effect { try (try VoiceBridge).closeMic(session, keep); return true } catch () => false
-      return closed ? { type: "micClosed", session } : { type: "micCloseFailed", session }
+      const bridge = try VoiceBridge
+      const { memory } = try VoiceWords
+      const voice = try Voice.Machine
+      const beforeClose = try voice.get()
+      const forTurnEnd = !keep && beforeClose.phase === "Transcribing"
+      const interimBeforeClose = keep ? (memory.interimSnapshot() ?? memory.lastInterimSnapshot()) : undefined
+      if (!keep) memory.clearLastInterim()
+      const closed = effect {
+        const flushed = keep && bridge.flushTurn !== undefined ? try bridge.flushTurn(session) : undefined
+        const rawDrained = try bridge.closeMic(session, keep, keep, forTurnEnd)
+        const drained = rawDrained !== undefined && typeof rawDrained === "object" ? rawDrained : undefined
+        return { ok: true as const, flushed, drained }
+      } catch () => ({ ok: false as const, flushed: undefined, drained: undefined })
+      if (!closed.ok) return { type: "micCloseFailed", session } as Voice.Event
+      if (keep) {
+        const state = try voice.get()
+        if (state.phase === "Transcribing" && state.session === session) {
+          const drainedText = ((closed.drained?.transcript ?? "") || (closed.flushed?.transcript ?? "")).trim()
+          if (drainedText !== "") {
+            const normalized = normalizeSpokenDomains(drainedText)
+            memory.clearLastInterim()
+            memory.setHeard({ session, turn: state.turn, text: normalized })
+            memory.publishSaid({ session, turn: state.turn, text: normalized })
+          } else {
+            const hasHeard = memory.heardText?.session === session && memory.heardText.turn === state.turn && memory.heardText.text.trim() !== ""
+            if (!hasHeard) {
+              const interim = memory.interimSnapshot() ?? interimBeforeClose
+              const interimText = interim?.session === session && interim.turn === state.turn ? interim.text.trim() : ""
+              const unifiedAllowed = state.network && bridge.streamUnifiedTurn !== undefined
+                && (!memory.cachedLlmKnown || (memory.cachedLlmMode !== "local" && memory.cachedLlmMode !== "own-key"))
+              const hasAudio = unifiedAllowed && (
+                closed.drained?.hasBufferedAudio === true
+                || closed.flushed?.hasBufferedAudio === true
+                || bridge.hasBufferedAudio?.(session) === true
+              )
+              const pendingFinal = closed.drained?.pendingFinal === true || closed.flushed?.pendingFinal === true
+              if (unifiedAllowed && hasAudio && pendingFinal) {
+                memory.clearLastInterim()
+                if (interimText !== "") memory.publishSaid({ session, turn: state.turn, text: interimText })
+              } else if (interimText !== "") {
+                memory.clearLastInterim()
+                memory.setHeard({ session, turn: state.turn, text: interimText })
+                memory.publishSaid({ session, turn: state.turn, text: interimText })
+              } else if (!hasAudio && !pendingFinal) {
+                try contained(voice.send({ type: "utteranceEmpty", session }, (live) => Voice.canUtteranceEmpty(live, session)), "returning to listening on empty Send")
+              }
+            }
+          }
+        }
+      }
+      return { type: "micClosed", session } as Voice.Event
     }, { type: "micCloseFailed", session });
-    when { tag: "Send", let session, let turn }: stream("send", sendVoiceTurn(session, turn), { type: "replyEnds", session, turn, asks: false, says: true });
+    when { tag: "Send", let session, let turn, let network }: stream("send", sendVoiceTurn(session, turn, network), { type: "replyEnds", session, turn, asks: false, says: true });
     when { tag: "Play", let session, let turn }: answer(`play ${session}:${turn}:${fresh()}`, effect {
       const { memory } = try VoiceWords
       const bridge = try VoiceBridge
@@ -1461,13 +1985,18 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
         return memory.playbackEpoch === epoch && Voice.canSentencePlayed(try voice.get(), session, turn)
       }
       let heard: SpokenCue | undefined
+      let streamEnded: Promise<void> | undefined
       let finishPlayback: (() => void!!) | undefined
       try Semaphore.withPermit(memory.playLock, effect {
         if (!(try current)) return
-        try bridge.awaitSpeechOutputWarmup(session)
-        if (!(try current)) return
         const piece = memory.dequeueSentence(turn)
         if (piece === undefined) return
+        if (piece.streamEnded !== undefined) {
+          streamEnded = piece.streamEnded
+          return
+        }
+        try bridge.awaitSpeechOutputWarmup(session)
+        if (!(try current)) return
         const cue = memory.cue
         // spec/app/assistant/reply.md, "Spoken action feedback starts at once and gives way to the reply within 2.5 s": the cue plays on its own fiber so the reply's first sentence can drop or bound it.
         let append = piece.append
@@ -1504,13 +2033,16 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
         finishPlayback = completion
       })
       const playing = heard
+      const pendingStream = streamEnded
       if (playing !== undefined) try Effect.promise(() => playing.ended)
+      if (pendingStream !== undefined) try Effect.promise(() => pendingStream)
       if (finishPlayback !== undefined) try finishPlayback()
       return { type: "sentencePlayed", session, turn }
     }, { type: "sentencePlayed", session, turn });
     when { tag: "Hush", let turn }: run("hush", effect {
       const { memory } = try VoiceWords
       memory.clearQueued(turn)
+      memory.clearLastInterim()
       if (memory.heardText !== undefined && memory.heardText.turn <= turn) memory.setHeard(undefined)
       try (try VoiceBridge).hush(turn)
       if (memory.activeTurn !== undefined && memory.activeTurn.turn <= turn) try memory.activeTurn.stop()
@@ -1519,7 +2051,9 @@ function carryVoice(fx: Voice.Effect): Job<Voice.Event, Agent | Device | Layers.
     when { tag: "Shut", let session }: answer("shut", effect {
       const { memory } = try VoiceWords
       memory.clearQueued()
+      memory.clearLastInterim()
       memory.setHeard(undefined)
+      memory.publishSaid(undefined)
       try memory.abortTurn()
       const confirmed = try (try VoiceBridge).shut(session)
       return { type: "stopped", confirmed }
@@ -1679,16 +2213,29 @@ const bridgeEvents = hearing(
     const bridge = try VoiceBridge
     const voice = try Voice.Machine
     const { memory } = try VoiceWords
-    return Stream.mapEffect(bridge.events, effect (event: VoiceEvent): (Voice.Event | undefined)!!(Device | Layers.Machine | VoiceBridge | Voice.Machine | Shell.Machine) => {
+    return Stream.mapEffect(Stream.rechunk(bridge.events, 1), effect (event: VoiceEvent): (Voice.Event | undefined)!!(Device | Layers.Machine | VoiceBridge | Voice.Machine | Shell.Machine) => {
+      if (event.kind === "speechEnd" && event.text === "") {
+        memory.clearLastInterim()
+      }
       if (event.kind === "speechEnd" && event.text !== "") {
         // spec/app/voice/index.md, "When the owner finishes speaking, the microphone closes, and only then is the turn sent, once and automatically": a gap that ends while the microphone Unmute reopened is still opening ends the turn as soon as it is open.
         const settled = try Stream.runHead(Stream.filter(voice.changes, (live) => !Voice.turnEndWaits(live, event.session)))
         const state = Option.isSome(settled) ? settled.value : try voice.get()
-        if (Voice.canTurnEnded(state, event.session)) {
+        const closingForSend = state.phase === "Transcribing" && state.mic === "Closing" && state.session === event.session
+        if (Voice.canTurnEnded(state, event.session) || closingForSend) {
           const text = normalizeSpokenDomains(event.text)
+          memory.clearLastInterim()
+          if (event.autoCommitted === true && event.turnId !== undefined) {
+            if (needsResidentAgent(text) || voiceModeCommand(text) !== undefined || screenReadCommand(text, undefined) !== undefined) {
+              memory.autoCommittedTurn = undefined
+              try bridge.hush(state.turn)
+            } else {
+              memory.autoCommittedTurn = { session: state.session, turn: state.turn, turnId: event.turnId }
+            }
+          }
           memory.setHeard({ session: state.session, turn: state.turn, text })
-          // spec/app/voice/index.md, "What the owner said shows at once as their message, with Alpha's working dots and then its reply under it, until the conversation records it"
           memory.publishSaid({ session: state.session, turn: state.turn, text: text.trim() })
+          if (closingForSend) return undefined
         }
       }
       if (event.kind === "ended") {
@@ -1704,6 +2251,10 @@ const bridgeEvents = hearing(
       return match (event) {
         when { kind: "speechStart", let session }: { type: "speechHeard", session };
         when { kind: "speechEnd", let session, let text }: text === "" ? { type: "utteranceEmpty", session } : { type: "turnEnded", session };
+        when { kind: "audioEndpoint", let session }: try effect {
+          const current = try voice.get()
+          return current.session === session && Voice.canSendTurn(current) ? ({ type: "sendTurn" } as const) : undefined
+        };
         when { kind: "bargeIn", let session, let heard }: { type: "bargeIn", session, heard };
         when { kind: "recordingStopped", let ticket, let recorded }: recorded
           ? { type: "recordingStopped", ticket, showing: try dictationVisible(), now: untimed }
@@ -1734,7 +2285,7 @@ function stored(key: string, start?: Voice.Voice) {
   return Layer.unwrap(effect {
     const store = try KeyValueStore.KeyValueStore
     const current = store.get(key) catch () => undefined
-    if (current !== undefined) return Layer.provide(Voice.stored(key, start), filledStore(key, (kept) => ({ ...Voice.initial, ...kept }), Voice.parseState))
+    if (current !== undefined) return Layer.provide(Voice.stored(key, start), filledStore(key, (kept) => withoutFields({ ...Voice.initial, ...kept }, ["ending"]), Voice.parseState))
     const earlier = store.get("alpha/app/voice/index@2") catch () => undefined
     const raw = earlier ?? (store.get("alpha/app/voice/index@1") catch () => undefined)
     const old = raw === undefined ? undefined : rememberedVoice(raw)
@@ -1742,6 +2293,51 @@ function stored(key: string, start?: Voice.Voice) {
     return Voice.stored(key, recovered ?? start)
   })
 }
+
+const llmModeSync = started(Effect.scoped(effect {
+  const { memory } = try VoiceWords
+  memory.cachedLlmMode = try readStoredLlmMode()
+  memory.cachedLlmKnown = true
+  try acquireRelease(
+    sync(() => subscribeSharedPreferences((change) => {
+      if (change.key === null || change.key === LLM_MODE_KEY || change.key === AI_MODE_KEY) {
+        memory.cachedLlmKnown = false
+        memory.cachedLlmMode = undefined
+      }
+    })),
+    (stop) => sync(stop),
+  )
+  try Effect.never
+}), "caching shared LLM mode for voice")
+
+/** Pushes ahead-of-time conversation context to the unified voice WebSocket while listening so server auto-commits at 0 ms on `turn.end`. */
+const contextArming = started(effect {
+  const voice = try Voice.Machine
+  const bridge = try VoiceBridge
+  const { memory } = try VoiceWords
+  const arm = bridge.armUnifiedContext
+  if (arm === undefined) return
+  try Stream.runForEach(voice.changes, effect (state) => {
+    if (state.phase !== "Listening" || state.mic !== "On" || state.muted || !state.network) return
+    if (memory.armedTurn?.session === state.session && memory.armedTurn.turn === state.turn) return
+    const shared = memory.chat
+    if (shared === undefined) return
+    try Effect.provideContext(effect {
+      const chat = Option.getOrUndefined(try Effect.serviceOption(Talk))?.board
+      const chats = Option.getOrUndefined(try Effect.serviceOption(Chats))
+      const conversation = Option.getOrUndefined(try Effect.serviceOption(Conversation))
+      const screen = conversation === undefined ? undefined : try conversation.get()
+      const chatPage = chats === undefined ? undefined : try chats.get()
+      if (!(try unifiedStateEligible(memory, chat, chatPage, screen))) return
+      const live = try voice.get()
+      if (live.session !== state.session || live.turn !== state.turn || live.phase !== "Listening" || live.mic !== "On" || live.muted) return
+      const turnId = `voice-${state.session}-${state.turn}-${fresh()}`
+      const messages = recentUnifiedMessages(chat, chatPage)
+      memory.armedTurn = { session: state.session, turn: state.turn, turnId }
+      try arm(state.session, { turnId, messages, tts: true })
+    }, shared.context)
+  })
+}, "arming unified voice context while listening")
 
 export const voicing = Layer.provideMerge(
   together(
@@ -1758,6 +2354,8 @@ export const voicing = Layer.provideMerge(
     permissions,
     bridgeEvents,
     signedIn,
+    llmModeSync,
+    contextArming,
     quietly,
     dictationQuietly,
     messageTranscript,
