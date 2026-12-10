@@ -216,6 +216,19 @@
       "notes": "Loopback Parallel Search MCP emulator (POST /mcp, JSON-RPC tools/call web_search answered as server-sent events) that @elizaos/plugin-web-search webSearchEdgePlugin calls at its fixed https://mcp.parallel.ai origin; the journey routes that origin to loopback through the fake fetch, which refuses any other origin. Scripted HTTP status (outage, 429 with Retry-After), malformed-body, unsafe-URL (loopback, credentialed, link-local) and dropped-connection faults for WEB_SEARCH tests. Pending a live capture."
     },
     {
+      "service": "signal",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "SIGNAL_SERVICE_URL",
+      "docsUrl": "https://github.com/signalapp/Signal-Server",
+      "files": [
+        "packages/eliza-harness/src/providers/signal-provider.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "77c3594733efe97c55bdcfaee013a6bce5236aeaa57ea192ca7564e683fefac0",
+      "notes": "Stateful loopback Signal Service HTTP + RFC 6455 WebSocket emulator built on vibestack/emulate (/v1/verification/session with CAPTCHA & flood-wait, /v1/registration, /v2/keys, /v1/websocket/provisioning/, /v1/provisioning/:uuid, /v1/devices, /v1/svr2/restore with 10-try PIN lockout, /v1/transfer/* SAS relay, /v1/backup/verify, /v1/websocket/, /v1/messages/:destination with 409 safety-number gate, /v2/groups, /v1/attachments, FaultArmory & /__control/*). Unverified against live Signal Server pending live capture."
+    },
+    {
       "service": "slack",
       "kind": "http",
       "provider": "vibestack-custom",
