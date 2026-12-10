@@ -631,9 +631,26 @@ public final class AlphaDirectConfigStore {
         return cipher.doFinal(body);
     }
 
+    @FunctionalInterface
+    interface KeySupplier {
+        SecretKey get() throws GeneralSecurityException, IOException;
+    }
+
+    static byte[] encryptWithKeyRecovery(
+        KeySupplier loadExistingKey,
+        KeySupplier regenerateFreshKey,
+        byte[] plaintext
+    ) throws GeneralSecurityException, IOException {
+        try {
+            return encryptWithKey(loadExistingKey.get(), plaintext);
+        } catch (GeneralSecurityException invalidatedOrCorrupt) {
+            return encryptWithKey(regenerateFreshKey.get(), plaintext);
+        }
+    }
+
     private static final class KeystoreCipherBackend implements CipherBackend {
         @Override public byte[] encrypt(byte[] plaintext) throws GeneralSecurityException, IOException {
-            return encryptWithKey(getOrCreateKey(), plaintext);
+            return encryptWithKeyRecovery(this::getOrCreateKey, this::regenerateKey, plaintext);
         }
 
         @Override public byte[] decrypt(byte[] ciphertext) throws GeneralSecurityException, IOException {
@@ -644,11 +661,35 @@ public final class AlphaDirectConfigStore {
             KeyStore store = KeyStore.getInstance(ANDROID_KEYSTORE);
             store.load(null);
             if (store.containsAlias(KEY_ALIAS)) {
-                KeyStore.Entry entry = store.getEntry(KEY_ALIAS, null);
-                if (entry instanceof KeyStore.SecretKeyEntry secretEntry) {
-                    return secretEntry.getSecretKey();
+                try {
+                    KeyStore.Entry entry = store.getEntry(KEY_ALIAS, null);
+                    if (entry instanceof KeyStore.SecretKeyEntry secretEntry && secretEntry.getSecretKey() != null) {
+                        return secretEntry.getSecretKey();
+                    }
+                } catch (GeneralSecurityException | RuntimeException corrupted) {
+                    deleteAliasQuietly(store);
                 }
             }
+            return generateFreshKey();
+        }
+
+        private SecretKey regenerateKey() throws GeneralSecurityException, IOException {
+            KeyStore store = KeyStore.getInstance(ANDROID_KEYSTORE);
+            store.load(null);
+            deleteAliasQuietly(store);
+            return generateFreshKey();
+        }
+
+        private void deleteAliasQuietly(KeyStore store) {
+            try {
+                if (store.containsAlias(KEY_ALIAS)) {
+                    store.deleteEntry(KEY_ALIAS);
+                }
+            } catch (GeneralSecurityException | RuntimeException ignored) {
+            }
+        }
+
+        private SecretKey generateFreshKey() throws GeneralSecurityException {
             KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE);
             KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
                 KEY_ALIAS,

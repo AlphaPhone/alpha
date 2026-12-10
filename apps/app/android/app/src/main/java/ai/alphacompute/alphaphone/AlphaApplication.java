@@ -38,12 +38,7 @@ public final class AlphaApplication extends Application {
    if (main) AlphaAgentNoticesPlugin.observe(this, reader, notice);
    if (digests != null) digests.custodyChanged(notice);
    if (inbox != null && (notice instanceof Notice.Announce || notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice)) inbox.resume();
-   if (AlphaAgentService.shouldUseLocalRunner(this)) {
-    AgentService.stop(this);
-   } else {
-    AlphaLocalAgentRunner.shared(this).stop();
-    AgentService.credentialChanged(this);
-   }
+   AlphaAgentService.onCloudCredentialNotice(this, notice instanceof Notice.Announce);
   });
   if (main) AlphaNotificationOwner.observe(this, reader, null);
   if (main) AlphaAgentNoticesPlugin.observe(this, reader, null);

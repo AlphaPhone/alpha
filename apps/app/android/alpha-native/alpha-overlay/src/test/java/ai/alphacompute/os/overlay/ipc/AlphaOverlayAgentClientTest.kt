@@ -586,4 +586,145 @@ class AlphaOverlayAgentClientTest {
         job.cancelAndJoin()
         assertEquals(1, messageAttempts.get())
     }
+
+    @Test
+    fun onBindingDiedAutoRebindsAndSucceedsOnNextChatTurn() = runBlocking {
+        val bindCount = AtomicInteger(0)
+        var lastConn: android.content.ServiceConnection? = null
+        val broker1 = FakeBinder(alive = true)
+        val broker2 = FakeBinder(alive = true)
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                lastConn = conn
+                val attempt = bindCount.incrementAndGet()
+                conn.onServiceConnected(null, if (attempt == 1) broker1 else broker2)
+                true
+            },
+            onRequest = { broker, frame, onResponse ->
+                if (broker !== broker2) {
+                    throw android.os.DeadObjectException("stale")
+                }
+                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"conversations":[{"id":"conv-rebound"}]}""",
+                        ),
+                    )
+                } else {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"text":"Recovered cleanly after update."}""",
+                        ),
+                    )
+                }
+                true
+            },
+        )
+        val client = AlphaOverlayAgentClient(
+            appContext = null,
+            binderTransport = transport,
+            transientRetryBackoffMs = 5L,
+        )
+        assertTrue(client.bind())
+        assertEquals(1, bindCount.get())
+
+        lastConn!!.onBindingDied(null)
+        assertEquals(2, bindCount.get())
+
+        val outcome = client.sendChat(prompt = "Open Notes", timeoutMs = 1_000L)
+        assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
+        assertEquals(
+            "Recovered cleanly after update.",
+            (outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success).reply.text,
+        )
+    }
+
+    @Test
+    fun deadObjectExceptionDuringChatRecoversAndRetriesTransparently() = runBlocking {
+        val bindCount = AtomicInteger(0)
+        val broker1 = FakeBinder(alive = true)
+        val broker2 = FakeBinder(alive = true)
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                val attempt = bindCount.incrementAndGet()
+                conn.onServiceConnected(null, if (attempt == 1) broker1 else broker2)
+                true
+            },
+            onRequest = { broker, frame, onResponse ->
+                if (broker === broker1) {
+                    throw android.os.DeadObjectException("Core force-stopped")
+                }
+                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"conversations":[{"id":"conv-after-kill"}]}""",
+                        ),
+                    )
+                } else {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"text":"Auto-recovered after DeadObjectException."}""",
+                        ),
+                    )
+                }
+                true
+            },
+        )
+        val client = AlphaOverlayAgentClient(
+            appContext = null,
+            binderTransport = transport,
+            transientRetryBackoffMs = 5L,
+        )
+        assertTrue(client.bind())
+        val outcome = client.sendChat(prompt = "Check my inbox", timeoutMs = 1_000L)
+        assertEquals(2, bindCount.get())
+        assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
+        assertEquals(
+            "Auto-recovered after DeadObjectException.",
+            (outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success).reply.text,
+        )
+    }
+
+    @Test
+    fun brokerProtocolMapsOfflineQuotaAndSanitizesRawTechnicalErrors() {
+        assertEquals(
+            AlphaOverlayBrokerProtocol.OFFLINE_NETWORK_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+                500,
+                """{"failureKind":"provider_issue","message":"getaddrinfo ENOTFOUND api.anthropic.com"}""",
+            ),
+        )
+        assertEquals(
+            AlphaOverlayBrokerProtocol.OFFLINE_NETWORK_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+                500,
+                """{"message":"java.net.UnknownHostException: Unable to resolve host"}""",
+            ),
+        )
+        assertEquals(
+            AlphaOverlayBrokerProtocol.INSUFFICIENT_CREDITS_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+                429,
+                """{"code":"insufficient_quota","message":"You exceeded your current quota"}""",
+            ),
+        )
+        assertEquals(
+            AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE,
+            AlphaOverlayBrokerProtocol.formatChatFailureMessage(403, "{}"),
+        )
+        val sanitizedJson = AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+            500,
+            """{"message":"{\"error\":\"raw_json_blob\"}"}""",
+        )
+        assertFalse(sanitizedJson.startsWith("{"))
+        val sanitizedTrace = AlphaOverlayBrokerProtocol.formatChatFailureMessage(
+            500,
+            """{"message":"TypeError: cannot read properties\n\tat handleChat (index.js:12)"}""",
+        )
+        assertFalse(sanitizedTrace.contains("TypeError"))
+    }
 }
