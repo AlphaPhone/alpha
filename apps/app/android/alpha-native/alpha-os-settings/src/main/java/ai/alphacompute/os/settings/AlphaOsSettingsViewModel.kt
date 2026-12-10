@@ -169,7 +169,12 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
                 AlphaThemeMode.InkDark
             },
         )
-        providerKeysController.start(initialMode = client.state.value.localAi.mode ?: LocalAiMode.CLOUD)
+        val initialEngineMode = if (client.state.value.localAi.mode == LocalAiMode.OWN_KEY) {
+            LocalAiMode.OWN_KEY
+        } else {
+            LocalAiMode.CLOUD
+        }
+        providerKeysController.start(initialMode = initialEngineMode)
 
         viewModelScope.launch(Dispatchers.IO) {
             _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
@@ -186,7 +191,8 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
             client.state.collect { osState ->
                 if (osState.localAi.loaded) {
                     osState.localAi.mode?.let { mode ->
-                        providerKeysController.syncExternalMode(mode)
+                        val effectiveMode = if (mode == LocalAiMode.OWN_KEY) LocalAiMode.OWN_KEY else LocalAiMode.CLOUD
+                        providerKeysController.syncExternalMode(effectiveMode)
                     }
                     if (osState.localAi.installedCount > 0) {
                         oobeController.syncDeviceConfigured(true)

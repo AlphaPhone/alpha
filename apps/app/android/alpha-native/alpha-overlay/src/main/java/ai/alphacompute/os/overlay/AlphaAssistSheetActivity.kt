@@ -19,6 +19,7 @@ import android.provider.DocumentsContract
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import android.view.inputmethod.InputMethodManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -29,7 +30,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
@@ -49,7 +52,9 @@ import ai.alphacompute.os.overlay.storage.OverlayReceiptStore
 import ai.alphacompute.os.overlay.ui.assist.AssistSheetScreen
 import ai.alphacompute.os.overlay.ui.theme.AlphaOverlayTheme
 import ai.alphacompute.os.overlay.voice.OverlayVoiceController
+import java.io.File
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -78,6 +83,8 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private var ttsEngine: TextToSpeech? = null
     private var ttsReady: Boolean = false
     private var pendingReadAloud: Pair<Int, String>? = null
+    private var pendingCameraFile: File? = null
+    private var pendingCameraUri: Uri? = null
     private val mainHandler = Handler(Looper.getMainLooper())
 
     private val audioPermissionLauncher = registerForActivityResult(
@@ -98,7 +105,21 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         }
     }
 
-    private val takePhotoLauncher = registerForActivityResult(
+    private val takeFullPhotoLauncher = registerForActivityResult(
+        ActivityResultContracts.TakePicture(),
+    ) { saved ->
+        val capturedUri = pendingCameraUri
+        val capturedFile = pendingCameraFile
+        pendingCameraUri = null
+        pendingCameraFile = null
+        if (saved && capturedUri != null && capturedFile != null && capturedFile.exists() && capturedFile.length() > 0L) {
+            decodeCapturedCameraFile(capturedUri, capturedFile)
+        } else {
+            runCatching { capturedFile?.delete() }
+        }
+    }
+
+    private val takePhotoPreviewLauncher = registerForActivityResult(
         ActivityResultContracts.TakePicturePreview(),
     ) { bitmap: Bitmap? ->
         if (bitmap != null) {
@@ -233,6 +254,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         )
                     },
                     onDismiss = { finish() },
+                    onClearPageContext = {
+                        sheetState = AssistSheetReducer.clearActiveWebContext(sheetState)
+                    },
                     onRemoveScreenshot = { attachmentId ->
                         sheetState = AssistSheetReducer.removeScreenshot(sheetState, attachmentId)
                     },
@@ -396,6 +420,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             voiceController.release()
         }
         pendingReadAloud = null
+        runCatching { pendingCameraFile?.delete() }
+        pendingCameraFile = null
+        pendingCameraUri = null
         ttsEngine?.let { engine ->
             runCatching { engine.stop() }
             runCatching { engine.shutdown() }
@@ -434,7 +461,47 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun launchTakePhotoPicker() {
         if (!sheetState.canAttachMore) return
-        runCatching { takePhotoLauncher.launch(null) }
+        val fullResLaunched = runCatching {
+            val dir = File(cacheDir, "overlay-camera").apply { mkdirs() }
+            val tempFile = File(dir, "capture_${UUID.randomUUID()}.jpg")
+            val outputUri = FileProvider.getUriForFile(
+                this,
+                "$packageName.fileprovider",
+                tempFile,
+            )
+            pendingCameraFile?.let { runCatching { it.delete() } }
+            pendingCameraFile = tempFile
+            pendingCameraUri = outputUri
+            takeFullPhotoLauncher.launch(outputUri)
+            true
+        }.getOrDefault(false)
+        if (!fullResLaunched) {
+            runCatching { pendingCameraFile?.delete() }
+            pendingCameraFile = null
+            pendingCameraUri = null
+            runCatching { takePhotoPreviewLauncher.launch(null) }
+        }
+    }
+
+    private fun decodeCapturedCameraFile(uri: Uri, file: File) {
+        val nextIndex = sheetState.attachedScreenshots.size + 1
+        trackDecodeJob {
+            val encoded = withContext(Dispatchers.IO) {
+                try {
+                    ScreenshotAttachmentCodec.decodeFromContentUri(
+                        context = applicationContext,
+                        uri = uri,
+                        fallbackIndex = nextIndex,
+                        suggestedDisplayName = "Photo_$nextIndex.jpg",
+                    )
+                } finally {
+                    runCatching { file.delete() }
+                }
+            }
+            if (encoded != null) {
+                sheetState = AssistSheetReducer.attachScreenshots(sheetState, listOf(encoded))
+            }
+        }
     }
 
     private fun launchFilesPicker() {
@@ -540,6 +607,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun speakAnswer(turnId: Int, text: String) {
         if (isDestroyed || isFinishing) {
             pendingReadAloud = null
+        runCatching { pendingCameraFile?.delete() }
+        pendingCameraFile = null
+        pendingCameraUri = null
             sheetState = AssistSheetReducer.setReadingAloudTurn(sheetState, null)
             return
         }
@@ -556,6 +626,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     val activeEngine = ttsEngine
                     if (isDestroyed || isFinishing || activeEngine == null || activeEngine !== createdEngine) {
                         pendingReadAloud = null
+        runCatching { pendingCameraFile?.delete() }
+        pendingCameraFile = null
+        pendingCameraUri = null
                         createdEngine?.let { engine ->
                             runCatching { engine.stop() }
                             runCatching { engine.shutdown() }
@@ -585,6 +658,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                         )
                         val queued = pendingReadAloud
                         pendingReadAloud = null
+        runCatching { pendingCameraFile?.delete() }
+        pendingCameraFile = null
+        pendingCameraUri = null
                         if (queued != null && sheetState.readingAloudTurnId == queued.first && !sheetState.isSpeakerMuted) {
                             speakWithEngine(activeEngine, queued.first, queued.second)
                         } else if (queued != null) {
@@ -593,6 +669,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                     } else {
                         ttsReady = false
                         pendingReadAloud = null
+        runCatching { pendingCameraFile?.delete() }
+        pendingCameraFile = null
+        pendingCameraUri = null
                         ttsEngine = null
                         runCatching { activeEngine.shutdown() }
                         sheetState = AssistSheetReducer.setReadingAloudTurn(sheetState, null)
@@ -629,6 +708,9 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
     private fun stopReadAloud() {
         pendingReadAloud = null
+        runCatching { pendingCameraFile?.delete() }
+        pendingCameraFile = null
+        pendingCameraUri = null
         ttsEngine?.let { engine ->
             runCatching { engine.stop() }
         }
@@ -682,7 +764,16 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         return !keyguard.isDeviceLocked && !keyguard.isKeyguardLocked
     }
 
+    private fun hideSoftKeyboard() {
+        currentFocus?.clearFocus()
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.hideSoftInputFromWindow(window.decorView.windowToken, 0)
+        WindowCompat.getInsetsController(window, window.decorView)
+            .hide(WindowInsetsCompat.Type.ime())
+    }
+
     private fun submitAndPersist(prompt: String, origin: SubmissionOrigin = SubmissionOrigin.Owner) {
+        hideSoftKeyboard()
         ownerComposer.retire()
         stopReadAloud()
         val before = sheetState
@@ -794,14 +885,14 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             streamUris = streamUris,
             sourcePackage = sourcePackage,
         )
-        if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || screenshotIntent.imageUris.isNotEmpty())) {
+        if (screenshotIntent != null && (screenshotIntent.isScreenshotAction || screenshotIntent.allAttachmentUris.isNotEmpty())) {
             pendingInitialPrompt = null
-            if (!screenshotIntent.blockedSelfCapture && screenshotIntent.imageUris.isNotEmpty()) {
+            if (!screenshotIntent.blockedSelfCapture && screenshotIntent.allAttachmentUris.isNotEmpty()) {
                 if (screenshotIntent.draftText.isNotEmpty()) {
                     sheetState = AssistSheetReducer.updateComposer(sheetState, screenshotIntent.draftText)
                 }
                 decodeAndAttachFiles(
-                    rawUris = screenshotIntent.imageUris,
+                    rawUris = screenshotIntent.allAttachmentUris,
                     suggestedDisplayName = screenshotIntent.suggestedDisplayName,
                 )
             } else if (screenshotIntent.draftText.isNotEmpty()) {
@@ -814,6 +905,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 webUri = intent.getStringExtra(EXTRA_ASSIST_WEB_URI),
                 packageName = explicitPkg,
                 appLabel = resolvedLabel,
+                webTitle = intent.getStringExtra(EXTRA_ASSIST_WEB_TITLE),
             )?.let { extracted ->
                 sheetState = AssistSheetReducer.withForegroundContext(sheetState, extracted)
             }
@@ -835,6 +927,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
 
         val webUri = intent.getStringExtra(EXTRA_ASSIST_WEB_URI)
             ?: intent.dataString?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        val webTitle = intent.getStringExtra(EXTRA_ASSIST_WEB_TITLE)
         val explicitPackage = intent.getStringExtra(EXTRA_ASSIST_PACKAGE)
             ?: referrer?.takeIf { it.scheme == "android-app" }?.host
         val resolvedLabel = explicitPackage?.let { agentClient.resolveInstalledAppLabel(it) }
@@ -843,6 +936,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             webUri = webUri,
             packageName = explicitPackage,
             appLabel = resolvedLabel,
+            webTitle = webTitle,
         )
 
         val launchRequest = parseLaunchRequest(
@@ -907,13 +1001,24 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     private fun extractStreamUris(intent: Intent): List<String> {
         val collected = LinkedHashSet<String>()
         when (intent.action) {
-            Intent.ACTION_SEND, ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT -> {
-                val uri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Intent.ACTION_SEND,
+            ScreenshotAttachmentCodec.ACTION_ADD_SCREENSHOT_TO_CHAT,
+            ACTION_OPEN_ASK_ALPHA,
+            ACTION_TEXT_ASK,
+            Intent.ACTION_ASSIST,
+            -> {
+                val singleUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
                 } else {
                     intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)
                 }
-                if (uri != null) collected += uri.toString()
+                if (singleUri != null) collected += singleUri.toString()
+                val multipleUris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java)
+                } else {
+                    intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM)
+                }
+                multipleUris?.forEach { collected += it.toString() }
             }
             Intent.ACTION_SEND_MULTIPLE -> {
                 val uris = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -1036,6 +1141,7 @@ class AlphaAssistSheetActivity : ComponentActivity() {
         const val EXTRA_START_VOICE: String = "start_voice"
         const val EXTRA_LEGACY_START_VOICE: String = "alpha.overlay.startVoice"
         const val EXTRA_ASSIST_WEB_URI: String = "assist_web_uri"
+        const val EXTRA_ASSIST_WEB_TITLE: String = "assist_web_title"
         const val EXTRA_ASSIST_PACKAGE: String = "assist_package"
 
         fun parseLaunchRequest(

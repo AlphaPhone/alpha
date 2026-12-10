@@ -27,7 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.Lock
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Terminal
@@ -140,7 +139,7 @@ fun LinuxTerminalScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                             ) {
                                 Text(
-                                    text = "Linux Terminal (AVF)",
+                                    text = "Linux Terminal",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
@@ -180,23 +179,6 @@ fun LinuxTerminalScreen(
                         }
                     }
                 }
-                item {
-                    SettingsActionRow(
-                        title = "8 GB RAM local-model guard",
-                        summary = if (avfState.requiresLocalLlmEviction) {
-                            "Releases local Gemma weights before launching Debian VM."
-                        } else {
-                            "Sufficient free RAM detected; eviction not required."
-                        },
-                        leadingIcon = Icons.Rounded.Memory,
-                        trailingContent = {
-                            StatusPill(
-                                label = if (avfState.requiresLocalLlmEviction) "Evict first" else "Ready",
-                                tone = if (avfState.requiresLocalLlmEviction) StatusTone.Active else StatusTone.Ok,
-                            )
-                        },
-                    )
-                }
             }
         }
 
@@ -212,7 +194,7 @@ fun LinuxTerminalScreen(
                         summary = if (bridgeState.brokerConnected) {
                             "Opt-in 127.0.0.1 bridge for Debian agents (Claude Code, Codex). Disabled by default."
                         } else {
-                            "Connect to Alpha Core to control the Linux CLI bridge."
+                            "Connect to Alpha to control the Linux CLI bridge."
                         },
                         checked = bridgeState.running,
                         enabled = bridgeState.brokerConnected && !bridgeState.busy,
@@ -224,7 +206,7 @@ fun LinuxTerminalScreen(
                     val endpointSummary = if (bridgeState.running && !bridgeState.baseUrl.isNullOrBlank()) {
                         bridgeState.baseUrl.orEmpty()
                     } else if (!bridgeState.brokerConnected) {
-                        "Resident agent broker disconnected"
+                        "Alpha service disconnected"
                     } else {
                         "Stopped (off by default)"
                     }
@@ -322,7 +304,7 @@ fun LinuxTerminalScreen(
         item(key = "cli_security_banner") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "Loopback only (127.0.0.1). Requires per-session bearer token, strict Host validation, and 0600 bridge.env permissions. Copy setup marks clipboard data sensitive so tokens stay hidden from clipboard UI and are never written to Logcat.",
+                text = "Local loopback only (127.0.0.1) with a per-session token. Copied setup commands stay hidden from clipboard previews.",
             )
         }
 

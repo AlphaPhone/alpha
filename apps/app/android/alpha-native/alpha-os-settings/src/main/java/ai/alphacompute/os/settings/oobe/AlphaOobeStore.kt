@@ -13,6 +13,7 @@ import android.net.wifi.WifiInfo
 import android.os.UserManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -214,7 +215,9 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
     override fun readDeviceBasics(): OobeDeviceBasics {
         val locale = Locale.getDefault()
         val languageLabel = OobeDeviceBasicsFormatter.formatLanguageLabel(locale.getDisplayName(locale))
-        val timeZoneLabel = OobeDeviceBasicsFormatter.formatTimeZoneLabel(TimeZone.getDefault().id)
+        val tz = TimeZone.getDefault()
+        val timeZoneDisplay = tz.getDisplayName(tz.inDaylightTime(Date()), TimeZone.LONG, locale)
+        val timeZoneLabel = OobeDeviceBasicsFormatter.formatTimeZoneLabel(timeZoneDisplay.ifBlank { tz.id })
         val wifiSnapshot = readConnectivitySnapshot()
         return OobeDeviceBasics(
             languageLabel = languageLabel,

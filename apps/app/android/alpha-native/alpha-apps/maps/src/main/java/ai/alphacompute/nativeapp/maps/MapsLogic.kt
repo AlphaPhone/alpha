@@ -32,6 +32,7 @@ data class MapsUiState(
     val userLocation: GeoPoint? = null,
     val userAccuracyMeters: Float? = null,
     val isFollowingUser: Boolean = false,
+    val isLocatingUser: Boolean = false,
     val locationPermissionGranted: Boolean = false,
     val searchQuery: String = "",
     val isSearching: Boolean = false,
@@ -475,35 +476,121 @@ class MapsStore(
         }
     }
 
-    fun onUserLocationUpdated(point: GeoPoint, accuracyMeters: Float?) {
+    fun onUserLocationUpdated(
+        point: GeoPoint,
+        accuracyMeters: Float?,
+        isApproximate: Boolean = false,
+    ) {
         _uiState.update { state ->
-            val shouldSnap = state.isFollowingUser || (state.userLocation == null && state.selectedPlace == null && state.searchResults.isEmpty())
+            val hadLocation = state.userLocation != null
+            val shouldSnap = state.isFollowingUser ||
+                state.isLocatingUser ||
+                (!hadLocation && state.selectedPlace == null && state.searchResults.isEmpty())
+            val nextZoom = when {
+                !shouldSnap -> state.zoom
+                state.isLocatingUser || state.isFollowingUser -> {
+                    val recenterZoom = if (isApproximate && (accuracyMeters == null || accuracyMeters > APPROXIMATE_CITY_ACCURACY_METERS)) {
+                        APPROXIMATE_RECENTER_ZOOM
+                    } else {
+                        RECENTER_ZOOM
+                    }
+                    state.zoom.coerceAtLeast(recenterZoom)
+                }
+                !hadLocation -> 15.0
+                else -> state.zoom
+            }
             val nextStep = if (state.isNavigating && state.activeRoute != null) {
                 computeNearestUpcomingStep(point, state.activeRoute, state.activeStepIndex)
             } else {
                 state.activeStepIndex
             }
+            val clearedStatus = if (
+                state.statusMessage == FINDING_LOCATION_MESSAGE ||
+                state.statusMessage == WAITING_FOR_GPS_MESSAGE ||
+                state.statusMessage == DEVICE_LOCATION_OFF_MESSAGE
+            ) {
+                null
+            } else {
+                state.statusMessage
+            }
             state.copy(
                 userLocation = point,
                 userAccuracyMeters = accuracyMeters,
+                isLocatingUser = false,
                 cameraCenter = if (shouldSnap) point else state.cameraCenter,
-                zoom = if (shouldSnap && state.userLocation == null) 15.0 else state.zoom,
+                zoom = nextZoom,
                 activeStepIndex = nextStep,
+                statusMessage = clearedStatus,
             )
         }
     }
 
     fun setLocationPermissionGranted(granted: Boolean) {
-        _uiState.update { it.copy(locationPermissionGranted = granted) }
+        _uiState.update { state ->
+            state.copy(
+                locationPermissionGranted = granted,
+                isLocatingUser = if (granted) state.isLocatingUser else false,
+                isFollowingUser = if (granted) state.isFollowingUser else false,
+            )
+        }
+    }
+
+    fun onLocationPermissionDenied() {
+        _uiState.update {
+            it.copy(
+                locationPermissionGranted = false,
+                isLocatingUser = false,
+                isFollowingUser = false,
+                statusMessage = LOCATION_PERMISSION_NEEDED_MESSAGE,
+            )
+        }
+    }
+
+    fun onDeviceLocationDisabled() {
+        _uiState.update {
+            it.copy(
+                isLocatingUser = false,
+                isFollowingUser = false,
+                statusMessage = DEVICE_LOCATION_OFF_MESSAGE,
+            )
+        }
+    }
+
+    fun onLocationWaitSlow() {
+        _uiState.update { state ->
+            if (!state.isLocatingUser || state.userLocation != null) return@update state
+            state.copy(statusMessage = WAITING_FOR_GPS_MESSAGE)
+        }
     }
 
     fun recenterOnUserLocation(): Boolean {
-        val loc = _uiState.value.userLocation ?: return false
+        val loc = _uiState.value.userLocation
+        if (loc == null) {
+            _uiState.update {
+                it.copy(
+                    isFollowingUser = true,
+                    isLocatingUser = true,
+                    statusMessage = FINDING_LOCATION_MESSAGE,
+                )
+            }
+            return false
+        }
         _uiState.update {
+            val nextStatus = if (
+                it.statusMessage == FINDING_LOCATION_MESSAGE ||
+                it.statusMessage == WAITING_FOR_GPS_MESSAGE ||
+                it.statusMessage == DEVICE_LOCATION_OFF_MESSAGE
+            ) {
+                null
+            } else {
+                it.statusMessage
+            }
             it.copy(
                 cameraCenter = loc,
-                zoom = it.zoom.coerceAtLeast(15.5),
+                zoom = it.zoom.coerceAtLeast(RECENTER_ZOOM),
                 isFollowingUser = true,
+                isLocatingUser = false,
+                statusMessage = nextStatus,
             )
         }
         return true
@@ -526,10 +613,20 @@ class MapsStore(
             } else {
                 state.cameraCenter
             }
+            val nextStatus = if (
+                state.statusMessage == FINDING_LOCATION_MESSAGE ||
+                state.statusMessage == WAITING_FOR_GPS_MESSAGE
+            ) {
+                null
+            } else {
+                state.statusMessage
+            }
             state.copy(
                 cameraCenter = nextCenter,
                 zoom = nextZoom,
                 isFollowingUser = false,
+                isLocatingUser = false,
+                statusMessage = nextStatus,
             )
         }
     }
@@ -571,6 +668,13 @@ class MapsStore(
 
     companion object {
         const val MIN_ROUTE_ORIGIN_DISTANCE_METERS = 5.0
+        const val RECENTER_ZOOM = 15.5
+        const val APPROXIMATE_RECENTER_ZOOM = 13.5
+        const val APPROXIMATE_CITY_ACCURACY_METERS = 500f
+        const val FINDING_LOCATION_MESSAGE = "Finding location..."
+        const val WAITING_FOR_GPS_MESSAGE = "Waiting for GPS signal"
+        const val DEVICE_LOCATION_OFF_MESSAGE = "Location is off in Settings."
+        const val LOCATION_PERMISSION_NEEDED_MESSAGE = "Location permission needed"
     }
 }
 

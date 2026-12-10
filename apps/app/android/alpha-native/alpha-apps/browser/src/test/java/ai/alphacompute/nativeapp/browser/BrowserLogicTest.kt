@@ -637,5 +637,42 @@ class BrowserLogicTest {
         }
     }
 
+    @Test
+    fun faviconCodecParsesExtractedUrlsAndBuildsSafeCandidates() {
+        assertEquals(
+            "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
+            BrowserFaviconCodec.parseExtractedFaviconUrl("\"https:\\/\\/en.wikipedia.org\\/static\\/apple-touch\\/wikipedia.png\""),
+        )
+        assertNull(BrowserFaviconCodec.parseExtractedFaviconUrl("\"javascript:alert(1)\""))
+        assertNull(BrowserFaviconCodec.parseExtractedFaviconUrl("null"))
+        assertEquals("en.wikipedia.org", BrowserFaviconCodec.normalizeHost("https://www.en.wikipedia.org/wiki/Android"))
+        assertNull(BrowserFaviconCodec.normalizeHost("evil host/path"))
+
+        val withIcon = BrowserFaviconCodec.candidateUrlsForHost(
+            "https://en.wikipedia.org/wiki/Main_Page",
+            "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
+        )
+        assertEquals(
+            listOf(
+                "https://en.wikipedia.org/static/apple-touch/wikipedia.png",
+                "https://en.wikipedia.org/apple-touch-icon.png",
+                "https://en.wikipedia.org/favicon.ico",
+            ),
+            withIcon,
+        )
+
+        val skippingSvg = BrowserFaviconCodec.candidateUrlsForHost(
+            "https://github.com/AlphaPhone",
+            "https://github.githubassets.com/favicons/favicon.svg",
+        )
+        assertEquals(
+            listOf(
+                "https://github.com/apple-touch-icon.png",
+                "https://github.com/favicon.ico",
+            ),
+            skippingSvg,
+        )
+    }
+
     private fun BrowserStore.bookmarksIsEmpty(state: BrowserUiState): Boolean = state.bookmarks.isEmpty()
 }

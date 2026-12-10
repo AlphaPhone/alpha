@@ -274,7 +274,7 @@ class ClockLogicTest {
         val ctx = ClockContextBuilder.fromState(store.uiState.value)
         assertEquals("clock", ctx.view)
         assertEquals("timer", ctx.screen)
-        assertTrue(ctx.summary.contains("1 running timer(s)"))
+        assertTrue(ctx.summary.contains("1 running timer"))
     }
 
     @Test
@@ -744,5 +744,17 @@ class ClockLogicTest {
         store.tick()
         assertEquals(TimerStatus.IDLE, store.uiState.value.timers.first { it.id == missedTimer.id }.status)
         assertEquals("Missed timer: Kettle finished while Clock was closed", store.uiState.value.statusBanner)
+    }
+
+    @Test
+    fun alarmDraftPresetMaskAndOgClearanceHelpersWork() {
+        val store = ClockStore(persistence = InMemoryClockPersistence(), zoneProvider = { ZoneOffset.UTC })
+        val visit = store.openNewAlarmDraft(hour = 7, minute = 0)
+        assertTrue(store.setAlarmDraftDaysMask(visit, AlarmScheduleCalculator.MASK_WEEKDAYS))
+        assertEquals(AlarmScheduleCalculator.MASK_WEEKDAYS, store.uiState.value.alarmDraft?.daysMask)
+        assertTrue(store.setAlarmDraftDaysMask(visit, 0))
+        assertEquals(0, store.uiState.value.alarmDraft?.daysMask)
+        assertEquals("7:00" to "AM", AlarmScheduleCalculator.formatAlarmTimeParts(7, 0))
+        assertTrue(CLOCK_ASK_ALPHA_DOCK_CLEARANCE.value >= 104f)
     }
 }

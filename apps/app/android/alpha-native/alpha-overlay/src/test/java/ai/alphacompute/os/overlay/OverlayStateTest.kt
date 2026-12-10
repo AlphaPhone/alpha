@@ -1415,19 +1415,19 @@ class OverlayStateTest {
     fun brokerErrorFormatting_replacesRawCodesWithCleanUserCopy() {
         val fallback = "Could not load notifications from Alpha Core."
         assertEquals(
-            "Resident agent is starting up.",
+            "Alpha is starting up.",
             AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("NotReady", "NOT_READY", fallback),
         )
         assertEquals(
-            "Resident agent is starting up.",
+            "Alpha is starting up.",
             AlphaOverlayBrokerProtocol.formatBrokerErrorMessage(null, "NOT_READY", fallback),
         )
         assertEquals(
-            "Resident agent is busy. Try again shortly.",
+            "Alpha is busy. Try again shortly.",
             AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("Busy", "BUSY", fallback),
         )
         assertEquals(
-            "Resident agent restarted. Try again shortly.",
+            "Alpha restarted. Try again shortly.",
             AlphaOverlayBrokerProtocol.formatBrokerErrorMessage("Restarted", "RESTARTED", fallback),
         )
         assertEquals(

@@ -33,6 +33,7 @@ class RemindersStore(
                 items = items,
                 agentLive = agentClient.isLive,
                 tabCounts = RemindersOrganizer.computeTabCounts(items, null, now, zone),
+                smartCounts = RemindersOrganizer.computeSmartCounts(items, now, zone),
             ),
         )
         alarmScheduler.syncAll(items, now, zone)
@@ -45,7 +46,18 @@ class RemindersStore(
     }
 
     fun selectTab(tab: ReminderTab) {
-        _uiState.update { it.copy(activeTab = tab) }
+        val mappedSmart = when (tab) {
+            ReminderTab.TODAY -> ReminderSmartView.TODAY
+            ReminderTab.OVERDUE -> ReminderSmartView.OVERDUE
+            ReminderTab.UPCOMING -> ReminderSmartView.SCHEDULED
+            ReminderTab.COMPLETED -> ReminderSmartView.COMPLETED
+        }
+        _uiState.update {
+            it.copy(
+                activeTab = tab,
+                navView = ReminderNavView.Smart(mappedSmart),
+            )
+        }
     }
 
     fun selectList(listId: String?) {
@@ -54,9 +66,68 @@ class RemindersStore(
         _uiState.update { state ->
             state.copy(
                 selectedListId = listId,
+                navView = if (listId == null) ReminderNavView.Overview else ReminderNavView.CustomList(listId),
                 tabCounts = RemindersOrganizer.computeTabCounts(state.items, listId, now, zone),
             )
         }
+    }
+
+    fun openSmartView(view: ReminderSmartView) {
+        val mappedTab = when (view) {
+            ReminderSmartView.TODAY -> ReminderTab.TODAY
+            ReminderSmartView.OVERDUE -> ReminderTab.OVERDUE
+            ReminderSmartView.SCHEDULED, ReminderSmartView.ALL -> ReminderTab.UPCOMING
+            ReminderSmartView.COMPLETED -> ReminderTab.COMPLETED
+        }
+        _uiState.update {
+            it.copy(
+                activeTab = mappedTab,
+                selectedListId = null,
+                navView = ReminderNavView.Smart(view),
+                searchQuery = "",
+            )
+        }
+    }
+
+    fun openCustomList(listId: String) {
+        val now = nowProvider()
+        val zone = zoneProvider()
+        _uiState.update { state ->
+            state.copy(
+                selectedListId = listId,
+                navView = ReminderNavView.CustomList(listId),
+                searchQuery = "",
+                tabCounts = RemindersOrganizer.computeTabCounts(state.items, listId, now, zone),
+            )
+        }
+    }
+
+    fun navigateToOverview() {
+        val now = nowProvider()
+        val zone = zoneProvider()
+        _uiState.update { state ->
+            state.copy(
+                selectedListId = null,
+                navView = ReminderNavView.Overview,
+                quickTitle = "",
+                tabCounts = RemindersOrganizer.computeTabCounts(state.items, null, now, zone),
+            )
+        }
+    }
+
+    fun setSortKey(sortKey: ReminderSortKey) {
+        _uiState.update { state ->
+            val nextAscending = if (state.sortKey == sortKey) !state.sortAscending else sortKey.defaultAscending
+            state.copy(sortKey = sortKey, sortAscending = nextAscending)
+        }
+    }
+
+    fun toggleShowCompleted() {
+        _uiState.update { it.copy(showCompleted = !it.showCompleted) }
+    }
+
+    fun setPriorityFilter(priority: ReminderPriority) {
+        _uiState.update { it.copy(priorityFilter = priority) }
     }
 
     fun updateSearch(query: String) {
@@ -78,12 +149,20 @@ class RemindersStore(
     ) {
         val now = nowProvider()
         val zone = zoneProvider()
-        val defaultDue = initialDueDate ?: when (_uiState.value.activeTab) {
-            ReminderTab.TODAY, ReminderTab.OVERDUE -> ReminderTimeMath.todayCivilDate(now, zone)
-            ReminderTab.UPCOMING -> ReminderTimeMath.addDays(ReminderTimeMath.todayCivilDate(now, zone), 1)
-            ReminderTab.COMPLETED -> null
+        val state = _uiState.value
+        val defaultDue = initialDueDate ?: when (val nav = state.navView) {
+            is ReminderNavView.Smart -> when (nav.view) {
+                ReminderSmartView.TODAY, ReminderSmartView.SCHEDULED, ReminderSmartView.OVERDUE ->
+                    ReminderTimeMath.todayCivilDate(now, zone)
+                ReminderSmartView.ALL, ReminderSmartView.COMPLETED -> null
+            }
+            is ReminderNavView.CustomList -> null
+            ReminderNavView.Overview -> null
         }
-        val activeList = _uiState.value.selectedListId ?: DEFAULT_REMINDER_LIST_ID
+        val activeList = when (val nav = state.navView) {
+            is ReminderNavView.CustomList -> nav.listId
+            else -> state.selectedListId ?: DEFAULT_REMINDER_LIST_ID
+        }
         _uiState.update {
             it.copy(
                 editorDraft = ReminderEditorDraft(
@@ -131,23 +210,36 @@ class RemindersStore(
         _uiState.update { it.copy(editorDraft = null) }
     }
 
-    suspend fun quickCreateFromInput(): ReminderItem? {
+    suspend fun quickCreateFromInput(explicitDueDate: String? = null): ReminderItem? {
         val title = _uiState.value.quickTitle.trim()
         if (title.isEmpty()) return null
         val now = nowProvider()
         val zone = zoneProvider()
-        val dueDate = when (_uiState.value.activeTab) {
-            ReminderTab.TODAY, ReminderTab.OVERDUE -> ReminderTimeMath.todayCivilDate(now, zone)
-            ReminderTab.UPCOMING -> ReminderTimeMath.addDays(ReminderTimeMath.todayCivilDate(now, zone), 1)
-            ReminderTab.COMPLETED -> ReminderTimeMath.todayCivilDate(now, zone)
+        val state = _uiState.value
+        val dueDate = explicitDueDate ?: when (val nav = state.navView) {
+            is ReminderNavView.Smart -> when (nav.view) {
+                ReminderSmartView.TODAY, ReminderSmartView.SCHEDULED, ReminderSmartView.OVERDUE ->
+                    ReminderTimeMath.todayCivilDate(now, zone)
+                ReminderSmartView.ALL, ReminderSmartView.COMPLETED -> null
+            }
+            is ReminderNavView.CustomList -> null
+            ReminderNavView.Overview -> when (state.activeTab) {
+                ReminderTab.TODAY, ReminderTab.OVERDUE -> ReminderTimeMath.todayCivilDate(now, zone)
+                ReminderTab.UPCOMING -> ReminderTimeMath.addDays(ReminderTimeMath.todayCivilDate(now, zone), 1)
+                ReminderTab.COMPLETED -> ReminderTimeMath.todayCivilDate(now, zone)
+            }
+        }
+        val targetListId = when (val nav = state.navView) {
+            is ReminderNavView.CustomList -> nav.listId
+            else -> state.selectedListId ?: DEFAULT_REMINDER_LIST_ID
         }
         val created = createReminder(
             title = title,
             notes = "",
-            listId = _uiState.value.selectedListId ?: DEFAULT_REMINDER_LIST_ID,
+            listId = targetListId,
             dueDate = dueDate,
             dueMinute = null,
-            alertMinutes = 0,
+            alertMinutes = if (dueDate != null) 0 else null,
             recurrence = ReminderRecurrence.NONE,
             priority = ReminderPriority.NONE,
             flagged = false,
@@ -396,7 +488,7 @@ class RemindersStore(
         val zone = zoneProvider()
         persistence.upsertItem(deleted)
         scheduleAlarmForItem(deleted, now, zone)
-        refreshFromPersistence(notice = "Reminder restored", recentlyDeleted = null)
+        refreshFromPersistence(notice = null, recentlyDeleted = null)
         val remote = agentClient.restoreItem(deleted)
         if (remote != null) applyRemoteSnapshot(remote, emptyList())
         return true
@@ -406,25 +498,95 @@ class RemindersStore(
         _uiState.update { it.copy(recentlyDeleted = null) }
     }
 
-    suspend fun createList(name: String): ReminderList? {
+    suspend fun createList(
+        name: String,
+        color: String = "blue",
+        icon: String = "list",
+    ): ReminderList? {
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return null
         val now = nowProvider()
         val list = ReminderList(
             id = "list-${UUID.randomUUID().toString().take(8)}",
             name = trimmed,
-            color = "accent",
-            icon = "list",
+            color = color.ifBlank { "blue" },
+            icon = icon.ifBlank { "list" },
             isDefault = false,
             order = _uiState.value.lists.size,
             createdAtMs = now,
             updatedAtMs = now,
         )
         persistence.upsertList(list)
-        refreshFromPersistence(notice = "Created list $trimmed")
+        refreshFromPersistence(notice = null)
         val remote = agentClient.createList(list)
         if (remote != null) applyRemoteSnapshot(remote, emptyList())
         return list
+    }
+
+    suspend fun updateList(
+        listId: String,
+        name: String,
+        color: String,
+        icon: String,
+    ): ReminderList? {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return null
+        val existing = _uiState.value.lists.firstOrNull { it.id == listId } ?: return null
+        val updated = existing.copy(
+            name = trimmed,
+            color = color.ifBlank { existing.color },
+            icon = icon.ifBlank { existing.icon },
+            updatedAtMs = nowProvider(),
+        )
+        persistence.upsertList(updated)
+        refreshFromPersistence(notice = null)
+        val remote = agentClient.updateList(updated)
+        if (remote != null) applyRemoteSnapshot(remote, emptyList())
+        return updated
+    }
+
+    suspend fun deleteList(listId: String, mode: ListDeleteMode): Boolean {
+        val target = _uiState.value.lists.firstOrNull { it.id == listId } ?: return false
+        if (target.isDefault || target.id == DEFAULT_REMINDER_LIST_ID) return false
+        val now = nowProvider()
+        val zone = zoneProvider()
+        val currentItems = persistence.loadItems()
+        val updatedItems = when (mode) {
+            ListDeleteMode.REASSIGN_TO_DEFAULT -> currentItems.map { item ->
+                if (item.listId == listId) {
+                    item.copy(listId = DEFAULT_REMINDER_LIST_ID, revision = item.revision + 1, updatedAtMs = now)
+                } else {
+                    item
+                }
+            }
+            ListDeleteMode.CASCADE_ITEMS -> {
+                currentItems.filter { it.listId == listId }.forEach { alarmScheduler.cancel(it.id) }
+                currentItems.filterNot { it.listId == listId }
+            }
+        }
+        persistence.deleteList(listId)
+        persistence.replaceAllItems(updatedItems)
+        alarmScheduler.syncAll(updatedItems, now, zone)
+        if ((_uiState.value.navView as? ReminderNavView.CustomList)?.listId == listId) {
+            _uiState.update { it.copy(navView = ReminderNavView.Overview, selectedListId = null) }
+        }
+        refreshFromPersistence(notice = null)
+        val remote = agentClient.deleteList(listId, mode)
+        if (remote != null) applyRemoteSnapshot(remote, emptyList())
+        return true
+    }
+
+    suspend fun clearCompleted(): Int {
+        val currentItems = persistence.loadItems()
+        val completed = currentItems.filter { it.completed }
+        if (completed.isEmpty()) return 0
+        completed.forEach { alarmScheduler.cancel(it.id) }
+        val remaining = currentItems.filterNot { it.completed }
+        persistence.replaceAllItems(remaining)
+        refreshFromPersistence(notice = null)
+        val remote = agentClient.clearCompleted()
+        if (remote != null) applyRemoteSnapshot(remote, emptyList())
+        return completed.size
     }
 
     suspend fun syncWithAgent(): Boolean {
@@ -491,6 +653,7 @@ class RemindersStore(
                 lists = persistence.loadLists(),
                 items = mergedItems,
                 tabCounts = RemindersOrganizer.computeTabCounts(mergedItems, state.selectedListId, now, zone),
+                smartCounts = RemindersOrganizer.computeSmartCounts(mergedItems, now, zone),
             )
         }
     }
@@ -508,6 +671,7 @@ class RemindersStore(
             state.copy(
                 items = mergedItems,
                 tabCounts = RemindersOrganizer.computeTabCounts(mergedItems, state.selectedListId, now, zone),
+                smartCounts = RemindersOrganizer.computeSmartCounts(mergedItems, now, zone),
             )
         }
     }
@@ -573,6 +737,7 @@ class RemindersStore(
                 statusNotice = notice ?: state.statusNotice,
                 recentlyDeleted = recentlyDeleted,
                 tabCounts = RemindersOrganizer.computeTabCounts(items, state.selectedListId, now, zone),
+                smartCounts = RemindersOrganizer.computeSmartCounts(items, now, zone),
             )
         }
     }

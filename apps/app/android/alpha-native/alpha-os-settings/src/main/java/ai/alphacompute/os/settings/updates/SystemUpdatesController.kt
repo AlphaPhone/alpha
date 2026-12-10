@@ -227,7 +227,7 @@ data class SystemUpdatesUiState(
             checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Update ready"
             rebootRecommended -> "Restart"
             checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Up to date"
-            else -> coreDiagnostics.buildType.ifBlank { "OTA" }.replaceFirstChar { it.uppercase() }
+            else -> "Check"
         }
 
     val hubSummaryLine: String
@@ -235,11 +235,11 @@ data class SystemUpdatesUiState(
             availableOffer != null ->
                 "Version ${availableOffer.versionName.ifBlank { availableOffer.versionCode.toString() }} ready (${availableOffer.formattedSize})"
             coordinatorState.pending ->
-                "Update ${coordinatorState.phase.ifBlank { "in progress" }} via Alpha Core"
+                "Update ${coordinatorState.phase.ifBlank { "in progress" }}"
             coreDiagnostics.appVersion.isNotBlank() ->
-                "Alpha Core ${coreDiagnostics.appVersion} - Android ${localBuild.androidRelease.ifBlank { coreDiagnostics.androidRelease }}"
+                "Alpha ${coreDiagnostics.appVersion} - Android ${localBuild.androidRelease.ifBlank { coreDiagnostics.androidRelease }}"
             else ->
-                "Check for Alpha Core and Android system updates"
+                "Alpha OS and Android system updates"
         }
 }
 

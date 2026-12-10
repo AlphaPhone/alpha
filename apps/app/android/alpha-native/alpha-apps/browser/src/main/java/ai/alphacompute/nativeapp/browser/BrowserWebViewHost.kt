@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
 import android.view.ViewGroup
@@ -17,6 +18,10 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 
 data class ExtractedPagePayload(
     val text: String,
@@ -186,6 +191,34 @@ class BrowserWebViewPool(
     )
 
     private val entries = LinkedHashMap<String, ManagedWebView>()
+    private val faviconCache = BrowserFaviconCache(context)
+    private val _thumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
+    val thumbnails: StateFlow<Map<String, Bitmap>> = _thumbnails.asStateFlow()
+    val faviconsByHost: StateFlow<Map<String, Bitmap>> = faviconCache.faviconsByHost
+
+    fun ensureFaviconForUrl(rawUrl: String) {
+        faviconCache.ensureFavicon(rawUrl)
+    }
+
+    fun captureThumbnail(tabId: String) {
+        val managed = entries[tabId] ?: return
+        if (managed.isPrivate) return
+        val webView = managed.webView
+        val w = webView.width
+        val h = webView.height
+        if (w <= 0 || h <= 0) return
+        val targetW = 360
+        val targetH = ((targetW.toFloat() * h.toFloat()) / w.toFloat()).toInt().coerceIn(240, 520)
+        runCatching {
+            val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            val scale = targetW.toFloat() / w.toFloat()
+            canvas.scale(scale, scale)
+            canvas.translate(-webView.scrollX.toFloat(), -webView.scrollY.toFloat())
+            webView.draw(canvas)
+            _thumbnails.update { current -> current + (tabId to bmp) }
+        }
+    }
 
     fun attachTabToContainer(container: FrameLayout, tab: BrowserTab) {
         val managed = entries.getOrPut(tab.id) { createManagedWebView(tab) }
@@ -220,6 +253,7 @@ class BrowserWebViewPool(
                 iterator.remove()
             }
         }
+        _thumbnails.update { current -> current.filterKeys { it in liveTabIds } }
     }
 
     fun clearPrivateSessionData() {
@@ -262,6 +296,8 @@ class BrowserWebViewPool(
     fun destroyAll() {
         entries.values.forEach(::destroyManaged)
         entries.clear()
+        _thumbnails.value = emptyMap()
+        faviconCache.close()
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -311,6 +347,15 @@ class BrowserWebViewPool(
                         onTitleChanged(tab.id, title)
                     }
                 }
+
+                override fun onReceivedIcon(view: WebView?, icon: Bitmap?) {
+                    if (!tab.isPrivate && icon != null) {
+                        val pageUrl = view?.url.orEmpty()
+                        if (pageUrl.isNotBlank()) {
+                            faviconCache.recordBitmap(pageUrl, icon)
+                        }
+                    }
+                }
             }
 
             webViewClient = object : WebViewClient() {
@@ -357,6 +402,16 @@ class BrowserWebViewPool(
                         view?.canGoBack() == true,
                         view?.canGoForward() == true,
                     )
+                    if (!tab.isPrivate && managed != null && view != null && finishedUrl.isNotBlank()) {
+                        view.postDelayed({ captureThumbnail(tab.id) }, 250L)
+                        view.postDelayed({ captureThumbnail(tab.id) }, 900L)
+                        runCatching {
+                            view.evaluateJavascript(BrowserFaviconCodec.FAVICON_URL_EXTRACTION_SCRIPT) { raw ->
+                                val iconUrl = BrowserFaviconCodec.parseExtractedFaviconUrl(raw)
+                                faviconCache.ensureFavicon(finishedUrl, iconUrl)
+                            }
+                        }
+                    }
                     if (!tab.isPrivate &&
                         managed != null &&
                         view != null &&

@@ -74,10 +74,10 @@ data class PasswordVaultUiState(
     val hubSummaryLine: String
         get() = when {
             !autofill.deviceSecure -> "Set a screen lock to protect saved passwords & autofill"
-            autofill.autofillSelection == "this-app" -> "Hardware Keystore vault - Alpha autofill active"
+            autofill.autofillSelection == "this-app" -> "Encrypted vault - Alpha autofill active"
             protonPass.selection == "proton" && protonPass.isVerifiedInstalled ->
-                "Hardware Keystore vault - Proton Pass autofill active"
-            else -> "Hardware Keystore vault - Autofill & Credential Manager"
+                "Encrypted vault - Proton Pass autofill active"
+            else -> "Encrypted password vault & autofill"
         }
 
     override fun toString(): String =

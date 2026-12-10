@@ -237,8 +237,11 @@ fun PasswordVaultScreen(
                                     text = when {
                                         !state.autofill.deviceSecure ->
                                             "Screen lock required before unlocking hardware-encrypted credentials."
-                                        state.unlocked ->
-                                            "${state.entries.size} saved credential(s) - AES-256-GCM Android Keystore"
+                                        state.unlocked -> {
+                                            val count = state.entries.size
+                                            val label = if (count == 1) "1 saved password" else "$count saved passwords"
+                                            "$label - Hardware-encrypted"
+                                        }
                                         else ->
                                             "Authenticate with biometrics or device PIN to view or edit saved credentials."
                                     },
@@ -472,11 +475,11 @@ fun PasswordVaultScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Credential Manager (passkeys)",
+                        title = "Passkey providers",
                         summary = if (state.autofill.credentialManagerSupported) {
-                            "Manage Android ROLE_CREDENTIAL_MANAGER & passkey providers"
+                            "Manage Android passkey and sign-in providers"
                         } else {
-                            "Android Credential Manager requires Android 14 or newer"
+                            "Passkey providers require Android 14 or newer"
                         },
                         leadingIcon = Icons.Rounded.Security,
                         showChevron = true,
@@ -489,14 +492,14 @@ fun PasswordVaultScreen(
                 item {
                     val coreSummary = when {
                         state.autofill.coreVaultAvailable == true ->
-                            "Alpha Core vault ready (key alias ${AlphaVaultContract.KEY_ALIAS})"
+                            "Encrypted vault ready on this device"
                         state.autofill.coreVaultReason == "no-screen-lock" ->
-                            "Alpha Core requires a device screen lock to unlock vault keys"
+                            "Set a screen lock to unlock saved passwords"
                         else ->
-                            "Keystore alias ${AlphaVaultContract.KEY_ALIAS} in no-backup storage"
+                            "Stored encrypted on this device with no cloud backup"
                     }
                     SettingsActionRow(
-                        title = "Core vault security status",
+                        title = "Vault security",
                         summary = coreSummary,
                         leadingIcon = Icons.Rounded.Shield,
                         trailingContent = {
@@ -534,7 +537,7 @@ fun PasswordVaultScreen(
                     SettingsActionRow(
                         title = "Proton Pass",
                         summary = when (state.protonPass.installation) {
-                            "installed" -> "Publisher signing certificate verified via PasswordProviderSupport"
+                            "installed" -> "Publisher signing certificate verified"
                             "unrecognized-publisher" -> "Installed package does not match Proton's pinned signing root"
                             "disabled" -> "Proton Pass is installed but disabled"
                             "absent" -> "Optional external password manager verified by signing certificate"
@@ -597,7 +600,7 @@ fun PasswordVaultScreen(
         item(key = "vault_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "Credentials are encrypted with AES-256-GCM keys in Android Keystore (${AlphaVaultContract.KEY_ALIAS}), protected by FLAG_SECURE, auto-locked when backgrounded, and copied with Android sensitive clipboard masking.",
+                text = "Credentials stay encrypted on this device, protected from screenshots, auto-locked in the background, and masked in clipboard previews.",
             )
         }
 

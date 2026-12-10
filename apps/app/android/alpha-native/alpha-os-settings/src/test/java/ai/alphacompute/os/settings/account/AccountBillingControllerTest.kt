@@ -38,6 +38,7 @@ class AccountBillingControllerTest {
         var agentStatusHandler: () -> String? = { """{"state":"running"}""" }
         val recordedCloudCalls = mutableListOf<Triple<String, String, String?>>()
         val recordedCloudCreds = mutableListOf<String?>()
+        val recordedCloudCredPairs = mutableListOf<Pair<String, String?>>()
         val recordedSignInCalls = mutableListOf<Pair<String, String>>()
         val recordedAgentCalls = mutableListOf<Pair<String, String>>()
         val recordedLifecycleCalls = mutableListOf<String>()
@@ -86,6 +87,7 @@ class AccountBillingControllerTest {
         ): SettingsBrokerReply {
             recordedCloudCalls.add(Triple(method, path, bodyJson))
             recordedCloudCreds.add(expectedCredentialId)
+            recordedCloudCredPairs.add(path to expectedCredentialId)
             return cloudHandler(method, path, queryJson, headersJson, bodyJson)
         }
 
@@ -690,7 +692,15 @@ class AccountBillingControllerTest {
         assertEquals(AgentRecoveryStatus.VERIFIED, controller.state.value.agentRecoveryStatus)
         assertEquals(listOf("new@gmail.com"), controller.state.value.googleAccounts.map { it.email })
         assertTrue(bridge.recordedLifecycleCalls.contains("restart"))
-        assertTrue(bridge.recordedCloudCreds.last() == "cred-b")
+        assertEquals(
+            "cred-b",
+            bridge.recordedCloudCredPairs.last { !it.first.startsWith("/api/v1/eliza/google/") }.second,
+        )
+        assertTrue(
+            bridge.recordedCloudCredPairs
+                .filter { it.first.startsWith("/api/v1/eliza/google/") }
+                .all { it.second == null },
+        )
         controller.close()
     }
 
@@ -1155,6 +1165,84 @@ class AccountBillingControllerTest {
         assertEquals(2, confirmBodies.size)
         assertTrue(confirmBodies[1].contains("cs_test_resume_456"))
         assertEquals("pro_monthly", controller.state.value.plan?.planKey)
+        controller.close()
+    }
+
+    @Test
+    fun googleMailLeaseRoutesOmitDeviceCredentialAndParseFallbackShapes() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-device-only","account":{"signedIn":true,"userId":"u1","organizationId":"o1","credentialId":"cred-device-only"}}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            cloudHandler = { method, path, _, _, _ ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u1","email":"nubs@elizaresearch.ai","name":"Nubs","organization_id":"o1"}}""",
+                    )
+                    "GET" to "/api/v1/eliza/google/accounts" -> SettingsBrokerReply(
+                        status = 200,
+                        body = "[]",
+                    )
+                    "GET" to "/api/v1/eliza/google/status" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"connected":true,"connectionId":"conn-1","identity":{"email":"nubs@elizaresearch.ai"},"grantedCapabilities":["google.gmail.mailbox","google.calendar.read"]}}""",
+                    )
+                    "POST" to "/api/v1/eliza/google/connect/initiate" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"authUrl":"https://accounts.google.com/o/oauth2/v2/auth?client_id=alpha"}""",
+                    )
+                    "POST" to "/api/v1/eliza/google/disconnect" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"ok":true}""",
+                    )
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(
+            bridge = bridge,
+            dispatcher = dispatcher,
+            idempotencyKeyProvider = { "state-1" },
+            retryDelayMs = 0L,
+        )
+        controller.start()
+        advanceUntilIdle()
+
+        assertEquals(listOf("nubs@elizaresearch.ai"), controller.state.value.googleAccounts.map { it.email })
+        assertTrue(controller.state.value.googleAccounts.first().canReadMail)
+        assertTrue(controller.state.value.googleAccounts.first().canUseCalendar)
+
+        controller.connectGoogleAccount()
+        advanceUntilIdle()
+        controller.disconnectGoogleAccount("conn-1")
+        advanceUntilIdle()
+
+        val googleCreds = bridge.recordedCloudCredPairs.filter { it.first.startsWith("/api/v1/eliza/google/") }
+        assertTrue(googleCreds.map { it.first }.containsAll(
+            listOf(
+                "/api/v1/eliza/google/accounts",
+                "/api/v1/eliza/google/status",
+                "/api/v1/eliza/google/connect/initiate",
+                "/api/v1/eliza/google/disconnect",
+            ),
+        ))
+        assertTrue(googleCreds.all { it.second == null })
+        val userCred = bridge.recordedCloudCredPairs.first { it.first == "/api/v1/user" }.second
+        assertEquals("cred-device-only", userCred)
+
+        val wrappedAccounts = AccountBillingController.parseGoogleAccounts(
+            """{"data":{"connections":[{"connected":true,"connectionId":"c-2","email":"team@alpha.test","grantedCapabilities":["google.gmail.send"]}]}}""",
+        )
+        assertEquals(1, wrappedAccounts.size)
+        assertEquals("team@alpha.test", wrappedAccounts.first().email)
+        assertTrue(wrappedAccounts.first().canSendMail)
         controller.close()
     }
 }

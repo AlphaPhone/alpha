@@ -123,6 +123,46 @@ class ScreenshotAttachmentPromptTest {
         assertEquals(listOf("content://media/external/images/media/77"), sharedImageWithNote!!.imageUris)
         assertEquals("What error is this?", sharedImageWithNote.draftText)
         assertEquals("IMG_20261206.png", sharedImageWithNote.suggestedDisplayName)
+
+        val sharedPdfFile = ScreenshotAttachmentCodec.parseIncomingIntent(
+            action = "android.intent.action.SEND",
+            mimeType = "application/pdf",
+            subject = "Q4_Report.pdf",
+            text = null,
+            streamUris = listOf("content://ai.alphacompute.native.files.fileprovider/docs/Q4_Report.pdf"),
+        )
+        assertNotNull(sharedPdfFile)
+        assertTrue(sharedPdfFile!!.imageUris.isEmpty())
+        assertEquals(
+            listOf("content://ai.alphacompute.native.files.fileprovider/docs/Q4_Report.pdf"),
+            sharedPdfFile.nonImageUris,
+        )
+        assertEquals(
+            listOf("content://ai.alphacompute.native.files.fileprovider/docs/Q4_Report.pdf"),
+            sharedPdfFile.allAttachmentUris,
+        )
+        assertEquals("", sharedPdfFile.draftText)
+        assertEquals("Q4_Report.pdf", sharedPdfFile.suggestedDisplayName)
+
+        val crossAppAskWithFile = ScreenshotAttachmentCodec.parseIncomingIntent(
+            action = "ai.alphacompute.os.overlay.ASK_ALPHA",
+            mimeType = "image/jpeg",
+            subject = "IMG_001.jpg",
+            text = null,
+            streamUris = listOf("content://media/external/images/media/99"),
+        )
+        assertNotNull(crossAppAskWithFile)
+        assertEquals(listOf("content://media/external/images/media/99"), crossAppAskWithFile!!.allAttachmentUris)
+        assertEquals("", crossAppAskWithFile.draftText)
+
+        val titledWebContext = AlphaOverlayBrokerProtocol.extractAssistContext(
+            webUri = "https://example.com/",
+            packageName = "ai.alphacompute.native.browser",
+            webTitle = "Example Domain",
+        )
+        assertNotNull(titledWebContext)
+        assertEquals("Example Domain - example.com", titledWebContext!!.appName)
+        assertEquals("https://example.com/", titledWebContext.webUri)
     }
 
     @Test

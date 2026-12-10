@@ -342,11 +342,11 @@ object AlphaOverlayBrokerProtocol {
         }
         return when {
             token == "NOTREADY" || token == "NOT_READY" || msgNorm == "NOT_READY" || msgNorm == "NOTREADY" ->
-                "Resident agent is starting up."
+                "Alpha is starting up."
             token == "BUSY" || msgNorm == "BUSY" ->
-                "Resident agent is busy. Try again shortly."
+                "Alpha is busy. Try again shortly."
             token == "RESTARTED" || msgNorm == "RESTARTED" ->
-                "Resident agent restarted. Try again shortly."
+                "Alpha restarted. Try again shortly."
             token == "ROUTEREFUSED" || token == "ROUTE_REFUSED" || msgNorm == "ROUTE_REFUSED" || msgNorm == "ROUTEREFUSED" ->
                 "This action is not permitted by Alpha Core."
             token == "UNAUTHORIZED" || msgNorm == "UNAUTHORIZED" ->
@@ -1117,6 +1117,7 @@ object AlphaOverlayBrokerProtocol {
         packageName: String?,
         appLabel: String? = null,
         availableAppFunctions: Int = 0,
+        webTitle: String? = null,
     ): ActiveAppContext? {
         val cleanUri = webUri?.trim().orEmpty()
         val rawPkg = packageName?.trim().orEmpty()
@@ -1126,8 +1127,14 @@ object AlphaOverlayBrokerProtocol {
             val host = runCatching { URI(cleanUri).host?.removePrefix("www.") }.getOrNull().orEmpty()
             if (host.isNotEmpty()) {
                 val pkg = rawPkg.ifEmpty { "android.intent.category.BROWSABLE" }
+                val cleanTitle = webTitle?.trim().orEmpty()
+                val displayName = if (cleanTitle.isNotEmpty() && !cleanTitle.equals(host, ignoreCase = true)) {
+                    "$cleanTitle - $host"
+                } else {
+                    host
+                }
                 return ActiveAppContext(
-                    appName = host,
+                    appName = displayName,
                     packageName = pkg,
                     pillLabel = "Reading page - $host",
                     availableAppFunctions = availableAppFunctions,

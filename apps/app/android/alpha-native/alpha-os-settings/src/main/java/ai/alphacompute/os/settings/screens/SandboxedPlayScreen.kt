@@ -99,7 +99,7 @@ internal fun SandboxedPlayScreen(
                                     color = MaterialTheme.colorScheme.onSurface,
                                 )
                                 Text(
-                                    text = "GrapheneOS GmsCompat user-space layer",
+                                    text = "Sandboxed compatibility layer",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -107,7 +107,7 @@ internal fun SandboxedPlayScreen(
                         }
 
                         Text(
-                            text = "Installs unmodified Google-signed APKs strictly as regular user apps inside /data/app with zero system or privileged permissions.",
+                            text = "Installs official Google apps in an isolated user sandbox with no system or privileged permissions.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -246,12 +246,12 @@ internal fun SandboxedPlayScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Live PackageManager audit",
+                        title = "Sandbox status",
                         summary = state.liveDeviceAuditSummary,
                         leadingIcon = Icons.Rounded.VerifiedUser,
                         trailingContent = {
                             StatusPill(
-                                label = if (state.gmsCompatPresent) "Alpha ROM" else "Stock ROM",
+                                label = if (state.gmsCompatPresent) "Supported" else "Unavailable",
                                 tone = if (state.gmsCompatPresent) StatusTone.Ok else StatusTone.Active,
                             )
                         },
@@ -259,12 +259,12 @@ internal fun SandboxedPlayScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Install partition",
-                        summary = "Unprivileged user application storage only (FLAG_SYSTEM=0)",
+                        title = "App storage",
+                        summary = "Standard user app storage only",
                         leadingIcon = Icons.Rounded.Folder,
                         trailingContent = {
                             StatusPill(
-                                label = state.installPartition,
+                                label = if (state.installPartition == "/data/app") "User sandbox" else state.installPartition,
                                 tone = if (state.installPartition == "/data/app") StatusTone.Ok else StatusTone.Error,
                             )
                         },
@@ -272,12 +272,12 @@ internal fun SandboxedPlayScreen(
                 }
                 item {
                     SettingsActionRow(
-                        title = "Privileged grants",
-                        summary = "Zero /system/priv-app permissions · ${state.installerBinderDescriptor}",
+                        title = "Permissions",
+                        summary = "Runs with standard app permissions only",
                         leadingIcon = Icons.Rounded.Lock,
                         trailingContent = {
                             StatusPill(
-                                label = "${state.privilegedGrantCount} privileged grants",
+                                label = if (state.privilegedGrantCount == 0) "Standard only" else "${state.privilegedGrantCount} elevated",
                                 tone = if (state.privilegedGrantCount == 0) StatusTone.Ok else StatusTone.Error,
                             )
                         },

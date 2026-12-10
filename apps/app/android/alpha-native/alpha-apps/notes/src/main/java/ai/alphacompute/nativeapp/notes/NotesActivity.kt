@@ -161,6 +161,10 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                     onToggleLayoutMode = store::toggleLayoutMode,
                     onOpenNote = store::openNote,
                     onCreateNote = { store.createNote() },
+                    onCreateVoiceNote = {
+                        val id = store.createNote()
+                        toggleVoiceRecording(id)
+                    },
                     onCloseEditor = ::closeEditorSafely,
                     onEditorMenuChange = store::setEditorMenuOpen,
                     onControlPlaced = ::controlPlaced,
