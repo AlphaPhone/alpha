@@ -77,6 +77,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import ai.alphacompute.os.overlay.ipc.AlphaOverlayBrokerProtocol
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import ai.alphacompute.os.overlay.model.AssistSheetState
 import ai.alphacompute.os.overlay.model.AssistToolReceipt
@@ -145,6 +146,8 @@ fun AssistSheetScreen(
     onForkFromTurn: (turnId: Int, includeAssistantReply: Boolean) -> Unit = { _, _ -> },
     onOpenCard: (OverlayCardSpec) -> Unit = {},
     onSelectChoice: (String) -> Unit = {},
+    onRetryTurn: (Int) -> Unit = {},
+    onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val statusColors = LocalAlphaOverlayStatusColors.current
@@ -515,6 +518,8 @@ fun AssistSheetScreen(
                                         onFork = onForkFromTurn,
                                         onOpenCard = onOpenCard,
                                         onSelectChoice = onSelectChoice,
+                                        onRetryTurn = onRetryTurn,
+                                        onOpenSettings = onOpenSettings,
                                     )
                                     }
                                 }
@@ -989,6 +994,8 @@ private fun AssistTurnSection(
     onFork: (turnId: Int, includeAssistantReply: Boolean) -> Unit,
     onOpenCard: (OverlayCardSpec) -> Unit,
     onSelectChoice: (String) -> Unit,
+    onRetryTurn: (Int) -> Unit,
+    onOpenSettings: (AlphaOverlayBrokerProtocol.ChatFailureAction) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val tokens = LocalAlphaOverlayDockTokens.current
@@ -1166,9 +1173,47 @@ private fun AssistTurnSection(
                         Text(
                             text = formattedAnswer,
                             style = MaterialTheme.typography.bodyLarge,
-                            color = if (turn.isError) MaterialTheme.colorScheme.error else tokens.ink,
+                            color = if (turn.isError) tokens.muted else tokens.ink,
                             modifier = Modifier.weight(1f),
                         )
+                    }
+                }
+
+                if (turn.isError && turn.showErrorRecovery) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 30.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Surface(
+                            onClick = { onRetryTurn(turn.id) },
+                            shape = RoundedCornerShape(18.dp),
+                            color = tokens.composerSurface,
+                            border = BorderStroke(1.dp, tokens.border),
+                        ) {
+                            Text(
+                                text = "Try again",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = tokens.ink,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            )
+                        }
+                        if (turn.errorAction != AlphaOverlayBrokerProtocol.ChatFailureAction.NONE) {
+                            Surface(
+                                onClick = { onOpenSettings(turn.errorAction) },
+                                shape = RoundedCornerShape(18.dp),
+                                color = tokens.alphaBlue,
+                            ) {
+                                Text(
+                                    text = "Open Settings",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = tokens.onAlphaBlue,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
                     }
                 }
 

@@ -308,7 +308,7 @@ class AlphaOverlayAgentClientTest {
                     onResponse(
                         AlphaOverlayAgentClient.BinderHttpResponse(
                             status = 200,
-                            bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}""",
+                            bodyUtf8 = """{"text":"","failureKind":"no_provider"}""",
                         ),
                     )
                 }
@@ -316,11 +316,274 @@ class AlphaOverlayAgentClientTest {
             },
         )
 
-        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport)
+        val client = AlphaOverlayAgentClient(appContext = null, binderTransport = transport, transientRetryBackoffMs = 5L)
         assertTrue(client.bind())
         val outcome = client.sendChat(prompt = "Manage my alarms", timeoutMs = 1_000L)
         assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
         val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
         assertEquals(AlphaOverlayBrokerProtocol.NO_AI_ENGINE_MESSAGE, failed.message)
+    }
+
+    @Test
+    fun transientFailuresRetryOnceSilentlyAndSucceed() = runBlocking {
+        val cases = listOf(
+            AlphaOverlayAgentClient.BinderHttpResponse(
+                status = 200,
+                bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}""",
+            ),
+            AlphaOverlayAgentClient.BinderHttpResponse(
+                status = 500,
+                bodyUtf8 = """{"code":"ECONNRESET","message":"socket hang up"}""",
+            ),
+            AlphaOverlayAgentClient.BinderHttpResponse(
+                status = 500,
+                bodyUtf8 = """{"code":"CloudNetwork","message":"fetch failed"}""",
+            ),
+            AlphaOverlayAgentClient.BinderHttpResponse(
+                status = 200,
+                bodyUtf8 = """{"text":"","failureKind":"timeout"}""",
+            ),
+            AlphaOverlayAgentClient.BinderHttpResponse(
+                status = 503,
+                bodyUtf8 = "",
+                errorCode = "NOT_READY",
+                errorMessage = "NOT_READY",
+            ),
+        )
+
+        for ((index, firstFailure) in cases.withIndex()) {
+            val broker = FakeBinder(alive = true)
+            val messageAttempts = AtomicInteger(0)
+            val transport = FakeTransport(
+                onBind = { conn, _ ->
+                    conn.onServiceConnected(null, broker)
+                    true
+                },
+                onRequest = { _, frame, onResponse ->
+                    if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                        onResponse(
+                            AlphaOverlayAgentClient.BinderHttpResponse(
+                                status = 200,
+                                bodyUtf8 = """{"conversations":[{"id":"conv-retry-$index"}]}""",
+                            ),
+                        )
+                    } else if (messageAttempts.incrementAndGet() == 1) {
+                        onResponse(firstFailure)
+                    } else {
+                        onResponse(
+                            AlphaOverlayAgentClient.BinderHttpResponse(
+                                status = 200,
+                                bodyUtf8 = """{"fullText":"Recovered-$index"}""",
+                            ),
+                        )
+                    }
+                    true
+                },
+            )
+            val client = AlphaOverlayAgentClient(
+                appContext = null,
+                binderTransport = transport,
+                transientRetryBackoffMs = 5L,
+            )
+            assertTrue(client.bind())
+            val outcome = client.sendChat(prompt = "Check alarm $index", timeoutMs = 1_000L)
+            assertTrue("case $index", outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success)
+            assertEquals("Recovered-$index", (outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Success).reply.text)
+            assertEquals("case $index", 2, messageAttempts.get())
+        }
+    }
+
+    @Test
+    fun consecutiveTransientFailuresStopAfterSingleRetry() = runBlocking {
+        val broker = FakeBinder(alive = true)
+        val messageAttempts = AtomicInteger(0)
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, frame, onResponse ->
+                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"conversations":[{"id":"conv-double"}]}""",
+                        ),
+                    )
+                } else {
+                    messageAttempts.incrementAndGet()
+                    onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 200, bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}"""))
+                }
+                true
+            },
+        )
+        val client = AlphaOverlayAgentClient(
+            appContext = null,
+            binderTransport = transport,
+            transientRetryBackoffMs = 5L,
+        )
+        assertTrue(client.bind())
+        val outcome = client.sendChat(prompt = "Hello", timeoutMs = 1_000L)
+        assertTrue(outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
+        val failed = outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed
+        assertEquals(2, messageAttempts.get())
+        assertEquals(AlphaOverlayBrokerProtocol.PROVIDER_ISSUE_MESSAGE, failed.message)
+        assertEquals(AlphaOverlayBrokerProtocol.ChatFailureAction.NONE, failed.action)
+    }
+
+    @Test
+    fun nonTransientOrExplicitNonTransientOrMutatedResponsesNeverAutoRetry() = runBlocking {
+        data class NonRetryCase(
+            val response: AlphaOverlayAgentClient.BinderHttpResponse,
+            val expectedAction: AlphaOverlayBrokerProtocol.ChatFailureAction,
+        )
+
+        val cases = listOf(
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(401, """{"error":"unauthorized"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(402, """{"error":"insufficient_credits"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(429, """{"failureKind":"rate_limited"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"credential_invalid","planAction":"sign-in"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"insufficient_credits","planAction":"funding"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_ACCOUNT,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"no_provider"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_AI,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"missing_capability"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.OPEN_SETTINGS_AI,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(200, """{"text":"","failureKind":"aborted"}"""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(
+                    200,
+                    """{"text":"","failureKind":"provider_issue","planAction":"retry","transient":false}""",
+                ),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(502, "<html>Bad Gateway</html>"),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(503, "{}"),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(504, ""),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(500, "", errorCode = "BROKEN", errorMessage = "BROKEN"),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(500, "", errorCode = "RESTARTED", errorMessage = "RESTARTED"),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+            NonRetryCase(
+                AlphaOverlayAgentClient.BinderHttpResponse(
+                    500,
+                    """{"code":"ECONNRESET","actionResults":[{"action":"SET_ALARM","ok":true}]}""",
+                ),
+                AlphaOverlayBrokerProtocol.ChatFailureAction.NONE,
+            ),
+        )
+
+        for ((index, item) in cases.withIndex()) {
+            val broker = FakeBinder(alive = true)
+            val messageAttempts = AtomicInteger(0)
+            val transport = FakeTransport(
+                onBind = { conn, _ ->
+                    conn.onServiceConnected(null, broker)
+                    true
+                },
+                onRequest = { _, frame, onResponse ->
+                    if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                        onResponse(
+                            AlphaOverlayAgentClient.BinderHttpResponse(
+                                status = 200,
+                                bodyUtf8 = """{"conversations":[{"id":"conv-noretry-$index"}]}""",
+                            ),
+                        )
+                    } else {
+                        messageAttempts.incrementAndGet()
+                        onResponse(item.response)
+                    }
+                    true
+                },
+            )
+            val client = AlphaOverlayAgentClient(
+                appContext = null,
+                binderTransport = transport,
+                transientRetryBackoffMs = 5L,
+            )
+            assertTrue(client.bind())
+            val outcome = client.sendChat(prompt = "Prompt $index", timeoutMs = 1_000L)
+            assertTrue("case $index", outcome is AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed)
+            assertEquals("case $index", 1, messageAttempts.get())
+            assertEquals(
+                "case $index",
+                item.expectedAction,
+                (outcome as AlphaOverlayBrokerProtocol.BrokerChatOutcome.Failed).action,
+            )
+        }
+    }
+
+    @Test
+    fun cancellationDuringTransientRetryBackoffStopsBeforeSecondAttempt() = runBlocking {
+        val broker = FakeBinder(alive = true)
+        val firstAttemptDone = CountDownLatch(1)
+        val messageAttempts = AtomicInteger(0)
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, frame, onResponse ->
+                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"conversations":[{"id":"conv-cancel"}]}""",
+                        ),
+                    )
+                } else {
+                    messageAttempts.incrementAndGet()
+                    onResponse(AlphaOverlayAgentClient.BinderHttpResponse(status = 200, bodyUtf8 = """{"text":"","failureKind":"provider_issue","planAction":"retry"}"""))
+                    firstAttemptDone.countDown()
+                }
+                true
+            },
+        )
+        val client = AlphaOverlayAgentClient(
+            appContext = null,
+            binderTransport = transport,
+            transientRetryBackoffMs = 5_000L,
+        )
+        assertTrue(client.bind())
+        val job = async(Dispatchers.Default) {
+            client.sendChat(prompt = "Cancel during backoff", timeoutMs = 1_000L)
+        }
+        assertTrue(firstAttemptDone.await(2, TimeUnit.SECONDS))
+        job.cancelAndJoin()
+        assertEquals(1, messageAttempts.get())
     }
 }

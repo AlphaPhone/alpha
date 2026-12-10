@@ -75,6 +75,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final long CHAT_TIMEOUT_MS = 180_000L;
     private static final long AGENT_READY_TIMEOUT_MS = 15_000L;
     private static final long AGENT_READY_POLL_MS = 200L;
+    private static final long TRANSIENT_RETRY_BACKOFF_MS = 1_500L;
     private static final String TURN_FAILED = "Alpha could not complete that turn.";
     static final String NO_AI_PROVIDER_ERROR =
         "No AI engine configured. Sign in to Alpha Cloud or add an API key in Alpha Settings.";
@@ -92,7 +93,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         "The current AI engine does not support this request. Check your AI engine in Alpha Settings.";
     static final String TURN_ABORTED_ERROR =
         "Reply stopped before finishing.";
-    static final String AGENT_STARTING_UP = "Alpha is still starting up -- try again in a moment.";
+    static final String AGENT_STARTING_UP = "Alpha is still starting up. Try again in a moment.";
     private static final String REACH_FAILED = "Could not reach Alpha right now.";
     private static final int MAX_CONTEXT_NODES = 24;
     private static final int APPROVED_CONTROL_OPS = 40;
@@ -176,12 +177,25 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     /** Structured live tool-step state emitted by the resident agent before reply text streams. */
     public record StepSummary(String label, String status) {}
 
+    /** Recovery destination surfaced alongside calm error notices when configuration action helps. */
+    public enum ErrorAction {
+        NONE,
+        OPEN_SETTINGS_ACCOUNT,
+        OPEN_SETTINGS_AI
+    }
+
+    /** Structured assistant turn error with retryability and optional Settings recovery action. */
+    public record TurnError(String message, boolean retryable, ErrorAction action) {}
+
     /** Callback receiving streamed assistant replies, live step progress, microphone state, and control state updates. */
     public interface Listener {
         void onAssistantDelta(String accumulatedText);
         default void onAssistantProgress(String label, List<StepSummary> steps) {}
         void onAssistantDone(String finalText, boolean spoken);
         void onAssistantError(String message);
+        default void onAssistantError(TurnError error) {
+            onAssistantError(error == null ? TURN_FAILED : error.message());
+        }
         void onVoiceState(boolean listening, String statusText);
         default void onVoicePlaybackState(boolean speaking) {}
         default void onVoicePausedChanged(boolean paused) {}
@@ -335,7 +349,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private enum StreamTurnResult { SETTLED, NOT_READY, CONVERSATION_NOT_FOUND }
+    private enum StreamTurnResult { SETTLED, NOT_READY, CONVERSATION_NOT_FOUND, TRANSIENT_RETRY }
 
     private final Context appContext;
     private final Listener listener;
@@ -382,6 +396,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile Function<Runnable, AutoCloseable> readySubscriber = AlphaAgentService::onReady;
     private volatile long agentReadyTimeoutMs = AGENT_READY_TIMEOUT_MS;
     private volatile long agentReadyPollMs = AGENT_READY_POLL_MS;
+    private volatile long transientRetryBackoffMs = TRANSIENT_RETRY_BACKOFF_MS;
     private volatile AlphaHeadlessDeviceActionClient deviceActionClient;
     private volatile AlphaHeadlessReviewCoordinator reviewCoordinator;
     private final AlphaVoiceNoiseGate.LevelBargeInGuard bargeInGuard = new AlphaVoiceNoiseGate.LevelBargeInGuard();
@@ -514,6 +529,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         this.readySubscriber = readySubscriber != null ? readySubscriber : AlphaAgentService::onReady;
         this.agentReadyTimeoutMs = Math.max(1L, readyTimeoutMs);
         this.agentReadyPollMs = Math.max(1L, readyPollMs);
+    }
+
+    void setTransientRetryBackoffMsForTest(long backoffMs) {
+        this.transientRetryBackoffMs = Math.max(0L, backoffMs);
     }
 
     /** Captures a policy-gated snapshot of the underlying application before sheet expansion. */
@@ -1763,6 +1782,29 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
+    private boolean waitTransientRetryBackoff(long turnGen) throws InterruptedException {
+        if (!isTurnCurrent(turnGen)) return false;
+        long backoffMs = transientRetryBackoffMs;
+        if (backoffMs <= 0L) return isTurnCurrent(turnGen);
+        CountDownLatch waitLatch = new CountDownLatch(1);
+        activeReadyLatch.set(waitLatch);
+        try {
+            if (!isTurnCurrent(turnGen)) return false;
+            waitLatch.await(backoffMs, TimeUnit.MILLISECONDS);
+            return isTurnCurrent(turnGen);
+        } finally {
+            activeReadyLatch.compareAndSet(waitLatch, null);
+        }
+    }
+
+    private void notifyAssistantError(String message) {
+        listener.onAssistantError(classifyErrorMessage(message));
+    }
+
+    private void notifyAssistantError(TurnError error) {
+        listener.onAssistantError(error != null ? error : classifyErrorMessage(TURN_FAILED));
+    }
+
     private void runTurn(
         long turnGen,
         String prompt,
@@ -1817,7 +1859,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             long readyDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
             if (!awaitAgentChannelReady(turnGen, channel, readyDeadlineNanos)) {
                 if (turnCurrent.getAsBoolean()) {
-                    listener.onAssistantError(AGENT_STARTING_UP);
+                    notifyAssistantError(AGENT_STARTING_UP);
                 }
                 return;
             }
@@ -1855,7 +1897,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             String convId = ensureConversationId(turnGen, channel, readyDeadlineNanos);
             if (!turnCurrent.getAsBoolean()) return;
             if (convId.isEmpty()) {
-                listener.onAssistantError(AGENT_STARTING_UP);
+                notifyAssistantError(AGENT_STARTING_UP);
                 return;
             }
             String forkContext = pendingForkContext;
@@ -1885,6 +1927,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             attachAskBeforeActingMetadata(payload, askBeforeActingSupplier.getAsBoolean());
             byte[] requestBody = payload.toString().getBytes(StandardCharsets.UTF_8);
             boolean retriedMissingConversation = false;
+            boolean retriedTransientFailure = false;
             while (turnCurrent.getAsBoolean()) {
                 AlphaHeadlessDeviceActionClient devClient = deviceActionClient;
                 Map<String, Object> rawTurnHeaders = devClient != null ? devClient.prepareTurnHeaders(channel) : Map.of();
@@ -1901,8 +1944,33 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     CHAT_TIMEOUT_MS,
                     true,
                     !retriedMissingConversation,
+                    !retriedTransientFailure,
                     leaseSourceCurrent
                 );
+                if (result == StreamTurnResult.TRANSIENT_RETRY) {
+                    retriedTransientFailure = true;
+                    if (!waitTransientRetryBackoff(turnGen) || !turnCurrent.getAsBoolean()) return;
+                    long currentEpoch = channel.policy().servingEpoch();
+                    if (currentEpoch == 0L) {
+                        ensureAgentStarted.run();
+                        long retryReadyDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
+                        if (!awaitAgentChannelReady(turnGen, channel, retryReadyDeadlineNanos)) {
+                            if (turnCurrent.getAsBoolean()) notifyAssistantError(AGENT_STARTING_UP);
+                            return;
+                        }
+                        currentEpoch = channel.policy().servingEpoch();
+                    }
+                    if (conversationEpoch != currentEpoch || conversationId.isEmpty()) {
+                        long retryConvDeadlineNanos = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(agentReadyTimeoutMs);
+                        convId = ensureConversationId(turnGen, channel, retryConvDeadlineNanos);
+                        if (!turnCurrent.getAsBoolean()) return;
+                        if (convId.isEmpty()) {
+                            notifyAssistantError(AGENT_STARTING_UP);
+                            return;
+                        }
+                    }
+                    continue;
+                }
                 if (result == StreamTurnResult.CONVERSATION_NOT_FOUND) {
                     retriedMissingConversation = true;
                     clearCachedConversation();
@@ -1912,9 +1980,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     convId = ensureConversationId(turnGen, channel, readyDeadlineNanos);
                     if (!turnCurrent.getAsBoolean()) return;
                     if (convId.isEmpty()) {
-                        listener.onAssistantError(
-                            channel.policy().servingEpoch() == 0L ? AGENT_STARTING_UP : formatHttpStatusError(404, null)
-                        );
+                        if (channel.policy().servingEpoch() == 0L) {
+                            notifyAssistantError(AGENT_STARTING_UP);
+                        } else {
+                            notifyAssistantError(classifyHttpStatusError(404, null));
+                        }
                         return;
                     }
                     continue;
@@ -1924,34 +1994,34 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 }
                 if (!turnCurrent.getAsBoolean()) return;
                 if (System.nanoTime() >= readyDeadlineNanos) {
-                    listener.onAssistantError(AGENT_STARTING_UP);
+                    notifyAssistantError(AGENT_STARTING_UP);
                     return;
                 }
                 ensureAgentStarted.run();
                 if (!waitReadinessBackoff(turnGen, readyDeadlineNanos)) {
-                    if (turnCurrent.getAsBoolean()) listener.onAssistantError(AGENT_STARTING_UP);
+                    if (turnCurrent.getAsBoolean()) notifyAssistantError(AGENT_STARTING_UP);
                     return;
                 }
                 if (!awaitAgentChannelReady(turnGen, channel, readyDeadlineNanos)) {
-                    if (turnCurrent.getAsBoolean()) listener.onAssistantError(AGENT_STARTING_UP);
+                    if (turnCurrent.getAsBoolean()) notifyAssistantError(AGENT_STARTING_UP);
                     return;
                 }
                 convId = ensureConversationId(turnGen, channel, readyDeadlineNanos);
                 if (!turnCurrent.getAsBoolean()) return;
                 if (convId.isEmpty()) {
-                    listener.onAssistantError(AGENT_STARTING_UP);
+                    notifyAssistantError(AGENT_STARTING_UP);
                     return;
                 }
             }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             if (turnCurrent.getAsBoolean()) {
-                listener.onAssistantError(REACH_FAILED);
+                notifyAssistantError(REACH_FAILED);
             }
         } catch (Exception failed) {
             if (!turnCurrent.getAsBoolean()) return;
             Log.w(TAG, "Overlay turn failed: " + failed.getMessage());
-            listener.onAssistantError(isStartupFailure(failed) ? AGENT_STARTING_UP : REACH_FAILED);
+            notifyAssistantError(isStartupFailure(failed) ? AGENT_STARTING_UP : REACH_FAILED);
         }
     }
 
@@ -2230,7 +2300,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         if (answer.end() == AlphaCoreScreenTurn.End.UNAVAILABLE) return false;
         if (answer.end() == AlphaCoreScreenTurn.End.FAILED) {
-            listener.onAssistantError("Alpha could not complete that screen request.");
+            notifyAssistantError("Alpha could not complete that screen request.");
         } else {
             if (speakReply && !answer.text().isEmpty()) speakTurnReply(answer.text());
             listener.onAssistantDone(answer.text(), speakReply && !answer.text().isEmpty());
@@ -2563,12 +2633,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     void streamTurn(AgentChannel channel, String convId, byte[] body, ScreenSnapshot screen, boolean speakReply,
         StreamedReply reply, long timeoutMs) throws Exception {
-        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, false, () -> false);
+        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, false, false, () -> false);
     }
 
     void streamTurn(AgentChannel channel, String convId, byte[] body, ScreenSnapshot screen, boolean speakReply,
         StreamedReply reply, long timeoutMs, BooleanSupplier leaseSourceCurrent) throws Exception {
-        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, false, leaseSourceCurrent);
+        streamTurnInternal(-1L, channel, convId, body, Map.of(), screen, speakReply, reply, timeoutMs, false, false, false, leaseSourceCurrent);
     }
 
     private StreamTurnResult streamTurnInternal(
@@ -2583,13 +2653,16 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         long timeoutMs,
         boolean allowNotReadyRetry,
         boolean allowConversationReset,
+        boolean allowTransientRetry,
         BooleanSupplier leaseSourceCurrent
     ) throws Exception {
         reply.viewChannel = channel;
         Map<String, Object> safeHeaders = requestHeaders == null ? Map.of() : requestHeaders;
         long epoch = channel.policy().servingEpoch();
         ByteArrayOutputStream sseRemainder = new ByteArrayOutputStream();
+        ByteArrayOutputStream errorChunkBody = new ByteArrayOutputStream();
         AtomicBoolean terminalReported = new AtomicBoolean(false);
+        AtomicBoolean deferredTransientRetry = new AtomicBoolean(false);
         AtomicBoolean endedCleanly = new AtomicBoolean(false);
         AtomicInteger errorStatus = new AtomicInteger(0);
         String path = "/api/conversations/" + convId + "/messages/stream";
@@ -2609,13 +2682,29 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
                 @Override public void chunk(String id, long index, byte[] data) {
                     if (data == null || data.length == 0) return;
-                    if (allowConversationReset && errorStatus.get() == 404) return;
+                    int status = errorStatus.get();
+                    if (allowConversationReset && status == 404) return;
                     synchronized (lock) {
+                        if (status >= 400) {
+                            int remaining = 16_384 - errorChunkBody.size();
+                            if (remaining > 0) {
+                                errorChunkBody.write(data, 0, Math.min(data.length, remaining));
+                            }
+                            return;
+                        }
                         int start = 0;
                         for (int end = 0; end < data.length; end++) {
                             if (data[end] != '\n') continue;
                             sseRemainder.write(data, start, end - start);
-                            if (!terminalReported.get() && consumeSseLine(new String(sseRemainder.toByteArray(), StandardCharsets.UTF_8).trim(), reply, screen, speakReply)) {
+                            if (!terminalReported.get()
+                                && consumeSseLine(
+                                    new String(sseRemainder.toByteArray(), StandardCharsets.UTF_8).trim(),
+                                    reply,
+                                    screen,
+                                    speakReply,
+                                    allowTransientRetry,
+                                    deferredTransientRetry
+                                )) {
                                 terminalReported.set(true);
                             }
                             sseRemainder.reset();
@@ -2629,7 +2718,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     if (event == null) return;
                     if (allowConversationReset && errorStatus.get() == 404) return;
                     synchronized (lock) {
-                        if (!terminalReported.get() && consumeEventObject(event, reply, screen, speakReply)) terminalReported.set(true);
+                        if (!terminalReported.get()
+                            && consumeEventObject(event, reply, screen, speakReply, allowTransientRetry, deferredTransientRetry)) {
+                            terminalReported.set(true);
+                        }
                     }
                 }
 
@@ -2637,10 +2729,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     int failedStatus = errorStatus.get();
                     boolean ended = outcome != null && (outcome.kind() == OutcomeKind.END || outcome.kind() == OutcomeKind.RESPONSE);
                     String finalText;
+                    byte[] effectiveErrorBody = replyBody;
                     synchronized (lock) {
-                        if (!(allowConversationReset && failedStatus == 404)) {
+                        if (failedStatus >= 400 && (effectiveErrorBody == null || effectiveErrorBody.length == 0) && errorChunkBody.size() > 0) {
+                            effectiveErrorBody = errorChunkBody.toByteArray();
+                        }
+                        if (!(allowConversationReset && failedStatus == 404) && failedStatus < 400) {
                             if (!terminalReported.get() && sseRemainder.size() > 0) {
-                                if (consumeSseLine(new String(sseRemainder.toByteArray(), StandardCharsets.UTF_8).trim(), reply, screen, speakReply)) terminalReported.set(true);
+                                if (consumeSseLine(
+                                    new String(sseRemainder.toByteArray(), StandardCharsets.UTF_8).trim(),
+                                    reply,
+                                    screen,
+                                    speakReply,
+                                    allowTransientRetry,
+                                    deferredTransientRetry
+                                )) {
+                                    terminalReported.set(true);
+                                }
                             }
                             if (!reply.ready && reply.words.length() == 0 && replyBody != null && replyBody.length > 0) {
                                 String fallback = extractTextFromJson(new String(replyBody, StandardCharsets.UTF_8));
@@ -2650,11 +2755,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         finalText = reply.words.toString().trim();
                     }
                     activeCall.compareAndSet(opened, null);
+                    if (deferredTransientRetry.get()) {
+                        done.complete(StreamTurnResult.TRANSIENT_RETRY);
+                        return;
+                    }
                     boolean retryableNotReady = allowNotReadyRetry
                         && outcome != null
                         && outcome.kind() == OutcomeKind.FAILED
                         && outcome.code() == FailCode.NOT_READY
-                        && !reply.ready
+                        && !reply.hasActivityOrOutput()
                         && finalText.isEmpty();
                     if (retryableNotReady && terminalReported.compareAndSet(false, true)) {
                         done.complete(StreamTurnResult.NOT_READY);
@@ -2662,20 +2771,29 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                     }
                     boolean retryableMissingConversation = allowConversationReset
                         && failedStatus == 404
-                        && !reply.ready
+                        && !reply.hasActivityOrOutput()
                         && finalText.isEmpty();
                     if (retryableMissingConversation && terminalReported.compareAndSet(false, true)) {
                         done.complete(StreamTurnResult.CONVERSATION_NOT_FOUND);
                         return;
                     }
+                    boolean retryableTransient = allowTransientRetry
+                        && !reply.hasActivityOrOutput()
+                        && finalText.isEmpty()
+                        && ((failedStatus >= 400 && isRetryableHttpFailure(failedStatus, effectiveErrorBody))
+                            || (failedStatus < 400 && isRetryableBufferedFailure(effectiveErrorBody)));
+                    if (retryableTransient && terminalReported.compareAndSet(false, true)) {
+                        done.complete(StreamTurnResult.TRANSIENT_RETRY);
+                        return;
+                    }
                     if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
-                        String bufferedFailure = finalText.isEmpty() ? extractFailureMessageFromJson(replyBody) : null;
+                        TurnError bufferedFailure = finalText.isEmpty() ? extractTurnErrorFromJson(effectiveErrorBody) : null;
                         if (failedStatus >= 400 && finalText.isEmpty()) {
-                            listener.onAssistantError(formatHttpStatusError(failedStatus, replyBody));
+                            notifyAssistantError(classifyHttpStatusError(failedStatus, effectiveErrorBody));
                         } else if (bufferedFailure != null) {
-                            listener.onAssistantError(bufferedFailure);
+                            notifyAssistantError(bufferedFailure);
                         } else if (!ended && finalText.isEmpty()) {
-                            listener.onAssistantError(outcome != null && outcome.code() == FailCode.RESTARTED ? AGENT_STARTING_UP : TURN_FAILED);
+                            notifyAssistantError(outcome != null && outcome.code() == FailCode.RESTARTED ? AGENT_STARTING_UP : TURN_FAILED);
                         } else {
                             if (speakReply && !finalText.isEmpty()) speakTurnReply(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
@@ -2731,7 +2849,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             synchronized (lock) {
                 if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
                     String partial = reply.words.toString().trim();
-                    listener.onAssistantError(partial.isEmpty() ? TURN_FAILED : partial + "\n\n" + TURN_FAILED);
+                    notifyAssistantError(partial.isEmpty() ? TURN_FAILED : partial + "\n\n" + TURN_FAILED);
                 }
             }
             return StreamTurnResult.SETTLED;
@@ -2758,6 +2876,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         List<StepSummary> progressSteps = List.of();
         boolean acknowledged;
         boolean ranTool;
+        boolean sawToolOrMutation;
         boolean ready;
         boolean done;
         AgentChannel viewChannel;
@@ -2767,6 +2886,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         LeaseRequest leaseRequest;
         AlphaHeadlessReviewCoordinator.EmailDraft pendingEmailDraft;
         final List<AlphaHeadlessReviewCoordinator.PendingReviewDecision> pendingReviewDecisions = new ArrayList<>();
+
+        boolean hasActivityOrOutput() {
+            return ready
+                || words.length() > 0
+                || acknowledged
+                || ranTool
+                || stepCount > 0
+                || sawToolOrMutation
+                || pendingBrowserOpen != null
+                || pendingEmailDraft != null
+                || !pendingReviewDecisions.isEmpty()
+                || leaseRequest != null;
+        }
 
         StreamedReply(String prompt) {
             this(prompt, AlphaHeadlessReviewCoordinator.PendingReviewsSnapshot.EMPTY);
@@ -2812,13 +2944,20 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private boolean consumeSseLine(String line, StreamedReply reply, ScreenSnapshot screen, boolean speakReply) {
+    private boolean consumeSseLine(
+        String line,
+        StreamedReply reply,
+        ScreenSnapshot screen,
+        boolean speakReply,
+        boolean allowTransientRetry,
+        AtomicBoolean deferredTransientRetry
+    ) {
         if (line.isEmpty() || line.startsWith(":") || line.startsWith("event:")) return false;
         String payload = line.startsWith("data:") ? line.substring(5).trim() : line;
         if (payload.isEmpty() || "[DONE]".equals(payload)) return false;
         try {
             JSONObject obj = new JSONObject(payload);
-            return consumeEventObject(obj, reply, screen, speakReply);
+            return consumeEventObject(obj, reply, screen, speakReply, allowTransientRetry, deferredTransientRetry);
         } catch (JSONException notJson) {
             if (!line.startsWith("id:") && !reply.ready) {
                 reply.words.append(payload);
@@ -2829,11 +2968,29 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     boolean consumeEventObject(JSONObject obj, StreamedReply reply, ScreenSnapshot screen, boolean speakReply) {
+        return consumeEventObject(obj, reply, screen, speakReply, false, null);
+    }
+
+    private boolean consumeEventObject(
+        JSONObject obj,
+        StreamedReply reply,
+        ScreenSnapshot screen,
+        boolean speakReply,
+        boolean allowTransientRetry,
+        AtomicBoolean deferredTransientRetry
+    ) {
         if (reply.done) return false;
         String type = obj.optString("type", "");
         if ("error".equals(type) || ("done".equals(type) && !obj.optString("failureKind", "").isEmpty() && obj.optString("fullText", "").isBlank())) {
             reply.done = true;
-            listener.onAssistantError(formatTurnFailureMessage(obj));
+            if (allowTransientRetry
+                && deferredTransientRetry != null
+                && !reply.hasActivityOrOutput()
+                && isRetryableTransientFailure(obj)) {
+                deferredTransientRetry.set(true);
+                return true;
+            }
+            notifyAssistantError(classifyTurnFailure(obj));
             return true;
         }
         if (obj.optBoolean("provisional", false)) return false;
@@ -2851,8 +3008,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             return false;
         }
         if ("steps".equals(type)) {
-            if (reply.quiet || reply.ready || reply.words.length() != 0) return false;
             List<StepSummary> parsedSteps = StreamedReply.parseStepSummaries(obj.optJSONArray("steps"));
+            if (!parsedSteps.isEmpty()) {
+                reply.sawToolOrMutation = true;
+            }
+            if (reply.quiet || reply.ready || reply.words.length() != 0) return false;
             if (parsedSteps.isEmpty() || parsedSteps.equals(reply.progressSteps)) return false;
             reply.progressSteps = parsedSteps;
             reply.stepCount = parsedSteps.size();
@@ -2862,7 +3022,25 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             listener.onAssistantProgress(label, parsedSteps);
             return false;
         }
-        if ("tool".equals(type)) reply.ranTool = true;
+        if ("tool".equals(type)
+            || "tool_call".equals(type)
+            || "tool_result".equals(type)
+            || "action".equals(type)
+            || "action_result".equals(type)
+            || "review".equals(type)
+            || "proposal".equals(type)
+            || "device_action".equals(type)
+            || "browser_open".equals(type)
+            || "view_open".equals(type)) {
+            reply.ranTool = true;
+            reply.sawToolOrMutation = true;
+        }
+        JSONArray eventActionResults = obj.optJSONArray("actionResults");
+        if ((eventActionResults != null && eventActionResults.length() > 0)
+            || obj.optJSONObject("review") != null
+            || obj.optJSONObject("proposal") != null) {
+            reply.sawToolOrMutation = true;
+        }
         boolean done = "done".equals(type) || "message".equals(type) || "final".equals(type);
         if (done || "reply_ready".equals(type)) {
             reply.ready = true;
@@ -2926,6 +3104,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         String code = obj.optString("code", "");
         if ("LEASE_REQUIRED".equals(code) && screen != null && screen.canShare() && !screen.ownedDirectActionApp) {
+            reply.sawToolOrMutation = true;
             listener.onLeaseRequested(screen.packageName, screen.appLabel);
         }
         return false;
@@ -3294,22 +3473,195 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
     }
 
-    private static String extractFailureMessageFromJson(byte[] replyBody) {
+    private static JSONObject parseJsonObject(byte[] replyBody) {
         if (replyBody == null || replyBody.length == 0) return null;
         String raw = new String(replyBody, StandardCharsets.UTF_8).trim();
         if (!raw.startsWith("{")) return null;
         try {
-            JSONObject parsed = new JSONObject(raw);
-            boolean hasFailure = !parsed.optString("failureKind", "").isBlank()
-                || !parsed.optString("planAction", "").isBlank()
-                || !parsed.optString("cloudCode", "").isBlank()
-                || !parsed.optString("code", "").isBlank()
-                || parsed.has("error")
-                || "error".equals(parsed.optString("type", ""));
-            return hasFailure ? formatTurnFailureMessage(parsed) : null;
+            return new JSONObject(raw);
         } catch (JSONException ignored) {
             return null;
         }
+    }
+
+    private static boolean hasFailureFields(JSONObject parsed) {
+        if (parsed == null) return false;
+        return !parsed.optString("failureKind", "").isBlank()
+            || !parsed.optString("planAction", "").isBlank()
+            || !parsed.optString("cloudCode", "").isBlank()
+            || !parsed.optString("code", "").isBlank()
+            || parsed.has("error")
+            || "error".equals(parsed.optString("type", ""));
+    }
+
+    private static String extractFailureMessageFromJson(byte[] replyBody) {
+        JSONObject parsed = parseJsonObject(replyBody);
+        return hasFailureFields(parsed) ? formatTurnFailureMessage(parsed) : null;
+    }
+
+    private static TurnError extractTurnErrorFromJson(byte[] replyBody) {
+        JSONObject parsed = parseJsonObject(replyBody);
+        return hasFailureFields(parsed) ? classifyTurnFailure(parsed) : null;
+    }
+
+    static boolean isRetryableBufferedFailure(byte[] replyBody) {
+        JSONObject parsed = parseJsonObject(replyBody);
+        return hasFailureFields(parsed) && isRetryableTransientFailure(parsed);
+    }
+
+    static boolean isRetryableHttpFailure(int status, byte[] replyBody) {
+        if (status == 400 || status == 401 || status == 402 || status == 403 || status == 404
+            || status == 405 || status == 409 || status == 413 || status == 422 || status == 429) {
+            return false;
+        }
+        JSONObject parsed = parseJsonObject(replyBody);
+        if (parsed != null) {
+            if (isExplicitlyNonTransient(parsed)) {
+                return false;
+            }
+            if (hasFailureFields(parsed)) {
+                if (isNonTransientFailureObject(parsed)) {
+                    return false;
+                }
+                if (isRetryableTransientFailure(parsed)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isExplicitlyNonTransient(JSONObject obj) {
+        if (obj == null) return false;
+        if (obj.has("transient") && !obj.optBoolean("transient", true)) {
+            return true;
+        }
+        JSONObject nestedError = obj.optJSONObject("error");
+        if (nestedError != null && nestedError.has("transient") && !nestedError.optBoolean("transient", true)) {
+            return true;
+        }
+        JSONArray actionResults = obj.optJSONArray("actionResults");
+        return actionResults != null && actionResults.length() > 0;
+    }
+
+    private static boolean isNonTransientFailureObject(JSONObject obj) {
+        if (obj == null) return false;
+        JSONObject nestedError = obj.optJSONObject("error");
+        String failureKind = obj.optString("failureKind", "").trim().toLowerCase(Locale.ROOT);
+        String planAction = obj.optString("planAction", "").trim().toLowerCase(Locale.ROOT);
+        String cloudCode = obj.optString("cloudCode", "").trim().toLowerCase(Locale.ROOT);
+        String code = firstNonBlank(
+            obj.optString("code", ""),
+            nestedError != null ? nestedError.optString("code", "") : "",
+            nestedError == null ? obj.optString("error", "") : ""
+        ).trim().toLowerCase(Locale.ROOT);
+        String rawMessage = firstNonBlank(
+            obj.optString("message", ""),
+            nestedError != null ? nestedError.optString("message", "") : ""
+        ).trim();
+        String primaryKey = !failureKind.isEmpty() ? failureKind : code;
+        if (isNoProviderKey(primaryKey) || isNoProviderKey(code)) return true;
+        if (isAuthRequiredKey(primaryKey) || isAuthRequiredKey(code) || "sign-in".equals(planAction)) return true;
+        if (isCreditsKey(primaryKey) || isCreditsKey(cloudCode) || isCreditsKey(code) || "funding".equals(planAction)) return true;
+        if ("limit_reached".equals(primaryKey) || "rate_limited".equals(primaryKey)
+            || "limit_reached".equals(code) || "rate_limited".equals(code)) return true;
+        if ("aborted".equals(primaryKey) || "canceled".equals(primaryKey) || "cancelled".equals(primaryKey)
+            || "aborted".equals(code) || "missing_capability".equals(primaryKey) || "missing_capability".equals(code)
+            || "route_refused".equals(code) || "too_large".equals(code)) return true;
+        String classified = classifyRawErrorText(rawMessage);
+        if (classified != null) return true;
+        String lowerMsg = rawMessage.toLowerCase(Locale.ROOT);
+        return lowerMsg.contains("libelizainference");
+    }
+
+    static boolean isRetryableTransientFailure(JSONObject obj) {
+        if (obj == null || isExplicitlyNonTransient(obj) || isNonTransientFailureObject(obj)) {
+            return false;
+        }
+        JSONObject nestedError = obj.optJSONObject("error");
+        String failureKind = obj.optString("failureKind", "").trim().toLowerCase(Locale.ROOT);
+        String planAction = obj.optString("planAction", "").trim().toLowerCase(Locale.ROOT);
+        String code = firstNonBlank(
+            obj.optString("code", ""),
+            nestedError != null ? nestedError.optString("code", "") : "",
+            nestedError == null ? obj.optString("error", "") : ""
+        ).trim().toLowerCase(Locale.ROOT);
+        String rawMessage = firstNonBlank(
+            obj.optString("message", ""),
+            nestedError != null ? nestedError.optString("message", "") : ""
+        ).trim();
+        String primaryKey = !failureKind.isEmpty() ? failureKind : code;
+        if ("timeout".equals(primaryKey) || "timed_out".equals(primaryKey)) {
+            return true;
+        }
+        if ("provider_issue".equals(primaryKey) || "provider_issue".equals(code)) {
+            return "retry".equals(planAction) || planAction.isEmpty()
+                || isTransientTransportCode(code) || isTransientTransportText(rawMessage);
+        }
+        return isTransientTransportCode(code) || isTransientTransportText(rawMessage);
+    }
+
+    private static boolean isTransientTransportCode(String code) {
+        if (code == null || code.isEmpty()) return false;
+        return switch (code) {
+            case "econnreset",
+                "etimedout",
+                "econnrefused",
+                "epipe",
+                "enotfound",
+                "eai_again",
+                "esockettimedout",
+                "und_err_socket",
+                "und_err_connect_timeout",
+                "und_err_headers_timeout",
+                "und_err_body_timeout",
+                "socket_hang_up",
+                "cloudnetwork",
+                "cloud_network",
+                "network_error",
+                "upstream_timeout",
+                "bad_gateway",
+                "service_unavailable",
+                "gateway_timeout",
+                "restarted" -> true;
+            default -> false;
+        };
+    }
+
+    private static boolean isTransientTransportText(String rawMessage) {
+        if (rawMessage == null || rawMessage.isBlank()) return false;
+        String lower = rawMessage.toLowerCase(Locale.ROOT);
+        return lower.contains("econnreset")
+            || lower.contains("socket hang up")
+            || lower.contains("cloudnetwork")
+            || lower.contains("fetch failed")
+            || lower.contains("connection reset")
+            || lower.contains("broken pipe")
+            || lower.contains("epipe")
+            || lower.contains("etimedout")
+            || lower.contains("upstream connect")
+            || lower.contains("bad gateway")
+            || lower.contains("service unavailable")
+            || lower.contains("gateway timeout");
+    }
+
+    static TurnError classifyErrorMessage(String message) {
+        String safe = message == null || message.isBlank() ? TURN_FAILED : message;
+        if (AUTH_REQUIRED_ERROR.equals(safe) || OUT_OF_CREDITS_ERROR.equals(safe)) {
+            return new TurnError(safe, true, ErrorAction.OPEN_SETTINGS_ACCOUNT);
+        }
+        if (NO_AI_PROVIDER_ERROR.equals(safe) || MISSING_CAPABILITY_ERROR.equals(safe)) {
+            return new TurnError(safe, true, ErrorAction.OPEN_SETTINGS_AI);
+        }
+        return new TurnError(safe, true, ErrorAction.NONE);
+    }
+
+    static TurnError classifyTurnFailure(JSONObject obj) {
+        return classifyErrorMessage(formatTurnFailureMessage(obj));
+    }
+
+    static TurnError classifyHttpStatusError(int status, byte[] replyBody) {
+        return classifyErrorMessage(formatHttpStatusError(status, replyBody));
     }
 
     static String formatHttpStatusError(int status, byte[] replyBody) {
@@ -3321,7 +3673,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             case 401 -> AUTH_REQUIRED_ERROR;
             case 402 -> OUT_OF_CREDITS_ERROR;
             case 429 -> RATE_LIMIT_ERROR;
-            case 503 -> PROVIDER_ISSUE_ERROR;
+            case 502, 503, 504 -> PROVIDER_ISSUE_ERROR;
             default -> "Alpha returned status " + status + ".";
         };
     }
@@ -3369,7 +3721,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if ("aborted".equals(primaryKey)) {
             return TURN_ABORTED_ERROR;
         }
-        if ("provider_issue".equals(primaryKey) || "provider_issue".equals(code)) {
+        if ("provider_issue".equals(primaryKey) || "provider_issue".equals(code)
+            || isTransientTransportCode(code) || isTransientTransportText(rawMessage)) {
             String classified = classifyRawErrorText(rawMessage);
             return classified != null ? classified : PROVIDER_ISSUE_ERROR;
         }
