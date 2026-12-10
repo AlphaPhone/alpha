@@ -64,6 +64,10 @@ object AlphaOverlayBrokerProtocol {
     const val EMPTY_RESPONSE_MESSAGE: String = "Alpha Core returned an empty response."
     const val INSUFFICIENT_CREDITS_MESSAGE: String =
         "Alpha Cloud balance is empty. Add credits or add an API key in Alpha Settings."
+    const val PROVIDER_ISSUE_MESSAGE: String =
+        "The AI provider could not reply right now. Try again in a moment."
+    const val MISSING_CAPABILITY_MESSAGE: String =
+        "The current AI engine does not support this request. Check your AI engine in Alpha Settings."
 
     private val HIDDEN_FORMAT_CHARS_REGEX = Regex("\\p{Cf}")
     private val ASCII_CONTROL_CHARS_REGEX = Regex("[\\u0000-\\u001F\\u007F]")
@@ -133,11 +137,22 @@ object AlphaOverlayBrokerProtocol {
         val receipts: List<AssistToolReceipt>,
     )
 
+    /** Recovery destination surfaced alongside calm error notices when Settings action helps. */
+    enum class ChatFailureAction {
+        NONE,
+        OPEN_SETTINGS_ACCOUNT,
+        OPEN_SETTINGS_AI,
+    }
+
     /** Honest outcome for a live `/api/chat` request over `IAlphaAgentBroker`. */
     sealed interface BrokerChatOutcome {
         data class Success(val reply: BrokerChatReply) : BrokerChatOutcome
         data class Unavailable(val reason: String) : BrokerChatOutcome
-        data class Failed(val status: Int, val message: String) : BrokerChatOutcome
+        data class Failed(
+            val status: Int,
+            val message: String,
+            val action: ChatFailureAction = ChatFailureAction.NONE,
+        ) : BrokerChatOutcome
     }
 
     /** Normalized Share Sheet payload extracted from `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. */
@@ -415,8 +430,15 @@ object AlphaOverlayBrokerProtocol {
         val failureKind = parsed?.optString("failureKind", "").orEmpty().trim().lowercase(Locale.ROOT)
         val planAction = parsed?.optString("planAction", "").orEmpty().trim().lowercase(Locale.ROOT)
         val cloudCode = parsed?.optString("cloudCode", "").orEmpty().trim().lowercase(Locale.ROOT)
+        val nestedError = parsed?.optJSONObject("error")
+        val code = firstNonBlank(
+            parsed?.optString("code", "").orEmpty(),
+            nestedError?.optString("code", "").orEmpty(),
+            if (nestedError == null) parsed?.optString("error", "").orEmpty() else "",
+        ).trim().lowercase(Locale.ROOT)
         val rawDetail = firstNonBlank(
-            parsed?.optString("error", "").orEmpty(),
+            if (nestedError == null) parsed?.optString("error", "").orEmpty() else "",
+            nestedError?.optString("message", "").orEmpty(),
             parsed?.optString("message", "").orEmpty(),
             parsed?.optString("reason", "").orEmpty(),
         )
@@ -428,15 +450,16 @@ object AlphaOverlayBrokerProtocol {
                 cloudCode == "insufficient_credits" ||
                 httpStatus == 402 ->
                 INSUFFICIENT_CREDITS_MESSAGE
-            failureKind == "rate_limited" || httpStatus == 429 ->
+            failureKind == "rate_limited" || failureKind == "limit_reached" || httpStatus == 429 ->
                 "AI provider is rate limited right now. Try again shortly."
-            failureKind == "timeout" ->
+            failureKind == "timeout" || failureKind == "timed_out" ->
                 "Alpha timed out waiting for the AI provider. Try again."
+            failureKind == "missing_capability" ->
+                MISSING_CAPABILITY_MESSAGE
             failureKind == "aborted" ->
                 "Request was canceled."
             failureKind in setOf(
                 "credential_invalid",
-                "provider_issue",
                 "no_provider",
                 "unauthenticated",
                 "missing_api_key",
@@ -446,14 +469,20 @@ object AlphaOverlayBrokerProtocol {
                 httpStatus == 401 ||
                 detailLower.contains("api key") ||
                 detailLower.contains("no provider") ||
-                detailLower.contains("provider_issue") ||
                 detailLower.contains("libelizainference") ||
                 detailLower.contains("unauthenticated") ||
                 detailLower.contains("not configured") ||
                 detailLower.contains("sign in") ->
                 NO_AI_ENGINE_MESSAGE
+            failureKind == "provider_issue" ||
+                code == "provider_issue" ||
+                isTransientTransportCode(code) ||
+                isTransientTransportText(rawDetail) ->
+                PROVIDER_ISSUE_MESSAGE
             httpStatus in 200..299 ->
                 EMPTY_RESPONSE_MESSAGE
+            httpStatus == 502 || httpStatus == 504 ->
+                PROVIDER_ISSUE_MESSAGE
             rawDetail.isNotEmpty() && !RAW_ERROR_TOKEN_REGEX.matches(rawDetail) ->
                 rawDetail
             httpStatus == 503 ->
@@ -461,6 +490,189 @@ object AlphaOverlayBrokerProtocol {
             else ->
                 "Alpha Core returned HTTP $httpStatus."
         }
+    }
+
+    /**
+     * Classifies whether a failed chat response is strictly safe for a single silent retry: the broker
+     * refused it before the agent saw it (`NOT_READY`), or the agent itself answered with a transient
+     * failure body. A bare gateway status or a lost/restarted call may follow actions the agent ran.
+     * Never retries when partial output, tool receipts, actionResults, explicit `transient: false`,
+     * or non-transient auth/billing/rate-limit/abort errors are present.
+     */
+    fun isRetryableTransientChatFailure(
+        httpStatus: Int,
+        bodyUtf8: String,
+        errorCode: String? = null,
+        errorMessage: String? = null,
+    ): Boolean {
+        val brokerCode = errorCode.orEmpty().trim().uppercase(Locale.ROOT)
+        if (brokerCode.isNotEmpty()) {
+            return brokerCode == "NOT_READY" || brokerCode == "NOTREADY"
+        }
+        if (httpStatus in setOf(400, 401, 402, 403, 404, 405, 409, 413, 422, 429)) {
+            return false
+        }
+        val parsed = runCatching { JSONObject(bodyUtf8) }.getOrNull()
+        if (parsed != null) {
+            if (parsed.has("transient") && !parsed.optBoolean("transient", true)) {
+                return false
+            }
+            val nestedError = parsed.optJSONObject("error")
+            if (nestedError != null && nestedError.has("transient") && !nestedError.optBoolean("transient", true)) {
+                return false
+            }
+            val receipts = parsed.optJSONArray("receipts")
+            if (receipts != null && receipts.length() > 0) return false
+            val actionResults = parsed.optJSONArray("actionResults")
+            if (actionResults != null && actionResults.length() > 0) return false
+            val nestedReplyText = parsed.optJSONObject("reply")?.let { nested ->
+                firstNonBlank(nested.optString("fullText", ""), nested.optString("text", ""), nested.optString("content", ""))
+            }.orEmpty()
+            val producedText = firstNonBlank(
+                parsed.optString("fullText", ""),
+                nestedReplyText,
+                if (parsed.opt("reply") is String) parsed.optString("reply", "") else "",
+                parsed.optString("text", ""),
+                parsed.optString("content", ""),
+            )
+            if (producedText.isNotEmpty()) return false
+
+            val failureKind = parsed.optString("failureKind", "").trim().lowercase(Locale.ROOT)
+            val planAction = parsed.optString("planAction", "").trim().lowercase(Locale.ROOT)
+            val cloudCode = parsed.optString("cloudCode", "").trim().lowercase(Locale.ROOT)
+            val code = firstNonBlank(
+                parsed.optString("code", ""),
+                nestedError?.optString("code", "").orEmpty(),
+                if (nestedError == null) parsed.optString("error", "") else "",
+            ).trim().lowercase(Locale.ROOT)
+            val rawDetail = firstNonBlank(
+                if (nestedError == null) parsed.optString("error", "") else "",
+                nestedError?.optString("message", "").orEmpty(),
+                parsed.optString("message", ""),
+                parsed.optString("reason", ""),
+                errorMessage.orEmpty(),
+            )
+            val detailLower = rawDetail.lowercase(Locale.ROOT)
+            val primaryKey = failureKind.ifEmpty { code }
+            val nonTransientKinds = setOf(
+                "credential_invalid",
+                "unauthorized",
+                "unauthenticated",
+                "auth_required",
+                "missing_api_key",
+                "invalid_api_key",
+                "cloud_unauthorized",
+                "no_provider",
+                "no_model",
+                "model_unavailable",
+                "provider_not_configured",
+                "no_ai_provider",
+                "insufficient_credits",
+                "allowance_exhausted",
+                "out_of_funds",
+                "rate_limited",
+                "limit_reached",
+                "aborted",
+                "canceled",
+                "cancelled",
+                "missing_capability",
+                "route_refused",
+                "too_large",
+            )
+            if (primaryKey in nonTransientKinds ||
+                code in nonTransientKinds ||
+                cloudCode in nonTransientKinds ||
+                planAction == "sign-in" ||
+                planAction == "funding" ||
+                detailLower.contains("api key") ||
+                detailLower.contains("no provider") ||
+                detailLower.contains("unauthorized") ||
+                detailLower.contains("unauthenticated") ||
+                detailLower.contains("not signed in") ||
+                detailLower.contains("not configured") ||
+                detailLower.contains("insufficient_credits") ||
+                detailLower.contains("out of credits") ||
+                detailLower.contains("libelizainference")
+            ) {
+                return false
+            }
+            if (primaryKey == "timeout" || primaryKey == "timed_out") return true
+            if (primaryKey == "provider_issue" || code == "provider_issue") {
+                return planAction == "retry" || planAction.isEmpty() ||
+                    isTransientTransportCode(code) || isTransientTransportText(rawDetail)
+            }
+            if (isTransientTransportCode(code) || isTransientTransportText(rawDetail)) return true
+        }
+        return false
+    }
+
+    /** Maps a settled chat error to an optional Settings recovery destination. */
+    fun classifyChatFailureAction(
+        httpStatus: Int,
+        bodyUtf8: String,
+        formattedMessage: String = "",
+    ): ChatFailureAction {
+        val parsed = runCatching { JSONObject(bodyUtf8) }.getOrNull()
+        val failureKind = parsed?.optString("failureKind", "").orEmpty().trim().lowercase(Locale.ROOT)
+        val planAction = parsed?.optString("planAction", "").orEmpty().trim().lowercase(Locale.ROOT)
+        val cloudCode = parsed?.optString("cloudCode", "").orEmpty().trim().lowercase(Locale.ROOT)
+        if (failureKind in setOf("credential_invalid", "unauthenticated", "unauthorized", "insufficient_credits", "out_of_funds") ||
+            cloudCode in setOf("insufficient_credits", "allowance_exhausted", "out_of_funds") ||
+            planAction == "sign-in" ||
+            planAction == "funding" ||
+            httpStatus == 401 ||
+            httpStatus == 402 ||
+            formattedMessage == INSUFFICIENT_CREDITS_MESSAGE
+        ) {
+            return ChatFailureAction.OPEN_SETTINGS_ACCOUNT
+        }
+        if (failureKind in setOf("no_provider", "no_model", "model_unavailable", "missing_api_key", "missing_capability") ||
+            formattedMessage == NO_AI_ENGINE_MESSAGE ||
+            formattedMessage == MISSING_CAPABILITY_MESSAGE
+        ) {
+            return ChatFailureAction.OPEN_SETTINGS_AI
+        }
+        return ChatFailureAction.NONE
+    }
+
+    private fun isTransientTransportCode(code: String): Boolean = code in setOf(
+        "econnreset",
+        "etimedout",
+        "econnrefused",
+        "epipe",
+        "enotfound",
+        "eai_again",
+        "esockettimedout",
+        "und_err_socket",
+        "und_err_connect_timeout",
+        "und_err_headers_timeout",
+        "und_err_body_timeout",
+        "socket_hang_up",
+        "cloudnetwork",
+        "cloud_network",
+        "network_error",
+        "upstream_timeout",
+        "bad_gateway",
+        "service_unavailable",
+        "gateway_timeout",
+        "restarted",
+    )
+
+    private fun isTransientTransportText(rawDetail: String): Boolean {
+        if (rawDetail.isBlank()) return false
+        val lower = rawDetail.lowercase(Locale.ROOT)
+        return lower.contains("econnreset") ||
+            lower.contains("socket hang up") ||
+            lower.contains("cloudnetwork") ||
+            lower.contains("fetch failed") ||
+            lower.contains("connection reset") ||
+            lower.contains("broken pipe") ||
+            lower.contains("epipe") ||
+            lower.contains("etimedout") ||
+            lower.contains("upstream connect") ||
+            lower.contains("bad gateway") ||
+            lower.contains("service unavailable") ||
+            lower.contains("gateway timeout")
     }
 
     /** Extracts a Share Sheet draft and attachment list from `ACTION_SEND` / `ACTION_SEND_MULTIPLE`. */
