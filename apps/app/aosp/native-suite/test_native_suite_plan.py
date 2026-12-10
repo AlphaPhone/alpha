@@ -32,6 +32,8 @@ VISUAL_USER_SELECTED_PERMISSION = "android.permission.READ_MEDIA_VISUAL_USER_SEL
 KNOWN_DANGEROUS_PERMISSIONS = {
     "android.permission.ACCESS_COARSE_LOCATION",
     "android.permission.ACCESS_FINE_LOCATION",
+    "android.permission.ACCESS_MEDIA_LOCATION",
+    "android.permission.ANSWER_PHONE_CALLS",
     "android.permission.CALL_PHONE",
     "android.permission.CAMERA",
     "android.permission.POST_NOTIFICATIONS",
@@ -51,6 +53,7 @@ KNOWN_DANGEROUS_PERMISSIONS = {
     "android.permission.RECORD_AUDIO",
     "android.permission.SEND_SMS",
     "android.permission.WRITE_CALENDAR",
+    "android.permission.WRITE_CALL_LOG",
     "android.permission.WRITE_CONTACTS",
     "com.android.voicemail.permission.ADD_VOICEMAIL",
 }
@@ -1039,7 +1042,14 @@ class NativeSuitePlanTest(unittest.TestCase):
         default_roles = parse_ts_string_record(aosp_ts, "ALPHA_NEXT_DEFAULT_ROLES")
         native_roles = parse_ts_string_record(aosp_ts, "ALPHA_NEXT_NATIVE_DEFAULT_ROLES")
         self.assertEqual(default_roles, {"BROWSER": "ai.alphacompute.browser", "NOTES": "ai.alphacompute.notes"})
-        self.assertEqual(native_roles, {"BROWSER": "ai.alphacompute.native.browser", "NOTES": "ai.alphacompute.native.notes"})
+        self.assertEqual(
+            native_roles,
+            {
+                "BROWSER": "ai.alphacompute.native.browser",
+                "NOTES": "ai.alphacompute.native.notes",
+                "SYSTEM_GALLERY": "ai.alphacompute.native.photos",
+            },
+        )
 
         suite_registry = json.loads((APP_ROOT / "android" / "suite" / "apps.json").read_text())
         suite_by_pkg = {entry["applicationId"]: entry for entry in suite_registry["apps"]}
@@ -1146,11 +1156,15 @@ class NativeSuitePlanTest(unittest.TestCase):
             )
 
         notes_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaNotes"]["manifest_rel"]).read_text())
+        notes_perms = {p.attrib.get(ANDROID_NS + "name") for p in notes_manifest.findall("uses-permission")}
+        self.assertIn("android.permission.LAUNCH_CAPTURE_CONTENT_ACTIVITY_FOR_NOTE", notes_perms)
         notes_app = notes_manifest.find("application")
         self.assertIsNotNone(notes_app)
         self.assertTrue(
             any(
                 act.attrib.get(ANDROID_NS + "exported") == "true"
+                and act.attrib.get(ANDROID_NS + "showWhenLocked") == "true"
+                and act.attrib.get(ANDROID_NS + "turnScreenOn") == "true"
                 and any(
                     intent_filter_matches(
                         flt,
@@ -1161,10 +1175,23 @@ class NativeSuitePlanTest(unittest.TestCase):
                 )
                 for act in notes_app.findall("activity")
             ),
-            "AlphaNotes missing exported CREATE_NOTE/DEFAULT activity for ROLE_NOTES",
+            "AlphaNotes missing exported showWhenLocked/turnScreenOn CREATE_NOTE/DEFAULT activity for ROLE_NOTES",
         )
 
         phone_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaNativePhone"]["manifest_rel"]).read_text())
+        phone_perms = {p.attrib.get(ANDROID_NS + "name") for p in phone_manifest.findall("uses-permission")}
+        self.assertTrue(
+            {
+                "android.permission.READ_PHONE_STATE",
+                "android.permission.WRITE_CALL_LOG",
+                "android.permission.ANSWER_PHONE_CALLS",
+                "android.permission.POST_NOTIFICATIONS",
+            }.issubset(phone_perms),
+            f"AlphaNativePhone missing Dialer permissions: {phone_perms}",
+        )
+        photos_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaPhotos"]["manifest_rel"]).read_text())
+        photos_perms = {p.attrib.get(ANDROID_NS + "name") for p in photos_manifest.findall("uses-permission")}
+        self.assertIn("android.permission.ACCESS_MEDIA_LOCATION", photos_perms)
         phone_app = phone_manifest.find("application")
         self.assertIsNotNone(phone_app)
         exported_phone_acts = [a for a in phone_app.findall("activity") if a.attrib.get(ANDROID_NS + "exported") == "true"]
@@ -1456,6 +1483,43 @@ class NativeSuitePlanTest(unittest.TestCase):
                     expected_pairs.add((spec["application_id"], perm))
 
         self.assertEqual(policy_pairs, expected_pairs)
+
+    def test_real_os_curated_qs_navigation_and_settings_provider_overlays(self):
+        branding_overlay = AOSP_ROOT / "branding" / "overlay"
+        qs_xml = branding_overlay / "frameworks" / "base" / "packages" / "SystemUI" / "res" / "values" / "alpha-quick-settings.xml"
+        qs_root = ET.fromstring(qs_xml.read_text())
+        qs_strings = {n.attrib["name"]: (n.text or "").strip() for n in qs_root.findall("string")}
+        for key in ("quick_settings_tiles_default", "quick_settings_tiles_default_split", "quick_settings_tiles_stock"):
+            self.assertIn(key, qs_strings)
+            tiles = [t.strip() for t in qs_strings[key].split(",") if t.strip()]
+            self.assertEqual(tiles[0], "custom(ai.alphacompute.os.overlay/.AlphaQuickSettingsTileService)")
+            for banned in ("cast", "wallet", "controls"):
+                self.assertNotIn(banned, tiles)
+        self.assertIn("wifi", qs_strings["quick_settings_tiles_default_split"].split(","))
+        self.assertIn("cell", qs_strings["quick_settings_tiles_default_split"].split(","))
+
+        nav_xml = branding_overlay / "packages" / "apps" / "Launcher3" / "res" / "values" / "alpha-navigation.xml"
+        nav_bools = {n.attrib["name"]: (n.text or "").strip() for n in ET.fromstring(nav_xml.read_text()).findall("bool")}
+        self.assertEqual(nav_bools.get("config_alpha_hide_taskbar_handle"), "true")
+        self.assertEqual(nav_bools.get("config_alpha_home_back_only"), "false")
+        self.assertEqual(nav_bools.get("config_enableTaskbarPinning"), "false")
+
+        fw_xml = branding_overlay / "frameworks" / "base" / "core" / "res" / "res" / "values" / "config.xml"
+        fw_bools = {n.attrib["name"]: (n.text or "").strip() for n in ET.fromstring(fw_xml.read_text()).findall("bool")}
+        self.assertEqual(fw_bools.get("config_enableDefaultNotes"), "true")
+        self.assertEqual(fw_bools.get("config_assistLongPressHomeEnabledDefault"), "true")
+        self.assertEqual(fw_bools.get("config_assistTouchGestureEnabledDefault"), "true")
+
+        sp_xml = branding_overlay / "frameworks" / "base" / "packages" / "SettingsProvider" / "res" / "values" / "defaults.xml"
+        sp_root = ET.fromstring(sp_xml.read_text())
+        sp_strings = {n.attrib["name"]: (n.text or "").strip() for n in sp_root.findall("string")}
+        sp_bools = {n.attrib["name"]: (n.text or "").strip() for n in sp_root.findall("bool")}
+        sp_ints = {n.attrib["name"]: (n.text or "").strip() for n in sp_root.findall("integer")}
+        self.assertEqual(sp_strings.get("def_device_name"), "Alpha Phone")
+        self.assertEqual(sp_bools.get("def_haptic_feedback"), "true")
+        self.assertEqual(sp_bools.get("def_screen_brightness_automatic_mode"), "true")
+        self.assertEqual(sp_ints.get("def_lock_screen_show_notifications"), "1")
+        self.assertEqual(sp_ints.get("def_screen_off_timeout"), "60000")
 
 
 if __name__ == "__main__":

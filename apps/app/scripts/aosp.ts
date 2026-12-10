@@ -78,6 +78,7 @@ const ALPHA_NEXT_NATIVE_DEFAULT_ROLES: Readonly<Record<string, string>> = {
   NOTES: "ai.alphacompute.native.notes",
   DIALER: ALPHA_NATIVE_PHONE_PACKAGE,
   SMS: ALPHA_NATIVE_MESSAGES_PACKAGE,
+  SYSTEM_GALLERY: "ai.alphacompute.native.photos",
 };
 const NATIVE_SUITE_REPLACED_THIN_IDS = new Set([
   "phone",
@@ -2023,8 +2024,10 @@ function writeAlphaNextRolesOverlay(
     "<resources>",
     `    <string name="config_defaultBrowser" translatable="false">${effectiveRoles.BROWSER}</string>`,
     `    <string name="config_defaultNotes" translatable="false">${effectiveRoles.NOTES}</string>`,
+    '    <bool name="config_enableDefaultNotes">true</bool>',
     ...(effectiveRoles.DIALER !== undefined ? [`    <string name="config_defaultDialer" translatable="false">${effectiveRoles.DIALER}</string>`] : []),
     ...(effectiveRoles.SMS !== undefined ? [`    <string name="config_defaultSms" translatable="false">${effectiveRoles.SMS}</string>`] : []),
+    ...(effectiveRoles.SYSTEM_GALLERY !== undefined ? [`    <string name="config_systemGallery" translatable="false">${effectiveRoles.SYSTEM_GALLERY}</string>`] : []),
     "</resources>",
     "",
   ].join("\n");
