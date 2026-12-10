@@ -841,6 +841,7 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
       { method: "POST" as const, target: "/api/telegram/account/pin" },
       { method: "POST" as const, target: "/api/telegram/account/send-media" },
       { method: "POST" as const, target: "/api/slack/accounts/T1/channels/C1/files" },
+      { method: "POST" as const, target: "/api/client-devices/maps-navigation" },
     ];
     for (const check of required) {
       const admission = gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined });
@@ -852,6 +853,8 @@ function createRemindersTestHarness(nowMs: number, initialTasks: Parameters<type
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=bad%3A1&offset=0&limit=50", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=-1&limit=50", streamed: false, body: undefined }).tag).not.toBe("Admitted");
     expect(gate.admit({ method: "GET", target: "/api/telegram/account/profile?chat=chat%3A20&offset=0&limit=0", streamed: false, body: undefined }).tag).not.toBe("Admitted");
+    const bodyOfSize = (bytes: number) => new TextEncoder().encode(JSON.stringify({ padding: "x".repeat(bytes - JSON.stringify({ padding: "" }).length) }));
+    expect([8192, 8193].map((bytes) => gate.admit({ method: "POST", target: "/api/client-devices/maps-navigation", streamed: false, body: bodyOfSize(bytes) }).tag)).toEqual(["Admitted", "TooLarge"]);
   });
 
   // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
