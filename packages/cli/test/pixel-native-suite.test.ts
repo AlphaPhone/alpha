@@ -285,12 +285,16 @@ describe("pixel-native-suite", () => {
     expect(stagedSecureCamera).not.toContain(">ai.alphacompute.camera<");
 
     const rolesConfig = readFileSync(path.join(stagedDir, "alpha-next-suite/roles/res/values/config.xml"), "utf8");
-    expect(rolesConfig).toContain('<string name="config_defaultBrowser" translatable="false">ai.alphacompute.native.browser</string>');
-    expect(rolesConfig).toContain('<string name="config_defaultNotes" translatable="false">ai.alphacompute.native.notes</string>');
+    for (const [roleKey, rolePkg] of [
+      ["config_defaultBrowser", "ai.alphacompute.native.browser"],
+      ["config_defaultNotes", "ai.alphacompute.native.notes"],
+      ["config_defaultDialer", "ai.alphacompute.native.phone"],
+      ["config_defaultSms", "ai.alphacompute.native.messages"],
+      ["config_systemGallery", "ai.alphacompute.native.photos"],
+    ] as const) {
+      expect(rolesConfig).toContain(`<string name="${roleKey}" translatable="false">${rolePkg}</string>`);
+    }
     expect(rolesConfig).toContain('<bool name="config_enableDefaultNotes">true</bool>');
-    expect(rolesConfig).toContain('<string name="config_defaultDialer" translatable="false">ai.alphacompute.native.phone</string>');
-    expect(rolesConfig).toContain('<string name="config_defaultSms" translatable="false">ai.alphacompute.native.messages</string>');
-    expect(rolesConfig).toContain('<string name="config_systemGallery" translatable="false">ai.alphacompute.native.photos</string>');
     const stagedQs = readFileSync(
       path.join(stagedDir, "alpha-next-suite/branding/overlay/frameworks/base/packages/SystemUI/res/values/alpha-quick-settings.xml"),
       "utf8",
