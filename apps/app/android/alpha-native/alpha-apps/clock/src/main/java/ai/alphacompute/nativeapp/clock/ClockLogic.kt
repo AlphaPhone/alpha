@@ -211,8 +211,13 @@ object AlarmScheduleCalculator {
 
     private val shortDayNames = listOf("Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat")
     private val time12Formatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val time12DigitsFormatter = DateTimeFormatter.ofPattern("h:mm", Locale.US)
+    private val time12SecondsDigitsFormatter = DateTimeFormatter.ofPattern("h:mm:ss", Locale.US)
+    private val periodFormatter = DateTimeFormatter.ofPattern("a", Locale.US)
     private val worldTimeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
     private val fullDateFormatter = DateTimeFormatter.ofPattern("EEEE, MMM d", Locale.US)
+    private val heroDateFormatter = DateTimeFormatter.ofPattern("EEEE, MMMM d", Locale.US)
+    private val zoneAbbrFormatter = DateTimeFormatter.ofPattern("zzz", Locale.US)
 
     fun dayBitForCalendarDay(calendarDayOfWeek: Int): Int {
         return when (calendarDayOfWeek) {
@@ -272,6 +277,38 @@ object AlarmScheduleCalculator {
     fun formatAlarmTime(hour: Int, minute: Int): String {
         val time = LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
         return time.format(time12Formatter)
+    }
+
+    fun formatAlarmTimeParts(hour: Int, minute: Int): Pair<String, String> {
+        val time = LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))
+        return time.format(time12DigitsFormatter) to time.format(periodFormatter)
+    }
+
+    fun formatLocalHeroTimeParts(epochMs: Long, zone: ZoneId): Pair<String, String> {
+        val localTime = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime()
+        return localTime.format(time12SecondsDigitsFormatter) to localTime.format(periodFormatter)
+    }
+
+    fun formatLocalHeroDateAndZone(epochMs: Long, zone: ZoneId): String {
+        val zoned = Instant.ofEpochMilli(epochMs).atZone(zone)
+        return "${zoned.format(heroDateFormatter)} \u00B7 ${zoned.format(zoneAbbrFormatter)}"
+    }
+
+    fun formatWorldTimeParts(epochMs: Long, zoneId: String): Pair<String, String> {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+        val localTime = Instant.ofEpochMilli(epochMs).atZone(zone).toLocalTime()
+        return localTime.format(time12DigitsFormatter) to localTime.format(periodFormatter)
+    }
+
+    fun isDaytimeInZone(epochMs: Long, zoneId: String): Boolean {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+        val hour = Instant.ofEpochMilli(epochMs).atZone(zone).hour
+        return hour in 6..17
+    }
+
+    fun formatWorldZoneAbbr(epochMs: Long, zoneId: String): String {
+        val zone = runCatching { ZoneId.of(zoneId) }.getOrElse { ZoneId.systemDefault() }
+        return Instant.ofEpochMilli(epochMs).atZone(zone).format(zoneAbbrFormatter)
     }
 
     fun formatRepeatSummary(daysMask: Int): String {
@@ -933,6 +970,16 @@ class ClockStore(
         if (draft.visit != visit) return false
         _uiState.update {
             it.copy(alarmDraft = draft.copy(daysMask = draft.daysMask xor dayBit))
+        }
+        return true
+    }
+
+    fun setAlarmDraftDaysMask(visit: Long, daysMask: Int): Boolean {
+        val draft = _uiState.value.alarmDraft ?: return false
+        if (draft.visit != visit) return false
+        val normalized = daysMask and AlarmScheduleCalculator.MASK_EVERY_DAY
+        _uiState.update {
+            it.copy(alarmDraft = draft.copy(daysMask = normalized))
         }
         return true
     }
@@ -2443,12 +2490,12 @@ object ClockContextBuilder {
                 route = "alpha://clock/${state.selectedTab.name.lowercase(Locale.ROOT)}",
                 screen = state.selectedTab.name.lowercase(Locale.ROOT),
                 summary = buildString {
-                    append("${activeAlarmCount} active alarm(s)")
+                    append(if (activeAlarmCount == 1) "1 active alarm" else "$activeAlarmCount active alarms")
                     if (nextAlarm != null) {
                         append(", next ${AlarmScheduleCalculator.formatAlarmTime(nextAlarm.hour, nextAlarm.minute)}")
                     }
                     if (runningTimerCount > 0) {
-                        append(", $runningTimerCount running timer(s)")
+                        append(if (runningTimerCount == 1) ", 1 running timer" else ", $runningTimerCount running timers")
                     }
                 },
                 sensitive = false,

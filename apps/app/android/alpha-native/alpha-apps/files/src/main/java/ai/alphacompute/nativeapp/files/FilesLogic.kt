@@ -133,6 +133,17 @@ sealed interface QuickPreviewState {
     ) : QuickPreviewState
 }
 
+enum class FilesLayoutMode {
+    LIST,
+    GRID,
+}
+
+data class FilesHomeOverview(
+    val categoryCounts: Map<FilesSection, Int> = emptyMap(),
+    val trashCount: Int = 0,
+    val recentFiles: List<FileEntry> = emptyList(),
+)
+
 data class FilesUiState(
     val section: FilesSection = FilesSection.RECENTS,
     val rootPath: String = "/storage/emulated/0",
@@ -152,6 +163,11 @@ data class FilesUiState(
     val hasMediaPermissions: Boolean = false,
     val storageSummary: StorageSummary? = null,
     val statusMessage: String? = null,
+    val isHomeScreen: Boolean = true,
+    val layoutMode: FilesLayoutMode = FilesLayoutMode.LIST,
+    val categoryCounts: Map<FilesSection, Int> = emptyMap(),
+    val trashCount: Int = 0,
+    val recentFiles: List<FileEntry> = emptyList(),
 ) {
     val visibleEntries: List<FileEntry>
         get() = FilesOrganizer.filterAndSort(
@@ -320,6 +336,9 @@ object FilesOrganizer {
         }
     }
 
+    fun formatFreeSpace(summary: StorageSummary): String =
+        "${formatSize(summary.availableBytes)} free of ${formatSize(summary.totalBytes)}"
+
     fun formatDate(epochMs: Long): String {
         if (epochMs <= 0L) return "Unknown date"
         val formatter = SimpleDateFormat("MMM d, yyyy", Locale.US)
@@ -394,13 +413,53 @@ class FilesStore(
     }
 
     fun setOpenDocumentMode(enabled: Boolean) {
-        _uiState.update { it.copy(isOpenDocumentMode = enabled) }
+        _uiState.update {
+            it.copy(
+                isOpenDocumentMode = enabled,
+                isHomeScreen = if (enabled) false else it.isHomeScreen,
+            )
+        }
+    }
+
+    fun applyHomeOverview(overview: FilesHomeOverview) {
+        _uiState.update {
+            it.copy(
+                categoryCounts = overview.categoryCounts,
+                trashCount = overview.trashCount,
+                recentFiles = overview.recentFiles,
+            )
+        }
+    }
+
+    fun returnToHome() {
+        _uiState.update {
+            it.copy(
+                isHomeScreen = true,
+                searchQuery = "",
+                selectedInfoEntry = null,
+                statusMessage = null,
+            )
+        }
+    }
+
+    fun openNewFolderFromHome() {
+        _uiState.update { state ->
+            state.copy(
+                section = FilesSection.BROWSE,
+                isHomeScreen = false,
+                currentDirectoryPath = state.rootPath,
+                searchQuery = "",
+                selectedInfoEntry = null,
+                isNewFolderDialogOpen = true,
+            )
+        }
     }
 
     fun selectSection(section: FilesSection) {
         _uiState.update { state ->
             state.copy(
                 section = section,
+                isHomeScreen = false,
                 selectedInfoEntry = null,
                 statusMessage = null,
             )
@@ -412,6 +471,7 @@ class FilesStore(
         _uiState.update {
             it.copy(
                 section = FilesSection.BROWSE,
+                isHomeScreen = false,
                 currentDirectoryPath = clean,
                 searchQuery = "",
                 selectedInfoEntry = null,
@@ -444,6 +504,22 @@ class FilesStore(
                 val defaultDir = if (field == FileSortField.NAME) SortDirection.ASC else SortDirection.DESC
                 state.copy(sortField = field, sortDirection = defaultDir)
             }
+        }
+    }
+
+    fun setSort(field: FileSortField, direction: SortDirection) {
+        _uiState.update { it.copy(sortField = field, sortDirection = direction) }
+    }
+
+    fun toggleLayoutMode() {
+        _uiState.update { state ->
+            state.copy(
+                layoutMode = if (state.layoutMode == FilesLayoutMode.LIST) {
+                    FilesLayoutMode.GRID
+                } else {
+                    FilesLayoutMode.LIST
+                },
+            )
         }
     }
 
@@ -490,7 +566,7 @@ class FilesStore(
                 deleteTarget = null,
                 selectedInfoEntry = state.selectedInfoEntry?.takeUnless { it.id == entryId },
                 previewState = state.previewState?.takeUnless { it.entry.id == entryId },
-                statusMessage = "Deleted",
+                statusMessage = null,
             )
         }
     }
@@ -501,7 +577,7 @@ class FilesStore(
                 entries = state.entries.map { if (it.id == oldId) updated else it },
                 renameTarget = null,
                 selectedInfoEntry = if (state.selectedInfoEntry?.id == oldId) updated else state.selectedInfoEntry,
-                statusMessage = "Renamed to ${updated.name}",
+                statusMessage = null,
             )
         }
     }

@@ -2,7 +2,6 @@ package ai.alphacompute.nativeapp.reminders
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
@@ -74,18 +73,29 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                     }
                 }
 
-                BackHandler(enabled = uiState.editorDraft != null) {
-                    store.closeEditor()
+                BackHandler(
+                    enabled = uiState.editorDraft != null ||
+                        uiState.searchQuery.isNotBlank() ||
+                        uiState.navView != ReminderNavView.Overview,
+                ) {
+                    when {
+                        uiState.editorDraft != null -> store.closeEditor()
+                        uiState.searchQuery.isNotBlank() -> store.updateSearch("")
+                        uiState.navView != ReminderNavView.Overview -> store.navigateToOverview()
+                    }
                 }
 
                 RemindersScreen(
                     uiState = uiState,
-                    onSelectTab = store::selectTab,
-                    onSelectList = store::selectList,
+                    onOpenSmartView = store::openSmartView,
+                    onOpenCustomList = store::openCustomList,
+                    onNavigateToOverview = store::navigateToOverview,
+                    onSetSortKey = store::setSortKey,
+                    onToggleShowCompleted = store::toggleShowCompleted,
+                    onSetPriorityFilter = store::setPriorityFilter,
                     onSearchChange = store::updateSearch,
                     onQuickTitleChange = store::updateQuickTitle,
-                    onQuickAddSubmit = { lifecycleScope.launch { store.quickCreateFromInput() } },
-                    onSync = { lifecycleScope.launch { store.syncWithAgent() } },
+                    onQuickAddSubmit = { dueDate -> lifecycleScope.launch { store.quickCreateFromInput(dueDate) } },
                     onOpenNewEditor = { store.openNewEditor() },
                     onOpenEditEditor = { id -> store.openEditEditor(id) },
                     onUpdateDraft = store::updateEditorDraft,
@@ -98,13 +108,11 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                     onDelete = { id -> lifecycleScope.launch { store.deleteReminder(id) } },
                     onUndoDelete = { lifecycleScope.launch { store.undoDelete() } },
                     onDismissUndoDelete = store::dismissUndoDelete,
+                    onCreateList = { name, color, icon -> lifecycleScope.launch { store.createList(name, color, icon) } },
+                    onUpdateList = { id, name, color, icon -> lifecycleScope.launch { store.updateList(id, name, color, icon) } },
+                    onDeleteList = { id, mode -> lifecycleScope.launch { store.deleteList(id, mode) } },
+                    onClearCompleted = { lifecycleScope.launch { store.clearCompleted() } },
                     onClearNotice = store::clearStatusNotice,
-                    onAskAlpha = {
-                        AlphaCrossAppIntents.launchAskAlpha(
-                            context = this,
-                            initialPrompt = "Help me manage my reminders",
-                        )
-                    },
                 )
 
                 SideEffect {

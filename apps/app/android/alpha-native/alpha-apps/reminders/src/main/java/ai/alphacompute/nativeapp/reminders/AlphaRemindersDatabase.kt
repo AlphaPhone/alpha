@@ -81,7 +81,7 @@ object RemindersDbSchema {
     fun defaultList(nowMs: Long = System.currentTimeMillis()): ReminderList = ReminderList(
         id = DEFAULT_REMINDER_LIST_ID,
         name = "Reminders",
-        color = "accent",
+        color = "blue",
         icon = "list",
         isDefault = true,
         order = 0,
@@ -94,6 +94,7 @@ interface RemindersPersistence {
     fun loadLists(): List<ReminderList>
     fun loadItems(): List<ReminderItem>
     fun upsertList(list: ReminderList)
+    fun deleteList(listId: String)
     fun replaceAllLists(lists: List<ReminderList>)
     fun upsertItem(item: ReminderItem)
     fun replaceAllItems(items: List<ReminderItem>)
@@ -115,6 +116,12 @@ class InMemoryRemindersPersistence : RemindersPersistence {
 
     override fun upsertList(list: ReminderList) {
         lists[list.id] = list
+    }
+
+    override fun deleteList(listId: String) {
+        if (listId != DEFAULT_REMINDER_LIST_ID) {
+            lists.remove(listId)
+        }
     }
 
     override fun replaceAllLists(lists: List<ReminderList>) {
@@ -278,6 +285,15 @@ class SqliteRemindersPersistence(
             null,
             listToValues(list),
             SQLiteDatabase.CONFLICT_REPLACE,
+        )
+    }
+
+    override fun deleteList(listId: String) {
+        if (listId == DEFAULT_REMINDER_LIST_ID) return
+        dbHelper.writableDatabase.delete(
+            RemindersDbSchema.TABLE_LISTS,
+            "${RemindersDbSchema.COL_LIST_ID} = ?",
+            arrayOf(listId),
         )
     }
 

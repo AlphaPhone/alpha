@@ -13,10 +13,12 @@ object RemindersApiRoutes {
     const val SCHEDULED_TASKS = "/api/scheduled-tasks?ownerVisibleOnly=1"
 
     fun item(id: String): String = "$ITEMS/${encodeSegment(id)}"
+    fun list(id: String): String = "$LISTS/${encodeSegment(id)}"
     fun complete(id: String): String = "${item(id)}/complete"
     fun reopen(id: String): String = "${item(id)}/reopen"
     fun snooze(id: String): String = "${item(id)}/snooze"
     fun restore(id: String): String = "${item(id)}/restore"
+    const val CLEAR_COMPLETED = "/api/alpha/reminders/clear-completed"
 
     private fun encodeSegment(raw: String): String =
         URLEncoder.encode(raw, StandardCharsets.UTF_8.name()).replace("+", "%20")
@@ -173,6 +175,51 @@ class RemindersAgentClient(
                 method = "POST",
                 path = RemindersApiRoutes.LISTS,
                 bodyJson = RemindersJsonCodec.encodeCreateListBody(list),
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseSnapshot(resp.bodyJson)
+    }
+
+    suspend fun updateList(list: ReminderList): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-lupd"),
+                method = "PATCH",
+                path = RemindersApiRoutes.list(list.id),
+                bodyJson = RemindersJsonCodec.encodeUpdateListBody(list),
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseSnapshot(resp.bodyJson)
+    }
+
+    suspend fun deleteList(listId: String, mode: ListDeleteMode): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val wireMode = when (mode) {
+            ListDeleteMode.REASSIGN_TO_DEFAULT -> "reassign"
+            ListDeleteMode.CASCADE_ITEMS -> "cascade"
+        }
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-ldel"),
+                method = "DELETE",
+                path = "${RemindersApiRoutes.list(listId)}?mode=$wireMode",
+            ),
+        ) ?: return null
+        if (!resp.isSuccess) return null
+        return RemindersJsonCodec.parseSnapshot(resp.bodyJson)
+    }
+
+    suspend fun clearCompleted(): RemindersSnapshot? {
+        if (!probe.isConnected) return null
+        val resp = probe.request(
+            BrokerRequestFrame(
+                callId = nextId("rem-clr"),
+                method = "POST",
+                path = RemindersApiRoutes.CLEAR_COMPLETED,
+                bodyJson = "{}",
             ),
         ) ?: return null
         if (!resp.isSuccess) return null

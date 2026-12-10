@@ -185,12 +185,15 @@ data class AccountBillingUiState(
         get() = when {
             profile != null && plan != null ->
                 "${profile.primaryContact} - ${plan.planDisplayName} (${plan.formattedBalance})"
-            profile != null ->
-                "${profile.primaryContact} - ${googleAccounts.size} Google account(s)"
+            profile != null -> {
+                val count = googleAccounts.size
+                val label = if (count == 1) "1 Google account" else "$count Google accounts"
+                "${profile.primaryContact} - $label"
+            }
             signIn.signedIn ->
                 "Alpha Cloud signed in - Billing, referrals & Google"
             else ->
-                "Sign in to Alpha Cloud, manage billing, referrals & Google"
+                "Sign in to Alpha Cloud for plans, billing & Google"
         }
 }
 
@@ -435,12 +438,17 @@ class AccountBillingController(
                     val googleReply = bridge.cloudRequest(
                         method = "GET",
                         path = PATH_GOOGLE_ACCOUNTS,
-                        expectedCredentialId = signInInfo.credentialId,
+                        expectedCredentialId = null,
                     )
+                    val accountsFromList = if (googleReply.isSuccess) {
+                        parseGoogleAccounts(googleReply.body)
+                    } else {
+                        emptyList()
+                    }
                     googleAccounts = when {
-                        googleReply.isSuccess -> {
+                        accountsFromList.isNotEmpty() -> {
                             refreshedGoogleAccounts = true
-                            parseGoogleAccounts(googleReply.body)
+                            accountsFromList
                         }
                         isMailLeaseRefusal(googleReply) -> {
                             leaseUpgradeNeeded = true
@@ -450,16 +458,30 @@ class AccountBillingController(
                             val statusReply = bridge.cloudRequest(
                                 method = "GET",
                                 path = PATH_GOOGLE_STATUS,
-                                expectedCredentialId = signInInfo.credentialId,
+                                expectedCredentialId = null,
                             )
-                            if (statusReply.isSuccess) {
-                                refreshedGoogleAccounts = true
-                                parseGoogleSingleStatus(statusReply.body)
-                            } else {
-                                if (isMailLeaseRefusal(statusReply)) {
-                                    leaseUpgradeNeeded = true
+                            val accountsFromStatus = if (statusReply.isSuccess) {
+                                parseGoogleAccounts(statusReply.body).ifEmpty {
+                                    parseGoogleSingleStatus(statusReply.body)
                                 }
+                            } else {
                                 emptyList()
+                            }
+                            when {
+                                accountsFromStatus.isNotEmpty() -> {
+                                    refreshedGoogleAccounts = true
+                                    accountsFromStatus
+                                }
+                                googleReply.isSuccess || statusReply.isSuccess -> {
+                                    refreshedGoogleAccounts = true
+                                    emptyList()
+                                }
+                                else -> {
+                                    if (isMailLeaseRefusal(statusReply)) {
+                                        leaseUpgradeNeeded = true
+                                    }
+                                    emptyList()
+                                }
                             }
                         }
                     }
@@ -553,7 +575,7 @@ class AccountBillingController(
                     _state.update {
                         it.copy(
                             awaitingSignInReturn = false,
-                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Resident Agent...",
+                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Alpha...",
                             errorMessage = null,
                         )
                     }
@@ -763,7 +785,7 @@ class AccountBillingController(
                         it.copy(
                             emailSignIn = EmailSignInFlowState(),
                             awaitingSignInReturn = false,
-                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Resident Agent...",
+                            statusMessage = "Signed in to Alpha Cloud. Reconnecting Alpha...",
                             errorMessage = null,
                         )
                     }
@@ -833,12 +855,12 @@ class AccountBillingController(
                     residentOwner = outcome.owner,
                     agentRecoveryStatus = outcome.status,
                     statusMessage = when (outcome.status) {
-                        AgentRecoveryStatus.VERIFIED -> "Resident Agent reconnected and verified."
-                        AgentRecoveryStatus.CONNECTED_UNVERIFIED -> "Resident Agent reconnected."
+                        AgentRecoveryStatus.VERIFIED -> "Alpha reconnected and verified."
+                        AgentRecoveryStatus.CONNECTED_UNVERIFIED -> "Alpha reconnected."
                         else -> null
                     },
                     errorMessage = if (outcome.status == AgentRecoveryStatus.NEEDS_RETRY) {
-                        "Resident Agent did not respond yet. Start Alpha Core and try reconnecting again."
+                        "Alpha did not respond yet. Try reconnecting again."
                     } else {
                         null
                     },
@@ -1131,7 +1153,7 @@ class AccountBillingController(
                 method = "POST",
                 path = PATH_GOOGLE_CONNECT_INITIATE,
                 bodyJson = body,
-                expectedCredentialId = _state.value.signIn.credentialId,
+                expectedCredentialId = null,
             )
             if (!reply.isSuccess) {
                 reportCloudFailure(reply, "Could not start Google account connection.")
@@ -1179,7 +1201,7 @@ class AccountBillingController(
                 method = "POST",
                 path = PATH_GOOGLE_DISCONNECT,
                 bodyJson = body,
-                expectedCredentialId = _state.value.signIn.credentialId,
+                expectedCredentialId = null,
             )
             if (!reply.isSuccess) {
                 reportCloudFailure(reply, "Could not disconnect Google account.")
@@ -1203,12 +1225,12 @@ class AccountBillingController(
                     it.copy(
                         agentGmailChangesAllowed = gmailChanges,
                         agentCalendarEditsAllowed = calendarEdits,
-                        statusMessage = "Updated Resident Agent Google write permissions.",
+                        statusMessage = "Updated Google write permissions.",
                     )
                 }
             } else {
                 _state.update {
-                    it.copy(errorMessage = "Could not update Google write permissions via Alpha Core.")
+                    it.copy(errorMessage = "Could not update Google write permissions right now.")
                 }
             }
         }
@@ -1598,15 +1620,23 @@ class AccountBillingController(
             val parsed = SettingsJson.parse(raw) ?: return emptyList()
             val array = when (parsed) {
                 is SettingsJsonValue.Arr -> parsed
-                is SettingsJsonValue.Obj -> parsed.arr("accounts") ?: parsed.arr("data")
+                is SettingsJsonValue.Obj -> parsed.arr("accounts")
+                    ?: parsed.arr("connections")
+                    ?: parsed.arr("data")
+                    ?: parsed.obj("data")?.arr("accounts")
+                    ?: parsed.obj("data")?.arr("connections")
                 else -> null
-            } ?: return emptyList()
-            val seen = LinkedHashSet<String>()
-            return array.objects().mapNotNull { obj ->
-                val entry = parseGoogleEntry(obj) ?: return@mapNotNull null
-                val dedupeKey = entry.grantId.ifBlank { entry.email.lowercase(Locale.ROOT) }
-                if (seen.add(dedupeKey)) entry else null
             }
+            if (array != null) {
+                val seen = LinkedHashSet<String>()
+                return array.objects().mapNotNull { obj ->
+                    val entry = parseGoogleEntry(obj) ?: return@mapNotNull null
+                    val dedupeKey = entry.grantId.ifBlank { entry.email.lowercase(Locale.ROOT) }
+                    if (seen.add(dedupeKey)) entry else null
+                }
+            }
+            val singleObj = parsed as? SettingsJsonValue.Obj ?: return emptyList()
+            return listOfNotNull(parseGoogleEntry(singleObj.obj("data") ?: singleObj))
         }
 
         fun parseGoogleSingleStatus(raw: String?): List<GoogleAccountLink> {

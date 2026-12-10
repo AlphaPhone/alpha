@@ -10,9 +10,11 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.app.DownloadManager
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
@@ -70,6 +72,8 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             val themeMode = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = themeMode) {
                 val uiState by store.uiState.collectAsState()
+                val thumbnails by webViewPool.thumbnails.collectAsState()
+                val faviconsByHost by webViewPool.faviconsByHost.collectAsState()
                 val contextSnapshot = remember(uiState, browserPageShared) { BrowserContextBuilder.fromState(uiState, browserPageShared) }
 
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
@@ -96,11 +100,13 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
 
                 BackHandler(
                     enabled = uiState.activeSheet != BrowserSheet.NONE ||
+                        uiState.isEditingOmnibox ||
                         uiState.findState.active ||
                         uiState.activeTab?.canGoBack == true,
                 ) {
                     when {
                         uiState.activeSheet != BrowserSheet.NONE -> store.setActiveSheet(BrowserSheet.NONE)
+                        uiState.isEditingOmnibox -> store.setEditingOmnibox(false)
                         uiState.findState.active -> store.closeFindInPage()
                         uiState.activeTab?.canGoBack == true -> store.goBack()
                     }
@@ -109,6 +115,9 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                 BrowserScreen(
                     uiState = uiState,
                     webViewPool = webViewPool,
+                    thumbnails = thumbnails,
+                    faviconsByHost = faviconsByHost,
+                    onEnsureFavicon = webViewPool::ensureFaviconForUrl,
                     onOmniboxChange = store::updateOmniboxText,
                     onOmniboxFocusChange = store::setEditingOmnibox,
                     onSubmitOmnibox = { store.submitOmnibox() },
@@ -118,11 +127,30 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
                     onToggleBookmark = { store.toggleBookmarkForActiveTab() },
                     onAskAlphaPage = { triggerAskAlphaAboutActivePage() },
                     onSharePage = { shareActivePage() },
-                    onOpenSheet = store::setActiveSheet,
+                    onOpenPasswords = { openPasswordsManager() },
+                    onOpenDownloads = { openDownloadsManager() },
+                    onOpenSheet = { sheet ->
+                        if (sheet == BrowserSheet.TABS) {
+                            store.uiState.value.activeTab?.let { tab ->
+                                if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
+                            }
+                        }
+                        store.setActiveSheet(sheet)
+                    },
                     onDismissSheet = { store.setActiveSheet(BrowserSheet.NONE) },
-                    onSelectTab = store::selectTab,
+                    onSelectTab = { tabId ->
+                        store.uiState.value.activeTab?.let { tab ->
+                            if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
+                        }
+                        store.selectTab(tabId)
+                    },
                     onCloseTab = store::closeTab,
-                    onNewTab = { isPrivate -> store.openNewTab(isPrivate) },
+                    onNewTab = { isPrivate ->
+                        store.uiState.value.activeTab?.let { tab ->
+                            if (!tab.isBlank && !tab.isPrivate) webViewPool.captureThumbnail(tab.id)
+                        }
+                        store.openNewTab(isPrivate)
+                    },
                     onCloseAllPrivate = store::closeAllPrivateTabs,
                     onTabSwitcherFilterChange = store::setTabSwitcherPrivateFilter,
                     onOpenUrl = { url -> store.navigateActiveTab(url) },
@@ -220,6 +248,35 @@ class BrowserActivity : ScreenActionActivity<BrowserScreenFrame>() {
             putExtra(Intent.EXTRA_TEXT, url)
         }
         runCatching { startActivity(Intent.createChooser(shareIntent, "Share page")) }
+    }
+
+    private fun openPasswordsManager() {
+        val alphaSettings = Intent(ACTION_OS_SETTINGS_OPEN).apply {
+            setPackage(OS_SETTINGS_PACKAGE)
+            putExtra(EXTRA_SETTINGS_ROUTE, ROUTE_PASSWORDS)
+        }
+        val openedAlpha = runCatching {
+            if (alphaSettings.resolveActivity(packageManager) != null) {
+                startActivity(alphaSettings)
+                true
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+        if (!openedAlpha) {
+            runCatching { startActivity(Intent(Settings.ACTION_SECURITY_SETTINGS)) }
+        }
+    }
+
+    private fun openDownloadsManager() {
+        runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+    }
+
+    companion object {
+        const val ACTION_OS_SETTINGS_OPEN = "ai.alphacompute.os.settings.OPEN"
+        const val OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings"
+        const val EXTRA_SETTINGS_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
+        const val ROUTE_PASSWORDS = "passwords"
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

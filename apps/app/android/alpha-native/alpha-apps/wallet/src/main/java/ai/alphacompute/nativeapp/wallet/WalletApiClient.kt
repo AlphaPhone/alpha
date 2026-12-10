@@ -281,8 +281,12 @@ class BinderWalletApiClient(
         parser: (String) -> T?,
     ): WalletApiResult<T> {
         if (response.errorCode != null) {
-            val detail = response.errorMessage?.takeIf { it.isNotBlank() } ?: response.errorCode!!
-            return WalletApiResult.Unavailable(detail)
+            val raw = response.errorMessage?.takeIf { it.isNotBlank() } ?: response.errorCode!!
+            val friendly = when (raw.trim().uppercase(Locale.ROOT)) {
+                "NOT_READY", "DISCONNECTED", "UNAVAILABLE", "BINDER_UNAVAILABLE" -> "Wallet is not ready yet."
+                else -> raw
+            }
+            return WalletApiResult.Unavailable(friendly)
         }
         if (!response.isSuccess) {
             val reason = BinderJsonCodec.extractStringField(response.bodyJson, "error", "message")
@@ -294,12 +298,12 @@ class BinderWalletApiClient(
             }
         }
         val parsed = parser(response.bodyJson)
-            ?: return WalletApiResult.Unavailable("Unexpected response format from Resident Agent.")
+            ?: return WalletApiResult.Unavailable("Couldn't read wallet response.")
         return WalletApiResult.Ok(parsed)
     }
 
     private fun unlinked(): WalletApiResult.Unavailable =
-        WalletApiResult.Unavailable("Alpha Core Resident Agent is not connected.")
+        WalletApiResult.Unavailable("Wallet is not connected.")
 }
 
 object WalletJsonCodec {

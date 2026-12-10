@@ -54,7 +54,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
@@ -107,7 +107,7 @@ private val OledBlack = ComposeColor(0xFF000000)
 private val ObsidianSurface = ComposeColor(0xFF0B0B0B)
 private val ObsidianCard = ComposeColor(0xFF141414)
 private val HairlineBorder = ComposeColor(0xFF262626)
-private val AlphaAccent = ComposeColor(0xFF8A93FF)
+private val AlphaAccent = ComposeColor(0xFFFFFFFF)
 private val AlphaCobalt = ComposeColor(0xFF0000FF)
 private val MutedText = ComposeColor(0xFF8F8F8F)
 
@@ -499,7 +499,7 @@ private fun WelcomeStepContent(
                     )
 
                     Text(
-                        text = "Your private, agentic phone. Power Alpha with Alpha Cloud, your own API keys, or free on-device AI.",
+                        text = "Your private, agentic phone. Power Alpha with Alpha Cloud or your own API keys.",
                         style = MaterialTheme.typography.bodyLarge,
                         color = MutedText,
                         textAlign = TextAlign.Center,
@@ -528,14 +528,8 @@ private fun WelcomeStepContent(
                 .fillMaxWidth()
                 .background(OledBlack)
                 .padding(horizontal = 24.dp, vertical = 20.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            Text(
-                text = "Pure native Alpha NEXT OS",
-                style = MaterialTheme.typography.labelMedium,
-                color = MutedText,
-            )
             Button(
                 onClick = onGetStarted,
                 modifier = Modifier
@@ -593,10 +587,22 @@ private fun DeviceBasicsCard(
                 onClick = onOpenLanguageSettings,
             )
             HorizontalDivider(color = HairlineBorder)
+            val formattedTimeZone = remember(basics.timeZoneLabel) {
+                val raw = basics.timeZoneLabel.trim()
+                if (raw.isBlank()) {
+                    "System time"
+                } else if (raw.contains('/') || raw.contains('_')) {
+                    val tz = java.util.TimeZone.getTimeZone(raw)
+                    tz.getDisplayName(tz.inDaylightTime(java.util.Date()), java.util.TimeZone.LONG, java.util.Locale.getDefault())
+                        .ifBlank { raw.substringAfterLast('/').replace('_', ' ') }
+                } else {
+                    raw
+                }
+            }
             DeviceBasicsQuickRow(
                 icon = Icons.Rounded.Schedule,
                 title = "Date & Time",
-                value = basics.timeZoneLabel.ifBlank { "System time" },
+                value = formattedTimeZone,
                 onClick = onOpenDateTimeSettings,
             )
             HorizontalDivider(color = HairlineBorder)
@@ -702,7 +708,7 @@ private fun SignInStepContent(
                         fontWeight = FontWeight.SemiBold,
                     )
                     Text(
-                        text = "Sign in to sync your Alpha Cloud plan, credits, Gmail, and Calendar, or skip to use your own API keys or on-device AI.",
+                        text = "Sign in to sync your Alpha Cloud plan, credits, Gmail, and Calendar, or skip to use your own API keys.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MutedText,
                     )
@@ -941,7 +947,7 @@ private fun SignInStepContent(
         }
 
         WizardBottomBar(
-            primaryLabel = if (accountState.isSignedIn) "Continue" else "Skip for now (use BYOK keys or Local AI)",
+            primaryLabel = if (accountState.isSignedIn) "Continue" else "Skip for now (use own API keys)",
             onPrimary = if (accountState.isSignedIn) onContinueSignedIn else onSkipForNow,
             secondaryLabel = "Back",
             onSecondary = onBack,
@@ -988,10 +994,6 @@ private fun PowerYourAiStepContent(
     var referralInput by remember { mutableStateOf("") }
     var showVoiceKeys by remember { mutableStateOf(false) }
 
-    val primaryLocalModel = remember(localAiState.models) {
-        selectRecommendedLocalModel(localAiState.models)
-    }
-
     Column(modifier = Modifier.fillMaxSize()) {
         LazyColumn(
             modifier = Modifier.weight(1f),
@@ -1037,7 +1039,7 @@ private fun PowerYourAiStepContent(
             item {
                 AiEngineChoiceCard(
                     icon = Icons.Rounded.Cloud,
-                    title = "Alpha Cloud Plan & Credits",
+                    title = "Alpha Cloud",
                     subtitle = when {
                         accountState.plan != null ->
                             "${accountState.plan.planDisplayName} - ${accountState.plan.formattedBalance} balance"
@@ -1048,7 +1050,7 @@ private fun PowerYourAiStepContent(
                     },
                     badge = if (accountState.isSignedIn) "Signed in" else "Cloud",
                     badgeTone = if (accountState.isSignedIn) StatusTone.Ok else StatusTone.Active,
-                    selected = oobeState.selectedAiOption == OobeAiOption.ALPHA_CLOUD,
+                    selected = oobeState.selectedAiOption != OobeAiOption.BYOK,
                     onClick = { onSelectAiOption(OobeAiOption.ALPHA_CLOUD) },
                 ) {
                     if (!accountState.isSignedIn) {
@@ -1196,11 +1198,11 @@ private fun PowerYourAiStepContent(
             item {
                 AiEngineChoiceCard(
                     icon = Icons.Rounded.Key,
-                    title = "Bring Your Own Keys (BYOK)",
+                    title = "Own API key",
                     subtitle = providerKeysState.savedLlm?.let { saved ->
                         "${saved.providerLabel} (${saved.model}) - ${saved.maskedKey}"
                     } ?: "Use your own Cerebras, OpenAI, OpenRouter, Anthropic, or custom key",
-                    badge = if (providerKeysState.hasSavedLlmKey) "Saved" else "BYOK",
+                    badge = if (providerKeysState.hasSavedLlmKey) "Saved" else "API key",
                     badgeTone = if (providerKeysState.hasSavedLlmKey) StatusTone.Ok else StatusTone.Neutral,
                     selected = oobeState.selectedAiOption == OobeAiOption.BYOK,
                     onClick = { onSelectAiOption(OobeAiOption.BYOK) },
@@ -1243,46 +1245,6 @@ private fun PowerYourAiStepContent(
                     }
                 }
             }
-
-            item {
-                AiEngineChoiceCard(
-                    icon = Icons.Rounded.Memory,
-                    title = "On-Device Local AI (Free & Private)",
-                    subtitle = when {
-                        primaryLocalModel?.active == true ->
-                            "${primaryLocalModel.displayName} active with zero cloud calls"
-                        primaryLocalModel?.installed == true ->
-                            "${primaryLocalModel.displayName} installed and ready to activate"
-                        primaryLocalModel?.isDownloading == true ->
-                            "Downloading ${primaryLocalModel.displayName} (${primaryLocalModel.percent}%)"
-                        else ->
-                            "Run Gemma 4 E2B directly on your phone - private and offline"
-                    },
-                    badge = when {
-                        primaryLocalModel?.active == true -> "Active"
-                        primaryLocalModel?.installed == true -> "Installed"
-                        primaryLocalModel?.isDownloading == true -> "${primaryLocalModel.percent}%"
-                        else -> "Private"
-                    },
-                    badgeTone = when {
-                        primaryLocalModel?.active == true -> StatusTone.Ok
-                        primaryLocalModel?.installed == true || primaryLocalModel?.isDownloading == true -> StatusTone.Active
-                        else -> StatusTone.Neutral
-                    },
-                    selected = oobeState.selectedAiOption == OobeAiOption.LOCAL_AI,
-                    onClick = { onSelectAiOption(OobeAiOption.LOCAL_AI) },
-                ) {
-                    LocalAiOobeSetupBody(
-                        localAiState = localAiState,
-                        model = primaryLocalModel,
-                        onDownload = { id, allowMetered -> onDownloadLocalModel(id, allowMetered) },
-                        onDismissMeteredPrompt = onDismissMeteredPrompt,
-                        onCancelDownload = onCancelLocalDownload,
-                        onActivate = onActivateLocalModel,
-                        onRefresh = onRefreshLocalAi,
-                    )
-                }
-            }
         }
 
         WizardBottomBar(
@@ -1291,120 +1253,6 @@ private fun PowerYourAiStepContent(
             secondaryLabel = "Back",
             onSecondary = onBack,
         )
-    }
-}
-
-@Composable
-private fun LocalAiOobeSetupBody(
-    localAiState: LocalAiState,
-    model: LocalAiModelItem?,
-    onDownload: (String, Boolean) -> Unit,
-    onDismissMeteredPrompt: (LocalAiMeteredPrompt) -> Unit,
-    onCancelDownload: (String) -> Unit,
-    onActivate: (String) -> Unit,
-    onRefresh: () -> Unit,
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val meteredPrompt = localAiState.meteredPrompt
-        if (meteredPrompt != null) {
-            val pendingId = meteredPrompt.modelId
-            Text(
-                text = "Cellular network detected. Download model over cellular data?",
-                style = MaterialTheme.typography.bodySmall,
-                color = AlphaAccent,
-            )
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                OutlinedButton(
-                    onClick = { onDismissMeteredPrompt(meteredPrompt) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Cancel")
-                }
-                Button(
-                    onClick = { onDownload(pendingId, true) },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text("Use cellular")
-                }
-            }
-        } else if (model == null) {
-            Text(
-                text = if (localAiState.brokerConnected) {
-                    "Checking curated Gemma 4 E2B availability from Alpha Core..."
-                } else {
-                    "Alpha Core will stage Gemma 4 E2B as soon as the resident runtime connects."
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = MutedText,
-            )
-            OutlinedButton(
-                onClick = onRefresh,
-                enabled = !localAiState.busy,
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text("Check Gemma 4 E2B status")
-            }
-        } else {
-            val sizeLabel = LocalAiJsonParser.formatBytes(model.sizeBytes)
-            Text(
-                text = "${model.displayName} ($sizeLabel) - ${model.description.ifBlank { "Verified GGUF model for private on-device chat." }}",
-                style = MaterialTheme.typography.bodySmall,
-                color = MutedText,
-            )
-
-            if (model.isDownloading || model.isPartial) {
-                LinearProgressIndicator(
-                    progress = { model.percent.coerceIn(0, 100) / 100f },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Text(
-                    text = "${LocalAiJsonParser.formatBytes(model.downloadedBytes)} / $sizeLabel (${model.percent}%)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MutedText,
-                )
-            }
-
-            when {
-                model.active -> {
-                    StatusPill(label = "Gemma 4 E2B ready", tone = StatusTone.Ok)
-                }
-                model.isDownloading -> {
-                    OutlinedButton(
-                        onClick = { onCancelDownload(model.id) },
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.Close, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Cancel download")
-                    }
-                }
-                model.installed -> {
-                    Button(
-                        onClick = { onActivate(model.id) },
-                        enabled = !localAiState.busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Activate ${model.displayName}")
-                    }
-                }
-                else -> {
-                    Button(
-                        onClick = { onDownload(model.id, false) },
-                        enabled = !localAiState.busy,
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (model.isPartial) "Resume ${model.displayName}" else "Download ${model.displayName}")
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1463,7 +1311,8 @@ private fun ConnectEssentialsStepContent(
                                 )
                                 Text(
                                     text = if (accountState.googleAccounts.isNotEmpty()) {
-                                        "${accountState.googleAccounts.size} Google account(s) connected"
+                                        val count = accountState.googleAccounts.size
+                                        if (count == 1) "1 Google account connected" else "$count Google accounts connected"
                                     } else {
                                         "Let Alpha read your inbox and manage calendar schedules"
                                     },
@@ -1633,10 +1482,9 @@ private fun AllSetStepContent(
     onFinishAndGoHome: () -> Unit,
 ) {
     val engineSummary = when (oobeState.selectedAiOption) {
-        OobeAiOption.ALPHA_CLOUD -> accountState.plan?.planDisplayName ?: "Alpha Cloud"
         OobeAiOption.BYOK -> providerKeysState.savedLlm?.let { "${it.providerLabel} (${it.model})" }
-            ?: "Bring Your Own Keys"
-        OobeAiOption.LOCAL_AI -> localAiState.activeModel?.displayName ?: "On-Device Local AI (Gemma 4 E2B)"
+            ?: "Own API key"
+        else -> accountState.plan?.planDisplayName ?: "Alpha Cloud"
     }
 
     Column(
@@ -1715,7 +1563,7 @@ private fun AllSetStepContent(
                     contentColor = OledBlack,
                 ),
             ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = "Finish & Go Home",

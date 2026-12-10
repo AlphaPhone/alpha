@@ -413,6 +413,16 @@ object AssistSheetReducer {
         else if (newLaunch && state.contexts.isNotEmpty()) state.copy(contexts = emptyList(), activeContextIndex = 0)
         else state
 
+    fun clearActiveWebContext(state: AssistSheetState): AssistSheetState {
+        val current = state.activeContext ?: return state
+        if (current.webUri.isNullOrBlank()) return state
+        val remaining = state.contexts.filterIndexed { index, _ -> index != state.activeContextIndex }
+        return state.copy(
+            contexts = remaining,
+            activeContextIndex = 0,
+        )
+    }
+
     fun applySharedPayload(
         state: AssistSheetState,
         payload: AlphaOverlayBrokerProtocol.SharedPromptPayload,

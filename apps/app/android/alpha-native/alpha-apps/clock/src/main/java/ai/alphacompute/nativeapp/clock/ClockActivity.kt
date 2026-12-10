@@ -2,7 +2,6 @@ package ai.alphacompute.nativeapp.clock
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
@@ -180,6 +179,7 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                     onDeleteAlarm = { store.deleteAlarm(it) },
                     onDraftTimeChange = store::updateAlarmDraftTime,
                     onDraftToggleDay = store::toggleAlarmDraftDay,
+                    onDraftSetDaysMask = store::setAlarmDraftDaysMask,
                     onDraftLabelChange = store::updateAlarmDraftLabel,
                     onDraftVibrateChange = store::updateAlarmDraftVibrate,
                     onDraftPickRingtone = ::launchRingtonePicker,
@@ -222,7 +222,6 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                     onAddCity = { city -> store.addWorldCity(city.city, city.region, city.timeZoneId) },
                     onRemoveCity = { store.removeWorldCity(it) },
                     onOpenExactAlarmSettings = ::openExactAlarmSettings,
-                    onAskAlpha = { prompt -> AlphaCrossAppIntents.launchAskAlpha(this, initialPrompt = prompt) },
                     onDismissStatusBanner = store::clearStatusBanner,
                 )
 

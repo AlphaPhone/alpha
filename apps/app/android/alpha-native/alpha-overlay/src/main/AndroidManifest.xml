@@ -36,7 +36,7 @@
             android:label="@string/ask_alpha_label"
             android:launchMode="singleTop"
             android:theme="@style/Theme.AlphaOverlay.TranslucentSheet"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="stateHidden|adjustResize">
 
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -127,7 +127,7 @@
             android:label="@string/phone_use_hud_label"
             android:launchMode="singleTop"
             android:theme="@style/Theme.AlphaOverlay.TranslucentOverlay"
-            android:windowSoftInputMode="adjustResize">
+            android:windowSoftInputMode="stateHidden|adjustResize">
 
             <intent-filter>
                 <action android:name="ai.alphacompute.os.overlay.PHONE_USE_HUD" />
@@ -154,6 +154,16 @@
                 android:name="android.service.quicksettings.TOGGLEABLE_TILE"
                 android:value="false" />
         </service>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/overlay_file_paths" />
+        </provider>
 
     </application>
 </manifest>

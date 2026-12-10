@@ -71,7 +71,7 @@ fun SystemUpdatesScreen(
             title = { Text("Restart device now?") },
             text = {
                 Text(
-                    "Active background tasks and calls will close while Android restarts to finish applying system and Alpha Core updates.",
+                    "Active background tasks and calls will close while Android restarts to finish applying system and Alpha updates.",
                 )
             },
             confirmButton = {
@@ -89,13 +89,13 @@ fun SystemUpdatesScreen(
 
     val heroTitle = when {
         state.coordinatorState.pending -> "Update in progress"
-        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No compatible Core update offered"
+        state.checkStatus == UpdateCheckStatus.NO_OFFER_FOR_VARIANT -> "No compatible update offered"
         state.checkStatus == UpdateCheckStatus.UPDATE_AVAILABLE -> "Update available"
         state.rebootRecommended -> "Restart to finish update"
-        state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No compatible Core update offered"
-        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Alpha Core is up to date"
-        !state.brokerConnected -> "Alpha Core offline"
-        else -> "System & app updates"
+        state.checkStatus == UpdateCheckStatus.WITHDRAWN -> "No compatible update offered"
+        state.checkStatus == UpdateCheckStatus.UP_TO_DATE -> "Alpha is up to date"
+        !state.brokerConnected -> "Alpha offline"
+        else -> "System updates"
     }
 
     val heroPillLabel = when {
@@ -120,7 +120,7 @@ fun SystemUpdatesScreen(
     }
 
     AndroidSettingsScaffold(
-        title = "System & app updates",
+        title = "System updates",
         onNavigateBack = onBack,
         actions = {
             IconButton(onClick = onRefresh, enabled = !anyBusy) {
@@ -320,10 +320,10 @@ fun SystemUpdatesScreen(
                     val coreSummary = if (state.coreDiagnostics.appVersion.isNotBlank()) {
                         "v${state.coreDiagnostics.appVersion} (code ${state.coreDiagnostics.versionCode}) - ${state.coreDiagnostics.channelLabel}"
                     } else {
-                        "Connect to Alpha Core to read signed runtime build info"
+                        "Connect to Alpha to read signed build info"
                     }
                     SettingsActionRow(
-                        title = "Alpha Core runtime",
+                        title = "Alpha runtime",
                         summary = coreSummary,
                         leadingIcon = Icons.Rounded.Verified,
                         trailingContent = {
@@ -339,12 +339,12 @@ fun SystemUpdatesScreen(
                         state.coordinatorState.pending ->
                             "Phase: ${state.coordinatorState.phase.ifBlank { "preparing" }} (${state.coordinatorState.activationId.take(12)})"
                         state.coordinatorState.outcome.isNotBlank() ->
-                            "Last coordinator outcome: ${state.coordinatorState.outcome}"
+                            "Last update status: ${state.coordinatorState.outcome}"
                         else ->
-                            "LauncherUpdateCoordinator idle - verified background OTA ready"
+                            "Automatic verified updates ready"
                     }
                     SettingsActionRow(
-                        title = "App OTA coordinator",
+                        title = "Background updater",
                         summary = coordSummary,
                         leadingIcon = Icons.Rounded.InstallMobile,
                         trailingContent = {
@@ -387,11 +387,11 @@ fun SystemUpdatesScreen(
             SettingsCardGroup {
                 item {
                     SettingsActionRow(
-                        title = "Install-source permission",
+                        title = "Install permission",
                         summary = if (state.installPermissionRequired) {
-                            "Required so Alpha Core can stage and commit verified APK updates"
+                            "Required so Alpha can install verified updates"
                         } else {
-                            "Manage automatic self-update install permission for Alpha Core"
+                            "Manage automatic update install permission"
                         },
                         leadingIcon = Icons.Rounded.Shield,
                         showChevron = true,
@@ -408,7 +408,7 @@ fun SystemUpdatesScreen(
                     SettingsActionRow(
                         title = "Android System Update",
                         summary = if (state.coreDiagnostics.systemUpdaterAvailable) {
-                            "Check for AOSP OS image and security OTA packages"
+                            "Check for Android OS and security updates"
                         } else {
                             "Open Android device update & build settings"
                         },
@@ -443,7 +443,7 @@ fun SystemUpdatesScreen(
         item(key = "updates_footer") {
             SettingsInfoBanner(
                 icon = Icons.Rounded.Shield,
-                text = "Every OTA package is downloaded over HTTPS, checked against pinned SHA-256 digests and signing certificate roots by LauncherUpdateCoordinator, and committed via PackageInstaller with AlphaUpdateStatusReceiver.",
+                text = "Every update is downloaded over HTTPS and verified against pinned signing certificates before installation.",
             )
         }
 

@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.phone
 
 import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
+import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaSectionLabel
 import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
@@ -57,6 +58,7 @@ import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material.icons.outlined.Voicemail
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.CallEnd
 import androidx.compose.material.icons.rounded.Dialpad
@@ -71,7 +73,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -79,8 +80,6 @@ import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.rememberModalBottomSheetState
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -170,7 +169,7 @@ internal fun PhoneScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.surface,
+        containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         topBar = {
             Column(
@@ -181,8 +180,8 @@ internal fun PhoneScreen(
                 val activeCall = uiState.activeCall
                 if (activeCall != null && callOverlayMinimized) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        color = AlphaBrandBlue,
+                        contentColor = Color.White,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { callOverlayMinimized = false },
@@ -195,7 +194,7 @@ internal fun PhoneScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
                             Text(
-                                text = "Active call - ${activeCall.displayName}",
+                                text = "Active call \u00B7 ${activeCall.displayName}",
                                 style = MaterialTheme.typography.labelLarge,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
@@ -209,30 +208,90 @@ internal fun PhoneScreen(
                         }
                     }
                 }
+                val unreadVoicemails = uiState.voicemails.count { !it.isRead }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.align(Alignment.Center),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            PhoneTabPillItem(
+                                selected = uiState.selectedTab == PhoneTab.RECENTS,
+                                icon = if (uiState.selectedTab == PhoneTab.RECENTS) Icons.Rounded.Schedule else Icons.Outlined.Schedule,
+                                contentDescription = PhoneTab.RECENTS.label,
+                                onClick = { onSelectTab(PhoneTab.RECENTS) },
+                            )
+                            PhoneTabPillItem(
+                                selected = uiState.selectedTab == PhoneTab.KEYPAD,
+                                icon = Icons.Rounded.Dialpad,
+                                contentDescription = PhoneTab.KEYPAD.label,
+                                onClick = { onSelectTab(PhoneTab.KEYPAD) },
+                            )
+                            PhoneTabPillItem(
+                                selected = uiState.selectedTab == PhoneTab.VOICEMAIL,
+                                icon = Icons.Outlined.Voicemail,
+                                contentDescription = PhoneTab.VOICEMAIL.label,
+                                showBadge = unreadVoicemails > 0,
+                                onClick = { onSelectTab(PhoneTab.VOICEMAIL) },
+                            )
+                            PhoneTabPillItem(
+                                selected = uiState.selectedTab == PhoneTab.CONTACTS,
+                                icon = if (uiState.selectedTab == PhoneTab.CONTACTS) Icons.Rounded.People else Icons.Outlined.People,
+                                contentDescription = PhoneTab.CONTACTS.label,
+                                onClick = { onSelectTab(PhoneTab.CONTACTS) },
+                            )
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        if (uiState.selectedTab == PhoneTab.CONTACTS) {
+                            IconButton(onClick = onNewContact) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = NEW_CONTACT_LABEL,
+                                    tint = MaterialTheme.colorScheme.onBackground,
+                                    modifier = Modifier.size(24.dp),
+                                )
+                            }
+                        } else if (uiState.selectedTab != PhoneTab.KEYPAD) {
+                            IconButton(onClick = onOpenBlockedNumbers) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Block,
+                                    contentDescription = "Blocked numbers",
+                                    tint = if (uiState.blockedNumbers.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.onBackground
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                    }
+                }
                 if (uiState.showsPhoneSearch) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
                     ) {
                         MaterialPillSearchBar(
                             query = uiState.searchQuery,
                             onQueryChange = onSearchChange,
                             placeholder = PHONE_SEARCH_LABEL,
                             onPlaced = onSearchPillPlaced,
-                            trailingContent = {
-                                IconButton(onClick = onOpenBlockedNumbers) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Block,
-                                        contentDescription = "Blocked numbers",
-                                        tint = if (uiState.blockedNumbers.isNotEmpty()) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        },
-                                    )
-                                }
-                            },
                         )
                     }
                 }
@@ -267,83 +326,6 @@ internal fun PhoneScreen(
                             }
                         }
                     }
-                }
-            }
-        },
-        bottomBar = {
-            val unreadVoicemails = uiState.voicemails.count { !it.isRead }
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 0.dp,
-            ) {
-                NavigationBarItem(
-                    selected = uiState.selectedTab == PhoneTab.RECENTS,
-                    onClick = { onSelectTab(PhoneTab.RECENTS) },
-                    icon = {
-                        Icon(
-                            imageVector = if (uiState.selectedTab == PhoneTab.RECENTS) Icons.Rounded.Schedule else Icons.Outlined.Schedule,
-                            contentDescription = "Recents",
-                        )
-                    },
-                    label = { Text(PhoneTab.RECENTS.label) },
-                )
-                NavigationBarItem(
-                    selected = uiState.selectedTab == PhoneTab.CONTACTS,
-                    onClick = { onSelectTab(PhoneTab.CONTACTS) },
-                    icon = {
-                        Icon(
-                            imageVector = if (uiState.selectedTab == PhoneTab.CONTACTS) Icons.Rounded.People else Icons.Outlined.People,
-                            contentDescription = "Contacts",
-                        )
-                    },
-                    label = { Text(PhoneTab.CONTACTS.label) },
-                )
-                NavigationBarItem(
-                    selected = uiState.selectedTab == PhoneTab.KEYPAD,
-                    onClick = { onSelectTab(PhoneTab.KEYPAD) },
-                    icon = {
-                        Icon(
-                            imageVector = Icons.Rounded.Dialpad,
-                            contentDescription = "Keypad",
-                        )
-                    },
-                    label = { Text(PhoneTab.KEYPAD.label) },
-                )
-                NavigationBarItem(
-                    selected = uiState.selectedTab == PhoneTab.VOICEMAIL,
-                    onClick = { onSelectTab(PhoneTab.VOICEMAIL) },
-                    icon = {
-                        Box {
-                            Icon(
-                                imageVector = Icons.Outlined.Voicemail,
-                                contentDescription = "Voicemail",
-                            )
-                            if (unreadVoicemails > 0) {
-                                Box(
-                                    modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary),
-                                )
-                            }
-                        }
-                    },
-                    label = { Text(PhoneTab.VOICEMAIL.label) },
-                )
-            }
-        },
-        floatingActionButton = {
-            if (uiState.selectedTab == PhoneTab.CONTACTS) {
-                FloatingActionButton(
-                    onClick = onNewContact,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.PersonAdd,
-                        contentDescription = NEW_CONTACT_LABEL,
-                    )
                 }
             }
         },
@@ -398,7 +380,6 @@ internal fun PhoneScreen(
                 onContactDraftSourceDrawn = onContactDraftSourceDrawn,
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
                     .padding(innerPadding),
             )
 
@@ -479,6 +460,42 @@ internal fun PhoneScreen(
     }
 }
 
+@Composable
+private fun PhoneTabPillItem(
+    selected: Boolean,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    contentDescription: String,
+    showBadge: Boolean = false,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = CircleShape,
+        color = if (selected) MaterialTheme.colorScheme.onBackground else Color.Transparent,
+        tonalElevation = 0.dp,
+        modifier = Modifier.size(width = 50.dp, height = 42.dp),
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(21.dp),
+            )
+            if (showBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 8.dp, end = 10.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(AlphaBrandBlue),
+                )
+            }
+        }
+    }
+}
+
 private fun openSmsComposer(context: Context, phoneNumber: String) {
     val dialable = PhoneDialUriParser.parseDialableNumber(phoneNumber)
     if (dialable.isEmpty()) return
@@ -533,7 +550,7 @@ private fun RecentsTab(
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
     ) {
         if (!hasCallLogPermission && searchQuery.isBlank()) {
             item(key = "recents-perm-row") {
@@ -858,7 +875,7 @@ private fun ContactsTab(
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(bottom = 88.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
     ) {
         if (!hasContactsPermission && searchQuery.isBlank()) {
             item(key = "contacts-perm-row") {
@@ -1042,9 +1059,6 @@ private fun KeypadTab(
 ) {
     val haptic = LocalHapticFeedback.current
     val matches = remember(dialInput, contacts) { T9DialMatcher.matchContacts(dialInput, contacts) }
-    val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
-    val callGreenBg = if (darkTheme) Color(0xFF6DD58C) else Color(0xFF146C2E)
-    val callGreenFg = if (darkTheme) Color(0xFF0A3818) else Color(0xFFFFFFFF)
 
     Column(
         modifier = modifier
@@ -1173,24 +1187,22 @@ private fun KeypadTab(
             modifier = Modifier.padding(bottom = 14.dp),
         )
 
-        // Tactile 3x4 Material 3 tonal T9 grid.
         Column(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
         ) {
             keypadRows.forEach { row ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
                 ) {
                     row.forEach { key ->
                         Surface(
-                            shape = RoundedCornerShape(28.dp),
+                            shape = CircleShape,
                             color = MaterialTheme.colorScheme.surfaceContainerHigh,
                             modifier = Modifier
-                                .weight(1f)
-                                .height(64.dp)
-                                .clip(RoundedCornerShape(28.dp))
+                                .size(72.dp)
+                                .clip(CircleShape)
                                 .combinedClickable(
                                     enabled = dialInput.hasRoomForDialDigit,
                                     role = Role.Button,
@@ -1215,7 +1227,7 @@ private fun KeypadTab(
                             ) {
                                 Text(
                                     text = key.digit,
-                                    fontSize = 26.sp,
+                                    fontSize = 27.sp,
                                     fontWeight = FontWeight.Normal,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     lineHeight = 28.sp,
@@ -1237,20 +1249,19 @@ private fun KeypadTab(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Authentic centered Material 3 Call pill button.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 16.dp),
+                .navigationBarsPadding()
+                .padding(bottom = 148.dp),
             contentAlignment = Alignment.Center,
         ) {
             Surface(
                 shape = CircleShape,
-                color = callGreenBg,
-                contentColor = callGreenFg,
+                color = Color(0xFF05C853),
+                contentColor = Color.White,
                 modifier = Modifier
-                    .width(96.dp)
-                    .height(58.dp)
+                    .size(72.dp)
                     .clip(CircleShape)
                     .clickable(enabled = dialInput.isNotEmpty()) {
                         onCall(dialInput, null)
@@ -1261,7 +1272,7 @@ private fun KeypadTab(
                     Icon(
                         imageVector = Icons.Rounded.Call,
                         contentDescription = "Place call",
-                        modifier = Modifier.size(26.dp),
+                        modifier = Modifier.size(28.dp),
                     )
                 }
             }
@@ -1469,7 +1480,7 @@ private fun VoicemailTab(
 
     LazyColumn(
         modifier = modifier,
-        contentPadding = PaddingValues(bottom = 28.dp),
+        contentPadding = PaddingValues(top = 4.dp, bottom = 112.dp),
     ) {
         if (voicemailSource == PhoneDataSource.PERMISSION_REQUIRED && searchQuery.isBlank()) {
             item(key = "vm-role-banner") {
@@ -2062,7 +2073,7 @@ private fun ActiveCallOverlay(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 32.dp, vertical = 48.dp),
+                .padding(start = 32.dp, end = 32.dp, top = 48.dp, bottom = 156.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {

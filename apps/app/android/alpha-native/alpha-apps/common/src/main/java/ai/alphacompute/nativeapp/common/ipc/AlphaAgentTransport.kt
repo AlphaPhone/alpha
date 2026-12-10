@@ -37,6 +37,9 @@ object AlphaBinderContract {
     const val EXTRA_SCREENSHOT_SOURCE_PACKAGE = "ai.alphacompute.extra.SCREENSHOT_SOURCE_PACKAGE"
     const val EXTRA_PROMPT = "prompt"
     const val EXTRA_START_VOICE = "start_voice"
+    const val EXTRA_ASSIST_WEB_URI = "assist_web_uri"
+    const val EXTRA_ASSIST_WEB_TITLE = "assist_web_title"
+    const val EXTRA_ASSIST_PACKAGE = "assist_package"
     const val ACTION_SETTINGS = "ai.alphacompute.action.SETTINGS"
     const val DEFAULT_LOCAL_MODEL = "Gemma 4 E2B"
 
@@ -1132,28 +1135,73 @@ object AlphaCrossAppIntents {
         val action: String,
         val initialPrompt: String?,
         val startVoice: Boolean,
+        val webUri: String? = null,
+        val webTitle: String? = null,
+        val sourcePackage: String? = null,
+        val attachmentUriStrings: List<String> = emptyList(),
+        val attachmentMimeType: String? = null,
     )
 
     fun buildAskAlphaLaunchSpecs(
         initialPrompt: String? = null,
         startVoice: Boolean = false,
+        webUri: String? = null,
+        webTitle: String? = null,
+        sourcePackage: String? = null,
+        attachmentUriStrings: List<String> = emptyList(),
+        attachmentMimeType: String? = null,
     ): List<AskAlphaLaunchSpec> {
         val cleaned = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
-        val voice = cleaned == null && startVoice
+        val cleanWebUri = webUri?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanWebTitle = webTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPkg = sourcePackage?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanUris = attachmentUriStrings.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val cleanMime = attachmentMimeType?.trim()?.takeIf { it.isNotEmpty() }
+        val voice = cleaned == null && cleanWebUri == null && cleanUris.isEmpty() && startVoice
         return listOf(
-            AskAlphaLaunchSpec(AlphaBinderContract.ACTION_ASK_ALPHA, cleaned, voice),
-            AskAlphaLaunchSpec(AlphaBinderContract.ACTION_TEXT_ASK, cleaned, voice),
+            AskAlphaLaunchSpec(
+                action = AlphaBinderContract.ACTION_ASK_ALPHA,
+                initialPrompt = cleaned,
+                startVoice = voice,
+                webUri = cleanWebUri,
+                webTitle = cleanWebTitle,
+                sourcePackage = cleanPkg,
+                attachmentUriStrings = cleanUris,
+                attachmentMimeType = cleanMime,
+            ),
+            AskAlphaLaunchSpec(
+                action = AlphaBinderContract.ACTION_TEXT_ASK,
+                initialPrompt = cleaned,
+                startVoice = voice,
+                webUri = cleanWebUri,
+                webTitle = cleanWebTitle,
+                sourcePackage = cleanPkg,
+                attachmentUriStrings = cleanUris,
+                attachmentMimeType = cleanMime,
+            ),
         )
     }
 
     /** The intent that asks Core's floating overlay to open Ask Alpha over this app, the same sheet its pill opens. */
-    fun buildCoreAskAlphaIntent(initialPrompt: String? = null, startVoice: Boolean = false): Intent {
+    fun buildCoreAskAlphaIntent(
+        initialPrompt: String? = null,
+        startVoice: Boolean = false,
+        webUri: String? = null,
+        webTitle: String? = null,
+        sourcePackage: String? = null,
+    ): Intent {
         val cleaned = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanWebUri = webUri?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanWebTitle = webTitle?.trim()?.takeIf { it.isNotEmpty() }
+        val cleanPkg = sourcePackage?.trim()?.takeIf { it.isNotEmpty() }
         return Intent(AlphaBinderContract.ACTION_CORE_ASK_ALPHA)
             .setClassName(AlphaBinderContract.CORE_PACKAGE, AlphaBinderContract.CORE_OVERLAY_SERVICE)
             .apply {
                 if (cleaned != null) putExtra(AlphaBinderContract.EXTRA_PROMPT, cleaned)
-                if (cleaned == null && startVoice) putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+                if (cleaned == null && cleanWebUri == null && startVoice) putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+                if (cleanWebUri != null) putExtra(AlphaBinderContract.EXTRA_ASSIST_WEB_URI, cleanWebUri)
+                if (cleanWebTitle != null) putExtra(AlphaBinderContract.EXTRA_ASSIST_WEB_TITLE, cleanWebTitle)
+                if (cleanPkg != null) putExtra(AlphaBinderContract.EXTRA_ASSIST_PACKAGE, cleanPkg)
             }
     }
 
@@ -1161,10 +1209,37 @@ object AlphaCrossAppIntents {
         context: Context,
         initialPrompt: String? = null,
         startVoice: Boolean = false,
+        webUri: String? = null,
+        webTitle: String? = null,
+        sourcePackage: String? = null,
+        attachmentUris: List<android.net.Uri> = emptyList(),
+        attachmentMimeType: String? = null,
     ): Boolean {
-        val core = runCatching { context.startService(buildCoreAskAlphaIntent(initialPrompt, startVoice)) != null }.getOrDefault(false)
-        if (core) return true
-        for (spec in buildAskAlphaLaunchSpecs(initialPrompt, startVoice)) {
+        val resolvedPkg = sourcePackage?.trim()?.takeIf { it.isNotEmpty() } ?: context.packageName
+        if (attachmentUris.isEmpty()) {
+            val core = runCatching {
+                context.startService(
+                    buildCoreAskAlphaIntent(
+                        initialPrompt = initialPrompt,
+                        startVoice = startVoice,
+                        webUri = webUri,
+                        webTitle = webTitle,
+                        sourcePackage = resolvedPkg,
+                    ),
+                ) != null
+            }.getOrDefault(false)
+            if (core) return true
+        }
+        val uriStrings = attachmentUris.map { it.toString() }
+        for (spec in buildAskAlphaLaunchSpecs(
+            initialPrompt = initialPrompt,
+            startVoice = startVoice,
+            webUri = webUri,
+            webTitle = webTitle,
+            sourcePackage = resolvedPkg,
+            attachmentUriStrings = uriStrings,
+            attachmentMimeType = attachmentMimeType,
+        )) {
             val intent = Intent(spec.action).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 if (spec.initialPrompt != null) {
@@ -1172,6 +1247,31 @@ object AlphaCrossAppIntents {
                 }
                 if (spec.startVoice) {
                     putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+                }
+                if (spec.webUri != null) {
+                    putExtra(AlphaBinderContract.EXTRA_ASSIST_WEB_URI, spec.webUri)
+                }
+                if (spec.webTitle != null) {
+                    putExtra(AlphaBinderContract.EXTRA_ASSIST_WEB_TITLE, spec.webTitle)
+                }
+                if (spec.sourcePackage != null) {
+                    putExtra(AlphaBinderContract.EXTRA_ASSIST_PACKAGE, spec.sourcePackage)
+                }
+                if (attachmentUris.isNotEmpty()) {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    if (spec.attachmentMimeType != null) {
+                        type = spec.attachmentMimeType
+                    }
+                    if (attachmentUris.size == 1) {
+                        putExtra(Intent.EXTRA_STREAM, attachmentUris.first())
+                    } else {
+                        putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(attachmentUris))
+                    }
+                    val clip = android.content.ClipData.newRawUri("", attachmentUris.first())
+                    for (idx in 1 until attachmentUris.size) {
+                        clip.addItem(android.content.ClipData.Item(attachmentUris[idx]))
+                    }
+                    clipData = clip
                 }
             }
             val started = runCatching {

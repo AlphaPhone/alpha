@@ -933,4 +933,60 @@ class MessagesLogicTest {
         assertEquals("+14155550188", assembled[1].address)
         assertEquals("Second sender", assembled[1].body)
     }
+
+    @Test
+    fun smsPersistencePlannerResolvesRoleSmsWithoutLegacyFilterFailureAndBuildsSentInboxRecords() {
+        assertTrue(
+            SmsPersistencePlanner.resolveDefaultSmsApp(
+                sdkInt = 35,
+                isRoleSmsHeld = { true },
+                legacyDefaultSmsPackage = { throw SecurityException("AppsFilter blocked") },
+                ownPackageName = "ai.alphacompute.native.messages",
+            ),
+        )
+        assertFalse(
+            SmsPersistencePlanner.resolveDefaultSmsApp(
+                sdkInt = 35,
+                isRoleSmsHeld = { false },
+                legacyDefaultSmsPackage = { "com.other.sms" },
+                ownPackageName = "ai.alphacompute.native.messages",
+            ),
+        )
+        assertTrue(
+            SmsPersistencePlanner.resolveDefaultSmsApp(
+                sdkInt = 28,
+                isRoleSmsHeld = { false },
+                legacyDefaultSmsPackage = { "ai.alphacompute.native.messages" },
+                ownPackageName = "ai.alphacompute.native.messages",
+            ),
+        )
+
+        val sent = requireNotNull(
+            SmsPersistencePlanner.buildSentRecord(
+                destinationAddress = "+1 (415) 555-0199",
+                body = "  Reply from E2E  ",
+                nowEpochMs = 1_764_750_100_000L,
+            ),
+        )
+        assertEquals("+14155550199", sent.address)
+        assertEquals("Reply from E2E", sent.body)
+        assertEquals(SmsProviderMappers.MESSAGE_TYPE_SENT, sent.type)
+        assertEquals(1, sent.read)
+        assertEquals(1, sent.seen)
+        assertNull(SmsPersistencePlanner.buildSentRecord("12", "short", 1_764_750_100_000L))
+        assertNull(SmsPersistencePlanner.buildSentRecord("5550199", "   ", 1_764_750_100_000L))
+
+        val inbox = SmsPersistencePlanner.buildInboxRecords(
+            listOf(
+                IncomingSmsPart("5550199", "Hey from ", 1_764_750_200_000L),
+                IncomingSmsPart("5550199", "E2E test", 1_764_750_200_000L),
+            ),
+        )
+        assertEquals(1, inbox.size)
+        assertEquals("5550199", inbox[0].address)
+        assertEquals("Hey from E2E test", inbox[0].body)
+        assertEquals(SmsProviderMappers.MESSAGE_TYPE_INBOX, inbox[0].type)
+        assertEquals(0, inbox[0].read)
+        assertEquals(0, inbox[0].seen)
+    }
 }

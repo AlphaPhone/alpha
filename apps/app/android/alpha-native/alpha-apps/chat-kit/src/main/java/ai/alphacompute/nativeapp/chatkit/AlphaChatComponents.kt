@@ -8,7 +8,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -37,7 +36,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -73,6 +71,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
@@ -82,8 +81,8 @@ object AlphaInkTokens {
     val SurfaceElevated = Color(0xFF141414)
     val HairlineBorder = Color(0xFF262626)
     val InkPrimary = Color(0xFFFFFFFF)
-    val InkMuted = Color(0xFF8F8F8F)
-    val AccentLight = Color(0xFF8A93FF)
+    val InkMuted = Color(0xFF9A9A9A)
+    val AccentLight = Color(0xFFFFFFFF)
     val AccentElectric = Color(0xFF0000FF)
     val StatusOk = Color(0xFF05C853)
 }
@@ -104,9 +103,9 @@ fun HairlineCard(
 ) {
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(24.dp),
         color = containerColor,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
         tonalElevation = 0.dp,
     ) {
         content()
@@ -290,20 +289,21 @@ fun ChatListRow(
 fun CountBadgePill(
     text: String,
     modifier: Modifier = Modifier,
+    muted: Boolean = false,
 ) {
     Box(
         modifier = modifier
             .height(21.dp)
             .widthIn(min = 21.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary)
+            .background(if (muted) MaterialTheme.colorScheme.surfaceContainerHighest else AlphaInkTokens.AccentElectric)
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimary,
+            color = if (muted) MaterialTheme.colorScheme.onSurfaceVariant else Color.White,
             fontWeight = FontWeight.SemiBold,
         )
     }
@@ -356,16 +356,16 @@ fun ChatMessageBubble(
         Surface(
             shape = shape,
             color = if (fromMe) {
-                MaterialTheme.colorScheme.primary
+                AlphaInkTokens.AccentElectric
             } else {
                 MaterialTheme.colorScheme.surfaceContainerHigh
             },
             contentColor = if (fromMe) {
-                MaterialTheme.colorScheme.onPrimary
+                Color.White
             } else {
                 MaterialTheme.colorScheme.onSurface
             },
-            border = if (fromMe) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            border = null,
             modifier = Modifier
                 .widthIn(max = 304.dp)
                 .clip(shape)
@@ -403,7 +403,7 @@ fun ChatMessageBubble(
     }
 }
 
-internal val CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+internal val CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE = 96.dp
 
 @Composable
 fun ChatComposerBar(
@@ -415,13 +415,13 @@ fun ChatComposerBar(
     isDraftLoading: Boolean = false,
     isSending: Boolean = false,
     sendEnabled: Boolean = value.isNotBlank() && !isSending,
-    aiDraftLabel: String = "AI Draft Reply",
+    aiDraftLabel: String = "Draft Reply",
     modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.background,
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
@@ -429,45 +429,17 @@ fun ChatComposerBar(
             .padding(bottom = if (imeVisible) 0.dp else CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(thickness = 1.dp, color = MaterialTheme.colorScheme.outlineVariant)
+            HorizontalDivider(thickness = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.Bottom,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                if (onRequestAiDraft != null) {
-                    FilledIconButton(
-                        onClick = onRequestAiDraft,
-                        enabled = !isDraftLoading && !isSending,
-                        colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.primary,
-                        ),
-                        modifier = Modifier
-                            .size(44.dp)
-                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
-                    ) {
-                        if (isDraftLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Outlined.AutoAwesome,
-                                contentDescription = aiDraftLabel,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = CircleShape,
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 44.dp),
@@ -494,7 +466,7 @@ fun ChatComposerBar(
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
                                 onSend = {
@@ -509,8 +481,8 @@ fun ChatComposerBar(
                     onClick = onSend,
                     enabled = sendEnabled,
                     colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = AlphaInkTokens.AccentElectric,
+                        contentColor = Color.White,
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ),
@@ -520,7 +492,7 @@ fun ChatComposerBar(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = Color.White,
                         )
                     } else {
                         Icon(
@@ -773,28 +745,31 @@ fun EmptyCenterMessage(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 28.dp, vertical = 48.dp),
+            .padding(horizontal = 32.dp, vertical = 48.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(34.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(30.dp),
         )
         Text(
             text = title,
             style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurface,
+            textAlign = TextAlign.Center,
         )
         Text(
             text = subtitle,
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
         )
         if (action != null) {
-            Spacer(modifier = Modifier.height(6.dp))
+            Spacer(modifier = Modifier.height(8.dp))
             Row(content = action)
         }
     }

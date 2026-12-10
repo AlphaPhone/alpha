@@ -44,7 +44,10 @@ data class ScreenshotIntentPayload(
     val suggestedDisplayName: String?,
     val isScreenshotAction: Boolean,
     val blockedSelfCapture: Boolean,
-)
+) {
+    val allAttachmentUris: List<String>
+        get() = imageUris + nonImageUris
+}
 
 /**
  * Pure-Kotlin and Android codec aligned with `spec/app/assistant/attachments.md` and
@@ -168,7 +171,12 @@ object ScreenshotAttachmentCodec {
     ): ScreenshotIntentPayload? {
         val isScreenshotAction = action == ACTION_ADD_SCREENSHOT_TO_CHAT
         val isSendAction = action == "android.intent.action.SEND" || action == "android.intent.action.SEND_MULTIPLE"
-        if (!isScreenshotAction && !isSendAction) return null
+        val isAssistWithStreams = (
+            action == "ai.alphacompute.os.overlay.ASK_ALPHA" ||
+                action == "ai.alphacompute.alphaphone.TEXT_ASK" ||
+                action == "android.intent.action.ASSIST"
+            ) && streamUris.isNotEmpty()
+        if (!isScreenshotAction && !isSendAction && !isAssistWithStreams) return null
 
         val cleanSubject = subject?.trim().orEmpty()
         val cleanText = text?.trim().orEmpty()
@@ -200,7 +208,7 @@ object ScreenshotAttachmentCodec {
             }
         }
 
-        val draftText = if (isScreenshotAction || imageUris.isNotEmpty()) {
+        val draftText = if (isScreenshotAction || imageUris.isNotEmpty() || nonImageUris.isNotEmpty()) {
             cleanText
         } else {
             when {

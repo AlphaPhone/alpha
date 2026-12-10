@@ -235,7 +235,7 @@ class BinderResidentAgentClient(
         timeoutMs: Long,
     ): AgentHttpResult {
         if (!probe.isConnected && _connectionState.value.mode != TransportMode.BINDER_LIVE) {
-            return AgentHttpResult.Unreachable("Resident agent is not connected. Open Alpha Core to link.")
+            return AgentHttpResult.Unreachable("Alpha service is not connected.")
         }
         val frame = BrokerRequestFrame(
             callId = "$clientTag-${UUID.randomUUID().toString().take(8)}",
@@ -244,10 +244,9 @@ class BinderResidentAgentClient(
             bodyJson = bodyJson,
         )
         val response = runCatching { probe.request(frame, timeoutMs) }.getOrNull()
-            ?: return AgentHttpResult.Unreachable("Resident agent did not respond in time.")
+            ?: return AgentHttpResult.Unreachable("Alpha service did not respond in time.")
         if (response.errorCode != null) {
-            val detail = response.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Agent IPC error (${response.errorCode})"
+            val detail = humanizeTransportError(response.errorCode, response.errorMessage)
             return AgentHttpResult.Unreachable(detail)
         }
         val parsed = JsonParser.parseObjectOrNull(response.bodyJson)
@@ -256,10 +255,11 @@ class BinderResidentAgentClient(
             val code = nestedError?.nonBlankStringOrNull("code")
                 ?: parsed?.nonBlankStringOrNull("code")
                 ?: "HTTP_${response.status}"
-            val message = nestedError?.nonBlankStringOrNull("message")
+            val rawMessage = nestedError?.nonBlankStringOrNull("message")
                 ?: parsed?.nonBlankStringOrNull("message")
                 ?: parsed?.nonBlankStringOrNull("error")
-                ?: "Agent returned HTTP ${response.status}."
+                ?: "Request failed (${response.status})."
+            val message = humanizeTransportError(code, rawMessage)
             return AgentHttpResult.HttpError(response.status, code, message)
         }
         return AgentHttpResult.Success(
@@ -272,6 +272,24 @@ class BinderResidentAgentClient(
     companion object {
         const val PATH_REPLY_DRAFT = "/api/messages/reply-draft"
         private const val MAX_DRAFT_TAIL = 20
+        private val RAW_CODE_REGEX = Regex("^[A-Z0-9_:-]+$")
+
+        internal fun humanizeTransportError(code: String?, rawMessage: String?): String {
+            val trimmed = rawMessage?.trim().orEmpty()
+            val normalizedCode = (code ?: trimmed).trim().uppercase()
+            val isRawMachineCode = trimmed.isEmpty() || RAW_CODE_REGEX.matches(trimmed)
+            return when {
+                normalizedCode == "NOT_READY" || trimmed.equals("NOT_READY", ignoreCase = true) ->
+                    "Alpha service is still starting up. Try again in a moment."
+                normalizedCode in setOf("UNAVAILABLE", "DISCONNECTED", "SERVICE_UNAVAILABLE") && isRawMachineCode ->
+                    "Alpha service is not connected yet."
+                normalizedCode == "TIMEOUT" && isRawMachineCode ->
+                    "Alpha service did not respond in time."
+                isRawMachineCode ->
+                    "Could not reach Alpha right now. Try again in a moment."
+                else -> trimmed
+            }
+        }
 
         fun create(context: Context, clientTag: String): ResidentAgentClient =
             BinderResidentAgentClient(

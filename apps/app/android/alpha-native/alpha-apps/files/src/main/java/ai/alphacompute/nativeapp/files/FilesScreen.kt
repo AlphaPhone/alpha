@@ -1,19 +1,26 @@
 package ai.alphacompute.nativeapp.files
 
-import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
+import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import android.graphics.Bitmap
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -23,58 +30,68 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.InsertDriveFile
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.Archive
+import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.outlined.Archive
+import androidx.compose.material.icons.outlined.Delete
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Folder
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.PictureAsPdf
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.VideoFile
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
-import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.ChevronLeft
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.DocumentScanner
-import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.DriveFileRenameOutline
-import androidx.compose.material.icons.rounded.Folder
-import androidx.compose.material.icons.rounded.FolderOpen
-import androidx.compose.material.icons.rounded.History
-import androidx.compose.material.icons.rounded.Image
-import androidx.compose.material.icons.rounded.MoreVert
-import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Storage
-import androidx.compose.material.icons.rounded.VideoFile
+import androidx.compose.material.icons.rounded.Title
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -84,21 +101,102 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import kotlinx.coroutines.delay
 
 private val AlphaBlueFill = Color(0xFF0000FF)
-private val AlphaBlueAccent = Color(0xFF8A93FF)
+private val AlphaBlueOnFill = Color(0xFFFFFFFF)
+private val DockBottomClearance = 112.dp
+private const val DOT_SEP = " \u00b7 "
+private const val BREADCRUMB_CHEVRON = "\u203a"
+
+@Immutable
+private data class FilesPalette(
+    val isDark: Boolean,
+    val background: Color,
+    val foreground: Color,
+    val muted: Color,
+    val iconWell: Color,
+    val popover: Color,
+    val border: Color,
+    val progressTrack: Color,
+    val destructive: Color,
+    val paperBackground: Color,
+    val paperForeground: Color,
+    val paperMuted: Color,
+    val paperBorder: Color,
+)
+
+@Composable
+private fun rememberFilesPalette(): FilesPalette {
+    val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
+    val scheme = MaterialTheme.colorScheme
+    return remember(isDark, scheme) {
+        FilesPalette(
+            isDark = isDark,
+            background = scheme.surfaceContainerLowest,
+            foreground = scheme.onBackground,
+            muted = scheme.onSurfaceVariant,
+            iconWell = if (isDark) Color(0xFF1A1A1A) else Color(0xFFF3F3F3),
+            popover = if (isDark) Color(0xFF121212) else Color(0xFFFFFFFF),
+            border = scheme.outlineVariant,
+            progressTrack = if (isDark) Color(0xFF262626) else Color(0xFFE6E6E6),
+            destructive = scheme.error,
+            paperBackground = Color(0xFFFFFFFF),
+            paperForeground = Color(0xFF000000),
+            paperMuted = Color(0xFF666666),
+            paperBorder = Color(0xFFE3E3E3),
+        )
+    }
+}
+
+private data class SortFieldSpec(
+    val field: FileSortField,
+    val label: String,
+    val icon: ImageVector,
+)
+
+private val OgSortFields = listOf(
+    SortFieldSpec(FileSortField.NAME, "Name", Icons.Rounded.Title),
+    SortFieldSpec(FileSortField.DATE, "Date", Icons.Rounded.CalendarToday),
+    SortFieldSpec(FileSortField.SIZE, "Size", Icons.Outlined.Storage),
+)
+
+private data class CategorySpec(
+    val section: FilesSection,
+    val label: String,
+    val icon: ImageVector,
+)
+
+private val OgCategories = listOf(
+    CategorySpec(FilesSection.DOWNLOADS, "Downloads", Icons.Outlined.Download),
+    CategorySpec(FilesSection.IMAGES, "Images", Icons.Outlined.Image),
+    CategorySpec(FilesSection.VIDEOS, "Videos", Icons.Outlined.VideoFile),
+    CategorySpec(FilesSection.AUDIO, "Audio", Icons.Rounded.GraphicEq),
+    CategorySpec(FilesSection.DOCUMENTS, "Documents", Icons.Outlined.Description),
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -106,10 +204,14 @@ fun FilesScreen(
     uiState: FilesUiState,
     previewBitmap: Bitmap?,
     onSelectSection: (FilesSection) -> Unit,
+    onOpenAllFiles: () -> Unit,
+    onReturnHome: () -> Unit,
     onNavigateBreadcrumb: (String) -> Unit,
     onNavigateUp: () -> Unit,
     onSearchChange: (String) -> Unit,
     onSelectSort: (FileSortField) -> Unit,
+    onToggleLayout: () -> Unit,
+    onRefresh: () -> Unit,
     onClickEntry: (FileEntry) -> Unit,
     onOpenInfo: (FileEntry) -> Unit,
     onCloseInfo: () -> Unit,
@@ -126,6 +228,7 @@ fun FilesScreen(
     onConfirmDelete: (FileEntry) -> Unit,
     onDismissDelete: () -> Unit,
     onOpenNewFolder: () -> Unit,
+    onOpenNewFolderFromHome: () -> Unit,
     onConfirmNewFolder: (String) -> Unit,
     onDismissNewFolder: () -> Unit,
     onScanDocument: () -> Unit,
@@ -134,6 +237,10 @@ fun FilesScreen(
     onRequestMediaPermissions: () -> Unit,
     onDismissStatus: () -> Unit,
 ) {
+    val palette = rememberFilesPalette()
+    var filterBarOpen by remember { mutableStateOf(false) }
+    var toolsMenuOpen by remember { mutableStateOf(false) }
+
     LaunchedEffect(uiState.statusMessage) {
         if (uiState.statusMessage != null) {
             delay(2_200L)
@@ -141,392 +248,750 @@ fun FilesScreen(
         }
     }
 
+    LaunchedEffect(uiState.isHomeScreen, uiState.section, uiState.currentDirectoryPath) {
+        if (uiState.searchQuery.isEmpty()) {
+            filterBarOpen = false
+        }
+    }
+
     val preview = uiState.previewState
     if (preview != null) {
         QuickPreviewScreen(
+            palette = palette,
             previewState = preview,
             bitmap = previewBitmap,
             onClose = onClosePreview,
             onOpenExternal = { onOpenExternal(preview.entry) },
             onShare = { onShare(preview.entry) },
+            onOpenDetails = { onOpenInfo(preview.entry) },
+            onRequestRename = { onRequestRename(preview.entry) },
+            onRequestDelete = { onRequestDelete(preview.entry) },
             onStepPdfPage = onStepPdfPage,
             onCopyText = onCopyPreviewText,
+        )
+        RenderFilesDialogs(
+            palette = palette,
+            uiState = uiState,
+            onCloseInfo = onCloseInfo,
+            onPreviewEntry = onPreviewEntry,
+            onOpenExternal = onOpenExternal,
+            onShare = onShare,
+            onRequestRename = onRequestRename,
+            onConfirmRename = onConfirmRename,
+            onDismissRename = onDismissRename,
+            onRequestDelete = onRequestDelete,
+            onConfirmDelete = onConfirmDelete,
+            onDismissDelete = onDismissDelete,
+            onConfirmNewFolder = onConfirmNewFolder,
+            onDismissNewFolder = onDismissNewFolder,
         )
         return
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-    ) { innerPadding ->
+    val needsPermissionGate = !uiState.hasAllFilesAccess && !uiState.isOpenDocumentMode
+    val atHome = !needsPermissionGate &&
+        uiState.isHomeScreen &&
+        !uiState.isOpenDocumentMode &&
+        uiState.searchQuery.isBlank()
+    val showFilterInput = !needsPermissionGate && (filterBarOpen || uiState.searchQuery.isNotEmpty())
+    val inTrash = !atHome && uiState.section == FilesSection.TRASH
+    val headerTitle = when {
+        uiState.isOpenDocumentMode -> "Select a file"
+        needsPermissionGate || atHome -> "Files"
+        uiState.section == FilesSection.BROWSE -> {
+            if (uiState.breadcrumbs.size <= 1) "All files" else uiState.breadcrumbs.last().label
+        }
+        else -> uiState.section.label
+    }
+
+    Surface(
+        color = palette.background,
+        modifier = Modifier.fillMaxSize(),
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .statusBarsPadding()
-                .navigationBarsPadding(),
+                .statusBarsPadding(),
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
-                ) {
+            FilesTopHeader(
+                palette = palette,
+                title = headerTitle,
+                isTopLevel = needsPermissionGate || atHome,
+                showTrailingControls = !needsPermissionGate,
+                isTrash = inTrash,
+                onBack = {
                     if (uiState.canNavigateUp) {
-                        IconButton(onClick = onNavigateUp) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                contentDescription = FILES_UP_FOLDER_LABEL,
-                                tint = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
+                        onNavigateUp()
+                    } else {
+                        onReturnHome()
                     }
-                    Text(
-                        text = if (uiState.isOpenDocumentMode) "Select a file" else "Files",
-                        style = MaterialTheme.typography.headlineSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
+                },
+                onRefresh = onRefresh,
+                toolsMenuOpen = toolsMenuOpen,
+                onToolsMenuOpenChange = { toolsMenuOpen = it },
+                toolsMenuContent = {
+                    FilesOptionsMenu(
+                        palette = palette,
+                        expanded = toolsMenuOpen,
+                        onDismiss = { toolsMenuOpen = false },
+                        atTop = atHome,
+                        uiState = uiState,
+                        onScanDocument = {
+                            toolsMenuOpen = false
+                            onScanDocument()
+                        },
+                        onOpenDocumentPicker = {
+                            toolsMenuOpen = false
+                            onOpenSafPicker()
+                        },
+                        onNewFolder = {
+                            toolsMenuOpen = false
+                            if (atHome) onOpenNewFolderFromHome() else onOpenNewFolder()
+                        },
+                        onToggleLayout = {
+                            toolsMenuOpen = false
+                            onToggleLayout()
+                        },
+                        onSelectSort = { field ->
+                            toolsMenuOpen = false
+                            onSelectSort(field)
+                        },
+                        onOpenFilter = {
+                            toolsMenuOpen = false
+                            filterBarOpen = true
+                        },
                     )
-                }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (uiState.section == FilesSection.BROWSE && uiState.hasAllFilesAccess) {
-                        Surface(
-                            onClick = onOpenNewFolder,
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.surfaceContainer,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.size(44.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Rounded.CreateNewFolder,
-                                    contentDescription = FILES_NEW_FOLDER_LABEL,
-                                    tint = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.size(20.dp),
-                                )
-                            }
-                        }
-                    }
-                    if (!uiState.isOpenDocumentMode) {
-                        Surface(
-                            onClick = onScanDocument,
-                            shape = CircleShape,
-                            color = AlphaBlueFill,
-                            modifier = Modifier.height(44.dp),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.DocumentScanner,
-                                    contentDescription = FILES_SCAN_DOCUMENT_LABEL,
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                                Text(
-                                    text = "Scan",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = Color.White,
-                                )
-                            }
-                        }
-                    }
-                    Surface(
-                        onClick = onOpenSafPicker,
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.height(44.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.FolderOpen,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Text(
-                                text = "SAF",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                    }
-                }
-            }
-
-            MaterialPillSearchBar(
-                query = uiState.searchQuery,
-                onQueryChange = onSearchChange,
-                placeholder = FILES_SEARCH_LABEL,
-                modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                },
             )
 
-            Spacer(modifier = Modifier.height(8.dp))
+            if (needsPermissionGate) {
+                PermissionGateContent(
+                    palette = palette,
+                    onAllow = onRequestAllFilesAccess,
+                )
+            } else {
+                if (!atHome && uiState.section == FilesSection.BROWSE && uiState.breadcrumbs.isNotEmpty()) {
+                    FilesBreadcrumbTrail(
+                        palette = palette,
+                        breadcrumbs = uiState.breadcrumbs,
+                        onSelectBreadcrumb = onNavigateBreadcrumb,
+                    )
+                }
 
-            LazyRow(
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                items(FilesSection.entries) { section ->
-                    val selected = uiState.section == section
-                    Surface(
-                        onClick = { onSelectSection(section) },
-                        shape = CircleShape,
-                        color = if (selected) {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
+                if (showFilterInput) {
+                    FilesFilterField(
+                        palette = palette,
+                        query = uiState.searchQuery,
+                        onQueryChange = onSearchChange,
+                        onClose = {
+                            onSearchChange("")
+                            filterBarOpen = false
                         },
-                        border = BorderStroke(
-                            1.dp,
-                            if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                        ),
-                        modifier = Modifier.height(40.dp),
+                    )
+                }
+
+                uiState.statusMessage?.let { status ->
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 20.dp, vertical = 4.dp),
                     ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = palette.iconWell,
+                            border = BorderStroke(1.dp, palette.border),
+                        ) {
+                            Text(
+                                text = status,
+                                color = palette.foreground,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
+                            )
+                        }
+                    }
+                }
+
+                if (atHome) {
+                    FilesHomeContent(
+                        palette = palette,
+                        uiState = uiState,
+                        onOpenAllFiles = onOpenAllFiles,
+                        onSelectSection = onSelectSection,
+                        onClickRecent = onClickEntry,
+                        onOpenRecentInfo = onOpenInfo,
+                    )
+                } else {
+                    FilesDirectoryContent(
+                        palette = palette,
+                        uiState = uiState,
+                        onClickEntry = onClickEntry,
+                        onOpenInfo = onOpenInfo,
+                    )
+                }
+            }
+        }
+    }
+
+    RenderFilesDialogs(
+        palette = palette,
+        uiState = uiState,
+        onCloseInfo = onCloseInfo,
+        onPreviewEntry = onPreviewEntry,
+        onOpenExternal = onOpenExternal,
+        onShare = onShare,
+        onRequestRename = onRequestRename,
+        onConfirmRename = onConfirmRename,
+        onDismissRename = onDismissRename,
+        onRequestDelete = onRequestDelete,
+        onConfirmDelete = onConfirmDelete,
+        onDismissDelete = onDismissDelete,
+        onConfirmNewFolder = onConfirmNewFolder,
+        onDismissNewFolder = onDismissNewFolder,
+    )
+}
+
+@Composable
+private fun FilesTopHeader(
+    palette: FilesPalette,
+    title: String,
+    isTopLevel: Boolean,
+    showTrailingControls: Boolean,
+    isTrash: Boolean,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    toolsMenuOpen: Boolean,
+    onToolsMenuOpenChange: (Boolean) -> Unit,
+    toolsMenuContent: @Composable () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp)
+            .defaultMinSize(minHeight = 56.dp)
+            .padding(
+                start = if (isTopLevel) 20.dp else 4.dp,
+                end = 8.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (!isTopLevel) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.size(48.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ChevronLeft,
+                    contentDescription = FILES_UP_FOLDER_LABEL,
+                    tint = palette.foreground,
+                    modifier = Modifier.size(26.dp),
+                )
+            }
+        }
+
+        Text(
+            text = title,
+            color = palette.foreground,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Light,
+            fontSize = if (isTopLevel) 32.sp else 26.sp,
+            lineHeight = if (isTopLevel) 36.sp else 30.sp,
+            letterSpacing = if (isTopLevel) (-0.32).sp else (-0.26).sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(start = if (isTopLevel) 0.dp else 4.dp),
+        )
+
+        if (showTrailingControls) {
+            if (isTrash) {
+                IconButton(
+                    onClick = onRefresh,
+                    modifier = Modifier.size(48.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = "Refresh",
+                        tint = palette.foreground,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
+            } else {
+                Box {
+                    IconButton(
+                        onClick = { onToolsMenuOpenChange(true) },
+                        modifier = Modifier.size(48.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = if (isTopLevel) "Files tools" else "Files options",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                    toolsMenuContent()
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilesOptionsMenu(
+    palette: FilesPalette,
+    expanded: Boolean,
+    onDismiss: () -> Unit,
+    atTop: Boolean,
+    uiState: FilesUiState,
+    onScanDocument: () -> Unit,
+    onOpenDocumentPicker: () -> Unit,
+    onNewFolder: () -> Unit,
+    onToggleLayout: () -> Unit,
+    onSelectSort: (FileSortField) -> Unit,
+    onOpenFilter: () -> Unit,
+) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = palette.popover,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, palette.border),
+        tonalElevation = 0.dp,
+        shadowElevation = 12.dp,
+        modifier = Modifier.width(216.dp),
+    ) {
+        if (atTop) {
+            if (!uiState.isOpenDocumentMode) {
+                FilesMenuActionRow(
+                    palette = palette,
+                    label = FILES_SCAN_DOCUMENT_LABEL,
+                    icon = null,
+                    onClick = onScanDocument,
+                )
+            }
+            FilesMenuActionRow(
+                palette = palette,
+                label = "Open a file",
+                icon = null,
+                onClick = onOpenDocumentPicker,
+            )
+            if (uiState.hasAllFilesAccess) {
+                FilesMenuActionRow(
+                    palette = palette,
+                    label = FILES_NEW_FOLDER_LABEL,
+                    icon = null,
+                    onClick = onNewFolder,
+                )
+            }
+            FilesMenuActionRow(
+                palette = palette,
+                label = "Filter files",
+                icon = null,
+                onClick = onOpenFilter,
+            )
+        } else {
+            if (uiState.section == FilesSection.BROWSE && uiState.hasAllFilesAccess) {
+                FilesMenuActionRow(
+                    palette = palette,
+                    label = FILES_NEW_FOLDER_LABEL,
+                    icon = Icons.Rounded.Add,
+                    onClick = onNewFolder,
+                )
+            }
+            val isGrid = uiState.layoutMode == FilesLayoutMode.GRID
+            FilesMenuActionRow(
+                palette = palette,
+                label = if (isGrid) "List view" else "Grid view",
+                icon = if (isGrid) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
+                onClick = onToggleLayout,
+            )
+            HorizontalDivider(
+                color = palette.border,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+            OgSortFields.forEach { spec ->
+                val selected = uiState.sortField == spec.field
+                DropdownMenuItem(
+                    onClick = { onSelectSort(spec.field) },
+                    text = {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth(),
                         ) {
                             Icon(
-                                imageVector = sectionIcon(section),
+                                imageVector = spec.icon,
                                 contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(16.dp),
+                                tint = palette.foreground,
+                                modifier = Modifier.size(19.dp),
                             )
+                            Spacer(modifier = Modifier.width(12.dp))
                             Text(
-                                text = section.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (selected) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                                text = spec.label,
+                                color = palette.foreground,
+                                fontSize = 15.sp,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                modifier = Modifier.weight(1f),
                             )
-                        }
-                    }
-                }
-            }
-
-            if (uiState.section == FilesSection.BROWSE) {
-                Spacer(modifier = Modifier.height(10.dp))
-                BreadcrumbBar(
-                    breadcrumbs = uiState.breadcrumbs,
-                    onSelectBreadcrumb = onNavigateBreadcrumb,
-                )
-                uiState.storageSummary?.let { summary ->
-                    StorageBarCard(
-                        summary = summary,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-                if (!uiState.hasAllFilesAccess) {
-                    StoragePermissionCard(
-                        onGrantAllFiles = onRequestAllFilesAccess,
-                        onOpenSafPicker = onOpenSafPicker,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
-                    )
-                }
-            } else if (!uiState.hasMediaPermissions && !uiState.hasAllFilesAccess) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = "Grant storage access to index media and documents",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = onRequestMediaPermissions) {
-                            Text("Allow", color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(
-                    text = "${uiState.visibleEntries.size} items",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    for (sortField in FileSortField.entries) {
-                        val active = uiState.sortField == sortField
-                        Surface(
-                            onClick = { onSelectSort(sortField) },
-                            shape = CircleShape,
-                            color = if (active) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
-                            border = BorderStroke(
-                                1.dp,
-                                if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
-                            ),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp),
-                            ) {
-                                Text(
-                                    text = sortField.label,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                if (active) {
+                            if (selected) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(AlphaBlueFill),
+                                    contentAlignment = Alignment.Center,
+                                ) {
                                     Icon(
                                         imageVector = if (uiState.sortDirection == SortDirection.ASC) {
                                             Icons.Rounded.ArrowUpward
                                         } else {
                                             Icons.Rounded.ArrowDownward
                                         },
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        contentDescription = if (uiState.sortDirection == SortDirection.ASC) {
+                                            "Ascending"
+                                        } else {
+                                            "Descending"
+                                        },
+                                        tint = AlphaBlueOnFill,
                                         modifier = Modifier.size(13.dp),
                                     )
                                 }
                             }
                         }
-                    }
-                }
+                    },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+                )
             }
-
-            uiState.statusMessage?.let { status ->
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.surfaceContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-                ) {
-                    Text(
-                        text = status,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    )
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            when {
-                uiState.isLoading && uiState.entries.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                uiState.visibleEntries.isEmpty() -> {
-                    FilesEmptyView(
-                        section = uiState.section,
-                        hasSearch = uiState.searchQuery.isNotBlank(),
-                        onScanDocument = onScanDocument,
-                        onOpenSafPicker = onOpenSafPicker,
-                    )
-                }
-                else -> {
-                    LazyColumn(
-                        modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp),
-                    ) {
-                        items(uiState.visibleEntries, key = { it.id }) { entry ->
-                            FileRow(
-                                entry = entry,
-                                onClick = { onClickEntry(entry) },
-                                onOpenInfo = { onOpenInfo(entry) },
-                            )
-                            HorizontalDivider(
-                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                modifier = Modifier.padding(start = 72.dp),
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    uiState.selectedInfoEntry?.let { infoEntry ->
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = onCloseInfo,
-            sheetState = sheetState,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-        ) {
-            FileInfoSheetContent(
-                entry = infoEntry,
-                onPreview = { onPreviewEntry(infoEntry) },
-                onOpenExternal = { onOpenExternal(infoEntry) },
-                onShare = { onShare(infoEntry) },
-                onRename = { onRequestRename(infoEntry) },
-                onDelete = { onRequestDelete(infoEntry) },
+            HorizontalDivider(
+                color = palette.border,
+                modifier = Modifier.padding(vertical = 4.dp),
+            )
+            FilesMenuActionRow(
+                palette = palette,
+                label = "Filter files",
+                icon = Icons.Rounded.Search,
+                onClick = onOpenFilter,
             )
         }
-    }
-
-    uiState.renameTarget?.let { target ->
-        RenameEntryDialog(
-            entry = target,
-            onConfirm = { newName -> onConfirmRename(target, newName) },
-            onDismiss = onDismissRename,
-        )
-    }
-
-    uiState.deleteTarget?.let { target ->
-        AlertDialog(
-            onDismissRequest = onDismissDelete,
-            containerColor = MaterialTheme.colorScheme.surfaceContainer,
-            titleContentColor = MaterialTheme.colorScheme.onSurface,
-            textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-            title = { Text("Delete ${if (target.isDirectory) "folder" else "file"}?") },
-            text = { Text("Remove \"${target.name}\" permanently from storage?") },
-            confirmButton = {
-                TextButton(onClick = { onConfirmDelete(target) }) {
-                    Text("Delete", color = MaterialTheme.colorScheme.error)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = onDismissDelete) {
-                    Text("Cancel")
-                }
-            },
-        )
-    }
-
-    if (uiState.isNewFolderDialogOpen) {
-        NewFolderDialog(
-            onConfirm = onConfirmNewFolder,
-            onDismiss = onDismissNewFolder,
-        )
     }
 }
 
 @Composable
-private fun BreadcrumbBar(
+private fun FilesMenuActionRow(
+    palette: FilesPalette,
+    label: String,
+    icon: ImageVector?,
+    destructive: Boolean = false,
+    onClick: () -> Unit,
+) {
+    val tint = if (destructive) palette.destructive else palette.foreground
+    DropdownMenuItem(
+        onClick = onClick,
+        leadingIcon = if (icon != null) {
+            {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        } else {
+            null
+        },
+        text = {
+            Text(
+                text = label,
+                color = tint,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Normal,
+            )
+        },
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+    )
+}
+
+@Composable
+private fun PermissionGateContent(
+    palette: FilesPalette,
+    onAllow: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp)
+            .padding(top = 96.dp, bottom = DockBottomClearance),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        FolderLockIcon(
+            tint = palette.muted,
+            modifier = Modifier.size(44.dp),
+        )
+        Spacer(modifier = Modifier.height(14.dp))
+        Text(
+            text = "Allow all files access",
+            color = palette.muted,
+            fontSize = 15.sp,
+            lineHeight = 20.sp,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(modifier = Modifier.height(18.dp))
+        Button(
+            onClick = onAllow,
+            shape = CircleShape,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = AlphaBlueFill,
+                contentColor = AlphaBlueOnFill,
+            ),
+            contentPadding = PaddingValues(horizontal = 26.dp, vertical = 12.dp),
+            modifier = Modifier.height(48.dp),
+        ) {
+            Text(
+                text = "Allow",
+                fontSize = 15.sp,
+                fontWeight = FontWeight.SemiBold,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FolderLockIcon(
+    tint: Color,
+    modifier: Modifier = Modifier,
+) {
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val sx = w / 24f
+        val sy = h / 24f
+        val stroke = Stroke(
+            width = 1.9f * sx,
+            cap = StrokeCap.Round,
+            join = StrokeJoin.Round,
+        )
+
+        val folderPath = Path().apply {
+            moveTo(10f * sx, 20f * sy)
+            lineTo(4f * sx, 20f * sy)
+            cubicTo(2.9f * sx, 20f * sy, 2f * sx, 19.1f * sy, 2f * sx, 18f * sy)
+            lineTo(2f * sx, 6f * sy)
+            cubicTo(2f * sx, 4.9f * sy, 2.9f * sx, 4f * sy, 4f * sx, 4f * sy)
+            lineTo(7.9f * sx, 4f * sy)
+            cubicTo(8.57f * sx, 4f * sy, 9.2f * sx, 4.33f * sy, 9.57f * sx, 4.89f * sy)
+            lineTo(10.43f * sx, 6.11f * sy)
+            cubicTo(10.8f * sx, 6.67f * sy, 11.43f * sx, 7f * sy, 12.1f * sx, 7f * sy)
+            lineTo(20f * sx, 7f * sy)
+            cubicTo(21.1f * sx, 7f * sy, 22f * sx, 7.9f * sy, 22f * sx, 9f * sy)
+            lineTo(22f * sx, 11.5f * sy)
+        }
+        drawPath(path = folderPath, color = tint, style = stroke)
+
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(14f * sx, 16f * sy),
+            size = Size(8f * sx, 5f * sy),
+            cornerRadius = CornerRadius(1.2f * sx, 1.2f * sy),
+            style = stroke,
+        )
+
+        val shacklePath = Path().apply {
+            moveTo(16f * sx, 16f * sy)
+            lineTo(16f * sx, 14f * sy)
+            cubicTo(16f * sx, 12.9f * sy, 16.9f * sx, 12f * sy, 18f * sx, 12f * sy)
+            cubicTo(19.1f * sx, 12f * sy, 20f * sx, 12.9f * sy, 20f * sx, 14f * sy)
+            lineTo(20f * sx, 16f * sy)
+        }
+        drawPath(path = shacklePath, color = tint, style = stroke)
+    }
+}
+
+@Composable
+private fun FilesHomeContent(
+    palette: FilesPalette,
+    uiState: FilesUiState,
+    onOpenAllFiles: () -> Unit,
+    onSelectSection: (FilesSection) -> Unit,
+    onClickRecent: (FileEntry) -> Unit,
+    onOpenRecentInfo: (FileEntry) -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(top = 4.dp, bottom = DockBottomClearance),
+    ) {
+        item(key = "place:all-files") {
+            FilesPlaceRow(
+                palette = palette,
+                name = "All files",
+                icon = Icons.Outlined.Folder,
+                count = null,
+                onClick = onOpenAllFiles,
+            )
+        }
+
+        items(OgCategories, key = { "cat:${it.section.wireId}" }) { category ->
+            val count = uiState.categoryCounts[category.section]
+            FilesPlaceRow(
+                palette = palette,
+                name = category.label,
+                icon = category.icon,
+                count = count?.toString(),
+                onClick = { onSelectSection(category.section) },
+            )
+        }
+
+        item(key = "heading:storage") {
+            FilesSectionHeading(palette = palette, text = "Storage")
+        }
+
+        item(key = "place:storage") {
+            val summary = uiState.storageSummary
+            FilesPlaceRow(
+                palette = palette,
+                name = "Internal storage",
+                icon = Icons.Outlined.Storage,
+                detail = summary?.let { FilesOrganizer.formatFreeSpace(it) },
+                progressFraction = summary?.usedFraction,
+                count = null,
+                onClick = onOpenAllFiles,
+            )
+        }
+
+        item(key = "place:trash") {
+            FilesPlaceRow(
+                palette = palette,
+                name = "Trash",
+                icon = Icons.Outlined.Delete,
+                count = uiState.trashCount.takeIf { it > 0 }?.toString(),
+                onClick = { onSelectSection(FilesSection.TRASH) },
+            )
+        }
+
+        if (uiState.recentFiles.isNotEmpty()) {
+            item(key = "heading:recent") {
+                FilesSectionHeading(palette = palette, text = "Recent")
+            }
+            items(uiState.recentFiles, key = { "recent:${it.id}" }) { entry ->
+                FilesItemRow(
+                    palette = palette,
+                    entry = entry,
+                    placeProportions = true,
+                    onClick = { onClickRecent(entry) },
+                    onOpenInfo = { onOpenRecentInfo(entry) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilesSectionHeading(
+    palette: FilesPalette,
+    text: String,
+) {
+    Text(
+        text = text,
+        color = palette.muted,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = 0.sp,
+        modifier = Modifier.padding(start = 18.dp, end = 18.dp, top = 16.dp, bottom = 4.dp),
+    )
+}
+
+@Composable
+private fun FilesPlaceRow(
+    palette: FilesPalette,
+    name: String,
+    icon: ImageVector,
+    detail: String? = null,
+    progressFraction: Float? = null,
+    count: String? = null,
+    onClick: () -> Unit,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .clickable(onClick = onClick)
+            .defaultMinSize(minHeight = 60.dp)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.iconWell),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = palette.foreground,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.width(14.dp))
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = name,
+                color = palette.foreground,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 20.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (detail != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = detail,
+                    color = palette.muted,
+                    fontSize = 13.sp,
+                    lineHeight = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (progressFraction != null) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(CircleShape)
+                        .background(palette.progressTrack),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction.coerceIn(0f, 1f))
+                            .height(6.dp)
+                            .clip(CircleShape)
+                            .background(AlphaBlueFill),
+                    )
+                }
+            }
+        }
+
+        if (count != null) {
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = count,
+                color = palette.muted,
+                fontSize = 14.sp,
+                lineHeight = 18.sp,
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilesBreadcrumbTrail(
+    palette: FilesPalette,
     breadcrumbs: List<BreadcrumbItem>,
     onSelectBreadcrumb: (String) -> Unit,
 ) {
@@ -534,533 +999,905 @@ private fun BreadcrumbBar(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp),
+            .padding(horizontal = 20.dp, vertical = 2.dp)
+            .padding(bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         breadcrumbs.forEachIndexed { index, crumb ->
             val isLast = index == breadcrumbs.lastIndex
-            Surface(
-                onClick = { if (!isLast) onSelectBreadcrumb(crumb.path) },
-                shape = RoundedCornerShape(8.dp),
-                color = if (isLast) MaterialTheme.colorScheme.surfaceContainerHigh else Color.Transparent,
-            ) {
+            if (isLast) {
                 Text(
                     text = crumb.label,
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (isLast) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                    color = palette.foreground,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.padding(vertical = 6.dp),
                 )
-            }
-            if (!isLast) {
-                Icon(
-                    imageVector = Icons.Rounded.ChevronRight,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun StorageBarCard(
-    summary: StorageSummary,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            } else {
                 Text(
-                    text = "Internal storage",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = crumb.label,
+                    color = palette.muted,
+                    fontSize = 13.sp,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onSelectBreadcrumb(crumb.path) }
+                        .padding(horizontal = 2.dp, vertical = 6.dp),
                 )
                 Text(
-                    text = "${FilesOrganizer.formatSize(summary.usedBytes)} / ${FilesOrganizer.formatSize(summary.totalBytes)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = " $BREADCRUMB_CHEVRON ",
+                    color = palette.muted,
+                    fontSize = 13.sp,
                 )
             }
-            LinearProgressIndicator(
-                progress = { summary.usedFraction },
-                color = AlphaBlueAccent,
-                trackColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(6.dp)
-                    .clip(CircleShape),
-            )
         }
     }
 }
 
 @Composable
-private fun StoragePermissionCard(
-    onGrantAllFiles: () -> Unit,
-    onOpenSafPicker: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-    ) {
-        Column(
-            modifier = Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            Text(
-                text = "Full directory browsing requires All Files Access, or use the system SAF picker to open any document.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = onGrantAllFiles,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = AlphaBlueFill,
-                        contentColor = Color.White,
-                    ),
-                    shape = CircleShape,
-                ) {
-                    Text("Grant All Files")
-                }
-                OutlinedButton(
-                    onClick = onOpenSafPicker,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    shape = CircleShape,
-                ) {
-                    Text("SAF Picker", color = MaterialTheme.colorScheme.onSurface)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun FileRow(
-    entry: FileEntry,
-    onClick: () -> Unit,
-    onOpenInfo: () -> Unit,
+private fun FilesFilterField(
+    palette: FilesPalette,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    onClose: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 11.dp),
+            .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Surface(
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .height(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.iconWell)
+                .border(1.dp, palette.border, RoundedCornerShape(12.dp))
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Search,
+                contentDescription = null,
+                tint = palette.muted,
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (query.isEmpty()) {
+                    Text(
+                        text = FILES_SEARCH_LABEL,
+                        color = palette.muted,
+                        fontSize = 15.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        color = palette.foreground,
+                        fontSize = 15.sp,
+                    ),
+                    cursorBrush = SolidColor(palette.foreground),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(onSearch = {}),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Clear filter",
+                        tint = palette.muted,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        }
+        IconButton(
+            onClick = onClose,
             modifier = Modifier.size(44.dp),
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = fileKindIcon(entry.kind),
-                    contentDescription = entry.kind.label,
-                    tint = if (entry.isDirectory || entry.kind == FileKind.PDF) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    },
-                    modifier = Modifier.size(22.dp),
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Close filter",
+                tint = palette.muted,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun FilesDirectoryContent(
+    palette: FilesPalette,
+    uiState: FilesUiState,
+    onClickEntry: (FileEntry) -> Unit,
+    onOpenInfo: (FileEntry) -> Unit,
+) {
+    when {
+        uiState.isLoading && uiState.entries.isEmpty() -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(bottom = DockBottomClearance),
+                contentAlignment = Alignment.Center,
+            ) {
+                CircularProgressIndicator(
+                    color = AlphaBlueFill,
+                    strokeWidth = 2.5.dp,
+                    modifier = Modifier.size(28.dp),
                 )
             }
         }
+        uiState.visibleEntries.isEmpty() -> {
+            FilesEmptyState(
+                palette = palette,
+                section = uiState.section,
+                hasSearch = uiState.searchQuery.isNotBlank(),
+            )
+        }
+        uiState.layoutMode == FilesLayoutMode.GRID -> {
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(3),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 12.dp,
+                    end = 12.dp,
+                    top = 6.dp,
+                    bottom = DockBottomClearance,
+                ),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items(uiState.visibleEntries, key = { it.id }) { entry ->
+                    FilesGridTile(
+                        palette = palette,
+                        entry = entry,
+                        onClick = { onClickEntry(entry) },
+                        onLongClick = { onOpenInfo(entry) },
+                    )
+                }
+            }
+        }
+        else -> {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(top = 4.dp, bottom = DockBottomClearance),
+            ) {
+                items(uiState.visibleEntries, key = { it.id }) { entry ->
+                    FilesItemRow(
+                        palette = palette,
+                        entry = entry,
+                        placeProportions = false,
+                        onClick = { onClickEntry(entry) },
+                        onOpenInfo = { onOpenInfo(entry) },
+                    )
+                }
+            }
+        }
+    }
+}
 
-        Spacer(modifier = Modifier.width(12.dp))
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FilesItemRow(
+    palette: FilesPalette,
+    entry: FileEntry,
+    placeProportions: Boolean,
+    onClick: () -> Unit,
+    onOpenInfo: () -> Unit,
+) {
+    val meta = if (entry.isDirectory) {
+        entry.childCount?.let { count ->
+            if (count == 1) "1 item" else "$count items"
+        } ?: "Folder"
+    } else {
+        "${FilesOrganizer.formatSize(entry.sizeBytes)}$DOT_SEP${FilesOrganizer.formatDate(entry.lastModifiedMs)}"
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 8.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onOpenInfo,
+            )
+            .defaultMinSize(minHeight = 60.dp)
+            .padding(
+                start = 10.dp,
+                end = 4.dp,
+                top = if (placeProportions) 8.dp else 10.dp,
+                bottom = if (placeProportions) 8.dp else 10.dp,
+            ),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.iconWell),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = fileKindIcon(entry.kind),
+                contentDescription = entry.kind.label,
+                tint = palette.foreground,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+
+        Spacer(modifier = Modifier.width(14.dp))
 
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = entry.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onSurface,
+                color = palette.foreground,
+                fontSize = if (placeProportions) 16.sp else 15.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 19.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
-            val meta = if (entry.isDirectory) {
-                val countLabel = entry.childCount?.let { count ->
-                    if (count == 1) "1 item" else "$count items"
-                } ?: "Folder"
-                "$countLabel  |  ${FilesOrganizer.formatDate(entry.lastModifiedMs)}"
-            } else {
-                "${FilesOrganizer.formatSize(entry.sizeBytes)}  |  ${FilesOrganizer.formatDate(entry.lastModifiedMs)}"
-            }
             Text(
                 text = meta,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = palette.muted,
+                fontSize = 13.sp,
+                lineHeight = 16.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
         }
 
-        IconButton(onClick = onOpenInfo) {
+        IconButton(
+            onClick = onOpenInfo,
+            modifier = Modifier.size(44.dp),
+        ) {
             Icon(
-                imageVector = Icons.Rounded.MoreVert,
-                contentDescription = "File info",
-                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                imageVector = Icons.Rounded.MoreHoriz,
+                contentDescription = "File details",
+                tint = palette.muted,
+                modifier = Modifier.size(20.dp),
             )
         }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FilesGridTile(
+    palette: FilesPalette,
+    entry: FileEntry,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick,
+            )
+            .padding(4.dp),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(12.dp))
+                .background(palette.iconWell),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = fileKindIcon(entry.kind),
+                contentDescription = entry.kind.label,
+                tint = palette.foreground,
+                modifier = Modifier.size(28.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = entry.name,
+            color = palette.foreground,
+            fontSize = 13.sp,
+            lineHeight = 17.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(horizontal = 2.dp),
+        )
+    }
+}
+
+@Composable
+private fun FilesEmptyState(
+    palette: FilesPalette,
+    section: FilesSection,
+    hasSearch: Boolean,
+) {
+    val icon = when {
+        hasSearch -> Icons.Rounded.Search
+        section == FilesSection.TRASH -> Icons.Outlined.Delete
+        section == FilesSection.DOWNLOADS -> Icons.Outlined.Download
+        section == FilesSection.IMAGES -> Icons.Outlined.Image
+        section == FilesSection.VIDEOS -> Icons.Outlined.VideoFile
+        section == FilesSection.AUDIO -> Icons.Rounded.GraphicEq
+        section == FilesSection.DOCUMENTS -> Icons.Outlined.Description
+        else -> Icons.Outlined.Folder
+    }
+    val label = when {
+        hasSearch -> "No matches"
+        section == FilesSection.TRASH -> "Trash is empty"
+        section == FilesSection.BROWSE -> "Empty folder"
+        else -> "No ${section.label.lowercase()}"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 32.dp)
+            .padding(top = 96.dp, bottom = DockBottomClearance),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = palette.muted,
+            modifier = Modifier.size(44.dp),
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Text(
+            text = label,
+            color = palette.muted,
+            fontSize = 15.sp,
+            textAlign = TextAlign.Center,
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun RenderFilesDialogs(
+    palette: FilesPalette,
+    uiState: FilesUiState,
+    onCloseInfo: () -> Unit,
+    onPreviewEntry: (FileEntry) -> Unit,
+    onOpenExternal: (FileEntry) -> Unit,
+    onShare: (FileEntry) -> Unit,
+    onRequestRename: (FileEntry) -> Unit,
+    onConfirmRename: (FileEntry, String) -> Unit,
+    onDismissRename: () -> Unit,
+    onRequestDelete: (FileEntry) -> Unit,
+    onConfirmDelete: (FileEntry) -> Unit,
+    onDismissDelete: () -> Unit,
+    onConfirmNewFolder: (String) -> Unit,
+    onDismissNewFolder: () -> Unit,
+) {
+    uiState.selectedInfoEntry?.let { infoEntry ->
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onCloseInfo,
+            sheetState = sheetState,
+            containerColor = palette.popover,
+            contentColor = palette.foreground,
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+        ) {
+            FileInfoSheetContent(
+                palette = palette,
+                entry = infoEntry,
+                rootPath = uiState.rootPath,
+                isAlreadyPreviewing = uiState.previewState?.entry?.id == infoEntry.id,
+                onPreview = { onPreviewEntry(infoEntry) },
+                onOpenExternal = { onOpenExternal(infoEntry) },
+                onShare = { onShare(infoEntry) },
+                onRename = { onRequestRename(infoEntry) },
+                onDelete = { onRequestDelete(infoEntry) },
+                onClose = onCloseInfo,
+            )
+        }
+    }
+
+    uiState.renameTarget?.let { target ->
+        RenameEntryDialog(
+            palette = palette,
+            entry = target,
+            onConfirm = { newName -> onConfirmRename(target, newName) },
+            onDismiss = onDismissRename,
+        )
+    }
+
+    uiState.deleteTarget?.let { target ->
+        DeleteEntryDialog(
+            palette = palette,
+            entry = target,
+            onConfirm = { onConfirmDelete(target) },
+            onDismiss = onDismissDelete,
+        )
+    }
+
+    if (uiState.isNewFolderDialogOpen) {
+        NewFolderDialog(
+            palette = palette,
+            onConfirm = onConfirmNewFolder,
+            onDismiss = onDismissNewFolder,
+        )
     }
 }
 
 @Composable
 private fun FileInfoSheetContent(
+    palette: FilesPalette,
     entry: FileEntry,
+    rootPath: String,
+    isAlreadyPreviewing: Boolean,
     onPreview: () -> Unit,
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onClose: () -> Unit,
 ) {
+    val friendlyLocation = remember(entry.path, entry.uriString, rootPath) {
+        formatFriendlyLocation(entry = entry, rootPath = rootPath)
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .verticalScroll(rememberScrollState())
             .navigationBarsPadding()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = 24.dp)
+            .padding(bottom = DockBottomClearance),
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.size(48.dp),
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = fileKindIcon(entry.kind),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.name,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${entry.kind.label}  |  ${entry.mimeType}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-        }
+        Text(
+            text = entry.name,
+            color = palette.foreground,
+            fontFamily = FontFamily.Serif,
+            fontWeight = FontWeight.Light,
+            fontSize = 24.sp,
+            lineHeight = 29.sp,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Spacer(modifier = Modifier.height(16.dp))
 
+        DetailFactRow(palette = palette, label = "Type", value = entry.kind.label)
         if (!entry.isDirectory) {
-            InfoRow("Size", "${FilesOrganizer.formatSize(entry.sizeBytes)} (${entry.sizeBytes} bytes)")
+            val sizeText = if (entry.sizeBytes >= 1_024L) {
+                "${FilesOrganizer.formatSize(entry.sizeBytes)} (${entry.sizeBytes} bytes)"
+            } else {
+                FilesOrganizer.formatSize(entry.sizeBytes)
+            }
+            DetailFactRow(palette = palette, label = "Size", value = sizeText)
         }
-        InfoRow("Modified", FilesOrganizer.formatDateTime(entry.lastModifiedMs))
-        if (entry.displayLocation.isNotBlank()) {
-            InfoRow("Location", entry.displayLocation)
+        DetailFactRow(palette = palette, label = "Modified", value = FilesOrganizer.formatDateTime(entry.lastModifiedMs))
+        if (friendlyLocation.isNotBlank()) {
+            DetailFactRow(palette = palette, label = "Location", value = friendlyLocation)
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        HorizontalDivider(
+            color = palette.border,
+            modifier = Modifier.padding(vertical = 14.dp),
+        )
+
+        if (!isAlreadyPreviewing && FilesOrganizer.supportsBuiltInPreview(entry)) {
+            SheetActionRow(
+                palette = palette,
+                icon = Icons.Rounded.Visibility,
+                label = FILES_PREVIEW_LABEL,
+                onClick = onPreview,
+            )
+        }
+        if (!entry.isDirectory) {
+            SheetActionRow(
+                palette = palette,
+                icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                label = "Open in another app",
+                onClick = onOpenExternal,
+            )
+            SheetActionRow(
+                palette = palette,
+                icon = Icons.Rounded.Share,
+                label = FILES_SHARE_LABEL,
+                onClick = onShare,
+            )
+        }
+        if (entry.canWrite) {
+            SheetActionRow(
+                palette = palette,
+                icon = Icons.Rounded.DriveFileRenameOutline,
+                label = FILES_RENAME_LABEL,
+                onClick = onRename,
+            )
+            SheetActionRow(
+                palette = palette,
+                icon = Icons.Rounded.DeleteOutline,
+                label = FILES_DELETE_LABEL,
+                destructive = true,
+                onClick = onDelete,
+            )
+        }
+
+        Spacer(modifier = Modifier.height(8.dp))
 
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.End,
         ) {
-            if (FilesOrganizer.supportsBuiltInPreview(entry)) {
-                SheetActionButton(
-                    icon = Icons.Rounded.Visibility,
-                    label = FILES_PREVIEW_LABEL,
-                    emphasized = true,
-                    onClick = onPreview,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (!entry.isDirectory) {
-                SheetActionButton(
-                    icon = Icons.AutoMirrored.Rounded.OpenInNew,
-                    label = "Open",
-                    emphasized = !FilesOrganizer.supportsBuiltInPreview(entry),
-                    onClick = onOpenExternal,
-                    modifier = Modifier.weight(1f),
-                )
-                SheetActionButton(
-                    icon = Icons.Rounded.Share,
-                    label = FILES_SHARE_LABEL,
-                    emphasized = false,
-                    onClick = onShare,
-                    modifier = Modifier.weight(1f),
+            TextButton(onClick = onClose) {
+                Text(
+                    text = "Close",
+                    color = palette.foreground,
+                    fontSize = 15.sp,
                 )
             }
         }
-
-        if (entry.canWrite) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SheetActionButton(
-                    icon = Icons.Rounded.DriveFileRenameOutline,
-                    label = FILES_RENAME_LABEL,
-                    emphasized = false,
-                    onClick = onRename,
-                    modifier = Modifier.weight(1f),
-                )
-                SheetActionButton(
-                    icon = Icons.Rounded.DeleteOutline,
-                    label = FILES_DELETE_LABEL,
-                    emphasized = false,
-                    destructive = true,
-                    onClick = onDelete,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
     }
 }
 
 @Composable
-private fun SheetActionButton(
+private fun DetailFactRow(
+    palette: FilesPalette,
+    label: String,
+    value: String,
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(vertical = 5.dp),
+        verticalAlignment = Alignment.Top,
+    ) {
+        Text(
+            text = label,
+            color = palette.muted,
+            fontSize = 15.sp,
+            modifier = Modifier.width(86.dp),
+        )
+        Text(
+            text = value,
+            color = palette.foreground,
+            fontSize = 15.sp,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun SheetActionRow(
+    palette: FilesPalette,
     icon: ImageVector,
     label: String,
-    emphasized: Boolean,
     destructive: Boolean = false,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
 ) {
-    val container = when {
-        emphasized -> AlphaBlueFill
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val content = when {
-        emphasized -> Color.White
-        destructive -> MaterialTheme.colorScheme.error
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    Surface(
-        onClick = onClick,
-        shape = RoundedCornerShape(14.dp),
-        color = container,
-        border = if (emphasized) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = modifier.height(48.dp),
+    val tint = if (destructive) palette.destructive else palette.foreground
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(horizontal = 4.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center,
-            modifier = Modifier.padding(horizontal = 10.dp),
-        ) {
-            Icon(imageVector = icon, contentDescription = null, tint = content, modifier = Modifier.size(18.dp))
-            Spacer(modifier = Modifier.width(6.dp))
-            Text(text = label, color = content, style = MaterialTheme.typography.labelLarge)
-        }
-    }
-}
-
-@Composable
-private fun InfoRow(label: String, value: String) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        Text(text = label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(text = value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = tint,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(modifier = Modifier.width(14.dp))
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Normal,
+        )
     }
 }
 
 @Composable
 private fun QuickPreviewScreen(
+    palette: FilesPalette,
     previewState: QuickPreviewState,
     bitmap: Bitmap?,
     onClose: () -> Unit,
     onOpenExternal: () -> Unit,
     onShare: () -> Unit,
+    onOpenDetails: () -> Unit,
+    onRequestRename: () -> Unit,
+    onRequestDelete: () -> Unit,
     onStepPdfPage: (Int) -> Unit,
     onCopyText: (String) -> Unit,
 ) {
     val entry = previewState.entry
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-            .statusBarsPadding()
-            .navigationBarsPadding(),
+    var actionsMenuOpen by remember { mutableStateOf(false) }
+
+    Surface(
+        color = palette.background,
+        modifier = Modifier.fillMaxSize(),
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF0B0B0B))
-                .padding(horizontal = 8.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize()
+                .statusBarsPadding(),
         ) {
-            IconButton(onClick = onClose) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = FILES_CLOSE_PREVIEW_LABEL,
-                    tint = Color.White,
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = entry.name,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = "${entry.kind.label}  |  ${FilesOrganizer.formatSize(entry.sizeBytes)}",
-                    color = Color(0xFF8F8F8F),
-                    style = MaterialTheme.typography.bodySmall,
-                )
-            }
-            if (previewState is QuickPreviewState.Text) {
-                IconButton(onClick = { onCopyText(previewState.text) }) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .defaultMinSize(minHeight = 56.dp)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(48.dp),
+                ) {
                     Icon(
-                        imageVector = Icons.Rounded.ContentCopy,
-                        contentDescription = "Copy text",
-                        tint = Color.White,
+                        imageVector = Icons.Rounded.ChevronLeft,
+                        contentDescription = FILES_CLOSE_PREVIEW_LABEL,
+                        tint = palette.foreground,
+                        modifier = Modifier.size(26.dp),
                     )
                 }
-            }
-            IconButton(onClick = onShare) {
-                Icon(
-                    imageVector = Icons.Rounded.Share,
-                    contentDescription = FILES_SHARE_LABEL,
-                    tint = Color.White,
-                )
-            }
-            IconButton(onClick = onOpenExternal) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                    contentDescription = FILES_OPEN_EXTERNAL_LABEL,
-                    tint = Color.White,
-                )
-            }
-        }
-        HorizontalDivider(color = Color(0xFF262626))
 
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentAlignment = Alignment.Center,
-        ) {
-            when (previewState) {
-                is QuickPreviewState.Loading -> {
-                    CircularProgressIndicator(color = AlphaBlueAccent)
-                }
-                is QuickPreviewState.Error -> {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        modifier = Modifier.padding(24.dp),
+                Box {
+                    IconButton(
+                        onClick = { actionsMenuOpen = true },
+                        modifier = Modifier.size(48.dp),
                     ) {
-                        Text(
-                            text = previewState.message,
-                            color = Color(0xFF8F8F8F),
-                            textAlign = TextAlign.Center,
-                        )
-                        Button(
-                            onClick = onOpenExternal,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = AlphaBlueFill,
-                                contentColor = Color.White,
-                            ),
-                            shape = CircleShape,
-                        ) {
-                            Text("Open with system app")
-                        }
-                    }
-                }
-                is QuickPreviewState.Text -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .verticalScroll(rememberScrollState())
-                            .padding(16.dp),
-                    ) {
-                        if (previewState.truncated) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = Color(0xFF141414),
-                                border = BorderStroke(1.dp, Color(0xFF262626)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(bottom = 12.dp),
-                            ) {
-                                Text(
-                                    text = "Showing first 256 KB of file.",
-                                    color = AlphaBlueAccent,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    modifier = Modifier.padding(10.dp),
-                                )
-                            }
-                        }
-                        Text(
-                            text = previewState.text.ifEmpty { "(Empty file)" },
-                            color = Color.White,
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall,
+                        Icon(
+                            imageVector = Icons.Rounded.MoreHoriz,
+                            contentDescription = "File actions",
+                            tint = palette.foreground,
+                            modifier = Modifier.size(22.dp),
                         )
                     }
-                }
-                is QuickPreviewState.Image -> {
-                    var scale by remember(entry.id) { mutableFloatStateOf(1f) }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(entry.id) {
-                                detectTransformGestures { _, _, zoom, _ ->
-                                    scale = (scale * zoom).coerceIn(1f, 5f)
-                                }
-                            },
-                        contentAlignment = Alignment.Center,
+                    DropdownMenu(
+                        expanded = actionsMenuOpen,
+                        onDismissRequest = { actionsMenuOpen = false },
+                        containerColor = palette.popover,
+                        shape = RoundedCornerShape(20.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        tonalElevation = 0.dp,
+                        shadowElevation = 12.dp,
+                        modifier = Modifier.width(220.dp),
                     ) {
-                        if (bitmap != null) {
-                            Image(
-                                bitmap = bitmap.asImageBitmap(),
-                                contentDescription = entry.name,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer(scaleX = scale, scaleY = scale),
+                        if (previewState is QuickPreviewState.Text) {
+                            FilesMenuActionRow(
+                                palette = palette,
+                                label = "Copy text",
+                                icon = Icons.Rounded.ContentCopy,
+                                onClick = {
+                                    actionsMenuOpen = false
+                                    onCopyText(previewState.text)
+                                },
                             )
-                        } else {
-                            CircularProgressIndicator(color = AlphaBlueAccent)
+                        }
+                        FilesMenuActionRow(
+                            palette = palette,
+                            label = FILES_SHARE_LABEL,
+                            icon = Icons.Rounded.Share,
+                            onClick = {
+                                actionsMenuOpen = false
+                                onShare()
+                            },
+                        )
+                        FilesMenuActionRow(
+                            palette = palette,
+                            label = "Open in another app",
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            onClick = {
+                                actionsMenuOpen = false
+                                onOpenExternal()
+                            },
+                        )
+                        FilesMenuActionRow(
+                            palette = palette,
+                            label = "Details",
+                            icon = Icons.Rounded.Info,
+                            onClick = {
+                                actionsMenuOpen = false
+                                onOpenDetails()
+                            },
+                        )
+                        if (entry.canWrite) {
+                            FilesMenuActionRow(
+                                palette = palette,
+                                label = FILES_RENAME_LABEL,
+                                icon = Icons.Rounded.DriveFileRenameOutline,
+                                onClick = {
+                                    actionsMenuOpen = false
+                                    onRequestRename()
+                                },
+                            )
+                            FilesMenuActionRow(
+                                palette = palette,
+                                label = FILES_DELETE_LABEL,
+                                icon = Icons.Rounded.DeleteOutline,
+                                destructive = true,
+                                onClick = {
+                                    actionsMenuOpen = false
+                                    onRequestDelete()
+                                },
+                            )
                         }
                     }
                 }
-                is QuickPreviewState.Pdf -> {
-                    var scale by remember(entry.id, previewState.pageIndex) { mutableFloatStateOf(1f) }
-                    Column(modifier = Modifier.fillMaxSize()) {
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 24.dp)
+                    .padding(top = 4.dp, bottom = DockBottomClearance),
+            ) {
+                Text(
+                    text = entry.name,
+                    color = palette.foreground,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Light,
+                    fontSize = 28.sp,
+                    lineHeight = 33.sp,
+                    letterSpacing = (-0.28).sp,
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                val captionParts = buildList {
+                    add(entry.kind.label)
+                    add(FilesOrganizer.formatSize(entry.sizeBytes))
+                    if (entry.lastModifiedMs > 0L) {
+                        add(FilesOrganizer.formatDate(entry.lastModifiedMs))
+                    }
+                }
+                Text(
+                    text = captionParts.joinToString(DOT_SEP),
+                    color = palette.muted,
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                )
+
+                Spacer(modifier = Modifier.height(20.dp))
+
+                when (previewState) {
+                    is QuickPreviewState.Loading -> {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f)
-                                .pointerInput(entry.id, previewState.pageIndex) {
+                                .padding(top = 64.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            CircularProgressIndicator(
+                                color = AlphaBlueFill,
+                                strokeWidth = 2.5.dp,
+                                modifier = Modifier.size(28.dp),
+                            )
+                        }
+                    }
+                    is QuickPreviewState.Error -> {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 48.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Text(
+                                text = previewState.message,
+                                color = palette.muted,
+                                fontSize = 15.sp,
+                                textAlign = TextAlign.Center,
+                            )
+                            Button(
+                                onClick = onOpenExternal,
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AlphaBlueFill,
+                                    contentColor = AlphaBlueOnFill,
+                                ),
+                                contentPadding = PaddingValues(horizontal = 22.dp, vertical = 12.dp),
+                                modifier = Modifier.height(48.dp),
+                            ) {
+                                Text(
+                                    text = "Open in another app",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                            }
+                        }
+                    }
+                    is QuickPreviewState.Text -> {
+                        if (previewState.truncated) {
+                            Text(
+                                text = "Showing first 256 KB of file",
+                                color = palette.muted,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(bottom = 12.dp),
+                            )
+                        }
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = palette.paperBackground,
+                            border = BorderStroke(1.dp, palette.paperBorder),
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            val lines = remember(previewState.text) {
+                                val trimmed = previewState.text.trimEnd('\r', '\n')
+                                if (trimmed.isEmpty()) listOf("(Empty file)") else trimmed.split("\n")
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                            ) {
+                                Text(
+                                    text = entry.name,
+                                    color = palette.paperForeground,
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Normal,
+                                    fontSize = 20.sp,
+                                    lineHeight = 26.sp,
+                                    modifier = Modifier.padding(bottom = 14.dp),
+                                )
+                                lines.forEachIndexed { index, line ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 5.dp),
+                                        verticalAlignment = Alignment.Top,
+                                    ) {
+                                        Text(
+                                            text = "${index + 1}",
+                                            color = palette.paperMuted,
+                                            fontSize = 12.sp,
+                                            fontFamily = FontFamily.Monospace,
+                                            modifier = Modifier.width(34.dp),
+                                        )
+                                        Text(
+                                            text = line,
+                                            color = palette.paperForeground,
+                                            fontSize = 13.sp,
+                                            lineHeight = 19.sp,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                    if (index < lines.lastIndex) {
+                                        HorizontalDivider(color = palette.paperBorder)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    is QuickPreviewState.Image -> {
+                        var scale by remember(entry.id) { mutableFloatStateOf(1f) }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(420.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(palette.iconWell)
+                                .pointerInput(entry.id) {
                                     detectTransformGestures { _, _, zoom, _ ->
-                                        scale = (scale * zoom).coerceIn(1f, 4f)
+                                        scale = (scale * zoom).coerceIn(1f, 5f)
                                     }
                                 },
                             contentAlignment = Alignment.Center,
@@ -1068,55 +1905,183 @@ private fun QuickPreviewScreen(
                             if (bitmap != null) {
                                 Image(
                                     bitmap = bitmap.asImageBitmap(),
-                                    contentDescription = "PDF page ${previewState.pageIndex + 1}",
+                                    contentDescription = entry.name,
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier
                                         .fillMaxSize()
-                                        .padding(12.dp)
                                         .graphicsLayer(scaleX = scale, scaleY = scale),
                                 )
                             } else {
-                                CircularProgressIndicator(color = AlphaBlueAccent)
+                                CircularProgressIndicator(
+                                    color = AlphaBlueFill,
+                                    strokeWidth = 2.5.dp,
+                                    modifier = Modifier.size(28.dp),
+                                )
                             }
                         }
+                    }
+                    is QuickPreviewState.Pdf -> {
+                        var scale by remember(entry.id, previewState.pageIndex) { mutableFloatStateOf(1f) }
                         Surface(
-                            color = Color(0xFF0B0B0B),
-                            border = BorderStroke(1.dp, Color(0xFF262626)),
-                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp),
+                            color = palette.paperBackground,
+                            border = BorderStroke(1.dp, palette.border),
+                            shadowElevation = 3.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(440.dp),
                         ) {
-                            Row(
+                            Box(
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                                    .fillMaxSize()
+                                    .pointerInput(entry.id, previewState.pageIndex) {
+                                        detectTransformGestures { _, _, zoom, _ ->
+                                            scale = (scale * zoom).coerceIn(1f, 4f)
+                                        }
+                                    },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (bitmap != null) {
+                                    Image(
+                                        bitmap = bitmap.asImageBitmap(),
+                                        contentDescription = "Page ${previewState.pageIndex + 1} of ${previewState.pageCount}",
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .graphicsLayer(scaleX = scale, scaleY = scale),
+                                    )
+                                } else {
+                                    CircularProgressIndicator(
+                                        color = AlphaBlueFill,
+                                        strokeWidth = 2.5.dp,
+                                        modifier = Modifier.size(28.dp),
+                                    )
+                                }
+                            }
+                        }
+                        if (previewState.pageCount > 1) {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                OutlinedButton(
+                                IconButton(
                                     onClick = { onStepPdfPage(-1) },
                                     enabled = previewState.pageIndex > 0,
-                                    border = BorderStroke(1.dp, Color(0xFF262626)),
-                                    shape = CircleShape,
                                 ) {
-                                    Icon(Icons.Rounded.ChevronLeft, contentDescription = null, tint = Color.White)
-                                    Text("Prev", color = Color.White)
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronLeft,
+                                        contentDescription = FILES_PREV_PAGE_LABEL,
+                                        tint = if (previewState.pageIndex > 0) palette.foreground else palette.muted.copy(alpha = 0.4f),
+                                    )
                                 }
                                 Text(
                                     text = "Page ${previewState.pageIndex + 1} of ${previewState.pageCount}",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium,
+                                    color = palette.muted,
+                                    fontSize = 15.sp,
                                 )
-                                OutlinedButton(
+                                IconButton(
                                     onClick = { onStepPdfPage(1) },
                                     enabled = previewState.pageIndex < previewState.pageCount - 1,
-                                    border = BorderStroke(1.dp, Color(0xFF262626)),
-                                    shape = CircleShape,
                                 ) {
-                                    Text("Next", color = Color.White)
-                                    Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = Color.White)
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = FILES_NEXT_PAGE_LABEL,
+                                        tint = if (previewState.pageIndex < previewState.pageCount - 1) palette.foreground else palette.muted.copy(alpha = 0.4f),
+                                    )
                                 }
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FilesCardDialog(
+    palette: FilesPalette,
+    title: String,
+    message: String? = null,
+    cancelLabel: String = "Cancel",
+    confirmLabel: String,
+    confirmEnabled: Boolean = true,
+    destructive: Boolean = false,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    content: (@Composable () -> Unit)? = null,
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = palette.popover,
+            border = BorderStroke(1.dp, palette.border),
+            shadowElevation = 16.dp,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(24.dp),
+            ) {
+                Text(
+                    text = title,
+                    color = palette.foreground,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.Light,
+                    fontSize = 22.sp,
+                    lineHeight = 28.sp,
+                )
+                if (message != null) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = message,
+                        color = palette.muted,
+                        fontSize = 15.sp,
+                        lineHeight = 22.sp,
+                    )
+                }
+                if (content != null) {
+                    Spacer(modifier = Modifier.height(14.dp))
+                    content()
+                }
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.height(44.dp),
+                    ) {
+                        Text(
+                            text = cancelLabel,
+                            color = palette.foreground,
+                            fontSize = 15.sp,
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = onConfirm,
+                        enabled = confirmEnabled,
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (destructive) palette.destructive else AlphaBlueFill,
+                            contentColor = AlphaBlueOnFill,
+                            disabledContainerColor = (if (destructive) palette.destructive else AlphaBlueFill).copy(alpha = 0.45f),
+                            disabledContentColor = AlphaBlueOnFill.copy(alpha = 0.7f),
+                        ),
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                        modifier = Modifier.height(44.dp),
+                    ) {
+                        Text(
+                            text = confirmLabel,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
                     }
                 }
             }
@@ -1126,6 +2091,7 @@ private fun QuickPreviewScreen(
 
 @Composable
 private fun RenameEntryDialog(
+    palette: FilesPalette,
     entry: FileEntry,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
@@ -1133,187 +2099,136 @@ private fun RenameEntryDialog(
     var text by remember(entry.id) { mutableStateOf(entry.name) }
     val error = FilesOrganizer.validateFileName(text)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        title = { Text("Rename") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    isError = error != null,
-                    label = { Text("File name") },
-                    modifier = Modifier.fillMaxWidth(),
+    FilesCardDialog(
+        palette = palette,
+        title = "Rename",
+        confirmLabel = "Rename",
+        confirmEnabled = error == null && text.trim() != entry.name,
+        onDismiss = onDismiss,
+        onConfirm = { onConfirm(text.trim()) },
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                isError = error != null,
+                placeholder = { Text("Name", color = palette.muted) },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.foreground,
+                    unfocusedBorderColor = palette.border,
+                    focusedTextColor = palette.foreground,
+                    unfocusedTextColor = palette.foreground,
+                    cursorColor = palette.foreground,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (error != null) {
+                Text(
+                    text = error,
+                    color = palette.destructive,
+                    fontSize = 12.sp,
                 )
-                if (error != null) {
-                    Text(
-                        text = error,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
             }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = error == null && text.trim() != entry.name,
-                onClick = { onConfirm(text.trim()) },
-            ) {
-                Text("Save")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
+        }
+    }
 }
 
 @Composable
 private fun NewFolderDialog(
+    palette: FilesPalette,
     onConfirm: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
     val error = if (text.isEmpty()) null else FilesOrganizer.validateFileName(text)
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
-        titleContentColor = MaterialTheme.colorScheme.onSurface,
-        title = { Text("New folder") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                OutlinedTextField(
-                    value = text,
-                    onValueChange = { text = it },
-                    singleLine = true,
-                    isError = error != null,
-                    label = { Text("Folder name") },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                if (error != null) {
-                    Text(
-                        text = error,
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            TextButton(
-                enabled = text.trim().isNotEmpty() && FilesOrganizer.validateFileName(text) == null,
-                onClick = { onConfirm(text.trim()) },
-            ) {
-                Text("Create")
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
-            }
-        },
-    )
-}
-
-@Composable
-private fun FilesEmptyView(
-    section: FilesSection,
-    hasSearch: Boolean,
-    onScanDocument: () -> Unit,
-    onOpenSafPicker: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(24.dp),
-        contentAlignment = Alignment.Center,
+    FilesCardDialog(
+        palette = palette,
+        title = "New folder",
+        confirmLabel = "Create",
+        confirmEnabled = text.trim().isNotEmpty() && FilesOrganizer.validateFileName(text) == null,
+        onDismiss = onDismiss,
+        onConfirm = { onConfirm(text.trim()) },
     ) {
-        Surface(
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Icon(
-                    imageVector = sectionIcon(section),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(34.dp),
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                singleLine = true,
+                isError = error != null,
+                placeholder = { Text("Folder name", color = palette.muted) },
+                shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = palette.foreground,
+                    unfocusedBorderColor = palette.border,
+                    focusedTextColor = palette.foreground,
+                    unfocusedTextColor = palette.foreground,
+                    cursorColor = palette.foreground,
+                ),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            if (error != null) {
                 Text(
-                    text = when {
-                        hasSearch -> "No matching files"
-                        section == FilesSection.TRASH -> "Trash is empty"
-                        else -> "No files in ${section.label}"
-                    },
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
+                    text = error,
+                    color = palette.destructive,
+                    fontSize = 12.sp,
                 )
-                Text(
-                    text = when {
-                        hasSearch -> "Try adjusting your search query or switching categories."
-                        section == FilesSection.TRASH -> "Recently deleted media and trashed files appear here."
-                        else -> "Scan a paper document to PDF or open files via the system SAF picker."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center,
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(
-                        onClick = onScanDocument,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = AlphaBlueFill,
-                            contentColor = Color.White,
-                        ),
-                        shape = CircleShape,
-                    ) {
-                        Text(FILES_SCAN_DOCUMENT_LABEL)
-                    }
-                    OutlinedButton(
-                        onClick = onOpenSafPicker,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        shape = CircleShape,
-                    ) {
-                        Text("SAF Picker", color = MaterialTheme.colorScheme.onSurface)
-                    }
-                }
             }
         }
     }
 }
 
-private fun sectionIcon(section: FilesSection): ImageVector = when (section) {
-    FilesSection.RECENTS -> Icons.Rounded.History
-    FilesSection.DOWNLOADS -> Icons.Rounded.Download
-    FilesSection.IMAGES -> Icons.Rounded.Image
-    FilesSection.VIDEOS -> Icons.Rounded.VideoFile
-    FilesSection.AUDIO -> Icons.Rounded.AudioFile
-    FilesSection.DOCUMENTS -> Icons.Rounded.Description
-    FilesSection.BROWSE -> Icons.Rounded.Storage
-    FilesSection.TRASH -> Icons.Rounded.DeleteOutline
+@Composable
+private fun DeleteEntryDialog(
+    palette: FilesPalette,
+    entry: FileEntry,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    FilesCardDialog(
+        palette = palette,
+        title = "Delete \u201c${entry.name}\u201d?",
+        message = if (entry.isDirectory) {
+            "This folder and its contents will be removed from storage."
+        } else {
+            "This file will be removed from storage."
+        },
+        confirmLabel = "Delete",
+        destructive = true,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm,
+    )
+}
+
+private fun formatFriendlyLocation(entry: FileEntry, rootPath: String): String {
+    val cleanRoot = FilesOrganizer.normalizePath(rootPath)
+    val rawPath = entry.path?.takeIf { it.isNotBlank() } ?: return entry.displayLocation
+    val cleanPath = FilesOrganizer.normalizePath(rawPath)
+    val parent = cleanPath.substringBeforeLast('/', missingDelimiterValue = "")
+    if (parent.isEmpty() || parent == cleanRoot) {
+        return "Internal storage"
+    }
+    if (parent.startsWith("$cleanRoot/")) {
+        val relative = parent.removePrefix("$cleanRoot/")
+            .split('/')
+            .filter { it.isNotEmpty() }
+        if (relative.isNotEmpty()) {
+            return (listOf("Internal storage") + relative).joinToString(" $BREADCRUMB_CHEVRON ")
+        }
+    }
+    return parent
 }
 
 private fun fileKindIcon(kind: FileKind): ImageVector = when (kind) {
-    FileKind.DIRECTORY -> Icons.Rounded.Folder
-    FileKind.IMAGE -> Icons.Rounded.Image
-    FileKind.VIDEO -> Icons.Rounded.VideoFile
-    FileKind.AUDIO -> Icons.Rounded.AudioFile
-    FileKind.PDF -> Icons.Rounded.PictureAsPdf
-    FileKind.TEXT -> Icons.Rounded.Description
-    FileKind.ARCHIVE -> Icons.Rounded.Archive
-    FileKind.DOCUMENT -> Icons.Rounded.Description
+    FileKind.DIRECTORY -> Icons.Outlined.Folder
+    FileKind.IMAGE -> Icons.Outlined.Image
+    FileKind.VIDEO -> Icons.Outlined.VideoFile
+    FileKind.AUDIO -> Icons.Rounded.GraphicEq
+    FileKind.PDF -> Icons.Outlined.PictureAsPdf
+    FileKind.TEXT -> Icons.Outlined.Description
+    FileKind.ARCHIVE -> Icons.Outlined.Archive
+    FileKind.DOCUMENT -> Icons.Outlined.Description
     FileKind.OTHER -> Icons.AutoMirrored.Rounded.InsertDriveFile
 }

@@ -47,6 +47,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         syncPermissions()
+        refreshHomeOverview()
         refreshActiveListing()
     }
 
@@ -72,6 +73,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         pendingDeleteEntryId = null
         if (result.resultCode == Activity.RESULT_OK && id != null) {
             store.removeEntry(id)
+            refreshHomeOverview()
             refreshActiveListing()
         }
     }
@@ -82,9 +84,9 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         if (result.resultCode == Activity.RESULT_OK) {
             val savedUri = result.data?.data
             store.selectSection(FilesSection.DOCUMENTS)
+            refreshHomeOverview()
             refreshActiveListing()
             if (savedUri != null) {
-                store.setStatusMessage("Scanned PDF saved")
                 openUriInFiles(savedUri, fallbackMimeType = "application/pdf")
             }
         }
@@ -98,6 +100,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         store.setRootPath(AndroidFilesRepository.externalRootPath())
         syncPermissions()
         handleIncomingIntent(intent)
+        refreshHomeOverview()
         refreshActiveListing()
 
         setContent {
@@ -115,13 +118,18 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                 BackHandler(
                     enabled = uiState.previewState != null ||
                         uiState.selectedInfoEntry != null ||
-                        uiState.canNavigateUp,
+                        uiState.canNavigateUp ||
+                        (!uiState.isHomeScreen && !uiState.isOpenDocumentMode),
                 ) {
                     when {
                         uiState.previewState != null -> closePreview()
                         uiState.selectedInfoEntry != null -> store.closeInfo()
                         uiState.canNavigateUp -> {
                             if (store.navigateUp()) refreshActiveListing()
+                        }
+                        !uiState.isHomeScreen && !uiState.isOpenDocumentMode -> {
+                            store.returnToHome()
+                            refreshHomeOverview()
                         }
                     }
                 }
@@ -133,15 +141,34 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                         store.selectSection(section)
                         refreshActiveListing()
                     },
+                    onOpenAllFiles = {
+                        store.navigateToDirectory(store.uiState.value.rootPath)
+                        refreshActiveListing()
+                    },
+                    onReturnHome = {
+                        store.returnToHome()
+                        refreshHomeOverview()
+                    },
                     onNavigateBreadcrumb = { path ->
                         store.navigateToDirectory(path)
                         refreshActiveListing()
                     },
                     onNavigateUp = {
-                        if (store.navigateUp()) refreshActiveListing()
+                        if (store.navigateUp()) {
+                            refreshActiveListing()
+                        } else if (!store.uiState.value.isOpenDocumentMode) {
+                            store.returnToHome()
+                            refreshHomeOverview()
+                        }
                     },
                     onSearchChange = store::updateSearch,
                     onSelectSort = store::selectSort,
+                    onToggleLayout = store::toggleLayoutMode,
+                    onRefresh = {
+                        syncPermissions()
+                        refreshHomeOverview()
+                        refreshActiveListing()
+                    },
                     onClickEntry = { entry -> handleEntryClick(entry) },
                     onOpenInfo = store::openInfo,
                     onCloseInfo = store::closeInfo,
@@ -158,6 +185,10 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                     onConfirmDelete = { entry -> performDelete(entry) },
                     onDismissDelete = store::closeDeleteDialog,
                     onOpenNewFolder = { store.setNewFolderDialogOpen(true) },
+                    onOpenNewFolderFromHome = {
+                        store.openNewFolderFromHome()
+                        refreshActiveListing()
+                    },
                     onConfirmNewFolder = { name -> performCreateFolder(name) },
                     onDismissNewFolder = { store.setNewFolderDialogOpen(false) },
                     onScanDocument = { launchDocumentScanner() },
@@ -189,6 +220,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         super.onResume()
         isActivityResumed = true
         syncPermissions()
+        refreshHomeOverview()
         refreshActiveListing()
     }
 
@@ -414,6 +446,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
             val result = AndroidFilesRepository.renameEntry(applicationContext, entry, newName)
             result.onSuccess { updated ->
                 store.applyRenamedEntry(entry.id, updated)
+                refreshHomeOverview()
                 refreshActiveListing()
             }.onFailure { err ->
                 store.closeRenameDialog()
@@ -428,6 +461,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
             when (val outcome = AndroidFilesRepository.deleteEntry(applicationContext, entry)) {
                 DeleteOutcome.Deleted -> {
                     store.removeEntry(entry.id)
+                    refreshHomeOverview()
                     refreshActiveListing()
                 }
                 is DeleteOutcome.NeedsSystemConsent -> {
@@ -460,7 +494,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         lifecycleScope.launch {
             val result = AndroidFilesRepository.createFolder(parent, name)
             result.onSuccess {
-                store.setStatusMessage("Created folder ${it.name}")
+                refreshHomeOverview()
                 refreshActiveListing()
             }.onFailure { err ->
                 store.setStatusMessage(err.message ?: "Unable to create folder")
@@ -471,7 +505,9 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     private fun copyToClipboard(text: String) {
         val clipboard = getSystemService(ClipboardManager::class.java)
         clipboard?.setPrimaryClip(ClipData.newPlainText("File preview", text))
-        store.setStatusMessage("Copied to clipboard")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            store.setStatusMessage("Copied to clipboard")
+        }
     }
 
     private fun launchDocumentScanner(): Boolean {
@@ -546,6 +582,14 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         }
         store.setPermissions(hasAllFiles = hasAllFiles, hasMedia = hasMedia)
         store.setStorageSummary(AndroidFilesRepository.loadStorageSummary())
+    }
+
+    private fun refreshHomeOverview() {
+        if (!store.uiState.value.hasAllFilesAccess) return
+        lifecycleScope.launch {
+            val overview = AndroidFilesRepository.loadHomeOverview(applicationContext)
+            store.applyHomeOverview(overview)
+        }
     }
 
     private fun refreshActiveListing() {

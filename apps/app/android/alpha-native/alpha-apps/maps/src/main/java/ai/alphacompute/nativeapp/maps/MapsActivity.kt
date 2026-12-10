@@ -21,6 +21,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
@@ -32,6 +34,8 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     private lateinit var store: MapsStore
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: MapsUiState? = null
+    private var locatingTimeoutJob: Job? = null
+    private var quietFixRequestedThisStart = false
     private val screenFrames = MapsScreenFrames()
 
     private val locationPermissionLauncher = registerForActivityResult(
@@ -41,8 +45,9 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
             grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true
         store.setLocationPermissionGranted(granted)
         if (granted) {
-            locationTracker.start()
-            store.recenterOnUserLocation()
+            triggerRecenterOnUserLocation()
+        } else {
+            store.onLocationPermissionDenied()
         }
     }
 
@@ -63,14 +68,18 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         )
         locationTracker = AndroidMapsLocationTracker(
             context = applicationContext,
-            onLocationFix = store::onUserLocationUpdated,
+            onLocationFix = { point, accuracy, isApproximate ->
+                locatingTimeoutJob?.cancel()
+                locatingTimeoutJob = null
+                store.onUserLocationUpdated(point, accuracy, isApproximate)
+            },
         )
         val hasPermission = locationTracker.hasLocationPermission()
         store.setLocationPermissionGranted(hasPermission)
         remoteService.connect()
-        if (hasPermission) {
-            locationTracker.readLastKnownLocation()?.let { (point, accuracy) ->
-                store.onUserLocationUpdated(point, accuracy)
+        if (hasPermission && locationTracker.isLocationEnabled()) {
+            locationTracker.readLastKnownLocation()?.let { fix ->
+                store.onUserLocationUpdated(fix.point, fix.accuracyMeters, fix.isApproximate)
             }
             locationTracker.start()
         }
@@ -107,14 +116,12 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                         store.panAndZoom(dx, dy, zoomFactor, tileSize)
                     },
                     onZoomIn = { store.zoomBy(1.0) },
-                    onZoomOut = { store.zoomBy(-1.0) },
                     onRecenterGps = { handleGpsRecenterTap() },
                     onLongPressMap = { point -> store.dropPin(point) },
                     onSelectPlace = { place -> store.selectPlace(place) },
                     onSelectSavedPlace = store::selectSavedPlace,
                     onSaveSelectedPlace = { slot -> store.saveSelectedPlace(slot) },
                     onDeleteSavedPlace = store::deleteSavedPlace,
-                    onOpenSavedPlaces = { store.setActiveSheet(MapsSheet.SAVED_PLACES) },
                     onRequestDirections = { mode ->
                         lifecycleScope.launch { store.requestDirectionsToSelected(mode) }
                     },
@@ -145,15 +152,14 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
         super.onStart()
         remoteService.connect()
         contextPublisher.connect()
-        if (locationTracker.hasLocationPermission()) {
-            store.setLocationPermissionGranted(true)
-            locationTracker.start()
-        }
+        quietFixRequestedThisStart = false
+        syncLocationTrackingIfPermitted()
     }
 
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        syncLocationTrackingIfPermitted()
     }
 
     override fun onPause() {
@@ -163,6 +169,9 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     }
 
     override fun onStop() {
+        locatingTimeoutJob?.cancel()
+        locatingTimeoutJob = null
+        quietFixRequestedThisStart = false
         locationTracker.stop()
         contextPublisher.disconnect()
         remoteService.disconnect()
@@ -170,6 +179,9 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
     }
 
     override fun onDestroy() {
+        locatingTimeoutJob?.cancel()
+        locatingTimeoutJob = null
+        locationTracker.close()
         tileLoader.close()
         contextPublisher.close()
         database.close()
@@ -183,6 +195,20 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
 
     override fun describeScreen(state: MapsScreenFrame) = store.mapsScreenSurface(state)
 
+    private fun syncLocationTrackingIfPermitted() {
+        val hasPermission = locationTracker.hasLocationPermission()
+        store.setLocationPermissionGranted(hasPermission)
+        if (!hasPermission || !locationTracker.isLocationEnabled()) return
+        locationTracker.start()
+        if (!quietFixRequestedThisStart &&
+            !store.uiState.value.isLocatingUser &&
+            store.uiState.value.userLocation == null
+        ) {
+            quietFixRequestedThisStart = true
+            locationTracker.requestFreshFix(allowNetworkFallback = false)
+        }
+    }
+
     private fun handleGpsRecenterTap() {
         if (!locationTracker.hasLocationPermission()) {
             locationPermissionLauncher.launch(
@@ -193,9 +219,26 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
             )
             return
         }
+        triggerRecenterOnUserLocation()
+    }
+
+    private fun triggerRecenterOnUserLocation() {
+        store.setLocationPermissionGranted(true)
+        if (!locationTracker.isLocationEnabled()) {
+            store.onDeviceLocationDisabled()
+            return
+        }
         locationTracker.start()
-        if (!store.recenterOnUserLocation()) {
-            store.setLocationPermissionGranted(true)
+        val snappedImmediately = store.recenterOnUserLocation()
+        locationTracker.requestFreshFix(allowNetworkFallback = true)
+        locatingTimeoutJob?.cancel()
+        if (!snappedImmediately) {
+            locatingTimeoutJob = lifecycleScope.launch {
+                delay(GPS_WAIT_SLOW_MS)
+                store.onLocationWaitSlow()
+            }
+        } else {
+            locatingTimeoutJob = null
         }
     }
 
@@ -229,5 +272,9 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                 locationTracker.awaitInitialLocation()
             }
         }
+    }
+
+    companion object {
+        private const val GPS_WAIT_SLOW_MS = 6_000L
     }
 }
