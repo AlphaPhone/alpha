@@ -933,7 +933,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    /** Capture a Tier-1 screenshot via AccessibilityService.takeScreenshot() honoring protection rules and the OS throttle. */
+    /**
+     * Captures a Tier-1 screenshot honoring protection rules and the OS throttle: of the app's own window where Android
+     * allows it, so Ask Alpha's overlay is never in the picture, and of the whole display otherwise.
+     */
     public ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_API_UNSUPPORTED");
@@ -946,7 +949,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_THROTTLED");
         }
         CompletableFuture<ScreenshotCapture> future = new CompletableFuture<>();
-        takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, new TakeScreenshotCallback() {
+        TakeScreenshotCallback received = new TakeScreenshotCallback() {
             @Override
             public void onSuccess(ScreenshotResult result) {
                 lastScreenshotElapsedMs.set(SystemClock.elapsedRealtime());
@@ -1001,7 +1004,24 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 }
                 future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_ERROR_" + errorCode));
             }
-        });
+        };
+        AccessibilityWindowInfo appWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            ? findPrimaryAppWindow(getWindows()) : null;
+        if (appWindow != null) {
+            takeScreenshotOfWindow(appWindow.getId(), SCREENSHOT_EXECUTOR, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult result) {
+                    received.onSuccess(result);
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
+                }
+            });
+        } else {
+            takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
+        }
         try {
             return future.get(3, TimeUnit.SECONDS);
         } catch (InterruptedException interrupted) {

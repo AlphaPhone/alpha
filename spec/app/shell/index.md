@@ -144,29 +144,46 @@ pure def canRaise(s: Shell, detent: Detent): bool = height(detent) > height(s.as
 pure def raise(s: Shell, detent: Detent): Shell = recordRoute({ before: s, after: { ...s, assistant: detent } })
 ```
 
-### On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha at rest, until Ask Alpha rises
+### On Phone, Messages and Contacts the app's own bar stands in for Ask Alpha's bar at rest, and Core stows Ask Alpha to a pill beside it, until Ask Alpha rises
 
 These apps draw one bar that addresses the person on screen or Alpha, so
-Ask Alpha's bar is not drawn over them; raised, Ask Alpha is drawn above
-the app again. On Home and every other app Ask Alpha's bar is always drawn.
+Ask Alpha's bar is not drawn over them: Ask Alpha rests there as the small
+white pill the owner can stow it to anywhere ([Dock](../assistant/dock.md)),
+floating over the app below its bar, so it is always within reach; a tap
+on it shows the compact pill, and a drag up opens the sheet over the app. On Home and every other
+app Ask Alpha's bar or pill is drawn unless the owner stowed it.
 
 The signed standalone Phone, Messages and Contacts apps also keep their
-own bottom controls when Ask Alpha rests. Opening Ask Alpha raises it over
-the app, and an active voice session or action keeps its controls.
+own bottom controls when Ask Alpha rests: over them Core draws no bar, only
+Ask Alpha stowed to a small white pill, 64 by 20 points, centred above the
+app's bar. A tap or a swipe up on the pill brings back Core's bar and never
+opens the sheet; the bar stays until the owner swipes it down again, the
+app reports its foreground again, or another app comes to the front. Opening Ask Alpha
+from the bar raises it over the app, and an active voice session or action
+shows its bar while it runs and leaves the pill stowed for after.
 The full-screen app on the phone's main display reports when Android gives
 it or takes away the foreground. Core accepts the report only from these
 signed apps and releases the space when that activity leaves or its process
-ends. The bar works with Accessibility off.
+ends. The bar and the pill work with Accessibility off.
 
 ```quint
 pure def barApp(view: View): bool = view == Phone or view == Messages or view == Contacts
 
-pure def askAlphaDrawn(s: Shell): bool =
-  s.assistant != Bar or s.trail.length() == 0 or not(barApp(s.trail.nthOr(s.trail.length() - 1, Settings)))
+pure def ownBarStandsIn(s: Shell): bool =
+  s.assistant == Bar and s.trail.length() > 0 and barApp(s.trail.nthOr(s.trail.length() - 1, Settings))
 
-pure def alwaysHomeDrawsAskAlpha(s: Shell): bool = s.trail.length() == 0 implies askAlphaDrawn(s)
+pure def alwaysHomeKeepsAskAlphasOwnBar(s: Shell): bool = s.trail.length() == 0 implies not(ownBarStandsIn(s))
 
-pure def sometimesAnAppsBarStandsInForAskAlpha(s: Shell): bool = not(askAlphaDrawn(s))
+pure def sometimesAnAppsBarStandsInForAskAlpha(s: Shell): bool = ownBarStandsIn(s)
+
+pure def coreStowed(s: Shell, reported: bool, unstowed: bool, swiped: bool): bool =
+  s.assistant == Bar and (swiped or (reported and not(unstowed)))
+
+pure def lawAReportedAppBarStowsCoreUntilTheOwnerUnstows(s: Shell, unstowed: bool, swiped: bool): bool =
+  (s.assistant == Bar and not(unstowed)) implies coreStowed(s, true, unstowed, swiped)
+
+pure def lawCoreStowsOnlyAtRest(s: Shell, reported: bool, unstowed: bool, swiped: bool): bool =
+  coreStowed(s, reported, unstowed, swiped) implies s.assistant == Bar
 ```
 
 ### Back closes one layer: Ask Alpha by a step, then the app on top

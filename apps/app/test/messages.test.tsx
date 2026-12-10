@@ -269,7 +269,7 @@ describe("Messages on an Alpha image", () => {
     expect(world.telephony.sent).toEqual([]);
 
     // spec/app/phone/comms.md, "Story: Address the person or Alpha from one bar"
-    expect(document.querySelectorAll("[data-alpha-composer]")).toHaveLength(1);
+    expect(document.querySelectorAll("[data-alpha-composer]:not([hidden])")).toHaveLength(1);
     await press("Open Alpha");
     await ready(alpha.runtime, Shell, "Ask Alpha sheet", (s) => s.assistant === "Sheet");
     await vi.waitFor(async () => {
@@ -297,7 +297,7 @@ describe("Messages on an Alpha image", () => {
 
     await press("Back to texting Maya Chen");
     await ready(alpha.runtime, Shell, "Alpha image admitted", (s) => s.assistant === "Bar");
-    expect([document.querySelectorAll("[data-alpha-composer]").length, document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text Maya"]')?.value, world.telephony.sent])
+    expect([document.querySelectorAll("[data-alpha-composer]:not([hidden])").length, document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Text Maya"]')?.value, world.telephony.sent])
       .toEqual([1, "On my way", []]);
 
     // spec/app/voice/index.md, "Using the transcript fills the field dictation started in, and dictation never sends"

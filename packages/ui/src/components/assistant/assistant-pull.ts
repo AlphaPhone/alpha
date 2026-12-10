@@ -112,8 +112,8 @@ export type AssistantBarDrag = {
   /** A press of Alpha's mark lifted without moving: as v119's mark (45f6bed30 chat-overlay-motion-adapter.ts:1044-1047, :783-792), a tap on its lift. */
   onLift?: (press: Press & { y: number }) => void;
   /**
-   * Where the drag starts: the bar; the pill, which as v119's (45f6bed30 template.html:4826) drags from anywhere on it,
-   * its buttons too, whose still press stays a tap; or the strip above a full-screen sheet, which as v119's strip
+   * Where the drag starts: the bar; the pill or the white pill Ask Alpha is stowed to, which as v119's pill (45f6bed30
+   * template.html:4826) drag from anywhere on them, their buttons too, whose still press stays a tap; or the strip above a full-screen sheet, which as v119's strip
    * (template.html:4449) drags from anywhere but its own actions.
    */
   from?: "bar" | "pill" | "strip";
@@ -158,7 +158,7 @@ export function useAssistantBarDrag({ onStart, onDrag, onRelease, onCancel, onLi
       if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
       if (event.target.closest("[data-alpha-grabber]:not([data-alpha-input-drag-alpha]), [data-alpha-pull]")) return;
       // spec/app/assistant/dock.md, "A press does one thing: a tap is never also a drag, and a late click never taps"
-      if (from === "pill" ? !event.target.closest("[data-alpha-pill]")
+      if (from === "pill" ? !event.target.closest("[data-alpha-pill], [data-alpha-stowed]")
         : from === "strip" ? event.target.closest("[data-alpha-strip-action]")
         : event.target.closest("button, a, [role=menuitem]") && !event.target.closest("[data-alpha-input-drag-alpha]")) return;
       if (event.target instanceof HTMLTextAreaElement && event.target.value !== "") return;

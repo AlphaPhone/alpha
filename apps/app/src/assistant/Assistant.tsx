@@ -1,6 +1,6 @@
-// spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"; spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"
+// spec/app/assistant/index.md, "Story: Ask Alpha something"; spec/app/assistant/index.md, "Story: Stop a reply"; spec/app/assistant/chats.md, "Story: Find my conversations"; spec/app/assistant/composer.md, "Story: Send what I wrote"; spec/app/assistant/dock.md, "Focusing the composer on the bar raises Ask Alpha to typing"; spec/app/assistant/dock.md, "Sending from the bar opens the sheet, where the reply shows"; spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it"; spec/app/assistant/dock.md, "Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet"; spec/app/assistant/search.md, "Story: Search my conversations"; spec/app/assistant/reply.md, "Story: Hear a brief acknowledgment and still get the whole answer"; spec/app/assistant/reply.md, "A recognized tool block outside a fence becomes its card; inside a fence every line stays code"; spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"; spec/app/assistant/dock.md, "A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet"
 import {
-  Alert, Button, AssistantConversation, AssistantGrabber, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog,
+  Alert, Button, AssistantConversation, AssistantGrabber, AssistantNoticeCard, AssistantPhotoPreview, ConfirmDialog, cn,
   type AssistantAttachment, type AssistantComposerProps, type AssistantPull, type AssistantDraftNoticeProps, type AssistantText,
 } from "@repo/ui";
 import { Effect, type ManagedRuntime } from "effect";
@@ -18,7 +18,7 @@ import { type Composer as Writing, Machine as ComposerMachine } from "../../gen/
 import { enabled as composerAllows, maxFiles, sendsOnceSaved, textLimit } from "../../gen/app__assistant__composer.ts";
 import { useMachine as useComposer } from "../../gen/app__assistant__composer.react.ts";
 import type { Machine as DockMachine } from "../../gen/app__assistant__dock.effect.vibe";
-import { browserFieldPull, isOpen as dockOpen, pill as dockPill, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
+import { browserFieldPull, form as dockForm, isOpen as dockOpen, touched as dockTouched } from "../../gen/app__assistant__dock.ts";
 import { useMachine as useDock } from "../../gen/app__assistant__dock.react.ts";
 import type { Machine as ReplyMachine } from "../../gen/app__assistant__reply.effect.vibe";
 import { useMachine as useReply } from "../../gen/app__assistant__reply.react.ts";
@@ -408,7 +408,19 @@ const composerDrawn = (writing: Writing | undefined) => writing === undefined ? 
 const previewable = (picking: ReturnType<typeof useAttachments>["state"]) => picking !== undefined && attachmentsAllow(picking, { type: "preview", attachment: 1 });
 /** Whether search over every conversation could open now. */
 const searchable = (finding: ReturnType<typeof useSearch>["state"]) => finding === undefined ? undefined : searchAllows(finding, { type: "openSearch" });
-const dockSeen = (dock: ReturnType<typeof useDock>["state"]) => dock === undefined ? undefined : { tucked: dock.tucked, voice: dock.voice, placed: dock.placed, kept: dock.kept };
+/**
+ * Where Ask Alpha rests over Phone, Messages and Contacts: just above the app's own bar, whose foot is the larger of its
+ * resting margin and the inset plus 0.75rem and whose height is clamp(4rem,18vw,4.625rem) (CommsBar), as the phone's own
+ * overlay lifts its pill over an app's bottom bar. The white pill's capsule sits 0.5rem above the bar, inside its 44-point target.
+ */
+const stowedOverCommsBar = "mb-[calc(max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))_+_clamp(4rem,18vw,4.625rem)_-_0.25rem)]";
+const pillOverCommsBar = "mb-[calc(max(clamp(1.5rem,6.8vw,1.75rem),calc(var(--alpha-safe-bottom,env(safe-area-inset-bottom))_+_0.75rem))_+_clamp(4rem,18vw,4.625rem)_+_0.5rem)]";
+/** Whether Ask Alpha rests as the compact pill, and whether as the white pill it is stowed to, over the view drawn. */
+function pillsOver(shell: Parameters<typeof dockForm>[0], view: ReturnType<typeof drawnView>, stow: Parameters<typeof dockForm>[1]): readonly [boolean, boolean] {
+  const form = dockForm({ ...shell, trail: view === undefined ? [] : [view] }, stow);
+  return [form === "CompactPill", form === "StowedPill"];
+}
+const dockSeen = (dock: ReturnType<typeof useDock>["state"]) => dock === undefined ? undefined : { stow: dock.stow, voice: dock.voice, placed: dock.placed, kept: dock.kept };
 const commsSeen = (comms: ReturnType<typeof useComms>["state"]) => comms === undefined ? undefined : { key: comms.key, briefed: comms.briefed, requests: comms.requests, stage: comms.stage };
 /** Whether the keyboard covers the composer and the height it leaves, which a resting sheet is sized within. */
 const keyboardSeen = (canvas: Canvas | undefined) => canvas === undefined ? undefined : { covered: canvas.covered, visible: canvas.visible };
@@ -455,7 +467,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
   const currentView = shell.state === undefined ? undefined : drawnView(currentSurface(), shell.state);
   const onComms = isCommsView(currentView);
   const assistantDetent = shell.state?.assistant ?? "Bar";
-  const compact = !inLayer && shell.state !== undefined && !onComms && dockPill(shell.state, dock.state?.tucked ?? false);
+  const [compact, stowed] = inLayer || shell.state === undefined ? [false, false] : pillsOver(shell.state, currentView, dock.state?.stow ?? "Resting");
   const composerField = useCallback((element: HTMLTextAreaElement | null) => {
     composerRef.current = element;
     if (element && !compact && assistantDetent === "Typing" && focusOnRevealRef.current) {
@@ -466,7 +478,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     takeFocus(element);
   }, [assistantDetent, compact, takeFocus]);
   const { drawn: live, underlay, leaving, style: sheetStyle, ref: sheetRef, gesture, done } = useSheetFollow({
-    send: dock.send, kept: dock.state?.kept ?? 0, canvas, detent: assistantDetent, pill: compact, comms: onComms, voice: dock.state?.voice ?? false,
+    send: dock.send, kept: dock.state?.kept ?? 0, canvas, detent: assistantDetent, pill: compact || stowed, comms: onComms, voice: dock.state?.voice ?? false,
     canLand: (detent) => detent === assistantDetent || shell.can({ type: "raise", detent }) || shell.can({ type: "goBack" }),
   });
   const [talking, shown, writing] = [conversation.state, chats.state, composer.state];
@@ -560,7 +572,6 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
     }
     const typing = { type: "raise", detent: "Typing" } as const;
     if (!shell.can(typing)) return;
-    if (dock.state?.tucked) void dock.send({ type: "putAway", now: untimed });
     focusOnRevealRef.current = true;
     const field = composerRef.current;
     void shell.send(typing).then((sent) => {
@@ -582,7 +593,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
       <AssistantAttachments runtime={runtime} board={board} composerRef={composerRef} route={searchRoute} />
       {!inLayer && onComms && full && <DragStrip gesture={gesture}><CommsTarget runtime={runtime} placement="strip" /></DragStrip>}
       {scrim ? <ChatScrim typing={assistantDetent === "Typing"} field={composerRef} onLower={() => { if (shell.can(back)) void shell.send(back); }} /> : null}
-      {(inLayer || !onComms || open || leaving) && <AssistantConversation
+      {(inLayer || !onComms || open || leaving || compact || stowed) && <AssistantConversation
         ref={sheetRef}
         data-alpha-dragging={live ? "true" : undefined}
         data-alpha-typing={assistantDetent === "Typing" ? "" : undefined}
@@ -590,9 +601,9 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
         detent={live && !onComms ? "sheet" : assistantDetent === "Full" ? "full" : assistantDetent === "Sheet" ? "sheet" : "bar"}
         underlay={underlay && !onComms && !inLayer ? currentView !== undefined && currentView !== "Browser" ? "pill" : "bar" : undefined}
         inert={leaving || undefined}
-        barDrag={shell.state && !inLayer ? { onStart: gesture.onPress, onDrag: gesture.onDrag, onRelease: gesture.onRelease, onCancel: gesture.onCancel, from: compact ? "pill" : "bar",
+        barDrag={shell.state && !inLayer ? { onStart: gesture.onPress, onDrag: gesture.onDrag, onRelease: gesture.onRelease, onCancel: gesture.onCancel, from: compact || stowed ? "pill" : "bar",
           onLift: () => { void dock.send({ type: "press", detent: assistantDetent, now: untimed }).then(() => dock.send({ type: "lift", now: untimed })); } } : undefined}
-        className={inLayer ? "relative min-h-0 w-full rounded-panel shadow-none" : onComms ? (full ? "relative w-full pt-1 in-data-[alpha-native]:pt-1" : "relative w-full") : open || live ? "fixed inset-x-0 bottom-0 mx-auto max-w-md" : compact ? "pointer-events-none sticky bottom-0" : "sticky bottom-0"}
+        className={inLayer ? "relative min-h-0 w-full rounded-panel shadow-none" : onComms ? (full ? "relative w-full pt-1 in-data-[alpha-native]:pt-1" : stowed ? "pointer-events-none relative w-full" : "relative w-full") : open || live ? "fixed inset-x-0 bottom-0 mx-auto max-w-md" : compact || stowed ? "pointer-events-none sticky bottom-0" : "sticky bottom-0"}
         style={inLayer ? (open ? { height: "min(26dvh, 12rem)" } : undefined) : onComms && !live && full ? { ...sheetStyle, height: "calc(var(--alpha-viewport-height, 100dvh) - var(--alpha-safe-top, 0px) - 52px)" } : sheetStyle}
         header={{
           title: seen.titles.get(shown.chosen) ?? "Ask Alpha",
@@ -624,7 +635,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           onPreview={canPreview ? preview : undefined} open={open} visible={open || (live && !leaving && !onComms)} interim={interim} retry={retryLastSent} briefing={briefing} draftCard={!onComms} />}
         composer={{
           ...speechProps,
-          className: compact ? "[&>div]:pointer-events-auto [&>section]:pointer-events-auto" : undefined,
+          className: compact || stowed ? cn("[&>div]:pointer-events-auto [&>section]:pointer-events-auto", onComms && (stowed ? stowedOverCommsBar : pillOverCommsBar)) : undefined,
           ...(live && !open ? { variant: "bar" as const } : {}),
           voice: voicePanel ?? renderVoice?.({ compactDock: compact, atBar: assistantDetent === "Bar" }),
           onDictate: onComms || inFlight(talking.turn) || !speech?.onDictate ? undefined : () => {
@@ -639,7 +650,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           value: subject === undefined ? typed : request,
           onValueChange: type,
           placeholder: onComms ? "Ask Alpha" : undefined,
-          leading: onComms ? <CommsTarget runtime={runtime} placement="composer" /> : undefined,
+          leading: onComms && !compact ? <CommsTarget runtime={runtime} placement="composer" /> : undefined,
           closed: subject === undefined && !draftEditable,
           notice: notice === undefined || onComms ? undefined : { status: notice },
           unavailable: !talking.ready ? "away" : talking.context.sensitive ? "sensitive" : undefined,
@@ -653,6 +664,7 @@ export function Assistant({ runtime, messageActions, speech, canReadAloud = fals
           opener: !open ? grabber : undefined,
           onOpen: !open && !grabber ? openSheet : undefined,
           onType: compact ? revealComposer : undefined,
+          onShow: stowed ? () => { void dock.send({ type: "show", now: untimed }); } : undefined,
           // spec/app/assistant/dock.md, "A bar or pill a drag left in place changes between them without an entrance until the sheet next opens"
           still: dock.state?.placed === true,
           onSend: sendable && !inFlight(talking.turn) ? send : undefined,
