@@ -212,7 +212,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
                 Map.of("x-eliza-device-id", "agent-1"),
                 (method, path, body) -> AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
                     method, path, body, clientId, List.of("home", "notes", "browser"),
-                    "America/Los_Angeles", "2026-12-09", null, false)
+                    "America/Los_Angeles", "2026-12-09", null, false, null)
             );
 
         assertEquals(clientId, prepared.viewClientId());
@@ -238,7 +238,7 @@ public final class AlphaOverlayBrowserAndBridgeTest {
                 "{}".getBytes(StandardCharsets.UTF_8),
                 Map.of(),
                 (method, path, body) -> AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
-                    method, path, body, clientId, List.of("home"), "UTC", "2026-12-09", null, false)
+                    method, path, body, clientId, List.of("home"), "UTC", "2026-12-09", null, false, null)
             );
         assertNull(nonChat.viewClientId());
         assertEquals("{}", new String(nonChat.body(), StandardCharsets.UTF_8));
@@ -283,22 +283,22 @@ public final class AlphaOverlayBrowserAndBridgeTest {
             assertNull(getField(overlay, "screenReviewRow"));
 
             List<Boolean> pageDecisions = new ArrayList<>();
-            List<Boolean> queuedDecisions = new ArrayList<>();
+            List<Boolean> newestDecisions = new ArrayList<>();
             overlay.onProposalReview("Open this page?", "https://example.com/menu", "Open", "Cancel", pageDecisions::add);
-            overlay.onProposalReview("Open text message draft?", "To: Sam", "Open draft", "Cancel", queuedDecisions::add);
+            overlay.onProposalReview("Open text message draft?", "To: Sam", "Open draft", "Cancel", newestDecisions::add);
             shadowOf(Looper.getMainLooper()).idle();
-            LinearLayout secondCard = getField(overlay, "screenReviewRow");
-            assertNotNull(findTextView(secondCard, "Open"));
-            assertTrue(queuedDecisions.isEmpty());
-            assertTrue(findTextView(secondCard, "Cancel").performClick());
-            assertEquals(List.of(false), pageDecisions);
-            assertTrue(queuedDecisions.isEmpty());
-            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open draft"));
+            LinearLayout newestCard = getField(overlay, "screenReviewRow");
+            assertNotNull(findTextView(newestCard, "Open draft"));
+            assertTrue(pageDecisions.isEmpty());
+            assertTrue(findTextView(newestCard, "Cancel").performClick());
+            assertEquals(List.of(false), newestDecisions);
+            assertTrue(pageDecisions.isEmpty());
+            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open"));
 
             callInstanceMethod(overlay, "collapseSheet");
             shadowOf(Looper.getMainLooper()).idle();
-            assertEquals(1, queuedDecisions.size());
-            assertNull(queuedDecisions.get(0));
+            assertEquals(1, pageDecisions.size());
+            assertNull(pageDecisions.get(0));
 
             List<Boolean> closedDecisions = new ArrayList<>();
             overlay.onProposalReview("Open text message draft?", "To: Lee", "Open draft", "Cancel", closedDecisions::add);
