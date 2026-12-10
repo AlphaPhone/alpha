@@ -52,12 +52,36 @@ class SignalApiClient(
         return when (res) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal QR provisioning response.")
-                val uri = json.nonBlankStringOrNull("provisioningUri")
+                val uri = json.nonBlankStringOrNull("qrUri")
+                    ?: json.nonBlankStringOrNull("provisioningUri")
                     ?: return SignalApiResult.Error("Signal provisioning URI missing from response.")
-                val uuid = json.nonBlankStringOrNull("provisioningUuid") ?: ""
-                val resolvedName = json.nonBlankStringOrNull("deviceName") ?: cleanName
-                val expiresAt = json.longOrNull("expiresAt") ?: 0L
+                val uuid = json.nonBlankStringOrNull("provisioningUuid")
+                    ?: extractProvisioningUuid(uri)
+                val profile = json.objectOrNull("profile")
+                val auth = json.objectOrNull("auth")
+                val resolvedName = profile?.nonBlankStringOrNull("deviceName")
+                    ?: json.nonBlankStringOrNull("deviceName")
+                    ?: cleanName
+                val expiresAt = auth?.longOrNull("qrExpiresAt")?.takeIf { it > 0L }
+                    ?: json.longOrNull("expiresAt")
+                    ?: 0L
                 SignalApiResult.Ok(SignalLinkStart(uuid, uri, resolvedName, expiresAt))
+            }
+            is AgentHttpResult.HttpError -> {
+                if (res.status == 404) SignalApiResult.NotOffered
+                else SignalApiResult.Error(res.message, res.code)
+            }
+            is AgentHttpResult.Unreachable -> SignalApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun confirmLink(deviceName: String = DEFAULT_DEVICE_NAME): SignalApiResult<SignalStatus> {
+        val cleanName = deviceName.trim().ifEmpty { DEFAULT_DEVICE_NAME }
+        val body = JsonWriter.obj { put("deviceName", cleanName) }
+        return when (val res = agent.post("$ROOT/link/confirm", body, timeoutMs = LINK_START_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json ?: return SignalApiResult.Error("Malformed Signal link confirmation response.")
+                SignalApiResult.Ok(parseStatus(json))
             }
             is AgentHttpResult.HttpError -> {
                 if (res.status == 404) SignalApiResult.NotOffered
@@ -95,7 +119,9 @@ class SignalApiClient(
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal chats response.")
                 val chats = json.arrayOrNull("chats")?.objects()?.mapNotNull(::parseChat).orEmpty()
-                val totalUnread = json.intOrNull("totalUnread") ?: chats.sumOf { it.unreadCount }
+                val totalUnread = json.intOrNull("unread")
+                    ?: json.intOrNull("totalUnread")
+                    ?: chats.sumOf { it.unreadCount }
                 SignalApiResult.Ok(SignalChatsResponse(chats, totalUnread))
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
@@ -113,7 +139,7 @@ class SignalApiClient(
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal history response.")
                 val messages = json.arrayOrNull("messages")
                     ?.objects()
-                    ?.mapNotNull(::parseMessage)
+                    ?.mapNotNull { parseMessage(it, fallbackChatId = chatId) }
                     .orEmpty()
                     .sortedWith(compareBy<SignalMessage> { it.timestamp }.thenBy { it.id })
                 SignalApiResult.Ok(messages)
@@ -139,7 +165,7 @@ class SignalApiClient(
         return when (val res = agent.get(path)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal search response.")
-                val results = json.arrayOrNull("results")?.objects()?.mapNotNull(::parseSearchResult).orEmpty()
+                val results = parseSearchPage(json)
                 SignalApiResult.Ok(results)
             }
             is AgentHttpResult.HttpError -> SignalApiResult.Error(res.message, res.code)
@@ -155,7 +181,7 @@ class SignalApiClient(
         return when (val res = agent.post("$ROOT/send", body)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal send response.")
-                val message = json.objectOrNull("message")?.let(::parseMessage)
+                val message = json.objectOrNull("message")?.let { parseMessage(it, fallbackChatId = chatId) }
                     ?: return SignalApiResult.Error("Signal send response missing message receipt.")
                 SignalApiResult.Ok(message)
             }
@@ -186,7 +212,7 @@ class SignalApiClient(
         return when (val res = agent.post("$ROOT/send", body, timeoutMs = MEDIA_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal media send response.")
-                val message = json.objectOrNull("message")?.let(::parseMessage)
+                val message = json.objectOrNull("message")?.let { parseMessage(it, fallbackChatId = chatId) }
                     ?: return SignalApiResult.Error("Signal media send response missing message receipt.")
                 SignalApiResult.Ok(message)
             }
@@ -214,17 +240,28 @@ class SignalApiClient(
         return when (val res = agent.get(path, timeoutMs = MEDIA_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal attachment response.")
+                val metaObj = json.objectOrNull("attachment")
                 val id = json.nonBlankStringOrNull("id")
+                    ?: metaObj?.nonBlankStringOrNull("id")
                     ?: return SignalApiResult.Error("Signal attachment response missing its id.")
                 val dataBase64 = json.nonBlankStringOrNull("base64")
+                    ?: json.nonBlankStringOrNull("dataBase64")
                     ?: return SignalApiResult.Error("Signal attachment response missing attachment bytes.")
                 val bytes = runCatching { Base64.getDecoder().decode(dataBase64) }.getOrNull()
                     ?: return SignalApiResult.Error("Signal attachment response contained invalid Base64.")
                 val attachment = SignalAttachment(
                     id = id,
-                    contentType = json.nonBlankStringOrNull("mime") ?: "application/octet-stream",
-                    fileName = json.nonBlankStringOrNull("fileName"),
+                    contentType = json.nonBlankStringOrNull("mime")
+                        ?: metaObj?.nonBlankStringOrNull("mime")
+                        ?: metaObj?.nonBlankStringOrNull("contentType")
+                        ?: "application/octet-stream",
+                    fileName = json.nonBlankStringOrNull("fileName")
+                        ?: metaObj?.nonBlankStringOrNull("fileName"),
                     sizeBytes = bytes.size,
+                    width = (metaObj?.intOrNull("width") ?: 0).coerceAtLeast(0),
+                    height = (metaObj?.intOrNull("height") ?: 0).coerceAtLeast(0),
+                    caption = metaObj?.nonBlankStringOrNull("caption"),
+                    cdnNumber = (metaObj?.intOrNull("cdnNumber") ?: 0).coerceAtLeast(0),
                     cached = true,
                 )
                 SignalApiResult.Ok(SignalAttachmentPayload(attachment, bytes))
@@ -298,7 +335,71 @@ class SignalApiClient(
         const val LINK_START_TIMEOUT_MS = 20_000L
         const val MEDIA_TIMEOUT_MS = 30_000L
 
+        internal fun extractProvisioningUuid(uri: String): String {
+            val query = uri.substringAfter('?', "")
+            if (query.isEmpty()) return ""
+            for (pair in query.split('&')) {
+                val key = pair.substringBefore('=')
+                if (key == "uuid") {
+                    return UrlQueryCodec.decodeComponent(pair.substringAfter('=', "")).trim()
+                }
+            }
+            return ""
+        }
+
+        private fun formatTroubleMessage(trouble: String?): String? = when (trouble?.trim()) {
+            null, "", "Fine" -> null
+            "QrExpired" -> "QR code expired. Generate a new code to link."
+            "SessionRevoked" -> "Signal session was revoked. Link this device again."
+            "FloodWait" -> "Signal rate limit active. Try again shortly."
+            "Unreachable" -> "Signal service is currently unreachable."
+            "StoreFailed" -> "Could not save Signal session on device."
+            else -> "Signal link issue: ${trouble.trim()}"
+        }
+
         internal fun parseStatus(json: JsonObject): SignalStatus {
+            val auth = json.objectOrNull("auth")
+            if (auth != null) {
+                val stage = auth.nonBlankStringOrNull("stage")
+                val trouble = auth.nonBlankStringOrNull("trouble")
+                val profile = json.objectOrNull("profile")
+                val qrUri = json.nonBlankStringOrNull("qrUri")
+                    ?: json.nonBlankStringOrNull("provisioningUri")
+                val state = when (stage) {
+                    "Authenticated" -> SignalConnectionState.CONNECTED
+                    "LinkSecondaryQr", "LinkSecondaryNaming" -> SignalConnectionState.LINKING
+                    else -> when {
+                        !qrUri.isNullOrBlank() -> SignalConnectionState.LINKING
+                        trouble != null && trouble != "Fine" -> SignalConnectionState.ERROR
+                        else -> SignalConnectionState.DISCONNECTED
+                    }
+                }
+                val connected = state == SignalConnectionState.CONNECTED
+                val linking = state == SignalConnectionState.LINKING
+                val deviceId = profile?.intOrNull("deviceId")?.takeIf { it > 0 }
+                    ?: auth.intOrNull("deviceId")?.takeIf { it > 0 }
+                    ?: json.intOrNull("deviceId")?.takeIf { it > 0 }
+                return SignalStatus(
+                    state = state,
+                    connected = connected,
+                    linking = linking,
+                    aci = profile?.nonBlankStringOrNull("aci") ?: json.nonBlankStringOrNull("aci"),
+                    pni = profile?.nonBlankStringOrNull("pni") ?: json.nonBlankStringOrNull("pni"),
+                    number = profile?.nonBlankStringOrNull("phone") ?: json.nonBlankStringOrNull("number"),
+                    deviceId = deviceId,
+                    deviceName = profile?.nonBlankStringOrNull("deviceName")
+                        ?: profile?.nonBlankStringOrNull("displayName")
+                        ?: json.nonBlankStringOrNull("deviceName"),
+                    provisioningUri = qrUri,
+                    chatCount = (json.intOrNull("chatCount") ?: 0).coerceAtLeast(0),
+                    unreadCount = (json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
+                    websocketConnected = json.boolOrNull("websocketConnected") ?: connected,
+                    lastSyncAt = json.longOrNull("lastSyncAt") ?: json.longOrNull("now"),
+                    error = json.nonBlankStringOrNull("error") ?: formatTroubleMessage(trouble),
+                    backend = json.nonBlankStringOrNull("backend") ?: auth.nonBlankStringOrNull("mode"),
+                    authStage = stage,
+                )
+            }
             val state = SignalConnectionState.fromWire(json.stringOrNull("state"))
             return SignalStatus(
                 state = state,
@@ -309,7 +410,8 @@ class SignalApiClient(
                 number = json.nonBlankStringOrNull("number"),
                 deviceId = json.intOrNull("deviceId"),
                 deviceName = json.nonBlankStringOrNull("deviceName"),
-                provisioningUri = json.nonBlankStringOrNull("provisioningUri"),
+                provisioningUri = json.nonBlankStringOrNull("qrUri")
+                    ?: json.nonBlankStringOrNull("provisioningUri"),
                 chatCount = (json.intOrNull("chatCount") ?: 0).coerceAtLeast(0),
                 unreadCount = (json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
                 websocketConnected = json.boolOrNull("websocketConnected") ?: false,
@@ -320,23 +422,45 @@ class SignalApiClient(
         }
 
         internal fun parseChat(json: JsonObject): SignalChat? {
-            val id = json.nonBlankStringOrNull("id") ?: return null
+            val id = json.nonBlankStringOrNull("chat")
+                ?: json.nonBlankStringOrNull("id")
+                ?: return null
             val title = json.nonBlankStringOrNull("title") ?: id
+            val rawKind = json.nonBlankStringOrNull("kind")
+                ?: json.nonBlankStringOrNull("type")
+                ?: "direct"
+            val normalizedType = when {
+                rawKind.equals("GroupV2", ignoreCase = true) || rawKind.equals("group", ignoreCase = true) -> "group"
+                rawKind.equals("NoteToSelf", ignoreCase = true) -> "note-to-self"
+                else -> "direct"
+            }
+            val lastMessageObj = json.objectOrNull("lastMessage")
+            val parsedLastMsg = lastMessageObj?.let { parseMessage(it, fallbackChatId = id) }
+            val lastMessage = if (lastMessageObj != null) {
+                parsedLastMsg?.previewLabel?.takeIf { it.isNotBlank() }
+                    ?: lastMessageObj.nonBlankStringOrNull("text")
+            } else {
+                json.nonBlankStringOrNull("lastMessage")
+            }
+            val lastMessageAt = lastMessageObj?.longOrNull("timestamp")?.takeIf { it > 0L }
+                ?: json.longOrNull("lastMessageAt")
             return SignalChat(
                 id = id,
-                type = json.nonBlankStringOrNull("type") ?: "direct",
+                type = normalizedType,
                 title = title,
-                number = json.nonBlankStringOrNull("number"),
+                number = json.nonBlankStringOrNull("phone") ?: json.nonBlankStringOrNull("number"),
                 aci = json.nonBlankStringOrNull("aci"),
-                lastMessage = json.nonBlankStringOrNull("lastMessage"),
-                lastMessageAt = json.longOrNull("lastMessageAt"),
-                unreadCount = (json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
+                lastMessage = lastMessage,
+                lastMessageAt = lastMessageAt,
+                unreadCount = (json.intOrNull("unread") ?: json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
             )
         }
 
         internal fun parseAttachment(json: JsonObject): SignalAttachment? {
             val id = json.nonBlankStringOrNull("id") ?: return null
-            val contentType = json.nonBlankStringOrNull("contentType") ?: "application/octet-stream"
+            val contentType = json.nonBlankStringOrNull("mime")
+                ?: json.nonBlankStringOrNull("contentType")
+                ?: "application/octet-stream"
             return SignalAttachment(
                 id = id,
                 contentType = contentType,
@@ -350,32 +474,74 @@ class SignalApiClient(
             )
         }
 
-        internal fun parseMessage(json: JsonObject): SignalMessage? {
-            val id = json.nonBlankStringOrNull("id") ?: return null
-            val chatId = json.nonBlankStringOrNull("chatId") ?: return null
+        internal fun parseMessage(json: JsonObject, fallbackChatId: String? = null): SignalMessage? {
+            val id = json.nonBlankStringOrNull("id")
+                ?: json.longOrNull("id")?.toString()
+                ?: return null
+            val chatId = json.nonBlankStringOrNull("chat")
+                ?: json.nonBlankStringOrNull("chatId")
+                ?: fallbackChatId
+                ?: return null
             val senderId = json.stringOrNull("senderId").orEmpty()
             val text = json.stringOrNull("text").orEmpty()
             val attachments = json.arrayOrNull("attachments")?.objects()?.mapNotNull(::parseAttachment).orEmpty()
+            val direction = json.boolOrNull("out")?.let { if (it) "outbound" else "inbound" }
+                ?: json.nonBlankStringOrNull("direction")
+                ?: "inbound"
+            val read = json.boolOrNull("read")
+                ?: json.nonBlankStringOrNull("receiptStatus")?.equals("read", ignoreCase = true)
+                ?: false
             return SignalMessage(
                 id = id,
                 chatId = chatId,
                 senderId = senderId,
                 senderName = json.nonBlankStringOrNull("senderName") ?: senderId.ifBlank { "Contact" },
-                direction = json.nonBlankStringOrNull("direction") ?: "inbound",
+                direction = direction,
                 text = text,
                 timestamp = json.longOrNull("timestamp") ?: 0L,
-                read = json.boolOrNull("read") ?: false,
+                read = read,
                 attachments = attachments,
             )
         }
 
+        internal fun parseSearchPage(json: JsonObject): List<SignalSearchResult> {
+            val pluginMessages = json.arrayOrNull("messages")
+            if (pluginMessages != null) {
+                val titlesByChat = json.arrayOrNull("chats")
+                    ?.objects()
+                    ?.mapNotNull(::parseChat)
+                    ?.associate { it.id to it.title }
+                    .orEmpty()
+                return pluginMessages.objects().mapNotNull { obj ->
+                    val msg = parseMessage(obj) ?: return@mapNotNull null
+                    SignalSearchResult(
+                        chatId = msg.chatId,
+                        chatTitle = titlesByChat[msg.chatId] ?: msg.senderName.ifBlank { msg.chatId },
+                        messageId = msg.id,
+                        senderId = msg.senderId,
+                        senderName = msg.senderName,
+                        text = msg.text,
+                        timestamp = msg.timestamp,
+                    )
+                }
+            }
+            return json.arrayOrNull("results")?.objects()?.mapNotNull(::parseSearchResult).orEmpty()
+        }
+
         internal fun parseSearchResult(json: JsonObject): SignalSearchResult? {
-            val chatId = json.nonBlankStringOrNull("chatId") ?: return null
-            val messageId = json.nonBlankStringOrNull("messageId") ?: return null
+            val chatId = json.nonBlankStringOrNull("chatId")
+                ?: json.nonBlankStringOrNull("chat")
+                ?: return null
+            val messageId = json.nonBlankStringOrNull("messageId")
+                ?: json.nonBlankStringOrNull("id")
+                ?: json.longOrNull("id")?.toString()
+                ?: return null
             val senderId = json.stringOrNull("senderId").orEmpty()
             return SignalSearchResult(
                 chatId = chatId,
-                chatTitle = json.nonBlankStringOrNull("chatTitle") ?: chatId,
+                chatTitle = json.nonBlankStringOrNull("chatTitle")
+                    ?: json.nonBlankStringOrNull("title")
+                    ?: chatId,
                 messageId = messageId,
                 senderId = senderId,
                 senderName = json.nonBlankStringOrNull("senderName") ?: senderId.ifBlank { "Contact" },
@@ -387,16 +553,46 @@ class SignalApiClient(
         internal fun parseProposal(json: JsonObject): SignalSendProposal? {
             val id = json.longOrNull("id") ?: return null
             val revision = json.intOrNull("revision") ?: return null
-            val chatId = json.nonBlankStringOrNull("chatId") ?: return null
-            val text = json.nonBlankStringOrNull("text") ?: return null
+            val chatId = json.nonBlankStringOrNull("chat")
+                ?: json.nonBlankStringOrNull("chatId")
+                ?: return null
+            val chatTitle = json.nonBlankStringOrNull("title")
+                ?: json.nonBlankStringOrNull("chatTitle")
+                ?: chatId
+            val opKind = json.nonBlankStringOrNull("opKind") ?: "SendMessage"
+            val rawText = json.stringOrNull("text")?.trim().orEmpty()
+            val targetMsg = json.longOrNull("targetMsg") ?: 0L
+            val resolvedText = if (rawText.isNotEmpty()) {
+                rawText
+            } else if (opKind in TEXT_REQUIRED_PROPOSAL_OPS) {
+                return null
+            } else {
+                describeNonTextProposal(opKind, chatTitle, targetMsg)
+            }
             return SignalSendProposal(
                 id = id,
                 revision = revision,
                 chatId = chatId,
-                chatTitle = json.nonBlankStringOrNull("chatTitle") ?: chatId,
-                text = text,
+                chatTitle = chatTitle,
+                text = resolvedText,
                 createdAt = json.longOrNull("createdAt") ?: 0L,
+                opKind = opKind,
             )
+        }
+
+        private val TEXT_REQUIRED_PROPOSAL_OPS = setOf("SendMessage", "ReplyMessage", "EditMessage")
+
+        private fun describeNonTextProposal(opKind: String, chatTitle: String, targetMsg: Long): String {
+            val msgSuffix = if (targetMsg > 0L) " #$targetMsg" else ""
+            return when (opKind) {
+                "ReactMessage" -> "React to message$msgSuffix in $chatTitle"
+                "DeleteMessage" -> "Delete message$msgSuffix in $chatTitle"
+                "ManageChat" -> "Update chat settings for $chatTitle"
+                "ManageGroup" -> "Update group settings for $chatTitle"
+                "VerifySafetyNumber" -> "Verify safety number for $chatTitle"
+                "ManageDevices" -> "Manage linked Signal devices"
+                else -> "Signal $opKind for $chatTitle"
+            }
         }
     }
 }

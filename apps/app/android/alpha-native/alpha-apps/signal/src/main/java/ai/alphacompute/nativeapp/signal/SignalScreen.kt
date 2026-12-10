@@ -507,7 +507,7 @@ private fun SignalChatsListScreen(
             uiState.pendingProposal?.let { proposal ->
                 item(key = "sig-proposal-${proposal.id}") {
                     PendingProposalCard(
-                        heading = "Agent Signal proposal waiting for approval",
+                        heading = proposal.displayActionHeading,
                         recipientLabel = proposal.chatTitle,
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
@@ -799,7 +799,7 @@ private fun SignalConversationScreen(
             uiState.pendingProposal?.takeIf { it.chatId == chat.id }?.let { proposal ->
                 item(key = "sig-conv-proposal-${proposal.id}") {
                     PendingProposalCard(
-                        heading = "Agent proposal for ${chat.title}",
+                        heading = proposal.displayActionHeading,
                         recipientLabel = proposal.chatTitle,
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
