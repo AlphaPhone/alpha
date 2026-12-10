@@ -717,9 +717,10 @@ describe("Android AlphaSignalBridge loopback adapter", () => {
     expect((stillSignedIn.body.auth as { stage: string }).stage).toBe("Authenticated");
 
     bridge.setState({ failDisconnect: false });
+    const callsBeforeSignOut = bridge.calls.length;
     const signedOut = await mounted.call("POST", "/api/signal/account/sign-out", { body: {} });
     expect(signedOut).toMatchObject({ status: 200, body: { auth: { stage: "SignedOut" } } });
-    expect(bridge.calls.some((entry) => entry.method === "POST" && entry.path === "/disconnect")).toBe(true);
+    expect(bridge.calls.slice(callsBeforeSignOut).filter((entry) => entry.method === "POST" && entry.path === "/disconnect")).toHaveLength(1);
 
     expect(bridge.calls.every((entry) => entry.authorization === `Bearer ${bridge.token}`)).toBe(true);
     expect(bridge.calls.every((entry) => entry.origin === undefined)).toBe(true);

@@ -40,6 +40,7 @@ interface AlphaAndroidBridgeStatus {
 }
 
 interface AlphaAndroidSignalApi extends SignalUserApi {
+  disconnect(signal?: AbortSignal): Promise<void>;
   probeBridgeStatus(signal?: AbortSignal): Promise<AlphaAndroidBridgeStatus>;
   beginAdoptExisting(): void;
   endAdoptExisting(): void;
@@ -50,6 +51,8 @@ const DEFAULT_TIMEOUT_MS = 20_000;
 const MAX_BRIDGE_RESPONSE_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHMENT_PLAINTEXT_BYTES = 4 * 1024 * 1024;
 const MAX_STAGED_ATTACHMENTS = 32;
+const MAX_REMEMBERED_IDS = 4096;
+const MAX_CACHED_CHATS = 512;
 const STAGED_ATTACHMENT_TTL_MS = 10 * 60 * 1000;
 
 const SIGNAL_CHAT_ID_PATTERN = /^(?:aci:[A-Za-z0-9_-]{1,64}|group:[A-Za-z0-9_-]{1,64}|note:self|\+[1-9][0-9]{6,14})$/;
@@ -107,6 +110,15 @@ interface BridgeContext {
   readonly buildAuthResultFromStatus: (status: AlphaAndroidBridgeStatus, requestedDeviceName?: string) => SignalAuthResult;
   readonly emit: (update: SignalAccountUpdate) => void;
   readonly pruneStagedAttachments: (now: number) => void;
+}
+
+function rememberBounded<K, V>(map: Map<K, V>, key: K, value: V, limit: number): void {
+  map.delete(key);
+  map.set(key, value);
+  for (const oldest of map.keys()) {
+    if (map.size <= limit) break;
+    map.delete(oldest);
+  }
 }
 
 function asRecord(raw: unknown): Record<string, unknown> {
@@ -356,7 +368,7 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
     const clean = rawChatId.trim();
     if (clean === "") return "note:self";
     if (SIGNAL_CHAT_ID_PATTERN.test(clean)) {
-      state.wireToBridgeChatId.set(clean, clean);
+      rememberBounded(state.wireToBridgeChatId, clean, clean, MAX_REMEMBERED_IDS);
       return clean;
     }
     if (chatType === "group" || clean.startsWith("group:")) {
@@ -365,17 +377,17 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
         ? suffix
         : createHash("sha256").update(clean, "utf8").digest("hex").slice(0, 32);
       const wireId = `group:${safe}`;
-      state.wireToBridgeChatId.set(wireId, clean);
+      rememberBounded(state.wireToBridgeChatId, wireId, clean, MAX_REMEMBERED_IDS);
       return wireId;
     }
     if (SAFE_SEGMENT_PATTERN.test(clean)) {
       const wireId = `aci:${clean}`;
-      state.wireToBridgeChatId.set(wireId, clean);
+      rememberBounded(state.wireToBridgeChatId, wireId, clean, MAX_REMEMBERED_IDS);
       return wireId;
     }
     const digest = createHash("sha256").update(clean, "utf8").digest("hex").slice(0, 32);
     const wireId = `aci:${digest}`;
-    state.wireToBridgeChatId.set(wireId, clean);
+    rememberBounded(state.wireToBridgeChatId, wireId, clean, MAX_REMEMBERED_IDS);
     return wireId;
   }
 
@@ -387,6 +399,16 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
     return clean;
   }
 
+  function rememberMessageId(key: string, num: number): number {
+    state.bridgeMsgIdToNum.set(key, num);
+    rememberBounded(state.numToBridgeMsgId, num, key, MAX_REMEMBERED_IDS);
+    for (const [staleKey, staleNum] of state.bridgeMsgIdToNum) {
+      if (state.bridgeMsgIdToNum.size <= state.numToBridgeMsgId.size) break;
+      if (state.numToBridgeMsgId.get(staleNum) !== staleKey) state.bridgeMsgIdToNum.delete(staleKey);
+    }
+    return num;
+  }
+
   function toNumericMessageId(rawId: unknown): number {
     if (typeof rawId === "number" && Number.isSafeInteger(rawId) && rawId > 0) return rawId;
     const key = typeof rawId === "string" ? rawId.trim() : "";
@@ -396,9 +418,7 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
       if (POSITIVE_INT_PATTERN.test(key)) {
         const parsed = Number.parseInt(key, 10);
         if (Number.isSafeInteger(parsed) && parsed > 0 && !state.numToBridgeMsgId.has(parsed)) {
-          state.bridgeMsgIdToNum.set(key, parsed);
-          state.numToBridgeMsgId.set(parsed, key);
-          return parsed;
+          return rememberMessageId(key, parsed);
         }
       }
       const digest = createHash("sha256").update(key, "utf8").digest();
@@ -406,16 +426,11 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
       while (state.numToBridgeMsgId.has(candidate)) {
         candidate = candidate >= 0x7fffffff ? 1 : candidate + 1;
       }
-      state.bridgeMsgIdToNum.set(key, candidate);
-      state.numToBridgeMsgId.set(candidate, key);
-      return candidate;
+      return rememberMessageId(key, candidate);
     }
     let fallback = Math.max(1, state.numToBridgeMsgId.size + 1);
     while (state.numToBridgeMsgId.has(fallback)) fallback += 1;
-    const syntheticKey = `synthetic:${fallback}`;
-    state.bridgeMsgIdToNum.set(syntheticKey, fallback);
-    state.numToBridgeMsgId.set(fallback, syntheticKey);
-    return fallback;
+    return rememberMessageId(`synthetic:${fallback}`, fallback);
   }
 
   function mapMessage(raw: Record<string, unknown>, fallbackWireChatId?: string): SignalMessage {
@@ -492,7 +507,7 @@ function createBridgeContext(baseUrl: string, bearerToken: string, timeoutMs: nu
       adminOnly: false,
       ...(lastMessageObj === undefined ? {} : { lastMessage: lastMessageObj }),
     };
-    state.cachedChats.set(chat, mapped);
+    rememberBounded(state.cachedChats, chat, mapped, MAX_CACHED_CHATS);
     return mapped;
   }
 
@@ -570,7 +585,7 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
   | "registerStart" | "registerCaptcha" | "registerResend" | "registerVerify" | "registerIdentity" | "saveProfilePin"
   | "startLinkQr" | "pollProvisioning" | "finishLink" | "listDevices" | "sendProvisionEnvelope" | "unlinkDevice"
   | "submitSvr2Pin" | "startTransferSession" | "applyTransfer" | "abortTransfer" | "importBackup"
-  | "cancelOnboarding" | "restore" | "signOut" | "forget" | "close" | "trouble"
+  | "cancelOnboarding" | "restore" | "disconnect" | "signOut" | "forget" | "close" | "trouble"
 > {
   const { state, bridgeJson, probeBridgeStatus, buildAuthResultFromStatus } = ctx;
   const resetLocalState = () => {
@@ -664,9 +679,13 @@ function accountBridgeMethods(ctx: BridgeContext): Pick<
       return buildAuthResultFromStatus(status);
     },
 
-    async signOut() {
-      await bridgeJson("POST", "/disconnect", { wipe: true });
+    async disconnect(signal) {
+      await bridgeJson("POST", "/disconnect", { wipe: true }, signal);
+    },
+
+    signOut() {
       resetLocalState();
+      return Promise.resolve();
     },
 
     forget() {
@@ -693,25 +712,27 @@ function chatBridgeMethods(ctx: BridgeContext): Pick<
 > {
   const { state, bridgeJson, toWireChatId, toBridgeChatId, mapMessage, mapChat } = ctx;
 
+  async function chats(query: SignalChatQuery, signal?: AbortSignal): Promise<SignalChatPage> {
+    const fetchLimit = Math.max(1, Math.min(200, Math.max(query.limit, 50)));
+    const res = await bridgeJson("GET", `/chats?limit=${fetchLimit}`, undefined, signal);
+    const rawChats = Array.isArray(res.chats) ? res.chats : [];
+    const mapped = rawChats.map((entry) => mapChat(asRecord(entry)));
+    const filtered = mapped.filter((chat) => matchesChatFilter(chat, query));
+    const offset = query.cursor !== "" && /^\d+$/.test(query.cursor) ? Number.parseInt(query.cursor, 10) : 0;
+    const limit = Math.max(1, Math.min(50, query.limit));
+    const slice = filtered.slice(offset, offset + limit);
+    const nextCursor = offset + limit < filtered.length ? String(offset + limit) : "";
+    const unread = mapped.reduce((sum, item) => sum + item.unread, 0);
+    return { chats: slice, cursor: nextCursor, found: filtered.length, unread, requests: 0, now: Date.now() };
+  }
+
   return {
-    async chats(query, signal) {
-      const fetchLimit = Math.max(1, Math.min(200, Math.max(query.limit, 50)));
-      const res = await bridgeJson("GET", `/chats?limit=${fetchLimit}`, undefined, signal);
-      const rawChats = Array.isArray(res.chats) ? res.chats : [];
-      const mapped = rawChats.map((entry) => mapChat(asRecord(entry)));
-      const filtered = mapped.filter((chat) => matchesChatFilter(chat, query));
-      const offset = query.cursor !== "" && /^\d+$/.test(query.cursor) ? Number.parseInt(query.cursor, 10) : 0;
-      const limit = Math.max(1, Math.min(50, query.limit));
-      const slice = filtered.slice(offset, offset + limit);
-      const nextCursor = offset + limit < filtered.length ? String(offset + limit) : "";
-      const unread = mapped.reduce((sum, item) => sum + item.unread, 0);
-      return { chats: slice, cursor: nextCursor, found: filtered.length, unread, requests: 0, now: Date.now() };
-    },
+    chats,
 
     async chat(chatId, signal) {
       const existing = state.cachedChats.get(chatId);
       if (existing !== undefined) return existing;
-      const page = await this.chats({ filter: "all", query: "", cursor: "", limit: 50 }, signal);
+      const page = await chats({ filter: "all", query: "", cursor: "", limit: 50 }, signal);
       return page.chats.find((item) => item.chat === chatId) ?? state.cachedChats.get(chatId);
     },
 
@@ -737,7 +758,7 @@ function chatBridgeMethods(ctx: BridgeContext): Pick<
         isAdmin: false,
         adminOnly: false,
       };
-      state.cachedChats.set(wireId, created);
+      rememberBounded(state.cachedChats, wireId, created, MAX_CACHED_CHATS);
       return Promise.resolve(created);
     },
 
@@ -941,7 +962,7 @@ function sendAndMediaBridgeMethods(ctx: BridgeContext): Pick<
             },
             chatId,
           );
-      if (key !== "") state.sentByKey.set(key, message);
+      if (key !== "") rememberBounded(state.sentByKey, key, message, MAX_REMEMBERED_IDS);
       observeReceipt?.(message.id);
       emit({
         kind: "message",
@@ -1115,7 +1136,7 @@ export function withAlphaSignalAndroidBridge(
           return {
             ...route,
             handler: async (input) => {
-              const failed = await api.signOut().then(() => undefined, (cause: unknown) => cause ?? "failed");
+              const failed = await api.disconnect(input.signal).then(() => undefined, (cause: unknown) => cause ?? "failed");
               if (failed !== undefined) {
                 const code = failed instanceof SignalWireError ? failed.code : "BRIDGE_UNREACHABLE";
                 return { status: 502, body: { error: { code, message: `Signal operation failed (${code}).` } } };
