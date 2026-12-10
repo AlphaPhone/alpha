@@ -686,6 +686,8 @@ public final class AlphaFloatingOverlayController implements
     private boolean pendingScreenReviewRequiresCoreVisit;
     private ReviewRequest presentedReview;
     private final ArrayDeque<ReviewRequest> queuedReviews = new ArrayDeque<>();
+    private static final int MAX_PREVIOUSLY_PRESENTED_REVIEWS = 128;
+    private final Set<String> previouslyPresentedReviewIds = new java.util.LinkedHashSet<>();
     private Object screenFocusYield;
     private Object externalScreenReveal;
     private Mode mode = Mode.HIDDEN;
@@ -2126,6 +2128,7 @@ public final class AlphaFloatingOverlayController implements
     @Override public void dismissTrackedProposalReview(String reviewId) {
         if (reviewId == null || reviewId.isBlank()) return;
         mainHandler.post(() -> {
+            previouslyPresentedReviewIds.remove(reviewId);
             if (reviewId.equals(pendingReviewId)) {
                 clearReviewCard();
                 pendingScreenReviewRequiresCoreVisit = false;
@@ -2147,16 +2150,32 @@ public final class AlphaFloatingOverlayController implements
         boolean requireCoreVisit,
         Consumer<Boolean> choose
     ) {
-        ReviewRequest request = new ReviewRequest(reviewId, title, detail, approveLabel, cancelLabel, requireCoreVisit, choose);
         mainHandler.post(() -> {
+            boolean isTracked = reviewId != null && !reviewId.isBlank();
+            boolean resurfaced = isTracked && previouslyPresentedReviewIds.contains(reviewId);
+            ReviewRequest request = new ReviewRequest(
+                reviewId,
+                title,
+                detail,
+                approveLabel,
+                cancelLabel,
+                requireCoreVisit,
+                resurfaced,
+                choose
+            );
             if (pendingScreenReview != null) {
-                if (reviewId != null && !reviewId.isBlank()) {
+                if (isTracked) {
                     if (reviewId.equals(pendingReviewId)) {
                         return;
                     }
                     queuedReviews.removeIf(queued -> reviewId.equals(queued.reviewId()));
                 }
                 if (pendingScreenReviewRequiresCoreVisit && !requireCoreVisit) {
+                    enqueueReviewNewestFirst(request);
+                    updateReviewQueueBadge();
+                    return;
+                }
+                if (!requireCoreVisit && resurfaced && (presentedReview == null || !presentedReview.resurfaced())) {
                     enqueueReviewNewestFirst(request);
                     updateReviewQueueBadge();
                     return;
@@ -2171,6 +2190,17 @@ public final class AlphaFloatingOverlayController implements
             presentReviewCard(request);
             presentNextQueuedReview();
         });
+    }
+
+    private void recordPresentedReviewId(String reviewId) {
+        if (reviewId == null || reviewId.isBlank()) return;
+        previouslyPresentedReviewIds.remove(reviewId);
+        previouslyPresentedReviewIds.add(reviewId);
+        while (previouslyPresentedReviewIds.size() > MAX_PREVIOUSLY_PRESENTED_REVIEWS) {
+            var it = previouslyPresentedReviewIds.iterator();
+            it.next();
+            it.remove();
+        }
     }
 
     private void enqueueReviewNewestFirst(ReviewRequest request) {
@@ -2197,6 +2227,7 @@ public final class AlphaFloatingOverlayController implements
         String approveLabel,
         String cancelLabel,
         boolean requireCoreVisit,
+        boolean resurfaced,
         Consumer<Boolean> choose
     ) {
         boolean isTracked() {
@@ -2226,6 +2257,7 @@ public final class AlphaFloatingOverlayController implements
         pendingScreenReview = request.choose();
         pendingReviewId = request.reviewId();
         pendingScreenReviewRequiresCoreVisit = request.requireCoreVisit();
+        recordPresentedReviewId(request.reviewId());
         Context ctx = messagesList.getContext();
         LinearLayout card = new LinearLayout(ctx);
         card.setOrientation(LinearLayout.VERTICAL);
@@ -2395,8 +2427,12 @@ public final class AlphaFloatingOverlayController implements
 
     private void finishScreenReview(boolean approved) {
         boolean requireCore = pendingScreenReviewRequiresCoreVisit;
+        String finishedReviewId = pendingReviewId;
         Consumer<Boolean> choose = clearReviewCard();
         pendingScreenReviewRequiresCoreVisit = false;
+        if (finishedReviewId != null) {
+            previouslyPresentedReviewIds.remove(finishedReviewId);
+        }
         if (choose != null) {
             choose.accept(approved && (!requireCore || (seeScreenEnabled && coreAssistVisit != null)));
         }

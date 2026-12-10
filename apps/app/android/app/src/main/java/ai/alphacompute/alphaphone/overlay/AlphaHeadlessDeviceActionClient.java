@@ -103,6 +103,8 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String ROUTE_CONTEXT = "/api/client-devices/context";
     static final String ROUTE_REGISTER = "/api/client-devices/register";
     static final String ROUTE_PROPOSALS = "/api/client-devices/proposals";
+    static final String TRACKED_REVIEW_ID_PREFIX = "device-proposal:";
+    static final String TRACKED_REVIEW_KIND = "device_action";
     static final String NOT_DISPATCHED_CODE = "DEVICE_NOT_DISPATCHED";
 
     private static final long RPC_TIMEOUT_MS = 10_000L;
@@ -175,6 +177,25 @@ public final class AlphaHeadlessDeviceActionClient {
     @FunctionalInterface
     public interface ProposalReviewer {
         void review(String title, String detail, String approveLabel, String cancelLabel, Consumer<Boolean> choose);
+    }
+
+    /** Tracked owner-review UI callback carrying a stable server-backed {@code reviewId} and {@code kind}. */
+    @FunctionalInterface
+    public interface TrackedProposalReviewer {
+        void review(
+            String reviewId,
+            String kind,
+            String title,
+            String detail,
+            String approveLabel,
+            String cancelLabel,
+            Consumer<Boolean> choose
+        );
+    }
+
+    /** Returns the stable overlay review identifier for a server-backed client-device proposal. */
+    public static String reviewIdForProposal(String proposalId) {
+        return TRACKED_REVIEW_ID_PREFIX + proposalId;
     }
 
     /** Active enrolled device identity and headers for the current agent serving epoch. */
@@ -1029,6 +1050,14 @@ public final class AlphaHeadlessDeviceActionClient {
 
     /** Polls {@code GET /api/client-devices/proposals} asynchronously and presents any pending proposal for owner review. */
     public void pollAndReviewPendingProposalsAsync(AgentChannel channel, ProposalReviewer reviewer) {
+        if (reviewer == null) {
+            return;
+        }
+        pollAndReviewPendingProposalsAsync(channel, asTrackedReviewer(reviewer));
+    }
+
+    /** Polls {@code GET /api/client-devices/proposals} asynchronously using tracked review identifiers. */
+    public void pollAndReviewPendingProposalsAsync(AgentChannel channel, TrackedProposalReviewer reviewer) {
         if (!BuildConfig.ALPHA_CORE_HEADLESS || channel == null || reviewer == null) {
             return;
         }
@@ -1046,6 +1075,18 @@ public final class AlphaHeadlessDeviceActionClient {
         long servingEpoch,
         ProposalReviewer reviewer
     ) {
+        if (reviewer == null) {
+            return List.of();
+        }
+        return pollAndReviewPendingProposals(rpc, servingEpoch, asTrackedReviewer(reviewer));
+    }
+
+    /** Polls pending client-device proposals oldest-to-newest and gates execution behind tracked {@code reviewer}. */
+    public List<CompletableFuture<ExecutionOutcome>> pollAndReviewPendingProposals(
+        Rpc rpc,
+        long servingEpoch,
+        TrackedProposalReviewer reviewer
+    ) {
         if (rpc == null || reviewer == null) {
             return List.of();
         }
@@ -1053,7 +1094,7 @@ public final class AlphaHeadlessDeviceActionClient {
         if (state == null) {
             return List.of();
         }
-        List<PendingDeviceProposal> proposals = fetchPendingProposals(rpc, state);
+        List<PendingDeviceProposal> proposals = orderProposalsOldestFirst(fetchPendingProposals(rpc, state));
         if (proposals.isEmpty()) {
             return List.of();
         }
@@ -1065,6 +1106,32 @@ public final class AlphaHeadlessDeviceActionClient {
             outcomes.add(reviewAndExecuteDeviceProposal(rpc, state, proposal, reviewer));
         }
         return outcomes;
+    }
+
+    private static TrackedProposalReviewer asTrackedReviewer(ProposalReviewer reviewer) {
+        return (reviewId, kind, title, detail, approveLabel, cancelLabel, choose) ->
+            reviewer.review(title, detail, approveLabel, cancelLabel, choose);
+    }
+
+    static List<PendingDeviceProposal> orderProposalsOldestFirst(List<PendingDeviceProposal> proposals) {
+        if (proposals == null || proposals.size() <= 1) {
+            return proposals == null ? List.of() : proposals;
+        }
+        List<PendingDeviceProposal> ordered = new ArrayList<>(proposals);
+        Collections.reverse(ordered);
+        ordered.sort(Comparator.comparing(proposal -> parseProposalExpiryOrMax(proposal.expiresAt())));
+        return ordered;
+    }
+
+    private static Instant parseProposalExpiryOrMax(String expiresAt) {
+        if (expiresAt == null || expiresAt.isBlank()) {
+            return Instant.MAX;
+        }
+        try {
+            return Instant.parse(expiresAt.trim());
+        } catch (Exception invalid) {
+            return Instant.MAX;
+        }
     }
 
     /** Fetches pending {@code sms_compose} proposals matching the active enrollment. */
@@ -1425,6 +1492,19 @@ public final class AlphaHeadlessDeviceActionClient {
         PendingDeviceProposal proposal,
         ProposalReviewer reviewer
     ) {
+        if (reviewer == null) {
+            return CompletableFuture.completedFuture(ExecutionOutcome.ABORTED);
+        }
+        return reviewAndExecuteDeviceProposal(rpc, state, proposal, asTrackedReviewer(reviewer));
+    }
+
+    /** Surfaces a tracked mandatory owner-review card for {@code proposal} and settles only after owner decision. */
+    public CompletableFuture<ExecutionOutcome> reviewAndExecuteDeviceProposal(
+        Rpc rpc,
+        EnrollmentState state,
+        PendingDeviceProposal proposal,
+        TrackedProposalReviewer reviewer
+    ) {
         CompletableFuture<ExecutionOutcome> settled = new CompletableFuture<>();
         if (rpc == null || state == null || proposal == null || proposal.operation() == null || reviewer == null) {
             settled.complete(ExecutionOutcome.ABORTED);
@@ -1433,21 +1513,29 @@ public final class AlphaHeadlessDeviceActionClient {
         DeviceOperation op = proposal.operation();
         ResolvedContact preResolved = preResolveForReview(op);
         ReviewPrompt prompt = buildReviewPrompt(op, preResolved);
-        reviewer.review(prompt.title(), prompt.detail(), prompt.approveLabel(), prompt.cancelLabel(), approved -> {
-            if (approved == null) {
-                handledProposalIds.remove(proposal.id());
-                settled.complete(ExecutionOutcome.UNREVIEWED);
-                return;
+        reviewer.review(
+            reviewIdForProposal(proposal.id()),
+            TRACKED_REVIEW_KIND,
+            prompt.title(),
+            prompt.detail(),
+            prompt.approveLabel(),
+            prompt.cancelLabel(),
+            approved -> {
+                if (approved == null) {
+                    handledProposalIds.remove(proposal.id());
+                    settled.complete(ExecutionOutcome.UNREVIEWED);
+                    return;
+                }
+                try {
+                    executor.execute(() -> {
+                        ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, approved);
+                        settled.complete(outcome);
+                    });
+                } catch (RejectedExecutionException closed) {
+                    settled.complete(ExecutionOutcome.ABORTED);
+                }
             }
-            try {
-                executor.execute(() -> {
-                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, approved);
-                    settled.complete(outcome);
-                });
-            } catch (RejectedExecutionException closed) {
-                settled.complete(ExecutionOutcome.ABORTED);
-            }
-        });
+        );
         return settled;
     }
 

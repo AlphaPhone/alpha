@@ -1,6 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
@@ -12,6 +13,7 @@ import static org.robolectric.util.ReflectionHelpers.getField;
 import static org.robolectric.util.ReflectionHelpers.setField;
 
 import ai.alphacompute.alphaphone.R;
+import ai.eliza.os.agent.AgentChannel;
 import android.app.Activity;
 import android.content.Context;
 import android.os.Looper;
@@ -20,8 +22,17 @@ import android.view.ViewGroup;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
+import org.json.JSONArray;
+import org.json.JSONObject;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.robolectric.Robolectric;
@@ -241,9 +252,251 @@ public final class AlphaOverlayReviewQueueTest {
         }
     }
 
+    @Test public void deviceProposalsPollDescLandsNewestOnTopAndSurvivesNewPromptWithoutResurrection() throws Exception {
+        ExecutorService executor = Executors.newSingleThreadExecutor();
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            AlphaFloatingOverlayController overlay = mountedSheetOverlay(activity.get());
+            View root = getField(overlay, "rootView");
+            EditText composer = root.findViewById(R.id.alpha_overlay_input);
+            View send = root.findViewById(R.id.alpha_overlay_send);
+            AtomicReference<JSONArray> serverProposals = new AtomicReference<>(new JSONArray());
+            List<String> decisionPaths = new ArrayList<>();
+            AlphaHeadlessDeviceActionClient.Rpc rpc = deviceProposalsRpc(serverProposals, decisionPaths);
+            AlphaHeadlessDeviceActionClient client = new AlphaHeadlessDeviceActionClient(
+                slot -> "a".repeat(64),
+                query -> new AlphaHeadlessDeviceActionClient.ResolvedContact("Carson", "+15550101234", false),
+                new AlphaHeadlessDeviceActionClient.DeviceActionExecutor() {
+                    @Override public boolean isAppInstalled(String appKey) {
+                        return true;
+                    }
+
+                    @Override public boolean supportsCalendarReads() {
+                        return true;
+                    }
+
+                    @Override public Instant now() {
+                        return Instant.parse("2026-12-09T18:00:00Z");
+                    }
+
+                    @Override public boolean openComposeDraft(String phoneNumber, String recipientName, String body) {
+                        return true;
+                    }
+                },
+                executor
+            );
+
+            serverProposals.set(new JSONArray()
+                .put(deviceProposalJson(
+                    "prop-02c",
+                    "2026-12-09T19:05:00Z",
+                    new JSONObject()
+                        .put("type", "calendar_create_local")
+                        .put("fields", new JSONObject()
+                            .put("title", "Taco Night")
+                            .put("start", "2026-12-10T18:00:00.000Z")
+                            .put("end", "2026-12-10T19:00:00.000Z")
+                            .put("timeZone", "America/Los_Angeles"))
+                ))
+                .put(deviceProposalJson(
+                    "prop-02b",
+                    "2026-12-09T19:03:00Z",
+                    new JSONObject()
+                        .put("type", "calendar_availability")
+                        .put("start", "2026-12-10T18:00:00.000Z")
+                        .put("end", "2026-12-10T21:00:00.000Z")
+                        .put("timeZone", "America/Los_Angeles")
+                ))
+                .put(deviceProposalJson(
+                    "prop-02a",
+                    "2026-12-09T19:01:00Z",
+                    new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-09").put("days", 1)
+                )));
+
+            List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> batchOne =
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+            shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals(3, batchOne.size());
+            assertEquals("device-proposal:prop-02c", getField(overlay, "pendingReviewId"));
+            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open new calendar event draft?"));
+            assertEquals("1 of 3", String.valueOf(((TextView) getField(overlay, "screenReviewQueueBadge")).getText()));
+
+            assertTrue(findTextView(getField(overlay, "screenReviewRow"), "Cancel").performClick());
+            assertEquals(
+                AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
+                batchOne.get(2).get(5, TimeUnit.SECONDS)
+            );
+            assertEquals("device-proposal:prop-02b", getField(overlay, "pendingReviewId"));
+            assertEquals("1 of 2", String.valueOf(((TextView) getField(overlay, "screenReviewQueueBadge")).getText()));
+
+            assertTrue(findTextView(getField(overlay, "screenReviewRow"), "Cancel").performClick());
+            assertEquals(
+                AlphaHeadlessDeviceActionClient.ExecutionOutcome.REJECTED_BY_OWNER,
+                batchOne.get(1).get(5, TimeUnit.SECONDS)
+            );
+            assertEquals("device-proposal:prop-02a", getField(overlay, "pendingReviewId"));
+            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Share calendar events?"));
+            assertEquals(View.GONE, ((TextView) getField(overlay, "screenReviewQueueBadge")).getVisibility());
+
+            serverProposals.set(new JSONArray()
+                .put(deviceProposalJson(
+                    "prop-02a",
+                    "2026-12-09T19:01:00Z",
+                    new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-09").put("days", 1)
+                )));
+            composer.setText("Open Browser and go to https://example.com");
+            assertTrue(send.performClick());
+            shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals("device-proposal:prop-02a", getField(overlay, "pendingReviewId"));
+            assertFalse(batchOne.get(0).isDone());
+            callInstanceMethod(overlay, "cancelActiveTurnAndResetUi");
+            shadowOf(Looper.getMainLooper()).idle();
+
+            List<Boolean> browserChoices = new ArrayList<>();
+            overlay.onProposalReview(
+                "Open website in Browser?",
+                "https://example.com/",
+                "Open link",
+                "Cancel",
+                browserChoices::add
+            );
+            List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> repollSameSession =
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+            shadowOf(Looper.getMainLooper()).idle();
+
+            assertTrue(repollSameSession.isEmpty());
+            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open website in Browser?"));
+            assertEquals("1 of 2", String.valueOf(((TextView) getField(overlay, "screenReviewQueueBadge")).getText()));
+
+            callInstanceMethod(overlay, "collapseSheet");
+            shadowOf(Looper.getMainLooper()).idle();
+            assertEquals(
+                AlphaHeadlessDeviceActionClient.ExecutionOutcome.UNREVIEWED,
+                batchOne.get(0).get(5, TimeUnit.SECONDS)
+            );
+            assertEquals(1, browserChoices.size());
+            assertNull(browserChoices.get(0));
+
+            reopenSheetOverlay(overlay, activity.get());
+            List<Boolean> freshBrowserAfterReopen = new ArrayList<>();
+            overlay.onProposalReview(
+                "Open website in Browser?",
+                "https://example.org/",
+                "Open link",
+                "Cancel",
+                freshBrowserAfterReopen::add
+            );
+            List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> resurfacedPoll =
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+            shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals(1, resurfacedPoll.size());
+            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open website in Browser?"));
+            assertEquals("1 of 2", String.valueOf(((TextView) getField(overlay, "screenReviewQueueBadge")).getText()));
+
+            serverProposals.set(new JSONArray()
+                .put(deviceProposalJson(
+                    "prop-05b",
+                    "2026-12-09T19:10:00Z",
+                    new JSONObject()
+                        .put("type", "sms_compose")
+                        .put("target", new JSONObject().put("kind", "contact").put("query", "Carson"))
+                        .put("body", "Running five minutes late")
+                        .put("draft", true)
+                ))
+                .put(deviceProposalJson(
+                    "prop-02a",
+                    "2026-12-09T19:01:00Z",
+                    new JSONObject().put("type", "calendar_read_day").put("date", "2026-12-09").put("days", 1)
+                )));
+            List<CompletableFuture<AlphaHeadlessDeviceActionClient.ExecutionOutcome>> freshDevicePoll =
+                client.pollAndReviewPendingProposals(rpc, 1L, overlay::onTrackedProposalReview);
+            shadowOf(Looper.getMainLooper()).idle();
+
+            assertEquals(1, freshDevicePoll.size());
+            assertEquals("device-proposal:prop-05b", getField(overlay, "pendingReviewId"));
+            assertNotNull(findTextView(getField(overlay, "screenReviewRow"), "Open text message draft?"));
+            assertEquals("1 of 3", String.valueOf(((TextView) getField(overlay, "screenReviewQueueBadge")).getText()));
+            assertEquals(2, decisionPaths.size());
+        } finally {
+            executor.shutdownNow();
+        }
+    }
+
+    private static AlphaHeadlessDeviceActionClient.Rpc deviceProposalsRpc(
+        AtomicReference<JSONArray> proposalsRef,
+        List<String> decisionPaths
+    ) {
+        return (method, path, body, headers) -> {
+            try {
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CAPABILITIES.equals(path)) {
+                    JSONArray caps = new JSONArray()
+                        .put("sms.compose.v1")
+                        .put("sms.compose.v2")
+                        .put("calendar.draft.v1")
+                        .put("calendar.day-read.v1")
+                        .put("calendar.availability-read.v1");
+                    JSONObject capObj = new JSONObject()
+                        .put("protocol", 1)
+                        .put("agentId", "agent-12345")
+                        .put("identityId", "owner-999")
+                        .put("deviceActions", new JSONObject().put("protocol", 1).put("capabilities", caps));
+                    return CompletableFuture.completedFuture(
+                        new AgentChannel.Response(200, capObj.toString().getBytes(StandardCharsets.UTF_8))
+                    );
+                }
+                if (AlphaHeadlessDeviceActionClient.ROUTE_CONTEXT.equals(path)) {
+                    JSONObject ctxObj = new JSONObject()
+                        .put("agentId", "agent-12345")
+                        .put("installationId", "agent-12345")
+                        .put("subjectUserId", "owner-999")
+                        .put("enrollmentId", "enroll-abc");
+                    return CompletableFuture.completedFuture(
+                        new AgentChannel.Response(200, ctxObj.toString().getBytes(StandardCharsets.UTF_8))
+                    );
+                }
+                if (AlphaHeadlessDeviceActionClient.ROUTE_PROPOSALS.equals(path)) {
+                    JSONObject listObj = new JSONObject().put("proposals", proposalsRef.get());
+                    return CompletableFuture.completedFuture(
+                        new AgentChannel.Response(200, listObj.toString().getBytes(StandardCharsets.UTF_8))
+                    );
+                }
+                if (path.endsWith("/decision")) {
+                    decisionPaths.add(path);
+                }
+                JSONObject okObj = new JSONObject().put("digest", "b".repeat(64));
+                return CompletableFuture.completedFuture(
+                    new AgentChannel.Response(200, okObj.toString().getBytes(StandardCharsets.UTF_8))
+                );
+            } catch (Exception failed) {
+                throw new RuntimeException(failed);
+            }
+        };
+    }
+
+    private static JSONObject deviceProposalJson(String id, String expiresAt, JSONObject operation) throws Exception {
+        return new JSONObject()
+            .put("id", id)
+            .put("digest", "b".repeat(64))
+            .put("state", "pending")
+            .put("expiresAt", expiresAt)
+            .put("payload", new JSONObject()
+                .put("action", "device_action")
+                .put("version", 1)
+                .put("installationId", "agent-12345")
+                .put("enrollmentId", "enroll-abc")
+                .put("operation", operation));
+    }
+
     private static AlphaFloatingOverlayController mountedSheetOverlay(Activity host) {
         AlphaFloatingOverlayController overlay =
             callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+        reopenSheetOverlay(overlay, host);
+        return overlay;
+    }
+
+    private static void reopenSheetOverlay(AlphaFloatingOverlayController overlay, Activity host) {
         View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
         host.setContentView(root);
         setField(overlay, "rootView", root);
@@ -252,7 +505,6 @@ public final class AlphaOverlayReviewQueueTest {
             "setMode",
             from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET)
         );
-        return overlay;
     }
 
     private static TextView findTextView(View view, String exactText) {
