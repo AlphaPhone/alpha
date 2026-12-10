@@ -19,6 +19,7 @@ import android.app.ActivityOptions;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -85,6 +86,32 @@ public final class AlphaHeadlessViewOpenHandler {
 
     private static final Pattern CLIENT_ID_PATTERN = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
     private static final Pattern VIEW_ID_PATTERN = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
+    private static final Pattern OBSERVATION_VIEW_PATTERN = Pattern.compile("^[a-z][a-z0-9-]{0,63}$");
+    static final String OBSERVATION_VIEW_HOME = "home";
+    static final String OBSERVATION_VIEW_EXTERNAL = "external";
+    private static final Set<String> KNOWN_LAUNCHER_PACKAGES = Set.of(
+        "com.android.launcher3",
+        "com.google.android.apps.nexuslauncher",
+        "com.sec.android.app.launcher",
+        "com.miui.home",
+        "com.oneplus.launcher",
+        "com.oppo.launcher",
+        "com.huawei.android.launcher",
+        "com.teslacoilsw.launcher",
+        "ch.deletescape.lawnchair",
+        "app.lawnchair",
+        "bitpit.launcher",
+        "com.nothing.launcher",
+        "com.asus.launcher",
+        "com.sonymobile.home",
+        "com.motorola.launcher3"
+    );
+    private static final Set<String> OVERLAY_OR_SYSTEM_UI_PACKAGES = Set.of(
+        "ai.alphacompute.alphaphone",
+        "ai.alphacompute.os.overlay",
+        "com.android.systemui"
+    );
+    private static final Map<String, String> PACKAGE_TO_OBSERVATION_VIEW = buildPackageToObservationView();
     private static final Pattern ZONE_NAME_PATTERN =
         Pattern.compile("^[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+){0,3}$");
     private static final Pattern LOCAL_DAY_PATTERN = Pattern.compile("^\\d{4}-\\d{2}-\\d{2}$");
@@ -567,6 +594,39 @@ public final class AlphaHeadlessViewOpenHandler {
         return Collections.unmodifiableMap(map);
     }
 
+    private static Map<String, String> buildPackageToObservationView() {
+        Map<String, String> map = new LinkedHashMap<>();
+        registerPackageViews(map, "notes", "ai.alphacompute.native.notes", "ai.alphacompute.notes");
+        registerPackageViews(map, "calendar", "ai.alphacompute.native.calendar", "ai.alphacompute.calendar");
+        registerPackageViews(map, "inbox", "ai.alphacompute.native.inbox", "ai.alphacompute.inbox");
+        registerPackageViews(map, "clock", "ai.alphacompute.native.clock", "ai.alphacompute.clock");
+        registerPackageViews(map, "contacts", "ai.alphacompute.native.contacts", "ai.alphacompute.contacts");
+        registerPackageViews(map, "messages", "ai.alphacompute.native.messages", "ai.alphacompute.messages");
+        registerPackageViews(map, "phone", "ai.alphacompute.native.phone", "ai.alphacompute.phone");
+        registerPackageViews(map, "maps", "ai.alphacompute.native.maps", "ai.alphacompute.maps");
+        registerPackageViews(map, "browser", "ai.alphacompute.native.browser", "ai.alphacompute.browser");
+        registerPackageViews(map, "photos", "ai.alphacompute.native.photos", "ai.alphacompute.photos");
+        registerPackageViews(map, "camera", "ai.alphacompute.native.camera", "ai.alphacompute.camera");
+        registerPackageViews(map, "files", "ai.alphacompute.native.files", "ai.alphacompute.files");
+        registerPackageViews(map, "wallet", "ai.alphacompute.native.wallet", "ai.alphacompute.wallet");
+        registerPackageViews(map, "reminders", "ai.alphacompute.native.reminders", "ai.alphacompute.reminders");
+        registerPackageViews(map, "slack", "ai.alphacompute.native.slack", "ai.alphacompute.slack");
+        registerPackageViews(map, "telegram", "ai.alphacompute.native.telegram", "ai.alphacompute.telegram");
+        registerPackageViews(map, "signal", "ai.alphacompute.native.signal", "ai.alphacompute.signal");
+        registerPackageViews(map, "workflows", "ai.alphacompute.native.workflows", "ai.alphacompute.workflows");
+        registerPackageViews(map, "assistant", "ai.alphacompute.native.assistant", "ai.alphacompute.assistant");
+        registerPackageViews(map, "settings", OS_SETTINGS_PACKAGE, "ai.alphacompute.settings", "com.android.settings");
+        return Collections.unmodifiableMap(map);
+    }
+
+    private static void registerPackageViews(Map<String, String> map, String viewId, String... packageNames) {
+        for (String pkg : packageNames) {
+            if (pkg != null && !pkg.isBlank()) {
+                map.put(pkg.trim(), viewId);
+            }
+        }
+    }
+
     private static void register(Map<String, ViewTarget> map, ViewTarget target, String... aliases) {
         map.put(target.canonicalViewId(), target);
         if (aliases != null) {
@@ -652,10 +712,21 @@ public final class AlphaHeadlessViewOpenHandler {
         List<String> uiViews = computeAvailableUiViews(appContext, policy);
         String timeZoneId = currentTimeZoneId();
         String localDay = currentLocalDay(timeZoneId);
-        boolean sensitive = isTurnSensitive(appContext, payload.optJSONObject("metadata"));
+        JSONObject existingMetadata = payload.optJSONObject("metadata");
+        boolean sensitive = isTurnSensitive(appContext, existingMetadata);
         AlphaHeadlessLocationProvider.LocationFix locationFix =
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
-        boolean enriched = enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive);
+        String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
+        boolean enriched = enrichTurnPayload(
+            payload,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView
+        );
         if (clientId != null && CLIENT_ID_PATTERN.matcher(clientId).matches()) {
             bumpTurnEpoch(clientId);
             ensureViewInteractFeed(appContext, clientId);
@@ -670,10 +741,10 @@ public final class AlphaHeadlessViewOpenHandler {
         List<String> uiViews,
         String timeZoneId
     ) {
-        return enrichTurnPayload(payload, clientId, uiViews, timeZoneId, null, null, false);
+        return enrichTurnPayload(payload, clientId, uiViews, timeZoneId, null, null, false, null);
     }
 
-    /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, and fail-closed location context. */
+    /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, location, and active foreground view. */
     public static boolean enrichTurnPayload(
         JSONObject payload,
         String clientId,
@@ -681,7 +752,8 @@ public final class AlphaHeadlessViewOpenHandler {
         String timeZoneId,
         String localDay,
         AlphaHeadlessLocationProvider.LocationFix locationFix,
-        boolean sensitive
+        boolean sensitive,
+        String foregroundView
     ) {
         if (payload == null) return false;
         boolean changed = false;
@@ -719,7 +791,7 @@ public final class AlphaHeadlessViewOpenHandler {
                     changed = true;
                 }
             }
-            if (attachLocationAndTimeMetadata(metadata, timeZoneId, localDay, locationFix, sensitive)) {
+            if (attachLocationAndTimeMetadata(metadata, timeZoneId, localDay, locationFix, sensitive, foregroundView)) {
                 changed = true;
             }
             return changed;
@@ -728,13 +800,14 @@ public final class AlphaHeadlessViewOpenHandler {
         }
     }
 
-    /** Attaches timezone, local day, and fail-closed location to {@code metadata} and {@code metadata.observation}. */
+    /** Attaches timezone, local day, fail-closed location, and active foreground view to {@code metadata} and {@code metadata.observation}. */
     public static boolean attachLocationAndTimeMetadata(
         JSONObject metadata,
         String timeZoneId,
         String localDay,
         AlphaHeadlessLocationProvider.LocationFix locationFix,
-        boolean sensitive
+        boolean sensitive,
+        String foregroundView
     ) {
         if (metadata == null) return false;
         boolean changed = false;
@@ -767,19 +840,26 @@ public final class AlphaHeadlessViewOpenHandler {
                     existingObs.put("location", obsLoc);
                     changed = true;
                 }
-            } else if (cleanZone != null || obsLoc != null) {
-                JSONObject observation = new JSONObject()
-                    .put("view", "home")
-                    .put("revision", 1)
-                    .put("sensitive", effectiveSensitive);
-                if (cleanZone != null) {
-                    observation.put("timeZone", cleanZone);
+            } else {
+                String explicitView = normalizeObservationView(foregroundView);
+                String resolvedView = explicitView != null
+                    ? explicitView
+                    : resolveForegroundObservationView(metadata, null, null, null, null);
+                boolean hasNonHomeView = !OBSERVATION_VIEW_HOME.equals(resolvedView);
+                if (cleanZone != null || obsLoc != null || hasNonHomeView) {
+                    JSONObject observation = new JSONObject()
+                        .put("view", resolvedView)
+                        .put("revision", 1)
+                        .put("sensitive", effectiveSensitive);
+                    if (cleanZone != null) {
+                        observation.put("timeZone", cleanZone);
+                    }
+                    if (obsLoc != null) {
+                        observation.put("location", obsLoc);
+                    }
+                    metadata.put("observation", observation);
+                    changed = true;
                 }
-                if (obsLoc != null) {
-                    observation.put("location", obsLoc);
-                }
-                metadata.put("observation", observation);
-                changed = true;
             }
         } catch (JSONException ignored) {
             return changed;
@@ -804,9 +884,11 @@ public final class AlphaHeadlessViewOpenHandler {
         List<String> uiViews = computeAvailableUiViews(appContext, effectivePolicy);
         String timeZoneId = currentTimeZoneId();
         String localDay = currentLocalDay(timeZoneId);
-        boolean sensitive = isTurnSensitive(appContext, null);
+        JSONObject existingMetadata = extractTurnMetadata(body);
+        boolean sensitive = isTurnSensitive(appContext, existingMetadata);
         AlphaHeadlessLocationProvider.LocationFix locationFix =
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
+        String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
         EnrichedTurnBody enriched = enrichTurnBodyBytes(
             method,
             path,
@@ -816,7 +898,8 @@ public final class AlphaHeadlessViewOpenHandler {
             timeZoneId,
             localDay,
             locationFix,
-            sensitive
+            sensitive,
+            foregroundView
         );
         String boundClientId = enriched.clientId();
         if (boundClientId != null && CLIENT_ID_PATTERN.matcher(boundClientId).matches()) {
@@ -841,10 +924,10 @@ public final class AlphaHeadlessViewOpenHandler {
         List<String> uiViews,
         String timeZoneId
     ) {
-        return enrichTurnBodyBytes(method, path, body, clientId, uiViews, timeZoneId, null, null, false);
+        return enrichTurnBodyBytes(method, path, body, clientId, uiViews, timeZoneId, null, null, false, null);
     }
 
-    /** Pure overload enriching JSON turn bytes with view delivery, timezone, day, and fail-closed location context. */
+    /** Pure overload enriching JSON turn bytes with view delivery, timezone, day, location, and active foreground view. */
     public static EnrichedTurnBody enrichTurnBodyBytes(
         String method,
         String path,
@@ -854,7 +937,8 @@ public final class AlphaHeadlessViewOpenHandler {
         String timeZoneId,
         String localDay,
         AlphaHeadlessLocationProvider.LocationFix locationFix,
-        boolean sensitive
+        boolean sensitive,
+        String foregroundView
     ) {
         if (body == null || body.length == 0 || !isConversationTurnRequest(method, path)) {
             return new EnrichedTurnBody(body, null);
@@ -863,7 +947,7 @@ public final class AlphaHeadlessViewOpenHandler {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             JSONObject beforeMeta = payload.optJSONObject("metadata");
             boolean hadViewDelivery = beforeMeta != null && (beforeMeta.has("viewDelivery") || beforeMeta.has("voiceUi"));
-            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive)) {
+            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView)) {
                 return new EnrichedTurnBody(body, null);
             }
             JSONObject afterMeta = payload.optJSONObject("metadata");
@@ -872,6 +956,178 @@ public final class AlphaHeadlessViewOpenHandler {
             return new EnrichedTurnBody(payload.toString().getBytes(StandardCharsets.UTF_8), boundClientId);
         } catch (JSONException notJson) {
             return new EnrichedTurnBody(body, null);
+        }
+    }
+
+    private static JSONObject extractTurnMetadata(byte[] body) {
+        if (body == null || body.length == 0) return null;
+        try {
+            JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
+            return payload.optJSONObject("metadata");
+        } catch (JSONException notJson) {
+            return null;
+        }
+    }
+
+    private static String resolveCurrentForegroundView(
+        Context appContext,
+        JSONObject metadata,
+        AlphaSuitePolicy policy
+    ) {
+        String activeContextJson = null;
+        try {
+            activeContextJson = AlphaContextRegistryService.currentActiveContextJson();
+        } catch (RuntimeException ignored) {
+        }
+        String a11yPackage = null;
+        try {
+            AlphaAccessibilityService a11y = AlphaAccessibilityService.live();
+            if (a11y != null) {
+                a11yPackage = a11y.currentForegroundPackage();
+            }
+        } catch (RuntimeException ignored) {
+        }
+        String defaultHomePackage = resolveDefaultHomePackage(appContext);
+        return resolveForegroundObservationView(
+            metadata,
+            activeContextJson,
+            a11yPackage,
+            policy,
+            defaultHomePackage
+        );
+    }
+
+    static String resolveForegroundObservationView(
+        JSONObject metadata,
+        String activeContextJson,
+        String accessibilityForegroundPackage,
+        AlphaSuitePolicy policy,
+        String defaultHomePackage
+    ) {
+        String overlayPackage = null;
+        if (metadata != null) {
+            JSONObject overlayContext = metadata.optJSONObject("overlayContext");
+            if (overlayContext != null) {
+                overlayPackage = foregroundPackageOrNull(overlayContext.optString("packageName", ""), defaultHomePackage);
+            }
+        }
+        String a11yPackage = foregroundPackageOrNull(accessibilityForegroundPackage, defaultHomePackage);
+
+        String ctxPackage = null;
+        String ctxView = null;
+        if (activeContextJson != null && !activeContextJson.isBlank()) {
+            try {
+                JSONObject root = new JSONObject(activeContextJson);
+                ctxPackage = nonOverlayPackageOrNull(root.optString("packageName", ""));
+                ctxView = normalizeObservationView(root.optString("view", ""));
+            } catch (JSONException ignored) {
+            }
+        }
+
+        String livePackage = overlayPackage != null ? overlayPackage : a11yPackage;
+        if (livePackage != null) {
+            if (ctxPackage != null && livePackage.equals(ctxPackage) && ctxView != null) {
+                return ctxView;
+            }
+            String mapped = resolveCanonicalViewForPackage(livePackage, policy, defaultHomePackage);
+            return mapped != null ? mapped : OBSERVATION_VIEW_EXTERNAL;
+        }
+
+        if (ctxView != null) {
+            return ctxView;
+        }
+        if (ctxPackage != null) {
+            String mapped = resolveCanonicalViewForPackage(ctxPackage, policy, defaultHomePackage);
+            if (mapped != null) {
+                return mapped;
+            }
+        }
+        return OBSERVATION_VIEW_HOME;
+    }
+
+    static String resolveCanonicalViewForPackage(
+        String packageName,
+        AlphaSuitePolicy policy,
+        String defaultHomePackage
+    ) {
+        if (isLauncherPackage(packageName, defaultHomePackage)) {
+            return OBSERVATION_VIEW_HOME;
+        }
+        String pkg = nonOverlayPackageOrNull(packageName);
+        if (pkg == null) return null;
+        String direct = PACKAGE_TO_OBSERVATION_VIEW.get(pkg);
+        if (direct != null) {
+            return direct;
+        }
+        if (policy != null) {
+            AlphaSuitePolicy.AppRule rule = policy.ruleForPackage(pkg);
+            if (rule != null) {
+                String fromView = normalizeObservationView(rule.view());
+                if (fromView != null) {
+                    return fromView;
+                }
+                String id = rule.id();
+                if (id != null && !id.isBlank()) {
+                    String stripped = id.startsWith("native_") ? id.substring("native_".length()) : id;
+                    String fromId = normalizeObservationView(stripped);
+                    if (fromId != null) {
+                        return fromId;
+                    }
+                }
+            }
+        }
+        return OBSERVATION_VIEW_EXTERNAL;
+    }
+
+    private static boolean isLauncherPackage(String packageName, String defaultHomePackage) {
+        if (packageName == null || packageName.isBlank()) return false;
+        String pkg = packageName.trim();
+        if (defaultHomePackage != null && !defaultHomePackage.isBlank() && pkg.equals(defaultHomePackage.trim())) {
+            return true;
+        }
+        return KNOWN_LAUNCHER_PACKAGES.contains(pkg);
+    }
+
+    private static String foregroundPackageOrNull(String packageName, String defaultHomePackage) {
+        return isLauncherPackage(packageName, defaultHomePackage)
+            ? packageName.trim()
+            : nonOverlayPackageOrNull(packageName);
+    }
+
+    private static String nonOverlayPackageOrNull(String packageName) {
+        if (packageName == null) return null;
+        String trimmed = packageName.trim();
+        if (trimmed.isEmpty() || OVERLAY_OR_SYSTEM_UI_PACKAGES.contains(trimmed)) {
+            return null;
+        }
+        return trimmed;
+    }
+
+    static String normalizeObservationView(String rawView) {
+        if (rawView == null || rawView.isBlank()) return null;
+        String trimmed = rawView.trim().toLowerCase(Locale.ROOT);
+        ViewTarget resolved = resolveViewRoute(trimmed);
+        if (resolved != null && OBSERVATION_VIEW_PATTERN.matcher(resolved.canonicalViewId()).matches()) {
+            return resolved.canonicalViewId();
+        }
+        String normalized = trimmed.replace('_', '-');
+        return OBSERVATION_VIEW_PATTERN.matcher(normalized).matches() ? normalized : null;
+    }
+
+    private static String resolveDefaultHomePackage(Context appContext) {
+        if (appContext == null) return null;
+        try {
+            PackageManager pm = appContext.getPackageManager();
+            if (pm == null) return null;
+            Intent homeIntent = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
+            ResolveInfo info = pm.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY);
+            if (info == null || info.activityInfo == null || info.activityInfo.packageName == null) {
+                return null;
+            }
+            String pkg = info.activityInfo.packageName.trim();
+            return pkg.isEmpty() || "android".equals(pkg) ? null : pkg;
+        } catch (RuntimeException ignored) {
+            return null;
         }
     }
 
