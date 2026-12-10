@@ -327,6 +327,7 @@ public final class AlphaPlatformBrokerService extends Service {
                 this,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED;
+            AgentConfig.GoogleConsent googleConsent = AlphaAgentService.kept(this);
             facts.put("appVersion", BuildConfig.VERSION_NAME)
                 .put("versionCode", BuildConfig.VERSION_CODE)
                 .put("variant", "core")
@@ -336,7 +337,11 @@ public final class AlphaPlatformBrokerService extends Service {
                 .put("androidRelease", Build.VERSION.RELEASE)
                 .put("securityPatch", Build.VERSION.SECURITY_PATCH)
                 .put("overlayPermissionGranted", overlayGranted)
-                .put("recordAudioPermissionGranted", micGranted);
+                .put("recordAudioPermissionGranted", micGranted)
+                .put("agentGoogleConsent", new JSONObject()
+                    .put("saved", googleConsent != null)
+                    .put("gmailChanges", googleConsent != null && googleConsent.gmailChanges())
+                    .put("calendarEdits", googleConsent != null && googleConsent.calendarEdits()));
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }

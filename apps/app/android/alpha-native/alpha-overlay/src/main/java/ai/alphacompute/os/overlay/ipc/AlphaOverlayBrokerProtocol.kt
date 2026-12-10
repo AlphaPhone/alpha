@@ -189,6 +189,7 @@ object AlphaOverlayBrokerProtocol {
         activeContext: ActiveAppContext? = null,
         images: List<OverlayImageAttachment> = emptyList(),
         sharedAttachments: List<String> = emptyList(),
+        askBeforeActing: Boolean = false,
     ): BrokerRequestFrame {
         val safeId = java.net.URLEncoder.encode(conversationId.trim(), "UTF-8").replace("+", "%20")
         val root = JSONObject().put("text", prompt.trim())
@@ -206,6 +207,9 @@ object AlphaOverlayBrokerProtocol {
             root.put("images", imageArray)
         }
         val metadata = JSONObject().put("source", "os-overlay")
+        if (askBeforeActing) {
+            metadata.put("askBeforeActing", true)
+        }
         if (activeContext != null) {
             if (activeContext.packageName.isNotBlank()) {
                 metadata.put("contextPackage", activeContext.packageName)
@@ -261,10 +265,14 @@ object AlphaOverlayBrokerProtocol {
         activeContext: ActiveAppContext? = null,
         sharedAttachments: List<String> = emptyList(),
         images: List<OverlayImageAttachment> = emptyList(),
+        askBeforeActing: Boolean = false,
     ): BrokerRequestFrame {
         val root = JSONObject()
             .put("message", prompt.trim())
             .put("source", "os-overlay")
+        if (askBeforeActing) {
+            root.put("metadata", JSONObject().put("askBeforeActing", true))
+        }
         if (activeContext != null) {
             if (activeContext.packageName.isNotBlank()) {
                 root.put("contextPackage", activeContext.packageName)

@@ -276,6 +276,11 @@ class AccountBillingController(
                 }
             val signInInfo = parseSignInStatus(signInRaw)
             val platformReachable = signInRaw != null || bridge.isPlatformConnected
+            val savedGoogleConsent = if (platformReachable) {
+                parseAgentGoogleConsent(bridge.diagnosticsFactsJson())
+            } else {
+                null
+            }
 
             val newCredentialId = signInInfo.credentialId?.takeIf { it.isNotBlank() }
             val credentialChanged = signInInfo.signedIn && (
@@ -454,6 +459,8 @@ class AccountBillingController(
                         current.awaitingGoogleReturn
                     },
                     googleLeaseUpgradeNeeded = if (cloudSignedOut) false else leaseUpgradeNeeded,
+                    agentGmailChangesAllowed = savedGoogleConsent?.first ?: current.agentGmailChangesAllowed,
+                    agentCalendarEditsAllowed = savedGoogleConsent?.second ?: current.agentCalendarEditsAllowed,
                     cloudPolicyNotice = if (cloudSignedOut || !resolvedSignIn.signedIn) null else policyNotice,
                 )
             }
@@ -1335,6 +1342,14 @@ class AccountBillingController(
 
         fun normalizeCode(raw: String): String =
             raw.trim().replace("-", "").replace(" ", "").uppercase(Locale.ROOT)
+
+        fun parseAgentGoogleConsent(raw: String?): Pair<Boolean, Boolean>? {
+            val root = SettingsJson.parseObject(raw) ?: return null
+            val consent = root.obj("agentGoogleConsent") ?: return null
+            val gmail = consent.bool("gmailChanges") ?: return null
+            val calendar = consent.bool("calendarEdits") ?: return null
+            return gmail to calendar
+        }
 
         fun parseSignInStatus(raw: String?): SignInAccountInfo {
             val root = SettingsJson.parseObject(raw) ?: return SignInAccountInfo()

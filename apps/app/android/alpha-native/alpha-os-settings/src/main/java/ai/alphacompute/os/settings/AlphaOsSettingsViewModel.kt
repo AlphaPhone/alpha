@@ -142,7 +142,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         AlphaThemeProvider.resolvePersistedSeeScreenEnabled(settingsPrefs),
     )
     private val choicesStore = ProviderChoicesDocumentStore(appContext)
-    private val _askBeforeActingEnabled = MutableStateFlow(true)
+    private val _askBeforeActingEnabled = MutableStateFlow(AlphaAskFirstChoice.askFirst(null))
     private val _linuxClipboardFeedback = MutableStateFlow<String?>(null)
     private var copySetupJob: Job? = null
 
@@ -170,6 +170,10 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
             },
         )
         providerKeysController.start(initialMode = client.state.value.localAi.mode ?: LocalAiMode.CLOUD)
+
+        viewModelScope.launch(Dispatchers.IO) {
+            _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
+        }
 
         viewModelScope.launch {
             accountController.state.collect { account ->

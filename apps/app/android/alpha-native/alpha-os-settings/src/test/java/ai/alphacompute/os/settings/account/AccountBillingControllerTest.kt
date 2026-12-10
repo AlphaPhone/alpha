@@ -97,12 +97,14 @@ class AccountBillingControllerTest {
         override suspend fun corePluginCall(pluginName: String, method: String, argsJson: String): CorePluginReply =
             corePluginHandler(pluginName, method, argsJson)
 
+        var diagnosticsFactsHandler: () -> String? = { null }
+
         override suspend fun setAgentGoogleConsent(gmailChanges: Boolean, calendarEdits: Boolean): Boolean {
             recordedConsentCalls.add(gmailChanges to calendarEdits)
             return googleConsentResult
         }
 
-        override suspend fun diagnosticsFactsJson(): String? = null
+        override suspend fun diagnosticsFactsJson(): String? = diagnosticsFactsHandler()
 
         override fun openExternalUrl(url: String): Boolean {
             openedUrls.add(url)
@@ -396,6 +398,61 @@ class AccountBillingControllerTest {
         )
         assertNotNull(controller.state.value.statusMessage)
         controller.close()
+    }
+
+    @Test
+    fun refreshLoadsSavedGoogleConsentFromCoreAndPreservesPeerSwitchOnToggle() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var persistedGmail = false
+        var persistedCalendar = true
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-consent"}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            diagnosticsFactsHandler = {
+                """{"appVersion":"1.0","agentGoogleConsent":{"saved":true,"gmailChanges":$persistedGmail,"calendarEdits":$persistedCalendar}}"""
+            }
+            cloudHandler = { _, path, _, _, _ ->
+                when (path) {
+                    AccountBillingController.PATH_USER -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u-1","email":"owner@alpha.test","name":"Owner"}}""",
+                    )
+                    AccountBillingController.PATH_GOOGLE_ACCOUNTS -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"accounts":[{"grantId":"g-1","email":"owner@gmail.com","connected":true}]}""",
+                    )
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val firstController = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        firstController.start()
+        advanceUntilIdle()
+        assertFalse(firstController.state.value.agentGmailChangesAllowed)
+        assertTrue(firstController.state.value.agentCalendarEditsAllowed)
+
+        firstController.updateAgentGoogleConsent(
+            gmailChanges = true,
+            calendarEdits = firstController.state.value.agentCalendarEditsAllowed,
+        )
+        advanceUntilIdle()
+        assertEquals(listOf(true to true), bridge.recordedConsentCalls)
+        persistedGmail = true
+        persistedCalendar = true
+        firstController.close()
+
+        val reopenedController = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        reopenedController.start()
+        advanceUntilIdle()
+        assertTrue(reopenedController.state.value.agentGmailChangesAllowed)
+        assertTrue(reopenedController.state.value.agentCalendarEditsAllowed)
+        reopenedController.close()
     }
 
     @Test

@@ -35,7 +35,7 @@ object CalendarRemoteRoutes {
 
     const val CLOUD_GOOGLE_STATUS = "/api/v1/eliza/google/status"
     const val CLOUD_GOOGLE_ACCOUNTS = "/api/v1/eliza/google/accounts"
-    const val CLOUD_GOOGLE_CALENDAR_EVENTS = "/api/v1/eliza/google/calendar/events"
+    const val CLOUD_GOOGLE_CALENDAR_FEED = "/api/v1/eliza/google/calendar/feed"
 
     const val ACTION_PLATFORM_BROKER = "ai.alphacompute.ipc.ACTION_PLATFORM_BROKER"
     const val PLATFORM_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaPlatformBroker"
@@ -370,13 +370,13 @@ class BinderCalendarRemoteSyncClient(
 
             if (statusOk) {
                 cloudConnected = true
-                val cloudQuery = """{"timeMin":"${BinderJsonCodec.escape(timeMin)}","timeMax":"${BinderJsonCodec.escape(timeMax)}"}"""
+                val cloudQuery = """{"timeMin":"${BinderJsonCodec.escape(timeMin)}","timeMax":"${BinderJsonCodec.escape(timeMax)}","timeZone":"${BinderJsonCodec.escape(zone.id)}"}"""
                 val cloudEventsResp = runCatching {
                     cloudProbe.request(
                         CloudRequestFrame(
-                            callId = nextCallId("gcloud-events"),
+                            callId = nextCallId("gcloud-feed"),
                             method = "GET",
-                            path = CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_EVENTS,
+                            path = CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED,
                             queryJson = cloudQuery,
                         ),
                     )

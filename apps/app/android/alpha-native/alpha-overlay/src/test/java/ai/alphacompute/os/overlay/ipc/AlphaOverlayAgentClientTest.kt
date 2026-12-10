@@ -213,6 +213,59 @@ class AlphaOverlayAgentClientTest {
     }
 
     @Test
+    fun overlayClientPropagatesAskBeforeActingMetadataFlagPerTurn() = runBlocking {
+        val broker = FakeBinder(alive = true)
+        val capturedTurnBodies = mutableListOf<String>()
+        val transport = FakeTransport(
+            onBind = { conn, _ ->
+                conn.onServiceConnected(null, broker)
+                true
+            },
+            onRequest = { _, frame, onResponse ->
+                if (frame.path == AlphaOverlayBrokerProtocol.PATH_CONVERSATIONS) {
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"conversations":[{"id":"conv-ask"}]}""",
+                        ),
+                    )
+                } else {
+                    capturedTurnBodies += String(frame.inlineBody ?: ByteArray(0), StandardCharsets.UTF_8)
+                    onResponse(
+                        AlphaOverlayAgentClient.BinderHttpResponse(
+                            status = 200,
+                            bodyUtf8 = """{"text":"Confirmed"}""",
+                        ),
+                    )
+                }
+                true
+            },
+        )
+
+        var askBeforeActing = true
+        val client = AlphaOverlayAgentClient(
+            appContext = null,
+            binderTransport = transport,
+            askBeforeActingProvider = { askBeforeActing },
+        )
+        assertTrue(client.bind())
+        client.sendChat(prompt = "Delete my alarm", timeoutMs = 1_000L)
+        askBeforeActing = false
+        client.sendChat(prompt = "Delete my timer", timeoutMs = 1_000L)
+
+        assertEquals(2, capturedTurnBodies.size)
+        assertTrue(capturedTurnBodies[0].contains("\"askBeforeActing\":true"))
+        assertFalse(capturedTurnBodies[1].contains("askBeforeActing"))
+
+        val chatWithAsk = AlphaOverlayBrokerProtocol.buildChatRequest(
+            callId = "call-chat-ask",
+            prompt = "Delete note",
+            askBeforeActing = true,
+        )
+        assertTrue(String(chatWithAsk.inlineBody ?: ByteArray(0), StandardCharsets.UTF_8).contains("\"askBeforeActing\":true"))
+    }
+
+    @Test
     fun boundedResponseStreamReportsTooLargeExplicitly() {
         val smallPayload = AlphaOverlayAgentClient.readBoundedStream(
             ByteArrayInputStream("{\"ok\":true}".toByteArray(StandardCharsets.UTF_8)),

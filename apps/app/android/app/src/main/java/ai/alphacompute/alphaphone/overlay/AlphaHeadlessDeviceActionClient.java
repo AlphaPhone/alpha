@@ -52,6 +52,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -424,8 +425,19 @@ public final class AlphaHeadlessDeviceActionClient {
         String digest,
         String enrollmentId,
         String expiresAt,
-        DeviceOperation operation
-    ) {}
+        DeviceOperation operation,
+        boolean workflow
+    ) {
+        public PendingDeviceProposal(
+            String id,
+            String digest,
+            String enrollmentId,
+            String expiresAt,
+            DeviceOperation operation
+        ) {
+            this(id, digest, enrollmentId, expiresAt, operation, false);
+        }
+    }
 
     /** Synchronous settlement outcome for deterministic testing and observability. */
     public enum ExecutionOutcome {
@@ -734,6 +746,7 @@ public final class AlphaHeadlessDeviceActionClient {
     private final ContactResolver contactResolver;
     private final DeviceActionExecutor actionExecutor;
     private final ExecutorService executor;
+    private final BooleanSupplier askFirstSupplier;
     private final String channelOwner = "headless-device-" + UUID.randomUUID();
     private final Object enrollmentLock = new Object();
     private volatile EnrollmentState cachedEnrollment;
@@ -750,6 +763,7 @@ public final class AlphaHeadlessDeviceActionClient {
         this.keyProvider = slot -> AlphaMediaEnrollmentPlugin.keyForSlot(appContext, slot);
         this.contactResolver = query -> resolveAndroidContact(appContext, query);
         this.actionExecutor = createAndroidDeviceActionExecutor(appContext);
+        this.askFirstSupplier = () -> AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
         this.executor = Executors.newSingleThreadExecutor(task -> {
             Thread thread = new Thread(task, "AlphaHeadlessDeviceAction");
             thread.setDaemon(true);
@@ -763,7 +777,7 @@ public final class AlphaHeadlessDeviceActionClient {
         ComposeLauncher composeLauncher,
         ExecutorService executor
     ) {
-        this(keyProvider, contactResolver, adaptComposeLauncher(composeLauncher), executor);
+        this(keyProvider, contactResolver, adaptComposeLauncher(composeLauncher), executor, () -> true);
     }
 
     AlphaHeadlessDeviceActionClient(
@@ -772,10 +786,21 @@ public final class AlphaHeadlessDeviceActionClient {
         DeviceActionExecutor actionExecutor,
         ExecutorService executor
     ) {
+        this(keyProvider, contactResolver, actionExecutor, executor, () -> true);
+    }
+
+    AlphaHeadlessDeviceActionClient(
+        KeyProvider keyProvider,
+        ContactResolver contactResolver,
+        DeviceActionExecutor actionExecutor,
+        ExecutorService executor,
+        BooleanSupplier askFirstSupplier
+    ) {
         this.keyProvider = keyProvider;
         this.contactResolver = contactResolver;
         this.actionExecutor = actionExecutor;
         this.executor = executor;
+        this.askFirstSupplier = askFirstSupplier != null ? askFirstSupplier : () -> true;
     }
 
     private static DeviceActionExecutor adaptComposeLauncher(ComposeLauncher composeLauncher) {
@@ -1223,7 +1248,8 @@ public final class AlphaHeadlessDeviceActionClient {
             }
             DeviceOperation op = parseDeviceOperation(payload.optJSONObject("operation"));
             if (op == null) continue;
-            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op));
+            boolean workflow = payload.has("workflow") && !payload.isNull("workflow");
+            found.add(new PendingDeviceProposal(id, digest, enrollmentId, expiresAt, op, workflow));
         }
         return found;
     }
@@ -1498,7 +1524,27 @@ public final class AlphaHeadlessDeviceActionClient {
         return reviewAndExecuteDeviceProposal(rpc, state, proposal, asTrackedReviewer(reviewer));
     }
 
-    /** Surfaces a tracked mandatory owner-review card for {@code proposal} and settles only after owner decision. */
+    static boolean canExecuteDirectlyWithoutReview(PendingDeviceProposal proposal) {
+        if (proposal == null || proposal.workflow() || proposal.operation() == null) {
+            return false;
+        }
+        DeviceOperation op = proposal.operation();
+        if (op instanceof BrowserNavigateOperation
+            || op instanceof BrowserSearchOperation
+            || op instanceof OpenViewOperation
+            || op instanceof PhoneKeypadOperation
+            || op instanceof CalendarCreateLocalOperation
+            || op instanceof ContactCreateOperation
+            || op instanceof ContactShowOperation) {
+            return true;
+        }
+        if (op instanceof SmsComposeOperation sms) {
+            return sms.opensConversation();
+        }
+        return false;
+    }
+
+    /** Surfaces a tracked owner-review card for {@code proposal}, or runs eligible non-destructive opens directly when Ask-before-acting is off. */
     public CompletableFuture<ExecutionOutcome> reviewAndExecuteDeviceProposal(
         Rpc rpc,
         EnrollmentState state,
@@ -1512,6 +1558,18 @@ public final class AlphaHeadlessDeviceActionClient {
         }
         DeviceOperation op = proposal.operation();
         ResolvedContact preResolved = preResolveForReview(op);
+        boolean askFirst = askFirstSupplier == null || askFirstSupplier.getAsBoolean();
+        if (!askFirst && canExecuteDirectlyWithoutReview(proposal)) {
+            try {
+                executor.execute(() -> {
+                    ExecutionOutcome outcome = settleOwnerDecision(rpc, state, proposal, preResolved, true);
+                    settled.complete(outcome);
+                });
+            } catch (RejectedExecutionException closed) {
+                settled.complete(ExecutionOutcome.ABORTED);
+            }
+            return settled;
+        }
         ReviewPrompt prompt = buildReviewPrompt(op, preResolved);
         reviewer.review(
             reviewIdForProposal(proposal.id()),

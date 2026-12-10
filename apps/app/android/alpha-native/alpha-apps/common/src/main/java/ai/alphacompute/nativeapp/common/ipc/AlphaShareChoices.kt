@@ -13,6 +13,7 @@ object AlphaShareChoices {
     private const val KEY_PREVIOUS_CHOICES = "alpha.browser.device.v1"
     private val SHARES = Regex(""""shares"\s*:\s*\[([^\]]*)]""")
     private val IMAGES = Regex(""""images"\s*:\s*(true|false)""")
+    private val ASK_FIRST = Regex(""""askFirst"\s*:\s*(true|false)""")
     private val PREVIOUS_BROWSER_PAGE = Regex(""""agentBrowserPageEnabled"\s*:\s*(true|false)""")
 
     /** Whether the phone read that the owner turned on Load images in Settings; an unanswered read loads none. */
@@ -26,6 +27,20 @@ object AlphaShareChoices {
         if (choices == null) return true
         if (!choices.trimStart().startsWith("{")) return false
         return IMAGES.find(choices)?.groupValues?.get(1) == "true"
+    }
+
+    /** Whether the phone read that Ask before Alpha acts is enabled; an unanswered or unreadable read asks first. */
+    fun readAskBeforeActing(context: Context): Boolean {
+        val snapshot = readSnapshot(context) ?: return true
+        return askBeforeActing(snapshot.getString(KEY_CHOICES))
+    }
+
+    /** Decodes Ask before Alpha acts as Core does: a new phone acts without asking, an unreadable document asks first. */
+    fun askBeforeActing(choices: String?): Boolean {
+        if (choices == null) return false
+        val trimmed = choices.trim()
+        if (!trimmed.startsWith("{") || !trimmed.endsWith("}")) return true
+        return ASK_FIRST.find(trimmed)?.groupValues?.get(1) != "false"
     }
 
     /** Whether the phone read that the owner allows the open Browser page with a chat turn; an unanswered read allows nothing. */

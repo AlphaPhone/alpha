@@ -1012,7 +1012,7 @@ fun AccountBillingScreen(
                             title = "Allow agent Gmail changes",
                             summary = "Permit Resident Agent to draft, archive, or label emails when asked.",
                             checked = state.agentGmailChangesAllowed,
-                            enabled = !anyBusy && state.platformConnected,
+                            enabled = !anyBusy && state.loaded && state.platformConnected,
                             leadingIcon = Icons.Rounded.Mail,
                             onCheckedChange = { enabled ->
                                 onUpdateGoogleConsent(enabled, state.agentCalendarEditsAllowed)
@@ -1025,7 +1025,7 @@ fun AccountBillingScreen(
                             title = "Allow agent Calendar edits",
                             summary = "Permit Resident Agent to create or update Google Calendar events.",
                             checked = state.agentCalendarEditsAllowed,
-                            enabled = !anyBusy && state.platformConnected,
+                            enabled = !anyBusy && state.loaded && state.platformConnected,
                             leadingIcon = Icons.Rounded.CalendarMonth,
                             onCheckedChange = { enabled ->
                                 onUpdateGoogleConsent(state.agentGmailChangesAllowed, enabled)

@@ -654,10 +654,12 @@ public final class AlphaAgentService extends AgentService {
     return edit.commit();
   }
 
-  private static AgentConfig.GoogleConsent kept(Context context) {
-    SharedPreferences store = context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
-    if (!store.contains(GMAIL) || !store.contains(CALENDAR)) return null;
-    return new AgentConfig.GoogleConsent(store.getBoolean(GMAIL, false), store.getBoolean(CALENDAR, false));
+  public static AgentConfig.GoogleConsent kept(Context context) {
+    synchronized (CONSENT_LOCK) {
+      SharedPreferences store = context.getSharedPreferences(STORE, Context.MODE_PRIVATE);
+      if (!store.contains(GMAIL) || !store.contains(CALENDAR)) return null;
+      return new AgentConfig.GoogleConsent(store.getBoolean(GMAIL, false), store.getBoolean(CALENDAR, false));
+    }
   }
 
   private static void closeQuietly(AutoCloseable closeable) {

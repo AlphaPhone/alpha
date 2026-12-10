@@ -2073,16 +2073,23 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         BooleanSupplier owner = () -> turn.getAsBoolean() && sheetCurrent.getAsBoolean();
         String reply = "Phone Use is unavailable right now.";
         if (epoch > 0) {
-            Runnable restore = reveal == null || source.prepared == null ? null : reveal.get();
+            AtomicReference<Runnable> activeRestore = new AtomicReference<>(
+                reveal == null || source.prepared == null ? null : reveal.get()
+            );
             try {
-                var prepared = restore == null ? source.prepared : source.prepared.refreshFocused(owner, 120);
-                BooleanSupplier current = () -> owner.getAsBoolean() && (prepared == null
-                    ? reveal == null && exactNamedWindow(source, observation.get()) : prepared.isFocusedCurrent());
-                reply = reveal != null && (restore == null || prepared == null) ? SCREEN_UNAVAILABLE
+                var initialPrepared = activeRestore.get() == null ? source.prepared : source.prepared.refreshFocused(owner, 120);
+                AtomicReference<AlphaAccessibilityService.PreparedObservation> preparedRef = new AtomicReference<>(initialPrepared);
+                BooleanSupplier current = () -> {
+                    var latest = preparedRef.get();
+                    return owner.getAsBoolean() && (latest == null
+                        ? reveal == null && exactNamedWindow(source, observation.get()) : latest.isFocusedCurrent());
+                };
+                reply = reveal != null && (activeRestore.get() == null || initialPrepared == null) ? SCREEN_UNAVAILABLE
                     : namedPhoneUseReply(channel, named, source, epoch, turn, current, owner, observation,
-                        () -> publish.apply(new NamedPublication(prepared, current)), reveal);
+                        () -> publish.apply(new NamedPublication(preparedRef.get(), current)), reveal, activeRestore, preparedRef);
             } finally {
-                if (restore != null) restore.run();
+                Runnable pendingRestore = activeRestore.getAndSet(null);
+                if (pendingRestore != null) pendingRestore.run();
             }
         }
         if (turn.getAsBoolean()) {
@@ -2093,7 +2100,8 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private String namedPhoneUseReply(AgentChannel channel, NamedPhoneUse named, ScreenSnapshot source, long epoch,
         BooleanSupplier turn, BooleanSupplier current, BooleanSupplier owner, Supplier<AlphaAccessibilityService.CapturedObservation> observation,
-        Supplier<CompletableFuture<Integer>> publish, Supplier<Runnable> reveal) {
+        Supplier<CompletableFuture<Integer>> publish, Supplier<Runnable> reveal,
+        AtomicReference<Runnable> activeRestore, AtomicReference<AlphaAccessibilityService.PreparedObservation> preparedRef) {
         boolean dispatched = false;
         try {
             if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
@@ -2120,6 +2128,22 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             long lease = exactInteger(offer, "leaseId");
             if (snapshot != published || lease <= 0 || !(offer.opt("nodeId") instanceof String nodeId)
                 || !CONTROL_NODE_ID.matcher(nodeId).matches()) return NAMED_TARGET_UNAVAILABLE;
+            if (askBeforeActingSupplier.getAsBoolean()) {
+                Runnable restoreForReview = activeRestore.getAndSet(null);
+                if (restoreForReview != null) restoreForReview.run();
+                Boolean approved = requestNamedPhoneUseConfirmation(named, source, owner);
+                if (Boolean.FALSE.equals(approved)) return "Declined.";
+                if (!Boolean.TRUE.equals(approved)) return SCREEN_UNAVAILABLE;
+                if (reveal != null && source.prepared != null) {
+                    Runnable reReveal = reveal.get();
+                    if (reReveal == null) return SCREEN_UNAVAILABLE;
+                    activeRestore.set(reReveal);
+                    var refreshed = source.prepared.refreshFocused(owner, 120);
+                    if (refreshed == null) return SCREEN_UNAVAILABLE;
+                    preparedRef.set(refreshed);
+                }
+                if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
+            }
             JSONObject operation = named.request("act", source.packageName).put("snapshotId", snapshot).put("leaseId", lease).put("nodeId", nodeId);
             if (named.text() != null) operation.put("text", named.text());
             if (!current.getAsBoolean()) return SCREEN_UNAVAILABLE;
@@ -2138,6 +2162,36 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         } catch (Exception failed) {
             if (failed instanceof InterruptedException) Thread.currentThread().interrupt();
             return dispatched ? NAMED_ACTION_UNCONFIRMED : "Phone Use is unavailable right now.";
+        }
+    }
+
+    private Boolean requestNamedPhoneUseConfirmation(NamedPhoneUse named, ScreenSnapshot source, BooleanSupplier owner) throws InterruptedException {
+        boolean press = "press".equals(named.kind());
+        String appLabel = resolveAppLabel(source.packageName);
+        String targetLabel = truncate(named.label(), 80);
+        String title = press ? "Press \"" + targetLabel + "\"?" : "Fill \"" + targetLabel + "\"?";
+        String detail = press
+            ? "Tap \"" + targetLabel + "\" in " + appLabel + "."
+            : "Fill \"" + targetLabel + "\" in " + appLabel + " with:\n\n" + truncate(named.text(), 300);
+        String approveLabel = press ? "Press" : "Fill";
+        CompletableFuture<Boolean> decision = new CompletableFuture<>();
+        listener.onProposalReview(title, detail, approveLabel, "Cancel", decision::complete);
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
+        while (!decision.isDone()) {
+            if (!owner.getAsBoolean() || System.nanoTime() >= deadlineNanos) {
+                return null;
+            }
+            try {
+                return decision.get(100L, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException waiting) {
+            } catch (Exception failed) {
+                return null;
+            }
+        }
+        try {
+            return decision.getNow(null);
+        } catch (Exception failed) {
+            return null;
         }
     }
 

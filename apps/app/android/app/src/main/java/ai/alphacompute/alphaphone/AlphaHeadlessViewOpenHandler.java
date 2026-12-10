@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessLocationProvider;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.alphaphone.ipc.AlphaPreferencesProvider;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.control.AlphaAccessibilityService;
@@ -704,6 +705,17 @@ public final class AlphaHeadlessViewOpenHandler {
         return List.copyOf(views);
     }
 
+    /** Reads the owner's Ask-before-Alpha-acts preference from Core's shared choices store (fail-closed on unreadable JSON). */
+    public static boolean queryAskBeforeActingEnabled(Context context) {
+        String document = AlphaPreferencesProvider.readForCore(context, AlphaIpcContract.KEY_PREFERENCES);
+        if (document == null) return false;
+        try {
+            return !Boolean.FALSE.equals(new JSONObject(document).opt("askFirst"));
+        } catch (JSONException unreadable) {
+            return true;
+        }
+    }
+
     /** Enriches an in-process Headless Core turn payload with view delivery, timezone, local day, and fail-closed location. */
     public static boolean enrichTurnPayload(Context context, JSONObject payload, String clientId) {
         if (context == null || payload == null || !BuildConfig.ALPHA_CORE_HEADLESS) return false;
@@ -717,6 +729,7 @@ public final class AlphaHeadlessViewOpenHandler {
         AlphaHeadlessLocationProvider.LocationFix locationFix =
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
+        boolean askBeforeActing = queryAskBeforeActingEnabled(appContext);
         boolean enriched = enrichTurnPayload(
             payload,
             clientId,
@@ -725,7 +738,8 @@ public final class AlphaHeadlessViewOpenHandler {
             localDay,
             locationFix,
             sensitive,
-            foregroundView
+            foregroundView,
+            askBeforeActing
         );
         if (clientId != null && CLIENT_ID_PATTERN.matcher(clientId).matches()) {
             bumpTurnEpoch(clientId);
@@ -741,7 +755,7 @@ public final class AlphaHeadlessViewOpenHandler {
         List<String> uiViews,
         String timeZoneId
     ) {
-        return enrichTurnPayload(payload, clientId, uiViews, timeZoneId, null, null, false, null);
+        return enrichTurnPayload(payload, clientId, uiViews, timeZoneId, null, null, false, null, false);
     }
 
     /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, location, and active foreground view. */
@@ -754,6 +768,31 @@ public final class AlphaHeadlessViewOpenHandler {
         AlphaHeadlessLocationProvider.LocationFix locationFix,
         boolean sensitive,
         String foregroundView
+    ) {
+        return enrichTurnPayload(
+            payload,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView,
+            false
+        );
+    }
+
+    /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, location, foreground view, and askFirst. */
+    public static boolean enrichTurnPayload(
+        JSONObject payload,
+        String clientId,
+        List<String> uiViews,
+        String timeZoneId,
+        String localDay,
+        AlphaHeadlessLocationProvider.LocationFix locationFix,
+        boolean sensitive,
+        String foregroundView,
+        boolean askBeforeActing
     ) {
         if (payload == null) return false;
         boolean changed = false;
@@ -792,6 +831,10 @@ public final class AlphaHeadlessViewOpenHandler {
                 }
             }
             if (attachLocationAndTimeMetadata(metadata, timeZoneId, localDay, locationFix, sensitive, foregroundView)) {
+                changed = true;
+            }
+            if (askBeforeActing && !Boolean.TRUE.equals(metadata.opt("askBeforeActing"))) {
+                metadata.put("askBeforeActing", true);
                 changed = true;
             }
             return changed;
@@ -889,6 +932,7 @@ public final class AlphaHeadlessViewOpenHandler {
         AlphaHeadlessLocationProvider.LocationFix locationFix =
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
+        boolean askBeforeActing = queryAskBeforeActingEnabled(appContext);
         EnrichedTurnBody enriched = enrichTurnBodyBytes(
             method,
             path,
@@ -899,7 +943,8 @@ public final class AlphaHeadlessViewOpenHandler {
             localDay,
             locationFix,
             sensitive,
-            foregroundView
+            foregroundView,
+            askBeforeActing
         );
         String boundClientId = enriched.clientId();
         if (boundClientId != null && CLIENT_ID_PATTERN.matcher(boundClientId).matches()) {
@@ -940,6 +985,35 @@ public final class AlphaHeadlessViewOpenHandler {
         boolean sensitive,
         String foregroundView
     ) {
+        return enrichTurnBodyBytes(
+            method,
+            path,
+            body,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView,
+            false
+        );
+    }
+
+    /** Pure overload enriching JSON turn bytes with view delivery, timezone, day, location, foreground view, and askFirst. */
+    public static EnrichedTurnBody enrichTurnBodyBytes(
+        String method,
+        String path,
+        byte[] body,
+        String clientId,
+        List<String> uiViews,
+        String timeZoneId,
+        String localDay,
+        AlphaHeadlessLocationProvider.LocationFix locationFix,
+        boolean sensitive,
+        String foregroundView,
+        boolean askBeforeActing
+    ) {
         if (body == null || body.length == 0 || !isConversationTurnRequest(method, path)) {
             return new EnrichedTurnBody(body, null);
         }
@@ -947,7 +1021,7 @@ public final class AlphaHeadlessViewOpenHandler {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             JSONObject beforeMeta = payload.optJSONObject("metadata");
             boolean hadViewDelivery = beforeMeta != null && (beforeMeta.has("viewDelivery") || beforeMeta.has("voiceUi"));
-            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView)) {
+            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView, askBeforeActing)) {
                 return new EnrichedTurnBody(body, null);
             }
             JSONObject afterMeta = payload.optJSONObject("metadata");

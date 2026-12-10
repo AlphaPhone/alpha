@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.ipc
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.os.overlay.model.ActiveAppContext
 import android.app.KeyguardManager
 import android.content.ComponentName
@@ -84,6 +85,9 @@ interface OverlayHudTransport {
 class AlphaOverlayAgentClient internal constructor(
     private val appContext: Context?,
     private val binderTransport: BinderTransport,
+    private val askBeforeActingProvider: () -> Boolean = {
+        appContext?.let { AlphaShareChoices.readAskBeforeActing(it) } ?: false
+    },
 ) : OverlayChatTransport, OverlayHudTransport {
     constructor(context: Context) : this(
         appContext = context.applicationContext,
@@ -334,11 +338,13 @@ class AlphaOverlayAgentClient internal constructor(
                 "Alpha Core is not connected. Open Alpha Phone to chat.",
             )
         }
+        val askBeforeActing = askBeforeActingProvider()
         val conversationOutcome = trySendViaConversations(
             prompt = prompt,
             activeContext = activeContext,
             sharedAttachments = sharedAttachments,
             images = images,
+            askBeforeActing = askBeforeActing,
             nextSnapId = nextSnapId,
             timeoutMs = timeoutMs,
         )
@@ -351,6 +357,7 @@ class AlphaOverlayAgentClient internal constructor(
             activeContext = activeContext,
             sharedAttachments = sharedAttachments,
             images = images,
+            askBeforeActing = askBeforeActing,
         )
         val response = executeRequest(frame, timeoutMs)
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
@@ -364,6 +371,7 @@ class AlphaOverlayAgentClient internal constructor(
         activeContext: ActiveAppContext?,
         sharedAttachments: List<String>,
         images: List<AlphaOverlayBrokerProtocol.OverlayImageAttachment>,
+        askBeforeActing: Boolean,
         nextSnapId: Int,
         timeoutMs: Long,
     ): AlphaOverlayBrokerProtocol.BrokerChatOutcome? {
@@ -375,6 +383,7 @@ class AlphaOverlayAgentClient internal constructor(
             activeContext = activeContext,
             images = images,
             sharedAttachments = sharedAttachments,
+            askBeforeActing = askBeforeActing,
         )
         var response = executeRequest(frame, timeoutMs)
             ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
@@ -392,6 +401,7 @@ class AlphaOverlayAgentClient internal constructor(
                         activeContext = activeContext,
                         images = images,
                         sharedAttachments = sharedAttachments,
+                        askBeforeActing = askBeforeActing,
                     )
                     response = executeRequest(retryFrame, timeoutMs)
                         ?: return AlphaOverlayBrokerProtocol.BrokerChatOutcome.Unavailable(
