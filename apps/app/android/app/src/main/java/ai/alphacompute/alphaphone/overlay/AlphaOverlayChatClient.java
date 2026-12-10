@@ -2985,7 +2985,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean hasActivityOrOutput() {
             return ready
                 || words.length() > 0
-                || acknowledged
                 || ranTool
                 || stepCount > 0
                 || sawToolOrMutation
