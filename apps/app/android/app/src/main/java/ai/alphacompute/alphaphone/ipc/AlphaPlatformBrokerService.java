@@ -220,13 +220,24 @@ public final class AlphaPlatformBrokerService extends Service {
                 && !isUpdateControlAllowed(callingPkg)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "App update controls are restricted to Alpha Settings");
             }
+            if (("ElizaDirectLlm".equals(pluginName) || "ElizaDirectVoice".equals(pluginName))
+                && !isDirectConfigControlAllowed(callingPkg)) {
+                return pluginErrorEnvelope("UNAUTHORIZED", "Direct provider key controls are restricted to Alpha Settings");
+            }
             if ("AlphaVoiceCloud".equals(pluginName) && "transcribeSavedNote".equals(method)) {
                 return pluginErrorEnvelope("UNAUTHORIZED", "A saved note must supply its owned audio window");
             }
             if ("AlphaVoiceCloud".equals(pluginName) || "ElizaCloudSpeech".equals(pluginName)) {
                 return invokeSpeechPluginSync(pluginName, method, argsJson);
             }
-            return AlphaCorePluginDispatch.invokeSyncJson(AlphaPlatformBrokerService.this, policy, pluginName, method, argsJson);
+            return AlphaCorePluginDispatch.invokeSyncJson(
+                AlphaPlatformBrokerService.this,
+                policy,
+                callingPkg,
+                pluginName,
+                method,
+                argsJson
+            );
         }
 
         @Override public String transcribeSavedNoteWindow(String request, ParcelFileDescriptor audio, int bytes, IAlphaSavedNoteVisit visit) {
@@ -319,6 +330,10 @@ public final class AlphaPlatformBrokerService extends Service {
             || AlphaIpcContract.CORE_PACKAGE.equals(callingPkg);
     }
 
+    public static boolean isDirectConfigControlAllowed(String callingPkg) {
+        return isUpdateControlAllowed(callingPkg);
+    }
+
     String buildDiagnosticsFactsJson() {
         JSONObject facts = new JSONObject();
         try {
@@ -327,6 +342,7 @@ public final class AlphaPlatformBrokerService extends Service {
                 this,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED;
+            AgentConfig.GoogleConsent googleConsent = AlphaAgentService.kept(this);
             facts.put("appVersion", BuildConfig.VERSION_NAME)
                 .put("versionCode", BuildConfig.VERSION_CODE)
                 .put("variant", "core")
@@ -336,7 +352,11 @@ public final class AlphaPlatformBrokerService extends Service {
                 .put("androidRelease", Build.VERSION.RELEASE)
                 .put("securityPatch", Build.VERSION.SECURITY_PATCH)
                 .put("overlayPermissionGranted", overlayGranted)
-                .put("recordAudioPermissionGranted", micGranted);
+                .put("recordAudioPermissionGranted", micGranted)
+                .put("agentGoogleConsent", new JSONObject()
+                    .put("saved", googleConsent != null)
+                    .put("gmailChanges", googleConsent != null && googleConsent.gmailChanges())
+                    .put("calendarEdits", googleConsent != null && googleConsent.calendarEdits()));
         } catch (JSONException impossible) {
             throw new IllegalStateException(impossible);
         }

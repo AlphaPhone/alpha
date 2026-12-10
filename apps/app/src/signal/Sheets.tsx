@@ -192,7 +192,7 @@ export function NewChatSheet({
             <Input
               id="signal-new-chat-title"
               aria-label="Contact name"
-              placeholder="Contact name"
+              placeholder="Their name"
               value={title}
               onChange={(event) => setTitle(event.target.value)}
             />

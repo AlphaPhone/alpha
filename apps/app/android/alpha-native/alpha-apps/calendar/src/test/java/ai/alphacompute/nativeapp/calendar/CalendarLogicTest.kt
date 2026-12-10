@@ -204,6 +204,7 @@ class CalendarLogicTest {
             }
         }
 
+        val capturedCloudQueries = mutableListOf<String>()
         val cloudProbe = object : CloudBrokerProbe {
             override val isConnected: Boolean = true
             override fun connect() = Unit
@@ -220,11 +221,14 @@ class CalendarLogicTest {
                         200,
                         """{"accounts":[{"email":"nubs@alpha.example"}]}""",
                     )
-                    CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_EVENTS -> CloudResponseFrame(
-                        frame.callId,
-                        200,
-                        """{"items":[{"id":"g-99","summary":"Board Call","start":{"dateTime":"2026-12-08T18:00:00Z"},"end":{"dateTime":"2026-12-08T19:00:00Z"}},{"id":"g-dup","summary":"Agent Standup","start":{"dateTime":"2026-12-08T16:00:00Z"},"end":{"dateTime":"2026-12-08T16:30:00Z"}}]}""",
-                    )
+                    CalendarRemoteRoutes.CLOUD_GOOGLE_CALENDAR_FEED -> {
+                        capturedCloudQueries += frame.queryJson
+                        CloudResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"items":[{"id":"g-99","summary":"Board Call","start":{"dateTime":"2026-12-08T18:00:00Z"},"end":{"dateTime":"2026-12-08T19:00:00Z"}},{"id":"g-dup","summary":"Agent Standup","start":{"dateTime":"2026-12-08T16:00:00Z"},"end":{"dateTime":"2026-12-08T16:30:00Z"}}]}""",
+                        )
+                    }
                     else -> CloudResponseFrame(frame.callId, 404, "{}")
                 }
             }
@@ -247,6 +251,8 @@ class CalendarLogicTest {
         assertEquals("nubs@alpha.example", state.syncStatus.cloudAccountEmail)
         assertEquals(2, state.events.size)
         assertEquals(setOf("Agent Standup", "Board Call"), state.events.map { it.title }.toSet())
+        assertEquals(1, capturedCloudQueries.size)
+        assertTrue(capturedCloudQueries.single().contains("\"timeZone\":\"Z\""))
     }
 
     @Test

@@ -933,7 +933,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    /** Capture a Tier-1 screenshot via AccessibilityService.takeScreenshot() honoring protection rules and the OS throttle. */
+    /**
+     * Captures a Tier-1 screenshot honoring protection rules and the OS throttle: of the app's own window where Android
+     * allows it, so Ask Alpha's overlay is never in the picture, and of the whole display otherwise.
+     */
     public ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_API_UNSUPPORTED");
@@ -946,7 +949,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_THROTTLED");
         }
         CompletableFuture<ScreenshotCapture> future = new CompletableFuture<>();
-        takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, new TakeScreenshotCallback() {
+        TakeScreenshotCallback received = new TakeScreenshotCallback() {
             @Override
             public void onSuccess(ScreenshotResult result) {
                 lastScreenshotElapsedMs.set(SystemClock.elapsedRealtime());
@@ -1001,7 +1004,24 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 }
                 future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_ERROR_" + errorCode));
             }
-        });
+        };
+        AccessibilityWindowInfo appWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
+            ? findPrimaryAppWindow(getWindows()) : null;
+        if (appWindow != null) {
+            takeScreenshotOfWindow(appWindow.getId(), SCREENSHOT_EXECUTOR, new TakeScreenshotCallback() {
+                @Override
+                public void onSuccess(ScreenshotResult result) {
+                    received.onSuccess(result);
+                }
+
+                @Override
+                public void onFailure(int errorCode) {
+                    takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
+                }
+            });
+        } else {
+            takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
+        }
         try {
             return future.get(3, TimeUnit.SECONDS);
         } catch (InterruptedException interrupted) {
@@ -1174,9 +1194,17 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         boolean force
     ) {
         DisplayMetrics dm = getResources() != null ? getResources().getDisplayMetrics() : null;
+        int screenWidth = dm != null && dm.widthPixels > 0 ? dm.widthPixels : 1080;
         int screenHeight = dm != null && dm.heightPixels > 0 ? dm.heightPixels : 2400;
         float density = dm != null && dm.density > 0f ? dm.density : 2.75f;
-        boolean systemOverlayHidden = isRecentsOrSystemOverlayVisible(windows, primaryRoot, pkg, activity, screenHeight);
+        boolean systemOverlayHidden = isRecentsOrSystemOverlayVisible(
+            windows,
+            primaryRoot,
+            pkg,
+            activity,
+            screenWidth,
+            screenHeight
+        );
         boolean externalImeVisible = isExternalImeWindowVisible(windows);
         boolean bottomInteractiveControls = !systemOverlayHidden
             && !externalImeVisible
@@ -1233,6 +1261,67 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    public static boolean isSystemUiShadeBounds(Rect bounds, int screenWidth, int screenHeight) {
+        if (bounds == null || bounds.isEmpty() || screenHeight <= 0) return false;
+        int shadeHeightThreshold = Math.max(240, screenHeight / 3);
+        if (bounds.height() < shadeHeightThreshold) return false;
+        if (screenWidth > 0 && bounds.width() < screenWidth / 2) return false;
+        return true;
+    }
+
+    public static boolean isLauncherHomeWorkspaceMarker(String resourceId) {
+        if (resourceId == null || resourceId.isEmpty()) return false;
+        return resourceId.toLowerCase(Locale.ROOT).endsWith(":id/workspace");
+    }
+
+    public static boolean isExplicitRecentsActionMarker(String resourceId, String text, String contentDescription) {
+        if (resourceId != null && !resourceId.isEmpty()) {
+            String id = resourceId.toLowerCase(Locale.ROOT);
+            if (id.endsWith(":id/action_screenshot")
+                || id.endsWith(":id/action_select")
+                || id.endsWith(":id/task_view_single")
+                || id.endsWith(":id/snapshot")
+                || id.endsWith(":id/clear_all")
+                || id.endsWith(":id/clear_all_button")) {
+                return true;
+            }
+        }
+        if (text != null && "clear all".equalsIgnoreCase(text.trim())) {
+            return true;
+        }
+        if (contentDescription != null && "clear all".equalsIgnoreCase(contentDescription.trim())) {
+            return true;
+        }
+        return false;
+    }
+
+    public static boolean isOverviewMarkerInViewport(
+        String resourceId,
+        Rect bounds,
+        int screenWidth,
+        int screenHeight
+    ) {
+        if (bounds == null || bounds.isEmpty() || screenHeight <= 0) return false;
+        int visibleTop = Math.max(0, bounds.top);
+        int visibleBottom = Math.min(screenHeight, bounds.bottom);
+        int visibleHeight = visibleBottom - visibleTop;
+        if (visibleHeight <= 0) return false;
+        if (screenWidth > 0) {
+            int visibleLeft = Math.max(0, bounds.left);
+            int visibleRight = Math.min(screenWidth, bounds.right);
+            if (visibleRight - visibleLeft <= 0) return false;
+        }
+        if (resourceId != null && !resourceId.isEmpty()) {
+            String id = resourceId.toLowerCase(Locale.ROOT);
+            if (id.endsWith(":id/overview_panel")
+                || id.endsWith(":id/recents_view")
+                || id.endsWith(":id/action_buttons")) {
+                return visibleHeight >= Math.max(48, screenHeight / 10);
+            }
+        }
+        return true;
+    }
+
     public static boolean isBottomInteractiveBounds(Rect bounds, int screenHeight, float density) {
         if (bounds == null || bounds.isEmpty() || screenHeight <= 0) return false;
         float d = Float.isFinite(density) && density > 0f ? density : 1f;
@@ -1281,13 +1370,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         AccessibilityNodeInfo primaryRoot,
         String pkg,
         String activity,
+        int screenWidth,
         int screenHeight
     ) {
         if (isRecentsOrSystemUiActivity(pkg, activity)) {
             return true;
         }
         if (windows != null) {
-            int shadeHeightThreshold = Math.max(240, screenHeight / 3);
             for (AccessibilityWindowInfo window : windows) {
                 if (window == null) continue;
                 AccessibilityNodeInfo root = window.getRoot();
@@ -1295,31 +1384,39 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 if (SYSTEM_UI_PACKAGE.equals(wPkg)) {
                     Rect bounds = new Rect();
                     window.getBoundsInScreen(bounds);
-                    if (bounds.height() >= shadeHeightThreshold) {
+                    if (isSystemUiShadeBounds(bounds, screenWidth, screenHeight)) {
                         return true;
                     }
                 }
-                if (isLauncherPackageName(wPkg) && scanLauncherOverviewActive(root, 96)) {
+                if (isLauncherPackageName(wPkg) && scanLauncherOverviewActive(root, 96, screenWidth, screenHeight)) {
                     return true;
                 }
             }
         }
-        if (isLauncherPackageName(pkg) && scanLauncherOverviewActive(primaryRoot, 96)) {
+        if (isLauncherPackageName(pkg) && scanLauncherOverviewActive(primaryRoot, 96, screenWidth, screenHeight)) {
             return true;
         }
         return false;
     }
 
-    private static boolean scanLauncherOverviewActive(AccessibilityNodeInfo root, int maxVisited) {
+    public static boolean scanLauncherOverviewActive(
+        AccessibilityNodeInfo root,
+        int maxVisited,
+        int screenWidth,
+        int screenHeight
+    ) {
         if (root == null || maxVisited <= 0) return false;
-        List<AccessibilityNodeInfo> stack = new ArrayList<>();
-        stack.add(root);
+        java.util.ArrayDeque<AccessibilityNodeInfo> queue = new java.util.ArrayDeque<>();
+        queue.addLast(root);
         int visited = 0;
         boolean sawScreenshot = false;
         boolean sawSelect = false;
+        boolean sawOverviewContainer = false;
+        boolean sawHomeWorkspace = false;
         Rect bounds = new Rect();
-        while (!stack.isEmpty() && visited < maxVisited) {
-            AccessibilityNodeInfo current = stack.remove(stack.size() - 1);
+        int workspaceHeightThreshold = Math.max(96, screenHeight / 4);
+        while (!queue.isEmpty() && visited < maxVisited) {
+            AccessibilityNodeInfo current = queue.pollFirst();
             if (current == null) continue;
             visited++;
             if (current.isVisibleToUser()) {
@@ -1328,29 +1425,42 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                     String resId = current.getViewIdResourceName();
                     String text = current.getText() == null ? null : current.getText().toString();
                     String desc = current.getContentDescription() == null ? null : current.getContentDescription().toString();
-                    if (isLauncherOverviewMarker(resId, text, desc)) {
-                        return true;
+                    if (isLauncherHomeWorkspaceMarker(resId)) {
+                        int visibleTop = Math.max(0, bounds.top);
+                        int visibleBottom = screenHeight > 0 ? Math.min(screenHeight, bounds.bottom) : bounds.bottom;
+                        if (visibleBottom - visibleTop >= workspaceHeightThreshold) {
+                            sawHomeWorkspace = true;
+                        }
                     }
-                    if ("screenshot".equalsIgnoreCase(text == null ? "" : text.trim())
-                        || "screenshot".equalsIgnoreCase(desc == null ? "" : desc.trim())) {
-                        sawScreenshot = true;
+                    if (isLauncherOverviewMarker(resId, text, desc)
+                        && isOverviewMarkerInViewport(resId, bounds, screenWidth, screenHeight)) {
+                        if (isExplicitRecentsActionMarker(resId, text, desc)) {
+                            return true;
+                        }
+                        sawOverviewContainer = true;
                     }
-                    if ("select".equalsIgnoreCase(text == null ? "" : text.trim())
-                        || "select".equalsIgnoreCase(desc == null ? "" : desc.trim())) {
-                        sawSelect = true;
-                    }
-                    if (sawScreenshot && sawSelect) {
-                        return true;
+                    if (isOverviewMarkerInViewport(null, bounds, screenWidth, screenHeight)) {
+                        if ("screenshot".equalsIgnoreCase(text == null ? "" : text.trim())
+                            || "screenshot".equalsIgnoreCase(desc == null ? "" : desc.trim())) {
+                            sawScreenshot = true;
+                        }
+                        if ("select".equalsIgnoreCase(text == null ? "" : text.trim())
+                            || "select".equalsIgnoreCase(desc == null ? "" : desc.trim())) {
+                            sawSelect = true;
+                        }
+                        if (sawScreenshot && sawSelect) {
+                            return true;
+                        }
                     }
                 }
             }
             int childCount = current.getChildCount();
-            for (int c = childCount - 1; c >= 0; c--) {
+            for (int c = 0; c < childCount; c++) {
                 AccessibilityNodeInfo child = current.getChild(c);
-                if (child != null) stack.add(child);
+                if (child != null) queue.addLast(child);
             }
         }
-        return false;
+        return sawOverviewContainer && !sawHomeWorkspace;
     }
 
     private static boolean isExternalImeWindowVisible(List<AccessibilityWindowInfo> windows) {
@@ -1478,7 +1588,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private static boolean isTransientWidgetClass(String className) {
-        return className.startsWith("android.widget.") || className.startsWith("android.view.");
+        return className.startsWith("android.widget.")
+            || className.startsWith("android.view.")
+            || className.endsWith(".DiscoveryBounce")
+            || className.contains(".DiscoveryBounce$");
     }
 
     static boolean shouldRetryEmptyObservation(

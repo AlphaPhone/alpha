@@ -682,17 +682,20 @@ nothing. Ask Alpha's own conversations follow Settings as a view of their
 own, Ask Alpha chats, by a path inside Settings, which the phone opens as
 Settings on Agent activity with the conversations listed: asked to show
 their previous chats, the model listed the owner's Telegram chats, the only
-chats it could name. The launch names 43 views, within the 48 eliza's launch allows.
+chats it could name. Native mode's standalone Assistant app also appears as
+its own view, Assistant (also named ask alpha), by `/assistant`, which the
+native phone opens as `ai.alphacompute.native.assistant` while the monolith
+shell omits it from `uiViews`.
 Some of these views carry a few other names too, at most four, as a launch
 allows: Alarms and Timers their singulars, the New Reminder form the
 reminder form and add reminder, the photo library the photo grid and all
 photos, the album list albums, the bookmarks bookmarks and saved pages,
 the browsing history browser history, web history and sites visited,
-Files' Trash trash, Ask Alpha chats previous chats, chat history and past
-chats, Alpha updates the
+Files' Trash trash, Assistant ask alpha, Ask Alpha chats previous chats,
+chat history and past chats, Alpha updates the
 software update, an app update and check for updates, and each section of
 the account the words an owner calls it by, such as the plan for Billing.
-The launch names 44 views, within the 48 eliza's launch allows.
+The launch names 45 views, within the 48 eliza's launch allows.
 The model chooses which view a request means, by one of
 these names; nothing matches the owner's words. Whether a prepared view
 opens is the phone's: an app the phone does not admit, or any app over a
@@ -732,6 +735,7 @@ pure val launchViews: List[LaunchView] = List(
   { id: "files-trash", label: "Files Trash", path: "/files/trash", aliases: List("trash") },
   { id: "workflows", label: "Workflows", path: "/workflows", aliases: List() },
   { id: "wallet", label: "Wallet", path: "/wallet", aliases: List() },
+  { id: "assistant", label: "Assistant", path: "/assistant", aliases: List("ask alpha") },
   { id: "settings", label: "Settings", path: "/settings", aliases: List() },
   { id: "account", label: "Account", path: "/settings/account", aliases: List("account settings", "alpha account") },
   { id: "billing", label: "Billing", path: "/settings/billing", aliases: List("billing settings", "plan") },
@@ -764,8 +768,9 @@ conversation's messages, forks one, searches messages, asks the agent's
 health and status and which device steps it takes, and claims and reports assistant view
 interactions (`apps/app/src/assistant/views.vibe`). The phone registers
 and revokes itself as a client device, reads its device context, lists the
-agent's device proposals, and decides, claims, sends the receipt for and
-reconciles one. Voice warms the cloud
+agent's device proposals, decides, claims, sends the receipt for and
+reconciles one, and relays live Maps navigation commands (`apps/app/src/assistant/maps-context.vibe`
+and Android's native Maps relay) over `POST /api/client-devices/maps-navigation`. Voice warms the cloud
 connection (`apps/app/src/platform/voice.vibe`) and Messages requests reply
 drafts (`apps/app/src/messages/composer.vibe`). The page reads the agent's
 notifications and marks one read. Home and Calendar
@@ -825,6 +830,7 @@ The phone applies a request body limit in bytes
 before each of these writes reaches the agent:
 - control lease: 4096
 - control stop: 1024
+- maps navigation relay: 8192
 - each local-LLM mode, activate and delete request: 1024
 - each Telegram account write: the Telegram module's own limit
 - each Slack file upload: the Slack module's own limit
@@ -867,6 +873,7 @@ pure val pageRoutesCore: List[Route] = List(
   { method: Post, path: "/api/client-devices/proposals/{id}/receipt", stream: false },
   { method: Post, path: "/api/client-devices/proposals/{id}/read-completion", stream: false },
   { method: Post, path: "/api/client-devices/proposals/{id}/reconciliation", stream: false },
+  { method: Post, path: "/api/client-devices/maps-navigation", stream: false },
   { method: Get, path: "/api/approvals", stream: false },
   { method: Post, path: "/api/approvals/{id}/resolve", stream: false },
   { method: Get, path: "/api/lifeops/calendar/feed", stream: false },
@@ -1100,6 +1107,7 @@ pure def concatRoutes(a: List[Route], b: List[Route]): List[Route] = a.concat(b)
 pure val pageRoutesSignal: List[Route] = concatRoutes(pageRoutesSignalAuth, concatRoutes(pageRoutesSignalChat, pageRoutesSignalGroup))
 type RequestBodyLimit = { path: str, bytes: int }
 pure val pageBodyLimits: List[RequestBodyLimit] = List(
+  { path: "/api/client-devices/maps-navigation", bytes: 8192 },
   { path: "/api/telegram/account/sign-in/phone", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/resend", bytes: 1024 },
   { path: "/api/telegram/account/sign-in/code", bytes: 1024 },

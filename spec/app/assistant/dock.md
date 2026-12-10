@@ -4,8 +4,8 @@ How the owner's finger and the keyboard move Ask Alpha. The height Ask
 Alpha is raised to belongs to the [shell](../shell/): a gesture here only
 chooses where it lands, and asks the shell to raise it there or to go back
 by a step or two. The dock keeps one gesture at a time, the moment until which a stray click
-is ignored, the height a sheet was left at, and whether a resting bar was
-tucked to the pill.
+is ignored, the height a sheet was left at, and whether the owner stowed
+Ask Alpha as the small white pill.
 
 The sheet draws only the arrows Alpha's Sunday v119 build drew (old-line
 Alpha 45f6bed30, template.html:4447-4740): Minimize's chevron down, the
@@ -56,10 +56,15 @@ fades.
 A drag on the conversation
 that reaches its end moves nothing else: the sheet stays where it is, as
 v119's did. Alpha's mark at the start of the open sheet's header is tapped
-in v119's box, 46 points wide. A resting
-bar dragged down and let go becomes the pill where it is, with no entrance:
-as v119 left the bar or pill in place after any drag (45f6bed30
+in v119's box, 46 points wide. Ask Alpha
+at rest, the bar or the pill, dragged down and let go is stowed as the
+small white pill where it is, with no entrance: as v119 left the bar or
+pill in place after any drag (45f6bed30
 chat-overlay-motion-adapter.ts:637-646), it does not drop and rise again.
+Core's floating bar over the standalone apps, swiped down at rest, stows
+likewise to a small white pill, 64 by 20 points, with no controls; a tap or
+a swipe up on it brings back Core's bar where it was and never opens the
+sheet.
 A tap or a drag on the
 page outside an open sheet lowers Ask Alpha when it ends; outside the bar
 being typed in, it only leaves the field, which rests the bar once.
@@ -70,7 +75,8 @@ The zones are 120 points deep, or a third of the travel when that is less.
 An open sheet flicked up fills the screen and flicked down goes to the bar;
 otherwise it fills the screen near the top, goes to the bar near the floor,
 and between the zones keeps the height it was left at. Pulled down from the
-bar or typing, it stays on the bar detent and tucks to the compact pill.
+bar or typing, it stays on the bar detent and is stowed as the white pill,
+or over the standalone apps as Core's white pill.
 Pulled up from them, it fills the screen near the top and otherwise opens a
 sheet: at its fitted height when flicked or let go near the floor, and at
 the height it was left at otherwise. Height 0 is its fitted height.
@@ -148,18 +154,42 @@ pure def lawAFlickGoesByItsDirection(start: S::Detent, direction: Direction, hei
 ### Pulled down from the bar or from typing, Ask Alpha rests on the bar
 
 An open sheet or the full screen goes down to the bar only when flicked down
-or let go near the floor, and then rests on the whole bar first, not the
-pill; swiping down on the resting bar or while typing keeps the bar detent and
-tucks the bar into the compact pill everywhere, including on Home and the
-Browser. Tucking Home's resting bar departs from v119's `!home` rule, under
-which Home's bar was never dismissed (old-line Alpha 45f6bed30,
-chat-overlay-motion-adapter.ts:337-339, :866-869); it is pending the
-owner's decision. Home and the Browser still rest on the whole bar until it
-is swiped down.
+or let go near the floor, and then rests on Ask Alpha's resting form first,
+not the white pill; swiping down at rest, on the bar, on the pill or while
+typing, keeps the bar detent and stows Ask Alpha as the small white pill
+everywhere, including on Home and the Browser, so an app that keeps its
+own controls at the foot of the screen can use them. Core's floating bar
+over the standalone apps stows the same way to its own small white pill,
+which has no controls: the lift or click that would tap one of the bar's
+controls, and a swipe up, only bring back the bar and ask the shell
+nothing, so the stowed pill never opens the sheet. The owner decided
+this on 2026-12-09, departing from v119's `!home` rule, under which Home's
+bar was never dismissed (old-line Alpha 45f6bed30,
+chat-overlay-motion-adapter.ts:337-339, :866-869).
 
 ```quint
 pure def lawPulledDownAtRestStaysOnTheBar(start: S::Detent, flick: bool, height: int, floor: int, full: int): bool =
   not(isOpen(start)) implies landing(start, Down, flick, height, floor, full).detent == S::Bar
+
+type CoreRest = CoreBar | CoreStowed
+
+type CoreMoved = { rest: CoreRest, out: List[Effect] }
+
+pure def coreSwipedDown(start: S::Detent, rest: CoreRest): CoreRest = if (isOpen(start)) CoreBar else CoreStowed
+
+pure def coreTouched(rest: CoreRest, out: List[Effect]): CoreMoved =
+  if (rest == CoreStowed) { rest: CoreBar, out: List() } else { rest: rest, out: out }
+
+pure def lawCoreSwipedDownAtRestStows(start: S::Detent, rest: CoreRest): bool =
+  not(isOpen(start)) implies coreSwipedDown(start, rest) == CoreStowed
+
+pure def lawTheStowedPillOnlyBringsBackTheBar(d: Dock, now: int): bool =
+  coreTouched(CoreStowed, lift(d, now).out) == { rest: CoreBar, out: List() }
+    and coreTouched(CoreStowed, click(d, now).out) == { rest: CoreBar, out: List() }
+    and coreTouched(CoreStowed, tapped(S::Bar)) == { rest: CoreBar, out: List() }
+
+pure def lawCoresBarTapsAsTheDockDoes(d: Dock, now: int): bool =
+  coreTouched(CoreBar, lift(d, now).out).out == lift(d, now).out
 ```
 
 ### A sheet keeps the height it was left at only between the two zones
@@ -234,16 +264,20 @@ pure def lawTheKeyboardKeepsASheetReadable(height: int, full: int): bool =
   rests <= full and (full >= keyboardFloor implies rests >= keyboardFloor) and (height <= full implies rests >= height)
 ```
 
-### The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether a resting bar was tucked to the pill, and whether a drag left the bar or pill in place
+### The dock holds the gesture under the finger, where it started, until when a click is ignored, the height the sheet was left at, whether the owner stowed Ask Alpha, and whether a drag left the bar or pill in place
 
 It also holds whether Talk or dictation holds Ask Alpha, and the time of its
-last event: an event stamped earlier than that is refused.
+last event: an event stamped earlier than that is refused. Ask Alpha rests
+where the view puts it, is stowed by the owner, or was shown by the owner's
+tap on the white pill, which matters only where an app's own bar stands in
+for Ask Alpha's.
 
 ```quint
 type Gesture = Idle | Pressed | Dragging
-type Dock = { gesture: Gesture, start: S::Detent, quiet: int, at: int, kept: int, voice: bool, tucked: bool, placed: bool }
+type Stow = Resting | Stowed | Shown
+type Dock = { gesture: Gesture, start: S::Detent, quiet: int, at: int, kept: int, voice: bool, stow: Stow, placed: bool }
 
-pure val initial: Dock = { gesture: Idle, start: S::Bar, quiet: 0, at: 0, kept: 0, voice: false, tucked: false, placed: false }
+pure val initial: Dock = { gesture: Idle, start: S::Bar, quiet: 0, at: 0, kept: 0, voice: false, stow: Resting, placed: false }
 
 pure val clickWindow = 400
 
@@ -286,23 +320,29 @@ pure def canRelease(d: Dock, direction: Direction, flick: bool, height: int, flo
 
 pure def release(d: Dock, direction: Direction, flick: bool, height: int, floor: int, full: int, now: int): Moved =
   val l = landing(d.start, direction, flick, height, floor, full)
-  val tucked = not(isOpen(d.start)) and direction == Down
-  { state: { ...d, gesture: Idle, at: now, quiet: now + clickWindow, kept: if (l.detent == S::Sheet) keptShare(l.height, full) else if (l.detent == S::Full) d.kept else 0, tucked: tucked, placed: not(isOpen(l.detent)) },
+  val stows = not(isOpen(d.start)) and direction == Down
+  { state: { ...d, gesture: Idle, at: now, quiet: now + clickWindow, kept: if (l.detent == S::Sheet) keptShare(l.height, full) else if (l.detent == S::Full) d.kept else 0, stow: if (stows) Stowed else Resting, placed: not(isOpen(l.detent)) },
     out: asked(d.start, l.detent) }
 
-pure def lawSwipingDownAtRestTucksToThePill(d: Dock, flick: bool, height: int, floor: int, full: int, now: int): bool =
-  (canRelease(d, Down, flick, height, floor, full, now) and not(isOpen(d.start))) implies release(d, Down, flick, height, floor, full, now).state.tucked
+pure def lawSwipingDownAtRestStowsAskAlpha(d: Dock, flick: bool, height: int, floor: int, full: int, now: int): bool =
+  (canRelease(d, Down, flick, height, floor, full, now) and not(isOpen(d.start))) implies release(d, Down, flick, height, floor, full, now).state.stow == Stowed
 
 pure def lawClosingAnOpenSheetRestsOnTheBarFirst(d: Dock, direction: Direction, flick: bool, height: int, floor: int, full: int, now: int): bool =
-  (canRelease(d, direction, flick, height, floor, full, now) and isOpen(d.start)) implies not(release(d, direction, flick, height, floor, full, now).state.tucked)
+  (canRelease(d, direction, flick, height, floor, full, now) and isOpen(d.start)) implies release(d, direction, flick, height, floor, full, now).state.stow != Stowed
+
+pure def lawADragUpBringsAStowedPillBack(d: Dock, flick: bool, height: int, floor: int, full: int, now: int): bool =
+  canRelease(d, Up, flick, height, floor, full, now) implies release(d, Up, flick, height, floor, full, now).state.stow != Stowed
 ```
 
 ### A press that did not move taps its control once
 
+On Core's stowed pill the tap asks nothing and only brings back the bar
+("Pulled down from the bar or from typing, Ask Alpha rests on the bar").
+
 ```quint
 pure def canLift(d: Dock, now: int): bool = d.gesture == Pressed and now >= d.at
 
-pure def lift(d: Dock, now: int): Moved = { state: { ...d, gesture: Idle, at: now, quiet: now + clickWindow, tucked: false }, out: List(Tap) }
+pure def lift(d: Dock, now: int): Moved = { state: { ...d, gesture: Idle, at: now, quiet: now + clickWindow }, out: List(Tap) }
 ```
 
 ### An empty Browser composer can start a drag without taking focus
@@ -324,12 +364,39 @@ pure def fieldLift(d: Dock, now: int): Dock =
 
 ### A click of a control taps it, unless it is the late click of a gesture just ended
 
+On Core's stowed pill a click that fires likewise only brings back the bar.
+
 ```quint
 pure def canClick(d: Dock, now: int): bool = d.gesture == Idle and now >= d.at
 
 pure def click(d: Dock, now: int): Moved =
   val fires = now >= d.quiet
-  { state: { ...d, at: now, tucked: if (fires) false else d.tucked }, out: if (fires) List(Tap) else List() }
+  { state: { ...d, at: now }, out: if (fires) List(Tap) else List() }
+```
+
+### A tap of the stowed pill brings back Ask Alpha's resting form, and never opens the sheet
+
+A still press on the white pill, or its button pressed by a screen reader
+or a keyboard, brings back the bar or the pill the view rests on, in place,
+as the phone's own overlay does. On Phone, Messages and Contacts, where the
+app's own bar stands in for Ask Alpha's and the white pill is how Ask Alpha
+rests, it brings back the compact pill, above the app's bar. The late click
+of a gesture just ended does nothing.
+
+```quint
+pure def canShow(d: Dock, now: int): bool = d.gesture == Idle and now >= d.at
+
+pure def show(d: Dock, now: int): Moved =
+  { state: { ...d, at: now, stow: if (now >= d.quiet) Shown else d.stow }, out: List() }
+
+pure def lawATapShowsTheStowedPillsRestingForm(d: Dock, now: int): bool =
+  (canShow(d, now) and now >= d.quiet) implies show(d, now).state.stow == Shown
+
+pure def lawALateClickLeavesThePillStowed(d: Dock, now: int): bool =
+  (canShow(d, now) and now < d.quiet) implies show(d, now).state.stow == d.stow
+
+pure def lawATapOfThePillNeverOpensTheSheet(d: Dock, now: int): bool =
+  show(d, now).out == List()
 ```
 
 ### A gesture under the finger is dropped when the shell changes beneath it
@@ -338,7 +405,11 @@ Navigation, a resize or the window losing focus ends the gesture, pressed
 or dragging: it asks for nothing, and its late click is ignored. A drag cut
 short this way after it began from the bar or the pill leaves the dock in
 place. Voice is not one of these: it lets go only a drag, and a press still
-taps.
+taps. Opening another app leaves a stowed Ask Alpha stowed, so the app's
+own controls at the foot of the screen stay clear until the owner brings
+it back. It leaves one the owner's tap showed shown too, until the next
+drag or the sheet is put away, so a later visit to Phone, Messages or
+Contacts rests on the compact pill rather than the white one.
 
 ```quint
 pure def canShift(d: Dock, now: int): bool = now >= d.at
@@ -346,15 +417,18 @@ pure def canShift(d: Dock, now: int): bool = now >= d.at
 pure def shift(d: Dock, now: int): Moved =
   { state: { ...d, gesture: Idle, at: now, quiet: if (d.gesture == Idle) d.quiet else now + clickWindow,
       placed: d.placed or (d.gesture == Dragging and not(isOpen(d.start))) }, out: List() }
+
+pure def lawAShiftLeavesAStowedPillStowed(d: Dock, now: int): bool =
+  canShift(d, now) implies shift(d, now).state.stow == d.stow
 ```
 
 ### A bar or pill a drag left in place changes between them without an entrance until the sheet next opens
 
 As v119 kept its dock shown after a drag (45f6bed30
 chat-overlay-motion-adapter.ts:640, :960, :978), the bar or pill a drag
-leaves at rest is already where it belongs: tapping Type on a pill that a
-drag tucked shows the bar in place at once, and the pill comes back the same
-way. The sheet opening ends it, and the bar and pill rise again after that.
+leaves at rest is already where it belongs: tapping the white pill a drag
+stowed shows the bar or the pill in place at once, and a drag down stows it
+again the same way. The sheet opening ends it, and the bar and pill rise again after that.
 
 ```quint
 pure def canOpened(d: Dock): bool = d.placed
@@ -373,7 +447,9 @@ pure def stepOnlyTheSheetOpeningUndoesThePlace(before: Dock, via: str, after: Do
 
 As on v119, while Talk or dictation holds the chat no drag starts from the
 bar, the pill or the sheet, so the voice controls stay where they are; a
-press on them still taps.
+press on them still taps. While voice holds a stowed Ask Alpha its controls
+show in place of the white pill, and Ask Alpha stays stowed once voice
+ends, as the phone's own overlay does.
 
 ```quint
 pure def canVoicing(d: Dock, on: bool, now: int): bool = on != d.voice and now >= d.at
@@ -384,23 +460,26 @@ pure def voicing(d: Dock, on: bool, now: int): Moved =
 
 pure def alwaysVoiceDragsNothing(d: Dock): bool = d.voice implies d.gesture != Dragging
 
+pure def lawVoiceLeavesAStowedPillStowed(d: Dock, on: bool, now: int): bool =
+  canVoicing(d, on, now) implies voicing(d, on, now).state.stow == d.stow
+
 pure def sometimesVoiceHoldsTheSheet(d: Dock): bool = d.voice and isOpen(d.start) and d.gesture == Pressed
 ```
 
 ### Ask Alpha put away forgets the height its sheet was left at
 
-Whenever Ask Alpha is put away, the height its sheet was left at is
-forgotten, a bar tucked to the pill shows as the whole bar again, and any
-press or drag under the finger ends. Only a drag released or Ask Alpha put
+Whenever Ask Alpha is put away from an open sheet, the height its sheet was
+left at is forgotten, Ask Alpha rests where the view puts it, not stowed,
+and any press or drag under the finger ends. Only a drag released or Ask Alpha put
 away changes the remembered height.
 
 ```quint
 pure def canPutAway(d: Dock, now: int): bool = now >= d.at
 
-pure def putAway(d: Dock, now: int): Moved = { state: { ...d, gesture: Idle, at: now, kept: 0, tucked: false }, out: List() }
+pure def putAway(d: Dock, now: int): Moved = { state: { ...d, gesture: Idle, at: now, kept: 0, stow: Resting }, out: List() }
 
 pure def stepAPutAwaySheetForgetsItsHeight(before: Dock, via: str, after: Dock): bool =
-  (via == "putAway" implies (after.kept == 0 and not(after.tucked))) and (after.kept != before.kept implies (via == "release" or via == "putAway"))
+  (via == "putAway" implies (after.kept == 0 and after.stow == Resting)) and (after.kept != before.kept implies (via == "release" or via == "putAway"))
 ```
 
 ### One gesture asks the shell once, and only a drag released asks it to move
@@ -439,8 +518,8 @@ pure def alwaysAKeptHeightIsAShare(d: Dock): bool = d.kept >= 0 and d.kept < sha
 
 ### A drag can be under way, a sheet can keep its height, and a click can be ignored
 
-So can a resting bar tucked to the pill, and a bar or pill a drag left in
-place.
+So can Ask Alpha stowed as the white pill, and a bar or pill a drag left
+in place.
 
 ```quint
 pure def sometimesADragIsUnderWay(d: Dock): bool = d.gesture == Dragging
@@ -449,7 +528,9 @@ pure def sometimesASheetKeepsItsHeight(d: Dock): bool = d.kept > 0
 
 pure def sometimesALateClickIsIgnored(d: Dock): bool = d.gesture == Idle and d.at < d.quiet and d.at > 0
 
-pure def sometimesTheBarIsTucked(d: Dock): bool = d.tucked
+pure def sometimesAskAlphaIsStowed(d: Dock): bool = d.stow == Stowed
+
+pure def sometimesTheOwnerShowedAStowedPill(d: Dock): bool = d.stow == Shown
 
 pure def sometimesADragLeftTheDockInPlace(d: Dock): bool = d.placed
 ```
@@ -558,30 +639,21 @@ pure def lawAClosedKeyboardLeavesTypingForTheBar(phone: S::Shell): bool =
 > As the owner, I want Ask Alpha at rest inside an app to take as little of
 > the screen as it did before VibeStack: a small pill centred above the
 > bottom edge with Alpha's mark, Type and Talk, while Home and the Browser
-> start with the whole bar to type in.
-
-The Browser's bar tucks into that same pill when it is swiped down, as
-v119's did. Home's bar tucks too, as #1733 left it. That departs from v119's
-`!home` rule (45f6bed30 chat-overlay-motion-adapter.ts:337-339, :866-869)
-and is pending the owner's decision, so it is not part of the owner's story
-yet.
+> start with the whole bar to type in. I want to drag the chat input down
+> to collapse it, in every app and on Home, into a small white pill that a
+> tap or a drag up brings back, so apps that keep their controls at the
+> bottom stay usable, and I want Ask Alpha always floating over every app
+> within reach.
 
 ### Inside an app other than the Browser, Ask Alpha at rest is the pill; Type raises it to typing, where the whole bar shows, and a swipe up from it opens the sheet
 
-The pill is how the bar is drawn in an app other than the Browser, and also
-on Home or the Browser after the owner swipes down on the resting bar
-(`tucked = true`), not another height: Back, gestures and every guard treat
-it as the bar. Both Home and the Browser rest on the whole bar until it is
-swiped down; tucking Home's bar into the pill departs from v119's `!home`
-rule (chat-overlay-motion-adapter.ts:337-339, :866-869) and is pending the
-owner's decision. A tap of any control clears `tucked`, Talk and the mark as
-well as Type, unless it is the late click of a gesture just ended; so does
-every drag released other than a swipe down at rest, and putting Ask Alpha
-away or changing views. Alpha's mark opens the sheet, Type focuses the
-composer, and Talk starts a spoken turn. A swipe up that starts on one of
-the pill's buttons opens the sheet, which follows the finger as it does from
-the bar, as the pill in Alpha before VibeStack did; a press there that does
-not move stays that button's tap.
+The pill is how the bar is drawn in an app other than the Browser, not
+another height: Back, gestures and every guard treat it as the bar. Home
+and the Browser rest on the whole bar. Alpha's mark opens the sheet, Type
+focuses the composer, and Talk starts a spoken turn. A swipe up that starts
+on one of the pill's buttons opens the sheet, which follows the finger as it
+does from the bar, as the pill in Alpha before VibeStack did; a press there
+that does not move stays that button's tap, and a swipe down stows it.
 
 Core's floating pill over standalone apps uses the same compact blue mark,
 Type and Talk controls. Its rounded surface ends at the pill, leaving the
@@ -589,15 +661,50 @@ app visible around it. The mark opens the sheet without raising the
 keyboard, Type focuses Message Alpha, and Talk starts a spoken turn.
 
 ```quint
-pure def pill(phone: S::Shell, tucked: bool): bool =
-  phone.assistant == S::Bar and (tucked or (phone.trail.length() > 0 and not(S::showing(phone, S::Browser))))
+type Form = WholeBar | CompactPill | StowedPill | Raised
 
-pure def lawThePillIsAlwaysAtTheBarDetent(phone: S::Shell, tucked: bool): bool =
-  pill(phone, tucked) implies phone.assistant == S::Bar
+pure def form(phone: S::Shell, stow: Stow): Form =
+  if (phone.assistant != S::Bar) Raised
+  else if (stow == Stowed or (S::ownBarStandsIn(phone) and stow != Shown)) StowedPill
+  else if (phone.trail.length() > 0 and not(S::showing(phone, S::Browser))) CompactPill
+  else WholeBar
 
-pure def lawTuckingAtRestShowsThePillEverywhere(phone: S::Shell): bool =
-  phone.assistant == S::Bar implies pill(phone, true)
+pure def pill(phone: S::Shell, stow: Stow): bool =
+  form(phone, stow) == CompactPill or form(phone, stow) == StowedPill
 
-pure def lawTypeLeavesThePill(phone: S::Shell, tucked: bool): bool =
-  pill(phone, tucked) implies not(pill(applied(focused(phone.assistant), phone), false))
+pure def lawThePillIsAlwaysAtTheBarDetent(phone: S::Shell, stow: Stow): bool =
+  pill(phone, stow) implies phone.assistant == S::Bar
+
+pure def lawTypeLeavesThePill(phone: S::Shell, stow: Stow): bool =
+  form(phone, stow) == CompactPill implies form(applied(focused(phone.assistant), phone), stow) == Raised
+```
+
+### Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed
+
+The white pill is another way of drawing the bar, as the compact pill is,
+and looks as the phone's own overlay draws it: a plain white capsule 64 by
+20 points with a hairline edge, white in light and dark alike, centred 8
+points above the bottom inset, named Show Ask Alpha, in a touch target 88
+points wide and 44 tall. It shows nothing else, and its rounded surface
+ends at the capsule, leaving the app visible around it. While it shows,
+the room the page keeps clear for Ask Alpha shrinks to the pill's, so the
+app's own controls at the foot of the screen come back. On Phone, Messages
+and Contacts, whose own bar stands in for Ask Alpha's, Ask Alpha rests as
+the white pill unless the owner's tap showed it, so it is within reach over
+every app, and the white pill or the compact pill sits just above the app's
+bar. A drag up from the white pill raises the sheet with the finger, as a
+drag up from the bar does.
+
+```quint
+pure def lawStowingAtRestShowsTheWhitePillEverywhere(phone: S::Shell): bool =
+  phone.assistant == S::Bar implies form(phone, Stowed) == StowedPill
+
+pure def lawAnAppsOwnBarRestsAskAlphaStowed(phone: S::Shell): bool =
+  S::ownBarStandsIn(phone) implies form(phone, Resting) == StowedPill
+
+pure def lawATapShowsThePillOverAnAppsOwnBar(phone: S::Shell): bool =
+  S::ownBarStandsIn(phone) implies form(phone, Shown) == CompactPill
+
+pure def lawNothingRaisedIsStowed(phone: S::Shell, stow: Stow): bool =
+  phone.assistant != S::Bar implies form(phone, stow) == Raised
 ```

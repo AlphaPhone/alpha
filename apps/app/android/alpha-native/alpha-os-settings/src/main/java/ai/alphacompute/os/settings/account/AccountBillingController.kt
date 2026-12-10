@@ -1,5 +1,6 @@
 package ai.alphacompute.os.settings.account
 
+import ai.alphacompute.nativeapp.common.ipc.AlphaGoogleConnect
 import ai.alphacompute.os.settings.bridge.SettingsBrokerReply
 import ai.alphacompute.os.settings.bridge.SettingsJson
 import ai.alphacompute.os.settings.bridge.SettingsJsonValue
@@ -209,17 +210,20 @@ class AccountBillingController(
     private var unsubscribeEvents: (() -> Unit)? = null
     private var lastSyncedCredentialId: String? = null
     private var wasSignedOutBeforeLogin: Boolean = false
+    private var awaitingBillingReturn: Boolean = false
+    private var pendingCheckoutSessionId: String? = null
+    private var lastConfirmedCheckoutSessionId: String? = null
 
     fun start() {
         bridge.start()
         if (unsubscribeEvents == null) {
-            unsubscribeEvents = bridge.observePlatformEvents { eventName, _ ->
+            unsubscribeEvents = bridge.observePlatformEvents { eventName, eventPayload ->
                 when (eventName) {
                     "signInSettled" -> {
                         _state.update { it.copy(awaitingSignInReturn = false) }
                         refresh(force = true, triggerAgentRehandshake = true)
                     }
-                    "billingReturned" -> refresh(force = true)
+                    "billingReturned" -> handleBillingReturned(eventPayload)
                 }
             }
         }
@@ -228,15 +232,53 @@ class AccountBillingController(
 
     fun onActivityResumed() {
         val current = _state.value
-        if (current.awaitingGoogleReturn || current.awaitingSignInReturn) {
-            val triggerRehandshake = current.awaitingSignInReturn
+        val signInPending = current.awaitingGoogleReturn || current.awaitingSignInReturn
+        val triggerRehandshake = current.awaitingSignInReturn
+        if (signInPending) {
             _state.update {
                 it.copy(
                     awaitingGoogleReturn = false,
                     awaitingSignInReturn = false,
                 )
             }
-            refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
+        }
+        when {
+            awaitingBillingReturn -> handleBillingReturned(null, triggerAgentRehandshake = triggerRehandshake)
+            signInPending -> refresh(force = true, triggerAgentRehandshake = triggerRehandshake)
+        }
+    }
+
+    private fun handleBillingReturned(eventPayload: String?, triggerAgentRehandshake: Boolean = false) {
+        awaitingBillingReturn = false
+        val payloadSession = SettingsJson.parseObject(eventPayload)
+            ?.str("session")
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val fallbackSession = pendingCheckoutSessionId
+        pendingCheckoutSessionId = null
+        scope.launch {
+            val takenReply = bridge.corePluginCall("AlphaDevice", "takeBillingReturn", "{}")
+            val takenSession = takenReply.result
+                ?.str("session")
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            val sessionId = payloadSession ?: takenSession ?: fallbackSession
+            if (!sessionId.isNullOrBlank() && sessionId != lastConfirmedCheckoutSessionId) {
+                lastConfirmedCheckoutSessionId = sessionId
+                val confirmReply = bridge.cloudRequest(
+                    method = "POST",
+                    path = PATH_SUBSCRIPTION_CHECKOUT_CONFIRM,
+                    bodyJson = SettingsJson.obj("sessionId" to SettingsJson.quote(sessionId)),
+                    expectedCredentialId = _state.value.signIn.credentialId,
+                )
+                if (confirmReply.isSuccess) {
+                    val status = SettingsJson.parseObject(confirmReply.body)?.str("status")?.trim().orEmpty()
+                    if (status == "paid" || status == "completed" || status == "complete" || status == "active") {
+                        _state.update { it.copy(statusMessage = "Subscription confirmed. Updating plan...") }
+                    }
+                }
+            }
+            refresh(force = true, triggerAgentRehandshake = triggerAgentRehandshake)
         }
     }
 
@@ -276,6 +318,11 @@ class AccountBillingController(
                 }
             val signInInfo = parseSignInStatus(signInRaw)
             val platformReachable = signInRaw != null || bridge.isPlatformConnected
+            val savedGoogleConsent = if (platformReachable) {
+                parseAgentGoogleConsent(bridge.diagnosticsFactsJson())
+            } else {
+                null
+            }
 
             val newCredentialId = signInInfo.credentialId?.takeIf { it.isNotBlank() }
             val credentialChanged = signInInfo.signedIn && (
@@ -454,6 +501,8 @@ class AccountBillingController(
                         current.awaitingGoogleReturn
                     },
                     googleLeaseUpgradeNeeded = if (cloudSignedOut) false else leaseUpgradeNeeded,
+                    agentGmailChangesAllowed = savedGoogleConsent?.first ?: current.agentGmailChangesAllowed,
+                    agentCalendarEditsAllowed = savedGoogleConsent?.second ?: current.agentCalendarEditsAllowed,
                     cloudPolicyNotice = if (cloudSignedOut || !resolvedSignIn.signedIn) null else policyNotice,
                 )
             }
@@ -821,6 +870,9 @@ class AccountBillingController(
             val parsed = SettingsJson.parseObject(reply.body)
             val status = parsed?.str("status").orEmpty()
             val checkoutUrl = parsed?.str("checkoutUrl")
+            val checkoutSessionId = (parsed?.str("sessionId") ?: parsed?.str("id"))
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
             when {
                 status == "completed" -> {
                     _state.update { it.copy(statusMessage = "Subscription updated.") }
@@ -828,6 +880,9 @@ class AccountBillingController(
                 }
                 !checkoutUrl.isNullOrBlank() -> {
                     if (openVerifiedUrl(checkoutUrl)) {
+                        awaitingBillingReturn = true
+                        pendingCheckoutSessionId = checkoutSessionId
+                        lastConfirmedCheckoutSessionId = null
                         _state.update { it.copy(statusMessage = "Opened checkout in browser.") }
                     } else {
                         _state.update { it.copy(errorMessage = "Could not open checkout link.") }
@@ -1067,7 +1122,7 @@ class AccountBillingController(
     fun connectGoogleAccount() {
         launchAction("connect-google") {
             val returnState = idempotencyKeyProvider()
-            val redirectUrl = "$GOOGLE_CONNECT_RETURN_BASE?state=$returnState"
+            val redirectUrl = "${AlphaGoogleConnect.RETURN_BASE}?state=$returnState"
             val body = SettingsJson.obj(
                 "capabilities" to SettingsJson.stringArray(DEFAULT_GOOGLE_CAPABILITIES),
                 "redirectUrl" to SettingsJson.quote(redirectUrl),
@@ -1286,12 +1341,12 @@ class AccountBillingController(
         const val PATH_AUTH_ME = "/api/auth/me"
         const val PATH_AGENT_STATUS = "/api/status"
         const val PATH_USER = "/api/v1/user"
-        const val GOOGLE_CONNECT_RETURN_BASE = "https://cloud.alphaphone.dev/alphaphone/connect/return"
         private const val AGENT_REHANDSHAKE_ATTEMPTS = 3
         const val PATH_BILLING_LIMITS = "/api/v1/billing/limits"
         const val PATH_SUBSCRIPTION_PLANS = "/api/v1/subscriptions/plans"
         const val PATH_BILLING_INVOICES = "/api/v1/billing/invoices"
         const val PATH_SUBSCRIPTION_CHECKOUT = "/api/v1/subscriptions/checkout"
+        const val PATH_SUBSCRIPTION_CHECKOUT_CONFIRM = "/api/v1/subscriptions/checkout/confirm"
         const val PATH_SUBSCRIPTION_PORTAL = "/api/v1/subscriptions/portal"
         const val PATH_SUBSCRIPTION_CANCEL = "/api/v1/subscriptions/cancel"
         const val PATH_SUBSCRIPTION_CANCEL_UNDO_REVIEW = "/api/v1/subscriptions/cancel/undo/review"
@@ -1335,6 +1390,14 @@ class AccountBillingController(
 
         fun normalizeCode(raw: String): String =
             raw.trim().replace("-", "").replace(" ", "").uppercase(Locale.ROOT)
+
+        fun parseAgentGoogleConsent(raw: String?): Pair<Boolean, Boolean>? {
+            val root = SettingsJson.parseObject(raw) ?: return null
+            val consent = root.obj("agentGoogleConsent") ?: return null
+            val gmail = consent.bool("gmailChanges") ?: return null
+            val calendar = consent.bool("calendarEdits") ?: return null
+            return gmail to calendar
+        }
 
         fun parseSignInStatus(raw: String?): SignInAccountInfo {
             val root = SettingsJson.parseObject(raw) ?: return SignInAccountInfo()

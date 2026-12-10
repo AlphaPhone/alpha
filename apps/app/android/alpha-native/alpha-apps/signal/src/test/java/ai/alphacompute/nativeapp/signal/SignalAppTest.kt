@@ -616,4 +616,248 @@ class SignalAppTest {
         assertTrue(store.unlinkDevice(wipe = true))
         assertTrue(store.uiState.value.attachmentPayloads.isEmpty())
     }
+
+    @Test
+    fun parsesPluginSignalWireSchemaEndToEnd() = runTest {
+        var stage = "SignedOut"
+        var qrUri: String? = null
+        var proposalJson = """{"pending":{"id":11,"opKind":"SendMessage","chat":"aci:jordan","title":"Jordan","targetMsg":0,"text":"Running 5 mins late","revision":2,"createdAt":1764750200000}}"""
+        val sampleBytes = "plugin-photo-bytes".toByteArray()
+        val pluginProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() {}
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
+                val path = frame.path.substringBefore('?')
+                val body = JsonParser.parseObjectOrNull(frame.bodyJson)
+                return when (path) {
+                    "/api/signal/account/status" -> {
+                        val profile = if (stage == "Authenticated") {
+                            ""","profile":{"aci":"aci-self-1","phone":"+14155550199","displayName":"Alpha Pixel","deviceId":2,"deviceName":"Alpha Pixel","mode":"LinkedDevice","regLock":false}"""
+                        } else {
+                            ""
+                        }
+                        val qrField = qrUri?.let { ""","qrUri":"$it"""" } ?: ""
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"configured":true,"now":1764750200000,"auth":{"stage":"$stage","mode":"${if (stage == "Authenticated") "LinkedDevice" else "NoMode"}","deviceId":${if (stage == "Authenticated") 2 else 0},"qrExpiresAt":1764750500000,"trouble":"Fine"}$profile$qrField}""",
+                        )
+                    }
+                    "/api/signal/account/sign-in/qr" -> {
+                        stage = "LinkSecondaryNaming"
+                        qrUri = "sgnl://linkdevice?uuid=plugin-uuid-42&pub_key=PluginKey123"
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"configured":true,"now":1764750200000,"auth":{"stage":"LinkSecondaryNaming","mode":"LinkedDevice","deviceId":0,"qrExpiresAt":1764750500000,"trouble":"Fine"},"qrUri":"$qrUri"}""",
+                        )
+                    }
+                    "/api/signal/account/chats" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """
+                        {
+                          "chats": [
+                            {
+                              "chat": "aci:jordan",
+                              "title": "Jordan",
+                              "kind": "DirectChat",
+                              "phone": "+14155550142",
+                              "aci": "jordan-uuid",
+                              "unread": 2,
+                              "pinned": false,
+                              "muted": false,
+                              "archived": false,
+                              "blocked": false,
+                              "lastMessage": {
+                                "id": 501,
+                                "chat": "aci:jordan",
+                                "senderId": "jordan-uuid",
+                                "senderName": "Jordan",
+                                "timestamp": 1764750100000,
+                                "text": "Meet at 6?",
+                                "out": false,
+                                "reactions": []
+                              }
+                            },
+                            {
+                              "chat": "group:crew1",
+                              "title": "Launch Crew",
+                              "kind": "GroupV2",
+                              "unread": 1,
+                              "pinned": false,
+                              "muted": false,
+                              "archived": false,
+                              "blocked": false,
+                              "lastMessage": {
+                                "id": 502,
+                                "chat": "group:crew1",
+                                "senderId": "sam-uuid",
+                                "senderName": "Sam",
+                                "timestamp": 1764750050000,
+                                "text": "",
+                                "out": false,
+                                "reactions": [],
+                                "attachments": [{"id":"att_grp_1","mime":"image/jpeg","size":4096,"fileName":"board.jpg"}]
+                              }
+                            }
+                          ],
+                          "cursor": "",
+                          "found": 2,
+                          "unread": 3,
+                          "requests": 0,
+                          "now": 1764750200000
+                        }
+                        """.trimIndent(),
+                    )
+                    "/api/signal/account/history" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """
+                        {
+                          "messages": [
+                            {
+                              "id": 501,
+                              "chat": "aci:jordan",
+                              "senderId": "jordan-uuid",
+                              "senderName": "Jordan",
+                              "timestamp": 1764750100000,
+                              "text": "Meet at 6?",
+                              "out": false,
+                              "reactions": [],
+                              "attachments": [{"id":"att_img_9","mime":"image/jpeg","size":18,"fileName":"pic.jpg","width":640,"height":480}]
+                            },
+                            {
+                              "id": 503,
+                              "chat": "aci:jordan",
+                              "senderId": "aci-self-1",
+                              "senderName": "You",
+                              "timestamp": 1764750150000,
+                              "text": "Yes!",
+                              "out": true,
+                              "receiptStatus": "read",
+                              "reactions": []
+                            }
+                          ],
+                          "cursor": "",
+                          "unread": 0,
+                          "readUpTo": 503
+                        }
+                        """.trimIndent(),
+                    )
+                    "/api/signal/account/search" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """
+                        {
+                          "messages": [
+                            {"id":501,"chat":"aci:jordan","senderId":"jordan-uuid","senderName":"Jordan","timestamp":1764750100000,"text":"Meet at 6?","out":false,"reactions":[]}
+                          ],
+                          "chats": [
+                            {"chat":"aci:jordan","title":"Jordan","kind":"DirectChat","unread":2,"pinned":false,"muted":false,"archived":false,"blocked":false}
+                          ],
+                          "cursor": ""
+                        }
+                        """.trimIndent(),
+                    )
+                    "/api/signal/account/send" -> {
+                        val chat = body?.stringOrNull("chat").orEmpty()
+                        val text = body?.stringOrNull("text").orEmpty()
+                        BrokerResponseFrame(
+                            frame.callId,
+                            200,
+                            """{"outcome":"delivered","message":{"id":504,"chat":"$chat","senderId":"aci-self-1","senderName":"You","timestamp":1764750190000,"text":"$text","out":true,"receiptStatus":"sent","reactions":[]}}""",
+                        )
+                    }
+                    "/api/signal/account/attachments/att_img_9" -> BrokerResponseFrame(
+                        frame.callId,
+                        200,
+                        """{"id":"att_img_9","mime":"image/jpeg","base64":"${Base64.getEncoder().encodeToString(sampleBytes)}","fileName":"pic.jpg"}""",
+                    )
+                    "/api/signal/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                    "/api/signal/account/proposals" -> BrokerResponseFrame(frame.callId, 200, proposalJson)
+                    else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
+                }
+            }
+        }
+
+        val client = BinderResidentAgentClient(pluginProbe, "signal-plugin-wire")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+
+        store.refreshStatusAndData()
+        assertFalse(store.uiState.value.isLinked)
+
+        assertTrue(store.startDeviceLinking())
+        assertTrue(store.uiState.value.isLinkingFlow)
+        assertEquals("plugin-uuid-42", store.uiState.value.activeLink?.provisioningUuid)
+        assertEquals(1_764_750_500_000L, store.uiState.value.activeLink?.expiresAt)
+
+        stage = "Authenticated"
+        qrUri = null
+        assertTrue(store.pollLinkStatus())
+        assertTrue(store.uiState.value.isLinked)
+        assertEquals("+14155550199", store.uiState.value.status?.number)
+        assertEquals(2, store.uiState.value.status?.deviceId)
+        assertEquals("Alpha Pixel", store.uiState.value.status?.deviceName)
+
+        assertEquals(2, store.uiState.value.chats.size)
+        val jordan = store.uiState.value.chats.first { it.id == "aci:jordan" }
+        assertEquals("Jordan", jordan.title)
+        assertEquals("Meet at 6?", jordan.lastMessage)
+        assertEquals(2, jordan.unreadCount)
+        assertFalse(jordan.isGroup)
+        val crew = store.uiState.value.chats.first { it.id == "group:crew1" }
+        assertTrue(crew.isGroup)
+        assertEquals("[Photo]", crew.lastMessage)
+
+        val pendingText = store.uiState.value.pendingProposal
+        assertNotNull(pendingText)
+        assertEquals(11L, pendingText!!.id)
+        assertEquals("aci:jordan", pendingText.chatId)
+        assertEquals("Jordan", pendingText.chatTitle)
+        assertEquals("Running 5 mins late", pendingText.text)
+        assertEquals("SendMessage", pendingText.opKind)
+
+        store.openChat("aci:jordan")
+        assertEquals(2, store.uiState.value.messages.size)
+        val inbound = store.uiState.value.messages.first { it.id == "501" }
+        assertFalse(inbound.isOutbound)
+        assertTrue(inbound.attachments.first().isImage)
+        assertEquals("image/jpeg", inbound.attachments.first().contentType)
+        val outbound = store.uiState.value.messages.first { it.id == "503" }
+        assertTrue(outbound.isOutbound)
+        assertTrue(outbound.read)
+
+        assertTrue(store.loadAttachment("att_img_9"))
+        assertTrue(store.uiState.value.attachmentPayloads["att_img_9"]!!.bytes.contentEquals(sampleBytes))
+
+        store.updateComposer("See you soon")
+        assertTrue(store.sendMessage(userInitiatedTap = true))
+        assertTrue(store.uiState.value.messages.any { it.id == "504" && it.isOutbound && it.text == "See you soon" })
+
+        store.closeChat()
+        store.updateSearchQuery("Meet")
+        store.runSearch()
+        assertEquals(1, store.uiState.value.searchResults.size)
+        assertEquals("501", store.uiState.value.searchResults.first().messageId)
+        assertEquals("Jordan", store.uiState.value.searchResults.first().chatTitle)
+
+        proposalJson = """{"pending":{"id":12,"opKind":"DeleteMessage","chat":"aci:jordan","title":"Jordan","targetMsg":501,"text":"","revision":1,"createdAt":1764750210000}}"""
+        store.refreshProposal()
+        val nonTextProposal = store.uiState.value.pendingProposal
+        assertNotNull(nonTextProposal)
+        assertEquals("DeleteMessage", nonTextProposal!!.opKind)
+        assertTrue(nonTextProposal.text.contains("#501"))
+        assertEquals("Agent Signal delete waiting for approval", nonTextProposal.displayActionHeading)
+
+        val invalidSend = SignalApiClient.parseProposal(
+            JsonParser.parseObjectOrNull("""{"id":13,"opKind":"SendMessage","chat":"aci:jordan","title":"Jordan","text":"","revision":1}""")!!,
+        )
+        assertNull(invalidSend)
+    }
 }

@@ -1412,7 +1412,7 @@ sys.exit(2)
       const report = parseJson(writeRun.out()) as { readonly ok: boolean; readonly data: SyncTokensReport };
       expect(report.ok).toBe(true);
       expect(report.data.mode).toBe("write");
-      expect(report.data.colorCounts).toEqual({ light: 41, dark: 28 });
+      expect(report.data.colorCounts).toEqual({ light: 43, dark: 28 });
       if (requireWoff2) {
         expect(report.data.fontSync?.files.map((item) => item.relativePath)).toEqual([
           "apps/app/aosp/launcher3/overlay/res/font/alpha_public_sans.ttf",

@@ -11,6 +11,7 @@
     <!-- Android 11+ package visibility for resident Alpha agent broker and system speech recognition -->
     <queries>
         <package android:name="ai.alphacompute.alphaphone" />
+        <package android:name="ai.alphacompute.os.settings" />
         <intent>
             <action android:name="ai.alphacompute.ipc.ACTION_AGENT_BROKER" />
         </intent>

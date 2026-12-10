@@ -1,6 +1,7 @@
 package ai.alphacompute.os.settings.oobe
 
 import android.Manifest
+import android.app.AppOpsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -18,6 +19,7 @@ import java.util.TimeZone
 object AlphaOobeContract {
     const val ACTION_WELCOME_SETUP = "ai.alphacompute.os.settings.ACTION_WELCOME_SETUP"
     const val EXTRA_AUTO_LAUNCH = "ai.alphacompute.os.settings.EXTRA_AUTO_LAUNCH"
+    const val EXTRA_RESUME_RETURN = "ai.alphacompute.os.settings.EXTRA_RESUME_RETURN"
     const val SETTINGS_PACKAGE = "ai.alphacompute.os.settings"
     const val CORE_PACKAGE = "ai.alphacompute.alphaphone"
     const val PREFS_NAME = "alpha_oobe_prefs"
@@ -25,6 +27,7 @@ object AlphaOobeContract {
     const val KEY_OOBE_COMPLETED_AT_MS = "alpha_oobe_completed_at_ms"
     const val KEY_DEVICE_CONFIGURED = "alpha_device_configured"
     const val KEY_PREFERRED_ENGINE = "alpha_oobe_preferred_engine"
+    const val KEY_ACTIVE_STEP = "alpha_oobe_active_step"
     const val PROVIDER_AUTHORITY = "ai.alphacompute.os.settings.oobe"
     const val PATH_STATUS = "/status"
     const val STATUS_URI = "content://ai.alphacompute.os.settings.oobe/status"
@@ -39,6 +42,8 @@ interface OobePreferences {
     fun isDeviceConfiguredFlag(): Boolean
     fun setDeviceConfiguredFlag(configured: Boolean)
     fun preferredEngineId(): String?
+    fun activeStepName(): String?
+    fun setActiveStepName(stepName: String)
 }
 
 class AndroidOobePreferences(context: Context) : OobePreferences {
@@ -70,6 +75,13 @@ class AndroidOobePreferences(context: Context) : OobePreferences {
 
     override fun preferredEngineId(): String? =
         prefs.getString(AlphaOobeContract.KEY_PREFERRED_ENGINE, null)
+
+    override fun activeStepName(): String? =
+        prefs.getString(AlphaOobeContract.KEY_ACTIVE_STEP, null)
+
+    override fun setActiveStepName(stepName: String) {
+        prefs.edit().putString(AlphaOobeContract.KEY_ACTIVE_STEP, stepName).apply()
+    }
 }
 
 interface OobeSystemAdapter {
@@ -125,6 +137,9 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
 
     override fun canDrawOverlays(): Boolean {
         if (isPackageInstalled(AlphaOobeContract.CORE_PACKAGE)) {
+            if (hasCoreSystemAlertWindowPermission()) {
+                return true
+            }
             val enabledServices = runCatching {
                 Settings.Secure.getString(
                     appContext.contentResolver,
@@ -137,6 +152,17 @@ class AndroidOobeSystemAdapter(context: Context) : OobeSystemAdapter {
             Settings.canDrawOverlays(appContext)
         }.getOrDefault(false)
     }
+
+    @Suppress("DEPRECATION")
+    private fun hasCoreSystemAlertWindowPermission(): Boolean = runCatching {
+        val appOps = appContext.getSystemService(AppOpsManager::class.java) ?: return false
+        val info = appContext.packageManager.getApplicationInfo(AlphaOobeContract.CORE_PACKAGE, 0)
+        appOps.unsafeCheckOpNoThrow(
+            AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,
+            info.uid,
+            AlphaOobeContract.CORE_PACKAGE,
+        ) == AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
 
     override fun openMicPermissionSettings(): Boolean {
         if (!isPackageInstalled(AlphaOobeContract.CORE_PACKAGE)) {

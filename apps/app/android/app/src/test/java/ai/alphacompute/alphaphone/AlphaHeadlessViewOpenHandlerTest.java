@@ -1479,6 +1479,42 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         assertEquals("America/Los_Angeles", browserObs.getString("timeZone"));
     }
 
+    @Test
+    public void enrichTurnBodyBytesInjectsAskBeforeActingWhenEnabledAndPreservesCallerWhenOff() throws Exception {
+        byte[] raw = "{\"text\":\"Delete note\",\"metadata\":{\"source\":\"os-overlay\"}}".getBytes(StandardCharsets.UTF_8);
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody withAsk = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            "POST",
+            "/api/conversations/conv-1/messages",
+            raw,
+            "alpha-headless-ask1",
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "notes",
+            true
+        );
+        JSONObject withAskJson = new JSONObject(new String(withAsk.body(), StandardCharsets.UTF_8));
+        assertTrue(withAskJson.getJSONObject("metadata").getBoolean("askBeforeActing"));
+
+        AlphaHeadlessViewOpenHandler.EnrichedTurnBody withoutAsk = AlphaHeadlessViewOpenHandler.enrichTurnBodyBytes(
+            "POST",
+            "/api/conversations/conv-1/messages",
+            raw,
+            "alpha-headless-ask2",
+            List.of("home", "notes"),
+            "America/Los_Angeles",
+            "2026-12-09",
+            null,
+            false,
+            "notes",
+            false
+        );
+        JSONObject withoutAskJson = new JSONObject(new String(withoutAsk.body(), StandardCharsets.UTF_8));
+        assertFalse(withoutAskJson.getJSONObject("metadata").has("askBeforeActing"));
+    }
+
     private static JSONObject browserOpenResult(
         String clientId,
         String url,

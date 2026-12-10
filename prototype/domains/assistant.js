@@ -1049,8 +1049,14 @@ function renderAssistantSlot(S, ctx) {
     if (V.active) {
       return `<div class="asst-dock-shell" data-proto-id="asst-dock-voice">${renderTalkControls(S, true)}</div>`;
     }
+    const overOwnBar = P.COMMS_VIEWS.has(S.view);
+    if (S.stow === "Stowed" || (overOwnBar && S.stow !== "Shown")) {
+      return `<div class="asst-stowed-wrap${overOwnBar ? " over-own-bar" : ""}" data-swipe-up-act="asst-raise" data-proto-id="asst-stowed-pill">
+        <button type="button" class="asst-stowed-pill" data-act="asst-show-pill" aria-label="Show Ask Alpha" data-proto-id="asst-stowed-show"></button>
+      </div>`;
+    }
     if (S.dockPill) {
-      return `<div class="asst-dock-pill-wrap" data-proto-id="asst-dock-pill">
+      return `<div class="asst-dock-pill-wrap${overOwnBar ? " over-own-bar" : ""}" data-swipe-down-act="asst-stow" data-proto-id="asst-dock-pill">
         <div class="asst-dock-pill">
           <button type="button" class="asst-pill-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-pill-open">${ui.alphaMark()}</button>
           <button type="button" class="asst-pill-type" data-act="asst-open-typing" data-proto-id="asst-pill-type">Type</button>
@@ -1058,7 +1064,7 @@ function renderAssistantSlot(S, ctx) {
         </div>
       </div>`;
     }
-    return `<div class="asst-dock-shell" data-proto-id="asst-dock-bar">
+    return `<div class="asst-dock-shell" data-swipe-down-act="asst-stow" data-proto-id="asst-dock-bar">
       <div class="asst-dock-bar">
         <button type="button" class="asst-dock-mark" data-act="asst-open-sheet" aria-label="Open Ask Alpha" data-proto-id="asst-dock-mark">${ui.alphaMark()}</button>
         <button type="button" class="asst-dock-prompt" data-act="asst-open-typing" data-proto-id="asst-dock-prompt">Ask Alpha…</button>
@@ -1307,8 +1313,20 @@ P.registerDomain("assistant", {
     "asst-toggle-full": (S) => {
       S.assistantDetent = S.assistantDetent === "Full" ? "Sheet" : "Full";
     },
+    "asst-stow": (S) => {
+      S.stow = "Stowed";
+    },
+    "asst-show-pill": (S) => {
+      S.stow = "Shown";
+    },
+    "asst-raise": (S) => {
+      if (P.COMMS_VIEWS.has(S.view)) S.assistant.commsReturnView = S.view;
+      S.stow = "Resting";
+      S.assistantDetent = "Sheet";
+    },
     "asst-minimize": (S) => {
       S.assistantDetent = "Bar";
+      S.stow = "Resting";
       S.assistant.chatActionsOpen = false;
     },
     "asst-home-reset": (S, _el, ctx) => {

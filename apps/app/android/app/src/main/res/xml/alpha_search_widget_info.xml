@@ -2,6 +2,7 @@
 <appwidget-provider xmlns:android="http://schemas.android.com/apk/res/android"
     android:description="@string/alpha_search_widget_description"
     android:initialLayout="@layout/alpha_search_widget"
+    android:previewLayout="@layout/alpha_search_widget"
     android:minHeight="52dp"
     android:minWidth="250dp"
     android:resizeMode="horizontal"

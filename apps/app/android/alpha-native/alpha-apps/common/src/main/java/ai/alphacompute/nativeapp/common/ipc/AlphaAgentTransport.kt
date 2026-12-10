@@ -26,6 +26,8 @@ import kotlinx.coroutines.withTimeoutOrNull
  */
 object AlphaBinderContract {
     const val CORE_PACKAGE = "ai.alphacompute.alphaphone"
+    const val CORE_OVERLAY_SERVICE = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
+    const val ACTION_CORE_ASK_ALPHA = "ai.alphacompute.alphaphone.action.ASK_ALPHA"
     const val ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER"
     const val AGENT_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaAgentBroker"
     const val REQUEST_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaRequestCallback"
@@ -173,6 +175,7 @@ object BinderJsonCodec {
         threadId: String? = null,
         attachments: List<String> = emptyList(),
         images: List<ChatImageAttachment> = emptyList(),
+        askBeforeActing: Boolean = false,
     ): String {
         val safeRefs = attachments
             .map { it.trim() }
@@ -184,6 +187,9 @@ object BinderJsonCodec {
                 append(""","threadId":"""")
                 append(escape(threadId))
                 append('"')
+            }
+            if (askBeforeActing) {
+                append(""","askBeforeActing":true""")
             }
             append('}')
         }
@@ -236,6 +242,7 @@ object BinderJsonCodec {
         threadId: String? = null,
         attachments: List<String> = emptyList(),
         images: List<ChatImageAttachment> = emptyList(),
+        askBeforeActing: Boolean = false,
     ): String {
         val cleanAttachments = attachments.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         return buildString {
@@ -265,6 +272,9 @@ object BinderJsonCodec {
                     append(""""}""")
                 }
                 append(']')
+            }
+            if (askBeforeActing) {
+                append(""","metadata":{"askBeforeActing":true}""")
             }
             append(""","source":"native-assistant"}""")
         }
@@ -576,6 +586,7 @@ class LocalFirstAgentBackend(
 class ResilientAlphaAgentTransport(
     private val probe: BinderBrokerProbe,
     private val localBackend: LocalFirstAgentBackend = LocalFirstAgentBackend(),
+    private val askBeforeActingProvider: () -> Boolean = { false },
 ) : AlphaAgentTransport {
     private val _connectionState = MutableStateFlow(
         AgentConnectionState(
@@ -666,12 +677,13 @@ class ResilientAlphaAgentTransport(
         images: List<ChatImageAttachment>,
     ): AssistantAgentReply {
         if (_connectionState.value.mode == TransportMode.BINDER_LIVE) {
-            trySendViaConversations(prompt, threadId, attachments, images)?.let { return it }
+            val askBeforeActing = askBeforeActingProvider()
+            trySendViaConversations(prompt, threadId, attachments, images, askBeforeActing)?.let { return it }
             val frame = BrokerRequestFrame(
                 callId = nextCallId("chat"),
                 method = "POST",
                 path = AlphaBinderContract.PATH_CHAT,
-                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images),
+                bodyJson = BinderJsonCodec.buildChatRequestBody(prompt, threadId, attachments, images, askBeforeActing),
             )
             val response = runCatching {
                 probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
@@ -686,6 +698,7 @@ class ResilientAlphaAgentTransport(
         threadId: String?,
         attachments: List<String>,
         images: List<ChatImageAttachment>,
+        askBeforeActing: Boolean,
     ): AssistantAgentReply? {
         val convId = resolveConversationId() ?: return null
         val encodedId = java.net.URLEncoder.encode(convId, "UTF-8").replace("+", "%20")
@@ -693,7 +706,7 @@ class ResilientAlphaAgentTransport(
             callId = nextCallId("msg"),
             method = "POST",
             path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$encodedId/messages",
-            bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images),
+            bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images, askBeforeActing),
         )
         val response = probe.request(frame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
         if (response == null) {
@@ -708,7 +721,7 @@ class ResilientAlphaAgentTransport(
                     callId = nextCallId("msg"),
                     method = "POST",
                     path = "${AlphaBinderContract.PATH_CONVERSATIONS}/$retryEncoded/messages",
-                    bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images),
+                    bodyJson = BinderJsonCodec.buildConversationMessageBody(prompt, threadId, attachments, images, askBeforeActing),
                 )
                 val retryResp = probe.request(retryFrame, AlphaBinderContract.CHAT_REQUEST_TIMEOUT_MS)
                     ?: throw IllegalStateException("Alpha Core did not respond before timing out.")
@@ -1097,9 +1110,11 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
  */
 object AlphaAgentTransportFactory {
     fun create(context: Context): AlphaAgentTransport {
+        val appContext = context.applicationContext
         return ResilientAlphaAgentTransport(
-            probe = AndroidBinderBrokerProbe(context.applicationContext),
+            probe = AndroidBinderBrokerProbe(appContext),
             localBackend = LocalFirstAgentBackend(),
+            askBeforeActingProvider = { AlphaShareChoices.readAskBeforeActing(appContext) },
         )
     }
 }
@@ -1131,11 +1146,24 @@ object AlphaCrossAppIntents {
         )
     }
 
+    /** The intent that asks Core's floating overlay to open Ask Alpha over this app, the same sheet its pill opens. */
+    fun buildCoreAskAlphaIntent(initialPrompt: String? = null, startVoice: Boolean = false): Intent {
+        val cleaned = initialPrompt?.trim()?.takeIf { it.isNotEmpty() }
+        return Intent(AlphaBinderContract.ACTION_CORE_ASK_ALPHA)
+            .setClassName(AlphaBinderContract.CORE_PACKAGE, AlphaBinderContract.CORE_OVERLAY_SERVICE)
+            .apply {
+                if (cleaned != null) putExtra(AlphaBinderContract.EXTRA_PROMPT, cleaned)
+                if (cleaned == null && startVoice) putExtra(AlphaBinderContract.EXTRA_START_VOICE, true)
+            }
+    }
+
     fun launchAskAlpha(
         context: Context,
         initialPrompt: String? = null,
         startVoice: Boolean = false,
     ): Boolean {
+        val core = runCatching { context.startService(buildCoreAskAlphaIntent(initialPrompt, startVoice)) != null }.getOrDefault(false)
+        if (core) return true
         for (spec in buildAskAlphaLaunchSpecs(initialPrompt, startVoice)) {
             val intent = Intent(spec.action).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

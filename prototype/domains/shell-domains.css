@@ -916,6 +916,35 @@
   z-index: var(--z-dock);
 }
 
+.asst-dock-pill-wrap.over-own-bar,
+.asst-stowed-wrap.over-own-bar {
+  bottom: calc(max(1rem, var(--alpha-safe-bottom)) + 4rem);
+}
+
+.asst-stowed-wrap {
+  position: absolute;
+  left: 50%;
+  bottom: calc(var(--alpha-safe-bottom) + 0.5rem);
+  z-index: var(--z-dock);
+  transform: translateX(-50%);
+}
+
+.asst-stowed-pill {
+  display: grid;
+  place-items: center;
+  width: 5.5rem;
+  height: 2.75rem;
+}
+
+.asst-stowed-pill::before {
+  content: "";
+  width: 4rem;
+  height: 1.25rem;
+  border-radius: 999px;
+  background: oklch(1 0 0);
+  border: 1px solid color-mix(in oklch, oklch(0 0 0) 12%, transparent);
+}
+
 .asst-dock-pill {
   display: inline-flex;
   align-items: center;

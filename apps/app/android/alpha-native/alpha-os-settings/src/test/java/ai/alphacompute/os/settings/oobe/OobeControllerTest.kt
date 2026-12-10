@@ -41,6 +41,14 @@ class OobeControllerTest {
         }
 
         override fun preferredEngineId(): String? = engine
+
+        var activeStep: String? = null
+
+        override fun activeStepName(): String? = activeStep
+
+        override fun setActiveStepName(stepName: String) {
+            activeStep = stepName
+        }
     }
 
     private class FakeOobeSystemAdapter(
@@ -570,4 +578,36 @@ class OobeControllerTest {
         assertTrue(controller.openMicPermissionSettings())
         assertEquals(1, system.micSettingsOpenedCount)
     }
+
+    @Test
+    fun oobeContractExposesBrowserResumeAndAutoLaunchExtras() {
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_AUTO_LAUNCH",
+            AlphaOobeContract.EXTRA_AUTO_LAUNCH,
+        )
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_RESUME_RETURN",
+            AlphaOobeContract.EXTRA_RESUME_RETURN,
+        )
+    }
+
+    @Test
+    fun coldStartAfterBrowserReturnRestoresTheActiveStep() {
+        val prefs = FakeOobePreferences()
+        val beforeBrowser = OobeController(prefs, FakeOobeSystemAdapter())
+        beforeBrowser.start()
+        beforeBrowser.beginSetup()
+        beforeBrowser.nextStep()
+        assertEquals(OobeStep.POWER_AI, beforeBrowser.state.value.step)
+
+        val afterProcessDeath = OobeController(prefs, FakeOobeSystemAdapter())
+        afterProcessDeath.start()
+        assertEquals(OobeStep.POWER_AI, afterProcessDeath.state.value.step)
+
+        afterProcessDeath.resetToWelcomePreview()
+        val nextLaunch = OobeController(prefs, FakeOobeSystemAdapter())
+        nextLaunch.start()
+        assertEquals(OobeStep.WELCOME, nextLaunch.state.value.step)
+    }
+
 }

@@ -158,10 +158,16 @@ class OobeController(
     private val _state = MutableStateFlow(OobeUiState())
     val state: StateFlow<OobeUiState> = _state.asStateFlow()
 
+    private fun persistActiveStep() {
+        preferences.setActiveStepName(_state.value.step.name)
+    }
+
     fun start(initialTheme: AlphaThemeMode = AlphaThemeMode.InkDark) {
         val preferred = OobeAiOption.fromId(preferences.preferredEngineId()) ?: OobeAiOption.ALPHA_CLOUD
+        val savedStep = OobeStep.entries.firstOrNull { it.name == preferences.activeStepName() }
         _state.update { current ->
             current.copy(
+                step = savedStep ?: current.step,
                 selectedAiOption = preferred,
                 oobeCompleted = preferences.isOobeCompleted(),
                 hasMicPermission = systemAdapter.hasRecordAudioPermission(),
@@ -183,6 +189,7 @@ class OobeController(
                 deviceBasics = systemAdapter.readDeviceBasics(),
             )
         }
+        persistActiveStep()
     }
 
     fun beginSetup() {
@@ -193,6 +200,7 @@ class OobeController(
                 errorMessage = null,
             )
         }
+        persistActiveStep()
     }
 
     fun nextStep() {
@@ -203,6 +211,7 @@ class OobeController(
                 errorMessage = null,
             )
         }
+        persistActiveStep()
     }
 
     fun previousStep() {
@@ -213,6 +222,7 @@ class OobeController(
                 errorMessage = null,
             )
         }
+        persistActiveStep()
     }
 
     fun goToStep(step: OobeStep) {
@@ -223,6 +233,7 @@ class OobeController(
                 errorMessage = null,
             )
         }
+        persistActiveStep()
     }
 
     fun skipSignIn() {
@@ -240,6 +251,7 @@ class OobeController(
                 errorMessage = null,
             )
         }
+        persistActiveStep()
     }
 
     fun syncAccountSignedIn(isSignedIn: Boolean) {
