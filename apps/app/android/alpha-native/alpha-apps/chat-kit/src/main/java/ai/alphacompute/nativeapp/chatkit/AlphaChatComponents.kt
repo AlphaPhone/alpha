@@ -37,9 +37,9 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.NotificationsOff
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.outlined.Refresh
@@ -82,11 +82,13 @@ object AlphaInkTokens {
     val SurfaceElevated = Color(0xFF141414)
     val HairlineBorder = Color(0xFF262626)
     val InkPrimary = Color(0xFFFFFFFF)
+    val InkSecondary = Color(0xFFD4D4D8)
     val InkMuted = Color(0xFF8F8F8F)
-    val AccentLight = Color(0xFF8A93FF)
     val AccentElectric = Color(0xFF0000FF)
     val StatusOk = Color(0xFF05C853)
 }
+
+val ALPHA_DOCK_BOTTOM_CLEARANCE = 104.dp
 
 @Composable
 fun AlphaCommsTheme(content: @Composable () -> Unit) {
@@ -211,7 +213,7 @@ fun ChatListRow(
                         Icon(
                             imageVector = Icons.Rounded.Lock,
                             contentDescription = "Encrypted",
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
                                 .padding(end = 4.dp)
                                 .size(13.dp),
@@ -232,7 +234,7 @@ fun ChatListRow(
                             text = timeLabel,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -296,14 +298,14 @@ fun CountBadgePill(
             .height(21.dp)
             .widthIn(min = 21.dp)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primary)
+            .background(AlphaInkTokens.AccentElectric)
             .padding(horizontal = 6.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onPrimary,
+            color = AlphaInkTokens.InkPrimary,
             fontWeight = FontWeight.SemiBold,
         )
     }
@@ -349,19 +351,20 @@ fun ChatMessageBubble(
             Text(
                 text = senderName,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.padding(start = 6.dp, bottom = 3.dp),
             )
         }
         Surface(
             shape = shape,
             color = if (fromMe) {
-                MaterialTheme.colorScheme.primary
+                AlphaInkTokens.AccentElectric
             } else {
                 MaterialTheme.colorScheme.surfaceContainerHigh
             },
             contentColor = if (fromMe) {
-                MaterialTheme.colorScheme.onPrimary
+                AlphaInkTokens.InkPrimary
             } else {
                 MaterialTheme.colorScheme.onSurface
             },
@@ -403,7 +406,7 @@ fun ChatMessageBubble(
     }
 }
 
-internal val CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+internal val CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE = ALPHA_DOCK_BOTTOM_CLEARANCE
 
 @Composable
 fun ChatComposerBar(
@@ -443,7 +446,7 @@ fun ChatComposerBar(
                         enabled = !isDraftLoading && !isSending,
                         colors = IconButtonDefaults.filledIconButtonColors(
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            contentColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                         ),
                         modifier = Modifier
                             .size(44.dp)
@@ -453,11 +456,11 @@ fun ChatComposerBar(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = AlphaInkTokens.AccentElectric,
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Outlined.AutoAwesome,
+                                imageVector = Icons.Outlined.EditNote,
                                 contentDescription = aiDraftLabel,
                                 modifier = Modifier.size(20.dp),
                             )
@@ -494,7 +497,7 @@ fun ChatComposerBar(
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
                                 onSend = {
@@ -509,8 +512,8 @@ fun ChatComposerBar(
                     onClick = onSend,
                     enabled = sendEnabled,
                     colors = IconButtonDefaults.filledIconButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = AlphaInkTokens.AccentElectric,
+                        contentColor = AlphaInkTokens.InkPrimary,
                         disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                         disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     ),
@@ -520,7 +523,7 @@ fun ChatComposerBar(
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = AlphaInkTokens.InkPrimary,
                         )
                     } else {
                         Icon(
@@ -560,7 +563,8 @@ fun PendingProposalCard(
             Text(
                 text = heading,
                 style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.primary,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
                 text = recipientLabel,
@@ -589,8 +593,8 @@ fun PendingProposalCard(
                     enabled = !busy,
                     modifier = Modifier.weight(1f),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        containerColor = AlphaInkTokens.AccentElectric,
+                        contentColor = AlphaInkTokens.InkPrimary,
                     ),
                 ) {
                     Text("Approve & Send")
@@ -705,12 +709,12 @@ fun QrProvisioningCard(
                     CircularProgressIndicator(
                         modifier = Modifier.size(14.dp),
                         strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = AlphaInkTokens.AccentElectric,
                     )
                     Text(
                         text = statusLabel,
                         style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -780,7 +784,7 @@ fun EmptyCenterMessage(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(34.dp),
         )
         Text(

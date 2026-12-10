@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.telegram
 
+import ai.alphacompute.nativeapp.chatkit.ALPHA_DOCK_BOTTOM_CLEARANCE
 import ai.alphacompute.nativeapp.chatkit.AlphaInkTokens
 import ai.alphacompute.nativeapp.chatkit.ChatClipboardHelper
 import ai.alphacompute.nativeapp.chatkit.ChatComposerBar
@@ -103,8 +104,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val TelegramOutgoingSurface = Color(0xFF141B4D)
-private val TelegramOutgoingBorder = Color(0xFF28337A)
 private val TelegramPreviewUnread = Color(0xFFD4D4DC)
 
 @Composable
@@ -145,15 +144,15 @@ internal fun TelegramScreen(
     when {
         uiState.notOffered -> {
             TelegramUnavailableScreen(
-                title = "Telegram is not enabled on this phone",
-                subtitle = "The resident agent does not expose Telegram account routes yet.",
+                title = "Telegram is not available",
+                subtitle = "Telegram messaging is not enabled yet.",
                 onRetry = onRetryStatus,
             )
         }
         uiState.status == null && uiState.unreachable -> {
             TelegramUnavailableScreen(
-                title = "Connect Alpha Core",
-                subtitle = uiState.errorBanner ?: "Waiting for resident agent Binder connection.",
+                title = "Connecting to Alpha",
+                subtitle = uiState.errorBanner ?: "Waiting for Alpha to connect.",
                 onRetry = onRetryStatus,
             )
         }
@@ -162,7 +161,7 @@ internal fun TelegramScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                CircularProgressIndicator(color = AlphaInkTokens.AccentElectric)
             }
         }
         !uiState.isSignedIn -> {
@@ -251,7 +250,7 @@ internal fun TelegramScreen(
             onDismissRequest = { onSignOutConfirmChange(false) },
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Disconnect Telegram?") },
-            text = { Text("Sign out of your Telegram account on this phone and clear the active resident session.") },
+            text = { Text("Sign out of Telegram on this phone?") },
             confirmButton = {
                 Button(
                     onClick = onSignOut,
@@ -287,7 +286,8 @@ private fun TelegramUnavailableScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(bottom = ALPHA_DOCK_BOTTOM_CLEARANCE),
             contentAlignment = Alignment.Center,
         ) {
             EmptyCenterMessage(
@@ -295,7 +295,13 @@ private fun TelegramUnavailableScreen(
                 subtitle = subtitle,
                 icon = Icons.Outlined.CloudOff,
                 action = {
-                    Button(onClick = onRetry) {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AlphaInkTokens.AccentElectric,
+                            contentColor = AlphaInkTokens.InkPrimary,
+                        ),
+                    ) {
                         Text("Retry")
                     }
                 },
@@ -353,8 +359,8 @@ private fun TelegramAuthScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = ALPHA_DOCK_BOTTOM_CLEARANCE + 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
@@ -395,13 +401,17 @@ private fun TelegramAuthScreen(
                             Button(
                                 onClick = onSubmitCode,
                                 enabled = !uiState.authBusy && uiState.codeInput.filter(Char::isDigit).length >= 4,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AlphaInkTokens.AccentElectric,
+                                    contentColor = AlphaInkTokens.InkPrimary,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 if (uiState.authBusy) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(18.dp),
                                         strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        color = AlphaInkTokens.InkPrimary,
                                     )
                                 } else {
                                     Text("Verify code")
@@ -448,6 +458,10 @@ private fun TelegramAuthScreen(
                             Button(
                                 onClick = onSubmitPassword,
                                 enabled = !uiState.authBusy && uiState.passwordInput.isNotBlank(),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AlphaInkTokens.AccentElectric,
+                                    contentColor = AlphaInkTokens.InkPrimary,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(if (uiState.authBusy) "Unlocking..." else "Unlock account")
@@ -463,7 +477,7 @@ private fun TelegramAuthScreen(
                     if (!qrUrl.isNullOrBlank()) {
                         QrProvisioningCard(
                             title = "Scan with Telegram",
-                            subtitle = "Link this Alpha Phone directly through your resident agent.",
+                            subtitle = "Scan this QR code from Telegram on another device.",
                             uri = qrUrl,
                             steps = listOf(
                                 "1. Open Telegram on another signed-in device",
@@ -482,8 +496,8 @@ private fun TelegramAuthScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                                Text("Requesting Telegram QR sign-in token...")
+                                CircularProgressIndicator(color = AlphaInkTokens.AccentElectric)
+                                Text("Generating QR code...")
                                 OutlinedButton(onClick = onStartQr, enabled = !uiState.authBusy) {
                                     Text("Generate new QR")
                                 }
@@ -505,7 +519,7 @@ private fun TelegramAuthScreen(
                                 style = MaterialTheme.typography.titleLarge,
                             )
                             Text(
-                                text = "Authenticate directly through the Alpha resident agent. Your session stays private on device.",
+                                text = "Sign in with your phone number or scan a QR code.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -546,6 +560,10 @@ private fun TelegramAuthScreen(
                                     uiState.selectedCountry.dial,
                                     uiState.phoneInput,
                                 ) != null,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AlphaInkTokens.AccentElectric,
+                                    contentColor = AlphaInkTokens.InkPrimary,
+                                ),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Text(if (uiState.authBusy) "Sending code..." else "Send code")
@@ -602,6 +620,7 @@ private fun TelegramChatsListScreen(
                     .statusBarsPadding(),
             ) {
                 TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = AlphaInkTokens.CanvasBlack,
                     ),
@@ -665,7 +684,7 @@ private fun TelegramChatsListScreen(
                 contentColor = AlphaInkTokens.InkPrimary,
                 modifier = Modifier
                     .navigationBarsPadding()
-                    .padding(bottom = 84.dp),
+                    .padding(bottom = ALPHA_DOCK_BOTTOM_CLEARANCE),
             ) {
                 Icon(Icons.Rounded.Edit, contentDescription = TELEGRAM_NEW_CHAT_LABEL)
             }
@@ -676,7 +695,7 @@ private fun TelegramChatsListScreen(
                 .fillMaxSize()
                 .background(AlphaInkTokens.CanvasBlack)
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 168.dp),
+            contentPadding = PaddingValues(bottom = 184.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
                 item(key = "tg-error") {
@@ -691,7 +710,7 @@ private fun TelegramChatsListScreen(
             uiState.pendingProposal?.let { proposal ->
                 item(key = "tg-proposal-${proposal.id}") {
                     PendingProposalCard(
-                        heading = "Agent proposal waiting for approval",
+                        heading = "Draft waiting for approval",
                         recipientLabel = proposal.title,
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
@@ -741,7 +760,7 @@ private fun TelegramChatsListScreen(
                     EmptyCenterMessage(
                         title = if (uiState.searchQuery.isBlank()) "No Telegram chats" else "No matching chats",
                         subtitle = if (uiState.searchQuery.isBlank()) {
-                            "Start a new chat by username or refresh from the resident agent."
+                            "Start a new chat by username or pull to refresh."
                         } else {
                             "Try another name or keyword."
                         },
@@ -789,7 +808,7 @@ private fun TelegramFolderTabStrip(
                         text = filter.label,
                         style = MaterialTheme.typography.labelLarge,
                         fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (isSelected) AlphaInkTokens.AccentLight else AlphaInkTokens.InkMuted,
+                        color = if (isSelected) AlphaInkTokens.InkPrimary else AlphaInkTokens.InkMuted,
                     )
                     if (filter == TelegramChatFilter.UNREAD && unreadChats > 0) {
                         Box(
@@ -819,7 +838,7 @@ private fun TelegramFolderTabStrip(
                         .width(28.dp)
                         .height(2.5.dp)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(if (isSelected) AlphaInkTokens.AccentLight else Color.Transparent),
+                        .background(if (isSelected) AlphaInkTokens.AccentElectric else Color.Transparent),
                 )
             }
         }
@@ -914,7 +933,8 @@ private fun TelegramChatRow(
                         Text(
                             text = timeLabel,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (isUnread && !chat.isMuted) AlphaInkTokens.AccentLight else AlphaInkTokens.InkMuted,
+                            fontWeight = if (isUnread && !chat.isMuted) FontWeight.SemiBold else FontWeight.Normal,
+                            color = if (isUnread && !chat.isMuted) AlphaInkTokens.InkPrimary else AlphaInkTokens.InkMuted,
                         )
                     }
                 }
@@ -932,7 +952,7 @@ private fun TelegramChatRow(
                                 text = "$senderPrefix: ",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.Medium,
-                                color = if (last?.out == true) AlphaInkTokens.AccentLight else AlphaInkTokens.InkPrimary,
+                                color = AlphaInkTokens.InkPrimary,
                                 maxLines = 1,
                             )
                         }
@@ -1005,18 +1025,19 @@ private fun TelegramUnreadPill(
 private fun TelegramReceiptIcon(
     state: TelegramReceiptState,
     modifier: Modifier = Modifier,
+    onBlue: Boolean = false,
 ) {
     when (state) {
         TelegramReceiptState.READ -> Icon(
             imageVector = Icons.Rounded.DoneAll,
             contentDescription = "Read",
-            tint = AlphaInkTokens.AccentLight,
+            tint = if (onBlue) AlphaInkTokens.InkPrimary else AlphaInkTokens.InkSecondary,
             modifier = modifier.size(15.dp),
         )
         TelegramReceiptState.SENT -> Icon(
             imageVector = Icons.Rounded.Done,
             contentDescription = "Sent",
-            tint = AlphaInkTokens.InkMuted,
+            tint = if (onBlue) AlphaInkTokens.InkPrimary.copy(alpha = 0.72f) else AlphaInkTokens.InkMuted,
             modifier = modifier.size(15.dp),
         )
         TelegramReceiptState.NONE -> Unit
@@ -1058,6 +1079,7 @@ private fun TelegramConversationScreen(
                     .statusBarsPadding(),
             ) {
                 TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(
                         containerColor = AlphaInkTokens.CanvasBlack,
                     ),
@@ -1154,7 +1176,7 @@ private fun TelegramConversationScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
-                        .padding(bottom = 84.dp),
+                        .padding(bottom = ALPHA_DOCK_BOTTOM_CLEARANCE),
                 ) {
                     Column {
                         HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)
@@ -1203,7 +1225,7 @@ private fun TelegramConversationScreen(
             uiState.pendingProposal?.takeIf { it.chat == chat.chat }?.let { proposal ->
                 item(key = "conv-proposal-${proposal.id}") {
                     PendingProposalCard(
-                        heading = "Agent proposal for ${chat.title}",
+                        heading = "Draft for ${chat.title}",
                         recipientLabel = proposal.title,
                         messageText = proposal.text,
                         busy = uiState.proposalBusy,
@@ -1220,7 +1242,7 @@ private fun TelegramConversationScreen(
                             .padding(vertical = 32.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(color = AlphaInkTokens.AccentLight)
+                        CircularProgressIndicator(color = AlphaInkTokens.AccentElectric)
                     }
                 }
             }
@@ -1309,8 +1331,8 @@ private fun TelegramMessageBubble(
             bottomEnd = 18.dp,
         )
     }
-    val bubbleColor = if (message.out) TelegramOutgoingSurface else AlphaInkTokens.SurfaceElevated
-    val bubbleBorder = if (message.out) TelegramOutgoingBorder else AlphaInkTokens.HairlineBorder
+    val bubbleColor = if (message.out) AlphaInkTokens.AccentElectric else AlphaInkTokens.SurfaceElevated
+    val bubbleBorder = if (message.out) AlphaInkTokens.AccentElectric else AlphaInkTokens.HairlineBorder
     val inlineCompact = !message.text.contains('\n') &&
         message.text.length <= 22 &&
         senderName.isNullOrBlank() &&
@@ -1352,6 +1374,7 @@ private fun TelegramMessageBubble(
                         edited = message.editDateSec != null,
                         timeLabel = timeLabel,
                         receipt = receipt,
+                        onBlue = message.out,
                     )
                 }
             } else {
@@ -1366,7 +1389,7 @@ private fun TelegramMessageBubble(
                             text = senderName,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = AlphaInkTokens.AccentLight,
+                            color = AlphaInkTokens.InkPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -1377,7 +1400,7 @@ private fun TelegramMessageBubble(
                                 .fillMaxWidth()
                                 .height(IntrinsicSize.Min)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(AlphaInkTokens.CanvasBlack.copy(alpha = 0.35f))
+                                .background(AlphaInkTokens.CanvasBlack.copy(alpha = 0.25f))
                                 .padding(horizontal = 8.dp, vertical = 5.dp),
                             horizontalArrangement = Arrangement.spacedBy(7.dp),
                         ) {
@@ -1385,21 +1408,21 @@ private fun TelegramMessageBubble(
                                 modifier = Modifier
                                     .width(2.dp)
                                     .fillMaxHeight()
-                                    .background(AlphaInkTokens.AccentLight),
+                                    .background(AlphaInkTokens.InkPrimary),
                             )
                             Column {
                                 Text(
                                     text = if (replyTarget.out) "You" else replyTarget.fromName ?: replyFallbackTitle,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = AlphaInkTokens.AccentLight,
+                                    color = AlphaInkTokens.InkPrimary,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = replyTarget.text,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = AlphaInkTokens.InkMuted,
+                                    color = if (message.out) AlphaInkTokens.InkPrimary.copy(alpha = 0.8f) else AlphaInkTokens.InkMuted,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -1421,10 +1444,10 @@ private fun TelegramMessageBubble(
                             message.reactions.forEach { reaction ->
                                 Surface(
                                     shape = RoundedCornerShape(999.dp),
-                                    color = if (reaction.chosen) AlphaInkTokens.AccentElectric.copy(alpha = 0.35f) else AlphaInkTokens.SurfaceObsidian,
+                                    color = if (reaction.chosen) AlphaInkTokens.AccentElectric else AlphaInkTokens.SurfaceObsidian,
                                     border = BorderStroke(
                                         1.dp,
-                                        if (reaction.chosen) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
+                                        if (reaction.chosen) AlphaInkTokens.InkPrimary.copy(alpha = 0.5f) else AlphaInkTokens.HairlineBorder,
                                     ),
                                 ) {
                                     Text(
@@ -1445,6 +1468,7 @@ private fun TelegramMessageBubble(
                             edited = message.editDateSec != null,
                             timeLabel = timeLabel,
                             receipt = receipt,
+                            onBlue = message.out,
                         )
                     }
                 }
@@ -1458,7 +1482,9 @@ private fun TelegramInlineMeta(
     edited: Boolean,
     timeLabel: String,
     receipt: TelegramReceiptState,
+    onBlue: Boolean = false,
 ) {
+    val metaColor = if (onBlue) AlphaInkTokens.InkPrimary.copy(alpha = 0.78f) else AlphaInkTokens.InkMuted
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(3.dp),
@@ -1469,7 +1495,7 @@ private fun TelegramInlineMeta(
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 10.sp,
                 fontStyle = FontStyle.Italic,
-                color = AlphaInkTokens.InkMuted,
+                color = metaColor,
             )
         }
         if (timeLabel.isNotBlank()) {
@@ -1477,9 +1503,9 @@ private fun TelegramInlineMeta(
                 text = timeLabel,
                 style = MaterialTheme.typography.labelSmall,
                 fontSize = 11.sp,
-                color = AlphaInkTokens.InkMuted,
+                color = metaColor,
             )
         }
-        TelegramReceiptIcon(state = receipt)
+        TelegramReceiptIcon(state = receipt, onBlue = onBlue)
     }
 }

@@ -4,7 +4,6 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaBinderContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
@@ -117,13 +116,6 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         }
                     },
                     onOpenSettings = ::openAlphaSettings,
-                    onAskAlphaAboutMessage = { summary ->
-                        val sender = MailTextUtils.senderDisplayName(summary.from)
-                        AlphaCrossAppIntents.launchAskAlpha(
-                            context = this,
-                            initialPrompt = "Help me reply to \"$sender\" about \"${summary.subject}\"",
-                        )
-                    },
                     onClearNotice = store::clearStatusNotice,
                 )
 

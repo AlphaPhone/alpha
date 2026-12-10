@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,7 +38,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Message
 import androidx.compose.material.icons.automirrored.outlined.Notes
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Delete
@@ -88,7 +88,6 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 
 private val AlphaCobalt = Color(0xFF0000FF)
-private val AlphaAccentInk = Color(0xFF8A93FF)
 private val AlphaObsidianCard = Color(0xFF0B0B0B)
 private val AlphaObsidianRaised = Color(0xFF141414)
 private val AlphaHairline = Color(0xFF262626)
@@ -118,7 +117,6 @@ internal fun ContactsScreen(
     onMessageNumber: (String) -> Unit,
     onEmailAddress: (String) -> Unit,
     onShareContact: (ContactRecord) -> Unit,
-    onAskAlpha: (String) -> Unit,
     onRequestPermissions: () -> Unit,
     onDismissStatusBanner: () -> Unit,
 ) {
@@ -156,9 +154,6 @@ internal fun ContactsScreen(
                 onMessageNumber = onMessageNumber,
                 onEmailAddress = onEmailAddress,
                 onShareContact = { onShareContact(selected) },
-                onAskAlpha = {
-                    onAskAlpha("Help me with contact ${selected.displayName}")
-                },
             )
             else -> ContactsDirectoryScreen(
                 uiState = uiState,
@@ -170,7 +165,6 @@ internal fun ContactsScreen(
                 onCallNumber = onCallNumber,
                 onMessageNumber = onMessageNumber,
                 onNewContact = onNewContact,
-                onAskAlpha = { onAskAlpha("Look up a contact in Alpha Contacts") },
                 onRequestPermissions = onRequestPermissions,
             )
         }
@@ -249,7 +243,7 @@ private fun AlphaDeleteContactSheet(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Remove ${contact.displayName} from your device contacts? This cannot be undone.",
+                    text = "Remove ${contact.displayName} from your contacts? This cannot be undone.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -393,7 +387,7 @@ private fun AlphaContactDisambiguationSheet(
                                 Icon(
                                     imageVector = Icons.Rounded.ChevronRight,
                                     contentDescription = null,
-                                    tint = AlphaAccentInk,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -417,7 +411,7 @@ private fun AlphaContactDisambiguationSheet(
     }
 }
 
-internal val CONTACTS_ASK_ALPHA_DOCK_CLEARANCE = 84.dp
+internal val CONTACTS_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
 
 @Composable
 private fun ContactsDirectoryScreen(
@@ -430,7 +424,6 @@ private fun ContactsDirectoryScreen(
     onCallNumber: (String) -> Unit,
     onMessageNumber: (String) -> Unit,
     onNewContact: () -> Unit,
-    onAskAlpha: () -> Unit,
     onRequestPermissions: () -> Unit,
 ) {
     val filtered = remember(uiState.contacts, uiState.filter, uiState.searchQuery) {
@@ -456,6 +449,7 @@ private fun ContactsDirectoryScreen(
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
@@ -503,37 +497,13 @@ private fun ContactsDirectoryScreen(
                     )
                     Text(
                         text = when {
-                            uiState.dataSource == ContactsDataSource.PERMISSION_REQUIRED -> "Contacts access required"
+                            uiState.dataSource == ContactsDataSource.PERMISSION_REQUIRED -> "Contacts access needed"
                             uiState.contacts.size == 1 -> "1 person"
                             else -> "${uiState.contacts.size} people"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-                }
-                Surface(
-                    onClick = onAskAlpha,
-                    shape = CircleShape,
-                    color = AlphaObsidianRaised,
-                    border = BorderStroke(1.dp, AlphaHairline),
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AutoAwesome,
-                            contentDescription = "Ask Alpha",
-                            tint = AlphaAccentInk,
-                            modifier = Modifier.size(16.dp),
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Ask Alpha",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                    }
                 }
             }
 
@@ -595,7 +565,7 @@ private fun ContactsDirectoryScreen(
                             contentPadding = PaddingValues(
                                 start = 16.dp,
                                 end = if (letters.size > 1) 34.dp else 16.dp,
-                                bottom = 168.dp,
+                                bottom = 184.dp,
                             ),
                             verticalArrangement = Arrangement.spacedBy(2.dp),
                             modifier = Modifier.fillMaxSize(),
@@ -616,7 +586,7 @@ private fun ContactsDirectoryScreen(
                                             fontWeight = FontWeight.SemiBold,
                                             letterSpacing = 0.8.sp,
                                         ),
-                                        color = AlphaAccentInk,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.padding(
                                             start = 6.dp,
                                             top = 12.dp,
@@ -646,7 +616,8 @@ private fun ContactsDirectoryScreen(
                                 },
                                 modifier = Modifier
                                     .align(Alignment.CenterEnd)
-                                    .padding(end = 4.dp, top = 8.dp, bottom = 84.dp),
+                                    .navigationBarsPadding()
+                                    .padding(end = 4.dp, top = 8.dp, bottom = CONTACTS_ASK_ALPHA_DOCK_CLEARANCE),
                             )
                         }
                     }
@@ -784,7 +755,7 @@ private fun ContactDirectoryRow(
                         Icon(
                             imageVector = Icons.Rounded.Star,
                             contentDescription = "Favorite",
-                            tint = AlphaAccentInk,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(14.dp),
                         )
                     }
@@ -816,7 +787,7 @@ private fun ContactDirectoryRow(
                     Icon(
                         imageVector = Icons.AutoMirrored.Outlined.Message,
                         contentDescription = "Message ${contact.displayName}",
-                        tint = AlphaAccentInk,
+                        tint = MaterialTheme.colorScheme.onSurface,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -828,7 +799,7 @@ private fun ContactDirectoryRow(
                     Icon(
                         imageVector = if (contact.isFavorite) Icons.Rounded.Star else Icons.Outlined.StarBorder,
                         contentDescription = "Toggle favorite",
-                        tint = if (contact.isFavorite) AlphaAccentInk else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (contact.isFavorite) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
@@ -866,7 +837,7 @@ private fun AlphabetIndexRail(
                         text = letter.toString(),
                         fontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = AlphaAccentInk,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
             }
@@ -881,9 +852,9 @@ private fun AlphaInkMonogram(
     highlighted: Boolean = false,
 ) {
     val initials = computeMonogramInitials(name)
-    val bg = if (highlighted) Color(0xFF141736) else AlphaObsidianRaised
-    val border = if (highlighted) AlphaAccentInk.copy(alpha = 0.65f) else AlphaHairline
-    val fg = if (highlighted) AlphaAccentInk else Color.White
+    val bg = if (highlighted) AlphaCobalt else AlphaObsidianRaised
+    val border = if (highlighted) AlphaCobalt else AlphaHairline
+    val fg = Color.White
     val fontSize = when {
         size >= 76.dp -> 28.sp
         size >= 56.dp -> 20.sp
@@ -923,12 +894,12 @@ private fun ContactsPermissionCard(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Allow Contacts Access",
+                text = "Contacts access",
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onSurface,
             )
             Text(
-                text = "Alpha Contacts reads and edits your real Android contacts directly on device so you can call, message, and organize people.",
+                text = "Allow access to view and manage your contacts.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -940,7 +911,7 @@ private fun ContactsPermissionCard(
                 ),
                 shape = RoundedCornerShape(14.dp),
             ) {
-                Text("Grant permission")
+                Text("Allow")
             }
         }
     }
@@ -955,7 +926,10 @@ private fun ContactsEmptyState(
     onClearSearch: () -> Unit,
 ) {
     Box(
-        modifier = Modifier.fillMaxSize().padding(28.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .navigationBarsPadding()
+            .padding(start = 28.dp, end = 28.dp, top = 28.dp, bottom = CONTACTS_ASK_ALPHA_DOCK_CLEARANCE),
         contentAlignment = Alignment.Center,
     ) {
         Surface(
@@ -981,8 +955,8 @@ private fun ContactsEmptyState(
                 Text(
                     text = when {
                         isSearching -> "Try a different name, number, email, or company."
-                        isFavoritesFilter -> "Star a contact to pin them here for 1-tap calling and messaging."
-                        else -> "Create your first contact to store phone numbers, emails, and notes on device."
+                        isFavoritesFilter -> "Star a contact to pin them here."
+                        else -> "Add a contact to get started."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1030,11 +1004,18 @@ private fun ContactDetailScreen(
     onMessageNumber: (String) -> Unit,
     onEmailAddress: (String) -> Unit,
     onShareContact: () -> Unit,
-    onAskAlpha: () -> Unit,
 ) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = CONTACTS_ASK_ALPHA_DOCK_CLEARANCE),
+            )
+        },
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -1062,7 +1043,7 @@ private fun ContactDetailScreen(
                     Icon(
                         imageVector = if (contact.isFavorite) Icons.Rounded.Star else Icons.Outlined.StarBorder,
                         contentDescription = if (contact.isFavorite) "Remove favorite" else "Add favorite",
-                        tint = if (contact.isFavorite) AlphaAccentInk else MaterialTheme.colorScheme.onBackground,
+                        tint = if (contact.isFavorite) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 IconButton(onClick = onEdit) {
@@ -1188,7 +1169,7 @@ private fun ContactDetailScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Outlined.Message,
                                     contentDescription = "Send SMS to ${phone.number}",
-                                    tint = AlphaAccentInk,
+                                    tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(20.dp),
                                 )
                             }
@@ -1270,42 +1251,7 @@ private fun ContactDetailScreen(
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
-            Surface(
-                onClick = onAskAlpha,
-                shape = RoundedCornerShape(16.dp),
-                color = AlphaObsidianCard,
-                border = BorderStroke(1.dp, AlphaHairline),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.AutoAwesome,
-                        contentDescription = null,
-                        tint = AlphaAccentInk,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Ask Alpha about ${contact.displayName}",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "Draft a message, check upcoming meetings, or summarize threads",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(112.dp))
         }
     }
 }
@@ -1434,19 +1380,20 @@ private fun ContactEditorScreen(
     onSave: () -> Unit,
 ) {
     val fieldColors = OutlinedTextFieldDefaults.colors(
-        focusedBorderColor = AlphaAccentInk,
+        focusedBorderColor = MaterialTheme.colorScheme.onSurface,
         unfocusedBorderColor = AlphaHairline,
         focusedContainerColor = AlphaObsidianCard,
         unfocusedContainerColor = AlphaObsidianCard,
         focusedTextColor = MaterialTheme.colorScheme.onSurface,
         unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-        focusedLabelColor = AlphaAccentInk,
+        focusedLabelColor = MaterialTheme.colorScheme.onSurface,
         unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
-        cursorColor = AlphaAccentInk,
+        cursorColor = MaterialTheme.colorScheme.onSurface,
     )
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -1682,6 +1629,8 @@ private fun ContactEditorScreen(
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.height(CONTACTS_ASK_ALPHA_DOCK_CLEARANCE))
             }
         }
     }

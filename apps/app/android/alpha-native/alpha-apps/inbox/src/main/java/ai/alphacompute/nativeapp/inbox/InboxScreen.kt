@@ -89,7 +89,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 private val AlphaBrandBlue = Color(0xFF0000FF)
-private val AlphaAccentLight = Color(0xFF8A93FF)
+private val INBOX_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
 
 @Composable
 internal fun InboxScreen(
@@ -116,7 +116,6 @@ internal fun InboxScreen(
     onCloseCompose: () -> Unit,
     onConnectGoogle: () -> Unit,
     onOpenSettings: () -> Unit,
-    onAskAlphaAboutMessage: (MailSummary) -> Unit,
     onClearNotice: () -> Unit,
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
@@ -153,7 +152,6 @@ internal fun InboxScreen(
                 onToggleStar = onToggleStar,
                 onMarkUnread = onMarkUnread,
                 onShowImages = onShowImages,
-                onAskAlpha = onAskAlphaAboutMessage,
             )
         }
         else -> {
@@ -199,7 +197,14 @@ private fun InboxListView(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = INBOX_ASK_ALPHA_DOCK_CLEARANCE),
+            )
+        },
         floatingActionButton = {
             if (uiState.activeAccount != null) {
                 ExtendedFloatingActionButton(
@@ -209,7 +214,9 @@ private fun InboxListView(
                     shape = RoundedCornerShape(18.dp),
                     icon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
                     text = { Text("Compose") },
-                    modifier = Modifier.navigationBarsPadding(),
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .padding(bottom = INBOX_ASK_ALPHA_DOCK_CLEARANCE),
                 )
             }
         },
@@ -235,7 +242,7 @@ private fun InboxListView(
                     )
                     val subtitle = when (uiState.connectionStatus) {
                         InboxConnectionStatus.CONNECTED -> uiState.activeAccount?.email ?: "Connected"
-                        InboxConnectionStatus.OFFLINE_CACHE -> "${uiState.activeAccount?.email ?: "Mail"} (Offline cache)"
+                        InboxConnectionStatus.OFFLINE_CACHE -> "${uiState.activeAccount?.email ?: "Mail"} - Offline"
                         InboxConnectionStatus.REAUTH_REQUIRED -> "Google sign-in required"
                         InboxConnectionStatus.UNLINKED -> "No mail account connected"
                         InboxConnectionStatus.LOADING -> "Checking account..."
@@ -264,7 +271,7 @@ private fun InboxListView(
                             Text(
                                 text = "${uiState.accounts.size} accounts",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = AlphaAccentLight,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                             )
                         }
@@ -308,7 +315,7 @@ private fun InboxListView(
             if (uiState.isLoadingList) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = AlphaAccentLight,
+                    color = AlphaBrandBlue,
                     trackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                 )
             }
@@ -345,7 +352,7 @@ private fun InboxListView(
                     trailingContent = {
                         if (uiState.searchQuery.isNotBlank()) {
                             TextButton(onClick = onSearchSubmit) {
-                                Text("Go", color = AlphaAccentLight)
+                                Text("Go", color = MaterialTheme.colorScheme.onSurface)
                             }
                         }
                     },
@@ -366,7 +373,7 @@ private fun InboxListView(
                     color = if (uiState.unreadOnly) AlphaBrandBlue else MaterialTheme.colorScheme.surfaceContainerLow,
                     border = BorderStroke(
                         1.dp,
-                        if (uiState.unreadOnly) AlphaBrandBlue else AlphaAccentLight.copy(alpha = 0.55f),
+                        if (uiState.unreadOnly) AlphaBrandBlue else MaterialTheme.colorScheme.outlineVariant,
                     ),
                 ) {
                     Row(
@@ -378,12 +385,12 @@ private fun InboxListView(
                             modifier = Modifier
                                 .size(7.dp)
                                 .clip(CircleShape)
-                                .background(if (uiState.unreadOnly) Color.White else AlphaAccentLight),
+                                .background(if (uiState.unreadOnly) Color.White else AlphaBrandBlue),
                         )
                         Text(
                             text = if (uiState.unreadCount > 0) "Unread (${uiState.unreadCount})" else "Unread",
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (uiState.unreadOnly) Color.White else AlphaAccentLight,
+                            color = if (uiState.unreadOnly) Color.White else MaterialTheme.colorScheme.onSurface,
                         )
                     }
                 }
@@ -437,7 +444,8 @@ private fun InboxListView(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(32.dp),
+                        .navigationBarsPadding()
+                        .padding(start = 32.dp, end = 32.dp, top = 32.dp, bottom = INBOX_ASK_ALPHA_DOCK_CLEARANCE),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.Center,
                 ) {
@@ -456,7 +464,7 @@ private fun InboxListView(
             } else {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 96.dp),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 184.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     items(visible, key = { it.id }) { item ->
@@ -496,7 +504,8 @@ private fun ConnectAccountPromptCard(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(24.dp),
+            .navigationBarsPadding()
+            .padding(start = 24.dp, end = 24.dp, top = 24.dp, bottom = INBOX_ASK_ALPHA_DOCK_CLEARANCE),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -515,13 +524,13 @@ private fun ConnectAccountPromptCard(
                     modifier = Modifier
                         .size(56.dp)
                         .clip(CircleShape)
-                        .background(AlphaBrandBlue.copy(alpha = 0.16f)),
+                        .background(AlphaBrandBlue),
                     contentAlignment = Alignment.Center,
                 ) {
                     Icon(
                         imageVector = Icons.Rounded.MailOutline,
                         contentDescription = null,
-                        tint = AlphaAccentLight,
+                        tint = Color.White,
                         modifier = Modifier.size(28.dp),
                     )
                 }
@@ -532,9 +541,9 @@ private fun ConnectAccountPromptCard(
                 )
                 Text(
                     text = if (reauth) {
-                        "Your Google mail access needs renewed consent through Alpha Cloud."
+                        "Reconnect your Google account to continue syncing mail."
                     } else {
-                        "Link your Google account via Alpha Cloud to read threads, search, archive, and send messages natively."
+                        "Connect your Google account to read, search, and send email."
                     },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -590,7 +599,7 @@ private fun MailThreadRow(
         border = BorderStroke(
             width = 1.dp,
             color = if (message.isUnread) {
-                AlphaAccentLight.copy(alpha = 0.45f)
+                MaterialTheme.colorScheme.outline
             } else {
                 MaterialTheme.colorScheme.outlineVariant
             },
@@ -643,7 +652,8 @@ private fun MailThreadRow(
                     Text(
                         text = timeLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (message.isUnread) AlphaAccentLight else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (message.isUnread) FontWeight.SemiBold else FontWeight.Normal,
+                        color = if (message.isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
 
@@ -699,7 +709,6 @@ private fun InboxMessageViewer(
     onToggleStar: (String) -> Unit,
     onMarkUnread: (String) -> Unit,
     onShowImages: (String) -> Unit,
-    onAskAlpha: (MailSummary) -> Unit,
 ) {
     val activeSummary = uiState.threadMessages.lastOrNull()?.summary
         ?: uiState.messages.firstOrNull { it.id == uiState.selectedMessageId }
@@ -707,7 +716,14 @@ private fun InboxMessageViewer(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = INBOX_ASK_ALPHA_DOCK_CLEARANCE),
+            )
+        },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -747,7 +763,6 @@ private fun InboxMessageViewer(
                         }
                     }
                 },
-                modifier = Modifier.statusBarsPadding(),
             )
         },
         bottomBar = {
@@ -760,7 +775,12 @@ private fun InboxMessageViewer(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                            .padding(
+                                start = 16.dp,
+                                end = 16.dp,
+                                top = 10.dp,
+                                bottom = INBOX_ASK_ALPHA_DOCK_CLEARANCE + 10.dp,
+                            ),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
@@ -783,9 +803,6 @@ private fun InboxMessageViewer(
                             Spacer(modifier = Modifier.width(6.dp))
                             Text("Reply all")
                         }
-                        OutlinedButton(onClick = { onAskAlpha(activeSummary) }) {
-                            Text("Ask Alpha", color = AlphaAccentLight)
-                        }
                     }
                 }
             }
@@ -799,7 +816,7 @@ private fun InboxMessageViewer(
             if (uiState.isLoadingThread) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth().height(2.dp),
-                    color = AlphaAccentLight,
+                    color = AlphaBrandBlue,
                 )
             }
 
@@ -926,7 +943,7 @@ private fun MessageBodyCard(
                                 Icon(
                                     imageVector = Icons.Outlined.AttachFile,
                                     contentDescription = null,
-                                    tint = AlphaAccentLight,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(16.dp),
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -977,7 +994,7 @@ private fun RemoteImagesSection(
                     Icon(
                         imageVector = Icons.Outlined.HideImage,
                         contentDescription = null,
-                        tint = AlphaAccentLight,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
                     Text(
@@ -992,7 +1009,7 @@ private fun RemoteImagesSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 OutlinedButton(onClick = onShowImages) {
-                    Text("Show images", color = AlphaAccentLight)
+                    Text("Show images", color = MaterialTheme.colorScheme.onSurface)
                 }
             }
         }
@@ -1007,7 +1024,7 @@ private fun RemoteImagesSection(
             Icon(
                 imageVector = Icons.Outlined.Image,
                 contentDescription = null,
-                tint = AlphaAccentLight,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(16.dp),
             )
             Spacer(modifier = Modifier.width(6.dp))
@@ -1071,7 +1088,7 @@ private fun RemoteMessageImageItem(
                         contentAlignment = Alignment.Center,
                     ) {
                         CircularProgressIndicator(
-                            color = AlphaAccentLight,
+                            color = AlphaBrandBlue,
                             strokeWidth = 2.dp,
                             modifier = Modifier.size(24.dp),
                         )
@@ -1128,7 +1145,14 @@ private fun InboxComposeView(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        snackbarHost = { SnackbarHost(snackbarHostState) },
+        snackbarHost = {
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = INBOX_ASK_ALPHA_DOCK_CLEARANCE),
+            )
+        },
         topBar = {
             TopAppBar(
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -1164,7 +1188,6 @@ private fun InboxComposeView(
                         }
                     }
                 },
-                modifier = Modifier.statusBarsPadding(),
             )
         },
     ) { innerPadding ->
@@ -1175,7 +1198,7 @@ private fun InboxComposeView(
                 .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .imePadding()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+                .padding(start = 16.dp, end = 16.dp, top = 10.dp, bottom = INBOX_ASK_ALPHA_DOCK_CLEARANCE + 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             if (!fromEmail.isNullOrBlank()) {

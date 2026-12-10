@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.slack
 
+import ai.alphacompute.nativeapp.chatkit.ALPHA_DOCK_BOTTOM_CLEARANCE
 import ai.alphacompute.nativeapp.chatkit.AlphaInkTokens
 import ai.alphacompute.nativeapp.chatkit.ChatClipboardHelper
 import ai.alphacompute.nativeapp.chatkit.ChatListRow
@@ -53,8 +54,8 @@ import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.AddComment
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Forum
 import androidx.compose.material.icons.outlined.NotificationsActive
 import androidx.compose.material.icons.outlined.NotificationsOff
@@ -104,7 +105,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val SlackAccentSurface = Color(0xFF141B4D)
 private val SlackMutedRowInk = Color(0xFFB8B8C0)
 
 @Composable
@@ -149,14 +149,23 @@ internal fun SlackScreen(
                         .fillMaxSize()
                         .padding(innerPadding)
                         .statusBarsPadding()
-                        .navigationBarsPadding(),
+                        .navigationBarsPadding()
+                        .padding(bottom = ALPHA_DOCK_BOTTOM_CLEARANCE),
                     contentAlignment = Alignment.Center,
                 ) {
                     EmptyCenterMessage(
-                        title = "Connect Alpha Core",
-                        subtitle = uiState.errorBanner ?: "Waiting for resident agent Binder connection.",
+                        title = "Connecting to Alpha",
+                        subtitle = uiState.errorBanner ?: "Waiting for Alpha to connect.",
                         icon = Icons.Outlined.CloudOff,
-                        action = { Button(onClick = onRetry) { Text("Retry") } },
+                        action = {
+                            Button(
+                                onClick = onRetry,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = AlphaInkTokens.AccentElectric,
+                                    contentColor = AlphaInkTokens.InkPrimary,
+                                ),
+                            ) { Text("Retry") }
+                        },
                     )
                 }
             }
@@ -255,7 +264,7 @@ internal fun SlackScreen(
             onDismissRequest = { onSignOutConfirmChange(false) },
             containerColor = AlphaInkTokens.SurfaceObsidian,
             title = { Text("Disconnect $team?", color = AlphaInkTokens.InkPrimary) },
-            text = { Text("Sign out of $team on this device and revoke its local resident token.") },
+            text = { Text("Sign out of $team on this phone?") },
             confirmButton = {
                 Button(
                     onClick = onSignOut,
@@ -315,8 +324,8 @@ private fun SlackOnboardingScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .padding(horizontal = 20.dp, vertical = 20.dp)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 20.dp, bottom = ALPHA_DOCK_BOTTOM_CLEARANCE + 20.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
@@ -338,7 +347,7 @@ private fun SlackOnboardingScreen(
                     Icon(
                         imageVector = Icons.Outlined.Tag,
                         contentDescription = null,
-                        tint = AlphaInkTokens.AccentLight,
+                        tint = AlphaInkTokens.InkPrimary,
                         modifier = Modifier.size(30.dp),
                     )
                     Text(
@@ -348,9 +357,9 @@ private fun SlackOnboardingScreen(
                     )
                     Text(
                         text = if (uiState.signInState == "unconfigured") {
-                            "Slack OAuth client credentials are not configured on the resident agent."
+                            "Slack sign-in is not configured yet."
                         } else {
-                            "Authorize your Slack workspace in the system browser. Tokens remain inside the resident agent on device."
+                            "Sign in with your browser to connect your Slack workspace."
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = AlphaInkTokens.InkMuted,
@@ -363,12 +372,12 @@ private fun SlackOnboardingScreen(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp,
-                                color = AlphaInkTokens.AccentLight,
+                                color = AlphaInkTokens.AccentElectric,
                             )
                             Text(
                                 text = "Waiting for Slack browser return...",
                                 style = MaterialTheme.typography.bodyMedium,
-                                color = AlphaInkTokens.AccentLight,
+                                color = AlphaInkTokens.InkSecondary,
                             )
                         }
                         OutlinedButton(
@@ -434,6 +443,7 @@ private fun SlackChannelsListScreen(
                     .statusBarsPadding(),
             ) {
                 TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = AlphaInkTokens.CanvasBlack),
                     title = {
                         Row(
@@ -532,10 +542,10 @@ private fun SlackChannelsListScreen(
                         val selected = uiState.section == section
                         Surface(
                             shape = RoundedCornerShape(10.dp),
-                            color = if (selected) SlackAccentSurface else AlphaInkTokens.SurfaceObsidian,
+                            color = if (selected) AlphaInkTokens.AccentElectric else AlphaInkTokens.SurfaceObsidian,
                             border = BorderStroke(
                                 width = 1.dp,
-                                color = if (selected) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
+                                color = if (selected) AlphaInkTokens.AccentElectric else AlphaInkTokens.HairlineBorder,
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(10.dp))
@@ -545,7 +555,7 @@ private fun SlackChannelsListScreen(
                                 text = section.label,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) AlphaInkTokens.AccentLight else AlphaInkTokens.InkMuted,
+                                color = if (selected) AlphaInkTokens.InkPrimary else AlphaInkTokens.InkMuted,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                             )
                         }
@@ -562,7 +572,7 @@ private fun SlackChannelsListScreen(
                 shape = CircleShape,
                 modifier = Modifier
                     .navigationBarsPadding()
-                    .padding(bottom = 84.dp),
+                    .padding(bottom = ALPHA_DOCK_BOTTOM_CLEARANCE),
             ) {
                 Icon(Icons.Outlined.AddComment, contentDescription = SLACK_NEW_DM_LABEL)
             }
@@ -573,7 +583,7 @@ private fun SlackChannelsListScreen(
                 .fillMaxSize()
                 .background(AlphaInkTokens.CanvasBlack)
                 .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 168.dp),
+            contentPadding = PaddingValues(bottom = 184.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
                 item(key = "slack-err") {
@@ -596,7 +606,7 @@ private fun SlackChannelsListScreen(
 
             items(uiState.openDrafts, key = { "draft-${it.id}" }) { draft ->
                 PendingProposalCard(
-                    heading = "Agent Slack draft (${draft.teamName})",
+                    heading = "Draft for ${draft.teamName}",
                     recipientLabel = draft.destination,
                     messageText = SlackTextFormatter.formatMessageText(draft.text, uiState.directory),
                     busy = uiState.draftBusy,
@@ -654,7 +664,7 @@ private fun SlackChannelsListScreen(
                     if (groups.channels.isEmpty() && !uiState.loadingConversations) {
                         item(key = "slack-channels-none") {
                             Text(
-                                text = "No channels in this workspace view.",
+                                text = "No channels yet.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = AlphaInkTokens.InkMuted,
                                 modifier = Modifier.padding(start = 42.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
@@ -747,10 +757,10 @@ private fun SlackWorkspaceRail(
                     val selected = account.accountId == activeAccountId
                     Surface(
                         shape = RoundedCornerShape(12.dp),
-                        color = if (selected) SlackAccentSurface else AlphaInkTokens.SurfaceElevated,
+                        color = if (selected) AlphaInkTokens.AccentElectric else AlphaInkTokens.SurfaceElevated,
                         border = BorderStroke(
-                            width = if (selected) 1.5.dp else 1.dp,
-                            color = if (selected) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
+                            width = 1.dp,
+                            color = if (selected) AlphaInkTokens.AccentElectric else AlphaInkTokens.HairlineBorder,
                         ),
                         modifier = Modifier
                             .clip(RoundedCornerShape(12.dp))
@@ -765,7 +775,7 @@ private fun SlackWorkspaceRail(
                                 monogram = SlackTextFormatter.workspaceMonogram(account.teamName),
                                 size = 26.dp,
                                 cornerRadius = 7.dp,
-                                highlighted = selected,
+                                highlighted = false,
                             )
                             Text(
                                 text = account.teamName,
@@ -795,13 +805,13 @@ private fun SlackWorkspaceRail(
                             Icon(
                                 imageVector = Icons.Rounded.Add,
                                 contentDescription = "Add workspace",
-                                tint = AlphaInkTokens.AccentLight,
+                                tint = AlphaInkTokens.InkPrimary,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
                                 text = "Workspace",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = AlphaInkTokens.AccentLight,
+                                color = AlphaInkTokens.InkPrimary,
                                 fontWeight = FontWeight.Medium,
                             )
                         }
@@ -1011,10 +1021,10 @@ private fun SlackSquareAvatar(
         modifier = Modifier
             .size(size)
             .clip(shape)
-            .background(if (highlighted) SlackAccentSurface else AlphaInkTokens.SurfaceElevated)
+            .background(if (highlighted) AlphaInkTokens.AccentElectric else AlphaInkTokens.SurfaceElevated)
             .border(
                 width = 1.dp,
-                color = if (highlighted) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
+                color = if (highlighted) AlphaInkTokens.AccentElectric else AlphaInkTokens.HairlineBorder,
                 shape = shape,
             ),
         contentAlignment = Alignment.Center,
@@ -1024,7 +1034,7 @@ private fun SlackSquareAvatar(
             style = MaterialTheme.typography.labelMedium,
             fontSize = if (size <= 28.dp) 10.sp else 12.sp,
             fontWeight = FontWeight.Bold,
-            color = if (highlighted) AlphaInkTokens.AccentLight else AlphaInkTokens.InkPrimary,
+            color = AlphaInkTokens.InkPrimary,
             maxLines = 1,
         )
     }
@@ -1072,6 +1082,7 @@ private fun SlackConversationScreen(
                     .statusBarsPadding(),
             ) {
                 TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = AlphaInkTokens.CanvasBlack),
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -1092,14 +1103,13 @@ private fun SlackConversationScreen(
                                     modifier = Modifier
                                         .size(32.dp)
                                         .clip(RoundedCornerShape(8.dp))
-                                        .background(SlackAccentSurface)
-                                        .border(1.dp, AlphaInkTokens.AccentLight, RoundedCornerShape(8.dp)),
+                                        .background(AlphaInkTokens.AccentElectric),
                                     contentAlignment = Alignment.Center,
                                 ) {
                                     Icon(
                                         imageVector = Icons.Outlined.Forum,
                                         contentDescription = null,
-                                        tint = AlphaInkTokens.AccentLight,
+                                        tint = AlphaInkTokens.InkPrimary,
                                         modifier = Modifier.size(17.dp),
                                     )
                                 }
@@ -1219,7 +1229,7 @@ private fun SlackConversationScreen(
                             .padding(vertical = 32.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        CircularProgressIndicator(color = AlphaInkTokens.AccentLight)
+                        CircularProgressIndicator(color = AlphaInkTokens.AccentElectric)
                     }
                 }
             }
@@ -1394,13 +1404,14 @@ private fun SlackMessageRow(
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(
                             shape = RoundedCornerShape(4.dp),
-                            color = SlackAccentSurface,
+                            color = AlphaInkTokens.SurfaceElevated,
+                            border = BorderStroke(1.dp, AlphaInkTokens.HairlineBorder),
                         ) {
                             Text(
                                 text = "you",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontSize = 10.sp,
-                                color = AlphaInkTokens.AccentLight,
+                                color = AlphaInkTokens.InkSecondary,
                                 fontWeight = FontWeight.SemiBold,
                                 modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                             )
@@ -1454,10 +1465,10 @@ private fun SlackMessageRow(
                     message.reactions.forEach { reaction ->
                         Surface(
                             shape = RoundedCornerShape(999.dp),
-                            color = if (reaction.mine) SlackAccentSurface else AlphaInkTokens.SurfaceElevated,
+                            color = if (reaction.mine) AlphaInkTokens.AccentElectric else AlphaInkTokens.SurfaceElevated,
                             border = BorderStroke(
                                 width = 1.dp,
-                                color = if (reaction.mine) AlphaInkTokens.AccentLight else AlphaInkTokens.HairlineBorder,
+                                color = if (reaction.mine) AlphaInkTokens.AccentElectric else AlphaInkTokens.HairlineBorder,
                             ),
                             modifier = Modifier
                                 .clip(RoundedCornerShape(999.dp))
@@ -1467,7 +1478,7 @@ private fun SlackMessageRow(
                                 text = "${SlackTextFormatter.reactionDisplay(reaction.name)} ${reaction.count}",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Medium,
-                                color = if (reaction.mine) AlphaInkTokens.AccentLight else AlphaInkTokens.InkPrimary,
+                                color = AlphaInkTokens.InkPrimary,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
                             )
                         }
@@ -1498,14 +1509,14 @@ private fun SlackMessageRow(
                         Icon(
                             imageVector = Icons.Outlined.Forum,
                             contentDescription = null,
-                            tint = AlphaInkTokens.AccentLight,
+                            tint = AlphaInkTokens.InkPrimary,
                             modifier = Modifier.size(15.dp),
                         )
                         Text(
                             text = if (message.replyCount == 1) "1 reply" else "${message.replyCount} replies",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
-                            color = AlphaInkTokens.AccentLight,
+                            color = AlphaInkTokens.InkPrimary,
                         )
                         if (lastReplyTime.isNotBlank()) {
                             Text(
@@ -1546,7 +1557,7 @@ private fun SlackComposerBar(
             .fillMaxWidth()
             .navigationBarsPadding()
             .imePadding()
-            .padding(bottom = if (imeVisible) 0.dp else 84.dp),
+            .padding(bottom = if (imeVisible) 0.dp else ALPHA_DOCK_BOTTOM_CLEARANCE),
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             HorizontalDivider(thickness = 1.dp, color = AlphaInkTokens.HairlineBorder)
@@ -1582,7 +1593,7 @@ private fun SlackComposerBar(
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = AlphaInkTokens.InkPrimary,
                             ),
-                            cursorBrush = SolidColor(AlphaInkTokens.AccentLight),
+                            cursorBrush = SolidColor(AlphaInkTokens.InkPrimary),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
                                 onSend = { if (sendEnabled) onSend() },
@@ -1614,20 +1625,20 @@ private fun SlackComposerBar(
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(14.dp),
                                         strokeWidth = 2.dp,
-                                        color = AlphaInkTokens.AccentLight,
+                                        color = AlphaInkTokens.AccentElectric,
                                     )
                                 } else {
                                     Icon(
-                                        imageVector = Icons.Outlined.AutoAwesome,
+                                        imageVector = Icons.Outlined.EditNote,
                                         contentDescription = SLACK_AI_DRAFT_LABEL,
-                                        tint = AlphaInkTokens.AccentLight,
+                                        tint = AlphaInkTokens.InkPrimary,
                                         modifier = Modifier.size(15.dp),
                                     )
                                 }
                                 Text(
                                     text = "Draft",
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = AlphaInkTokens.AccentLight,
+                                    color = AlphaInkTokens.InkPrimary,
                                     fontWeight = FontWeight.SemiBold,
                                 )
                             }

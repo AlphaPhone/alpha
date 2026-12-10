@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeapp.contacts
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
-import ai.alphacompute.nativeapp.common.ipc.AlphaCrossAppIntents
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
@@ -102,7 +101,6 @@ class ContactsActivity : ScreenActionActivity<ContactsUiState>() {
                     onMessageNumber = { number -> ContactsActionLauncher.messageNumber(this, number) },
                     onEmailAddress = { email -> ContactsActionLauncher.sendEmail(this, email) },
                     onShareContact = { contact -> ContactsActionLauncher.shareContact(this, contact) },
-                    onAskAlpha = { prompt -> AlphaCrossAppIntents.launchAskAlpha(this, initialPrompt = prompt) },
                     onRequestPermissions = {
                         permissionLauncher.launch(
                             arrayOf(

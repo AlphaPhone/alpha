@@ -25,7 +25,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -44,11 +46,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
-import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.ContentPaste
+import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Notifications
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material.icons.rounded.Add
@@ -83,12 +85,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -98,6 +102,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+
+private val AlphaElectricBlue = Color(0xFF0000FF)
+private val MESSAGES_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
 
 @Composable
 internal fun MessagesScreen(
@@ -220,9 +227,11 @@ private fun ConversationListScreen(
         floatingActionButton = {
             ExtendedFloatingActionButton(
                 onClick = onNewChatClick,
-                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                modifier = Modifier.navigationBarsPadding()
+                containerColor = AlphaElectricBlue,
+                contentColor = Color.White,
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(bottom = MESSAGES_ASK_ALPHA_DOCK_CLEARANCE)
                     .semantics { contentDescription = MESSAGES_START_CHAT_LABEL }
                     .onGloballyPositioned {
                         layout.startChat.coordinates = it
@@ -243,7 +252,7 @@ private fun ConversationListScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .onGloballyPositioned { layout.viewport = it },
-            contentPadding = PaddingValues(bottom = 96.dp),
+            contentPadding = PaddingValues(bottom = 184.dp),
         ) {
             if (!uiState.permissions.readSms && uiState.searchQuery.isBlank()) {
                 item(key = "sms-perm-row") {
@@ -261,7 +270,7 @@ private fun ConversationListScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Allow SMS access to show device conversations",
+                                text = "Allow SMS access to view your conversations",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -292,7 +301,7 @@ private fun ConversationListScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Notifications,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(modifier = Modifier.width(10.dp))
@@ -397,7 +406,7 @@ private fun ConversationRow(
                     text = thread.timeLabel,
                     style = MaterialTheme.typography.labelSmall,
                     fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
@@ -437,14 +446,14 @@ private fun ConversationRow(
                             .height(22.dp)
                             .widthIn(min = 22.dp)
                             .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
+                            .background(AlphaElectricBlue)
                             .padding(horizontal = 6.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             text = thread.unreadCount.toString(),
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimary,
+                            color = Color.White,
                             fontWeight = FontWeight.SemiBold,
                         )
                     }
@@ -562,7 +571,6 @@ private fun ConversationThreadScreen(
             )
         },
         bottomBar = {
-            // Pure native Material 3 SMS/RCS composer - ZERO cheesy AI reply chips!
             DisposableEffect(thread.id) {
                 onDispose { mounts.composer(thread.id, false) }
             }
@@ -651,7 +659,7 @@ private fun ConversationThreadScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "Allow SMS send permission to send over carrier",
+                                text = "Allow SMS permission to send messages",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.weight(1f),
@@ -846,12 +854,12 @@ private fun MessageBubbleItem(
         Surface(
             shape = shape,
             color = if (message.fromMe) {
-                MaterialTheme.colorScheme.primary
+                AlphaElectricBlue
             } else {
                 MaterialTheme.colorScheme.surfaceContainerHigh
             },
             contentColor = if (message.fromMe) {
-                MaterialTheme.colorScheme.onPrimary
+                Color.White
             } else {
                 MaterialTheme.colorScheme.onSurface
             },
@@ -920,12 +928,15 @@ private fun MessageComposerBar(
         }
     }
     SideEffect { reportReply() }
+    val density = LocalDensity.current
+    val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .imePadding(),
+            .imePadding()
+            .padding(bottom = if (imeVisible) 0.dp else MESSAGES_ASK_ALPHA_DOCK_CLEARANCE),
     ) {
         Row(
             modifier = Modifier
@@ -989,7 +1000,7 @@ private fun MessageComposerBar(
                             textStyle = MaterialTheme.typography.bodyLarge.copy(
                                 color = MaterialTheme.colorScheme.onSurface,
                             ),
-                            cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                            cursorBrush = SolidColor(MaterialTheme.colorScheme.onSurface),
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                             keyboardActions = KeyboardActions(
                                 onSend = { if (value.isNotBlank()) onSend() },
@@ -1016,9 +1027,9 @@ private fun MessageComposerBar(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Outlined.AutoAwesome,
+                                    imageVector = Icons.Outlined.EditNote,
                                     contentDescription = "Draft reply with Alpha",
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(18.dp),
                                 )
                             }
@@ -1029,8 +1040,8 @@ private fun MessageComposerBar(
                         onClick = onSend,
                         enabled = value.isNotBlank(),
                         colors = IconButtonDefaults.filledIconButtonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
+                            containerColor = AlphaElectricBlue,
+                            contentColor = Color.White,
                             disabledContainerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                             disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                         ),

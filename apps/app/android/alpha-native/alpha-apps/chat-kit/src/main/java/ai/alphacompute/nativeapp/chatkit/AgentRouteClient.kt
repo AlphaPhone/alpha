@@ -145,7 +145,7 @@ class BinderResidentAgentClient(
         AgentConnectionState(
             mode = TransportMode.LOCAL_FALLBACK,
             modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-            detail = "Waiting for Alpha Core",
+            detail = "Connecting",
         ),
     )
     override val connectionState: StateFlow<AgentConnectionState> = _connectionState.asStateFlow()
@@ -159,14 +159,14 @@ class BinderResidentAgentClient(
                     _connectionState.value = AgentConnectionState(
                         mode = TransportMode.BINDER_LIVE,
                         modelLabel = parsedModel,
-                        detail = "Binder IPC (${AlphaBinderContract.CORE_PACKAGE})",
+                        detail = "Connected",
                     )
                 },
                 onDisconnected = {
                     _connectionState.value = AgentConnectionState(
                         mode = TransportMode.LOCAL_FALLBACK,
                         modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-                        detail = "Alpha Core disconnected",
+                        detail = "Offline",
                     )
                 },
             )
@@ -175,7 +175,7 @@ class BinderResidentAgentClient(
             _connectionState.value = AgentConnectionState(
                 mode = TransportMode.LOCAL_FALLBACK,
                 modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-                detail = "Alpha Core unavailable",
+                detail = "Alpha unavailable",
             )
         }
     }
@@ -185,7 +185,7 @@ class BinderResidentAgentClient(
         _connectionState.value = AgentConnectionState(
             mode = TransportMode.LOCAL_FALLBACK,
             modelLabel = AlphaBinderContract.DEFAULT_LOCAL_MODEL,
-            detail = "Alpha Core disconnected",
+            detail = "Offline",
         )
     }
 
@@ -235,7 +235,7 @@ class BinderResidentAgentClient(
         timeoutMs: Long,
     ): AgentHttpResult {
         if (!probe.isConnected && _connectionState.value.mode != TransportMode.BINDER_LIVE) {
-            return AgentHttpResult.Unreachable("Resident agent is not connected. Open Alpha Core to link.")
+            return AgentHttpResult.Unreachable("Alpha is not connected. Open Alpha to continue.")
         }
         val frame = BrokerRequestFrame(
             callId = "$clientTag-${UUID.randomUUID().toString().take(8)}",
@@ -244,10 +244,10 @@ class BinderResidentAgentClient(
             bodyJson = bodyJson,
         )
         val response = runCatching { probe.request(frame, timeoutMs) }.getOrNull()
-            ?: return AgentHttpResult.Unreachable("Resident agent did not respond in time.")
+            ?: return AgentHttpResult.Unreachable("Request timed out. Try again.")
         if (response.errorCode != null) {
             val detail = response.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "Agent IPC error (${response.errorCode})"
+                ?: "Connection error (${response.errorCode})"
             return AgentHttpResult.Unreachable(detail)
         }
         val parsed = JsonParser.parseObjectOrNull(response.bodyJson)
@@ -259,7 +259,7 @@ class BinderResidentAgentClient(
             val message = nestedError?.nonBlankStringOrNull("message")
                 ?: parsed?.nonBlankStringOrNull("message")
                 ?: parsed?.nonBlankStringOrNull("error")
-                ?: "Agent returned HTTP ${response.status}."
+                ?: "Request failed (${response.status})."
             return AgentHttpResult.HttpError(response.status, code, message)
         }
         return AgentHttpResult.Success(

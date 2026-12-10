@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.signal
 
+import ai.alphacompute.nativeapp.chatkit.ALPHA_DOCK_BOTTOM_CLEARANCE
 import ai.alphacompute.nativeapp.chatkit.AlphaInkTokens
 import ai.alphacompute.nativeapp.chatkit.ChatClipboardHelper
 import ai.alphacompute.nativeapp.chatkit.ChatComposerBar
@@ -121,15 +122,15 @@ internal fun SignalScreen(
     when {
         uiState.notOffered -> {
             SignalUnavailableScreen(
-                title = "Signal bridge is not enabled",
-                subtitle = "The resident agent does not expose Signal account routes yet.",
+                title = "Signal is not available",
+                subtitle = "Signal messaging is not enabled yet.",
                 onRetry = onRetryStatus,
             )
         }
         uiState.status == null && uiState.unreachable -> {
             SignalUnavailableScreen(
-                title = "Connect Alpha Core",
-                subtitle = uiState.errorBanner ?: "Waiting for resident agent Binder connection.",
+                title = "Connecting to Alpha",
+                subtitle = uiState.errorBanner ?: "Waiting for Alpha to connect.",
                 onRetry = onRetryStatus,
             )
         }
@@ -138,7 +139,7 @@ internal fun SignalScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.Center,
             ) {
-                CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                CircularProgressIndicator(color = AlphaInkTokens.AccentElectric)
             }
         }
         !uiState.isLinked -> {
@@ -193,7 +194,7 @@ internal fun SignalScreen(
             containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
             title = { Text("Unlink Signal device?") },
             text = {
-                Text("Disconnect this Alpha Phone from Signal and wipe local Signal Protocol session keys.")
+                Text("Unlink this phone from Signal and remove local message keys.")
             },
             confirmButton = {
                 Button(
@@ -203,7 +204,7 @@ internal fun SignalScreen(
                         contentColor = MaterialTheme.colorScheme.onError,
                     ),
                 ) {
-                    Text("Unlink & Wipe")
+                    Text("Unlink")
                 }
             },
             dismissButton = {
@@ -230,14 +231,23 @@ private fun SignalUnavailableScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .statusBarsPadding()
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(bottom = ALPHA_DOCK_BOTTOM_CLEARANCE),
             contentAlignment = Alignment.Center,
         ) {
             EmptyCenterMessage(
                 title = title,
                 subtitle = subtitle,
                 icon = Icons.Outlined.CloudOff,
-                action = { Button(onClick = onRetry) { Text("Retry") } },
+                action = {
+                    Button(
+                        onClick = onRetry,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AlphaInkTokens.AccentElectric,
+                            contentColor = AlphaInkTokens.InkPrimary,
+                        ),
+                    ) { Text("Retry") }
+                },
             )
         }
     }
@@ -269,7 +279,7 @@ private fun SignalLinkOnboardingScreen(
                         Icon(
                             imageVector = Icons.Rounded.Lock,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp),
                         )
                         Text(
@@ -292,8 +302,8 @@ private fun SignalLinkOnboardingScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp)
-                .navigationBarsPadding(),
+                .navigationBarsPadding()
+                .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = ALPHA_DOCK_BOTTOM_CLEARANCE + 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
@@ -316,14 +326,14 @@ private fun SignalLinkOnboardingScreen(
             if (uiState.isLinkingFlow && !provisioningUri.isNullOrBlank()) {
                 QrProvisioningCard(
                     title = "Link with Signal",
-                    subtitle = "Scan this QR code from Signal on your primary phone to link end-to-end encrypted messaging.",
+                    subtitle = "Scan this QR code in Signal on your primary phone to link.",
                     uri = provisioningUri,
                     steps = listOf(
                         "1. Open Signal on your primary phone",
                         "2. Tap Settings > Linked Devices > Link New Device",
                         "3. Scan this QR code to approve ${uiState.activeLink?.deviceName ?: uiState.deviceNameInput}",
                     ),
-                    statusLabel = "Polling encrypted link status...",
+                    statusLabel = "Waiting for link confirmation...",
                     isRefreshing = uiState.linkingBusy,
                     onCopyLink = {
                         ChatClipboardHelper.copyText(context, "Signal Link URI", provisioningUri)
@@ -339,15 +349,15 @@ private fun SignalLinkOnboardingScreen(
                         Icon(
                             imageVector = Icons.Rounded.VerifiedUser,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(30.dp),
                         )
                         Text(
-                            text = "End-to-End Encrypted Signal",
+                            text = "Link Signal",
                             style = MaterialTheme.typography.titleLarge,
                         )
                         Text(
-                            text = "Link Alpha Phone as a Signal linked device backed by on-device libsignal cryptography. Private keys never leave your device.",
+                            text = "Link this phone to your Signal account. Messages stay end-to-end encrypted.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -361,13 +371,17 @@ private fun SignalLinkOnboardingScreen(
                         Button(
                             onClick = onStartLink,
                             enabled = !uiState.linkingBusy,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = AlphaInkTokens.AccentElectric,
+                                contentColor = AlphaInkTokens.InkPrimary,
+                            ),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             if (uiState.linkingBusy) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    color = AlphaInkTokens.InkPrimary,
                                 )
                             } else {
                                 Icon(
@@ -403,7 +417,7 @@ private fun SignalChatsListScreen(
     val status = uiState.status
     val subtitle = buildString {
         append(status?.number ?: status?.deviceName ?: "Linked device")
-        if (status?.websocketConnected == true) append(" | Live E2EE")
+        if (status?.websocketConnected == true) append(" | Connected")
     }
 
     Scaffold(
@@ -416,6 +430,7 @@ private fun SignalChatsListScreen(
                     .statusBarsPadding(),
             ) {
                 TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     title = {
                         Column {
@@ -479,8 +494,8 @@ private fun SignalChatsListScreen(
                             onClick = { onFilterChange(filter) },
                             label = { Text(filter.label) },
                             colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
-                                selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                selectedContainerColor = AlphaInkTokens.AccentElectric,
+                                selectedLabelColor = AlphaInkTokens.InkPrimary,
                             ),
                         )
                     }
@@ -492,8 +507,9 @@ private fun SignalChatsListScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding),
-            contentPadding = PaddingValues(bottom = 32.dp),
+                .padding(innerPadding)
+                .navigationBarsPadding(),
+            contentPadding = PaddingValues(bottom = ALPHA_DOCK_BOTTOM_CLEARANCE + 24.dp),
         ) {
             if (!uiState.errorBanner.isNullOrBlank()) {
                 item(key = "sig-err") {
@@ -520,7 +536,7 @@ private fun SignalChatsListScreen(
             if (uiState.searchQuery.isNotBlank() && uiState.searchResults.isNotEmpty()) {
                 item(key = "sig-hits-hdr") {
                     Text(
-                        text = "Matching encrypted messages (${uiState.searchResults.size})",
+                        text = "Matching messages (${uiState.searchResults.size})",
                         style = MaterialTheme.typography.labelMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -611,6 +627,7 @@ private fun SignalConversationScreen(
                     .statusBarsPadding(),
             ) {
                 TopAppBar(
+                    windowInsets = WindowInsets(0, 0, 0, 0),
                     colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                     navigationIcon = {
                         IconButton(onClick = onBack) {
@@ -640,7 +657,7 @@ private fun SignalConversationScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.Lock,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(11.dp),
                                     )
                                     Text(
@@ -709,7 +726,7 @@ private fun SignalConversationScreen(
                             Icon(
                                 imageVector = Icons.Outlined.Image,
                                 contentDescription = "Attach photo",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
@@ -735,7 +752,7 @@ private fun SignalConversationScreen(
                             Icon(
                                 imageVector = Icons.Outlined.AttachFile,
                                 contentDescription = "Attach file",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(16.dp),
                             )
                             Text(
@@ -748,7 +765,7 @@ private fun SignalConversationScreen(
                     Spacer(modifier = Modifier.weight(1f))
                     Text(
                         text = if (uiState.pendingAttachments.isEmpty()) {
-                            "E2EE media"
+                            "Attach media"
                         } else {
                             "${uiState.pendingAttachments.size}/${SignalStore.MAX_PENDING_ATTACHMENTS} attached"
                         },
@@ -827,7 +844,7 @@ private fun SignalConversationScreen(
                                 .padding(vertical = 32.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                            CircularProgressIndicator(color = AlphaInkTokens.AccentElectric)
                         }
                     }
                 }
@@ -863,7 +880,7 @@ private fun SignalConversationScreen(
                         fromMe = msg.isOutbound,
                         senderName = if (!msg.isOutbound && chat.isGroup) msg.senderName else null,
                         timeLabel = ChatTimeFormatter.formatBubbleTime(msg.timestamp),
-                        metaSuffix = if (msg.isOutbound) "E2EE" else null,
+                        metaSuffix = null,
                         groupedWithPrev = groupedPrev,
                         groupedWithNext = groupedNext,
                         showMeta = !groupedNext,
@@ -925,7 +942,7 @@ private fun SignalPendingAttachmentsRow(
                         Icon(
                             imageVector = Icons.Outlined.Description,
                             contentDescription = item.fileName,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(22.dp),
                         )
                     }
@@ -1016,7 +1033,7 @@ private fun SignalMessageAttachmentsFooter(
                                 text = "Save",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (fromMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                color = if (fromMe) AlphaInkTokens.InkPrimary else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier
                                     .clickable { onSaveAttachment(att, payload.bytes) }
                                     .padding(start = 8.dp),
@@ -1100,7 +1117,7 @@ private fun SignalAttachmentActionCard(
                 )
                 val detail = error ?: listOfNotNull(
                     formatSignalAttachmentSize(att.sizeBytes).takeIf { it.isNotBlank() },
-                    if (downloaded) "Tap to save" else "Encrypted on Signal CDN",
+                    if (downloaded) "Tap to save" else "Tap to download",
                 ).joinToString(" | ")
                 Text(
                     text = detail,

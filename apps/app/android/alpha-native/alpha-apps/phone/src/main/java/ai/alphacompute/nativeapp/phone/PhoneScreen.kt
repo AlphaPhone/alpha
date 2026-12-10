@@ -119,6 +119,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
+private val PHONE_ASK_ALPHA_DOCK_CLEARANCE = 104.dp
+
 @Composable
 internal fun PhoneScreen(
     uiState: PhoneUiState,
@@ -272,10 +274,18 @@ internal fun PhoneScreen(
         },
         bottomBar = {
             val unreadVoicemails = uiState.voicemails.count { !it.isRead }
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surfaceContainer,
-                tonalElevation = 0.dp,
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = PHONE_ASK_ALPHA_DOCK_CLEARANCE),
             ) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                    tonalElevation = 0.dp,
+                    windowInsets = WindowInsets(0, 0, 0, 0),
+                ) {
                 NavigationBarItem(
                     selected = uiState.selectedTab == PhoneTab.RECENTS,
                     onClick = { onSelectTab(PhoneTab.RECENTS) },
@@ -332,13 +342,14 @@ internal fun PhoneScreen(
                     label = { Text(PhoneTab.VOICEMAIL.label) },
                 )
             }
+            }
         },
         floatingActionButton = {
             if (uiState.selectedTab == PhoneTab.CONTACTS) {
                 FloatingActionButton(
                     onClick = onNewContact,
-                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    containerColor = Color(0xFF0000FF),
+                    contentColor = Color.White,
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.PersonAdd,
@@ -398,7 +409,6 @@ internal fun PhoneScreen(
                 onContactDraftSourceDrawn = onContactDraftSourceDrawn,
                 modifier = Modifier
                     .fillMaxSize()
-                    .statusBarsPadding()
                     .padding(innerPadding),
             )
 
@@ -551,7 +561,7 @@ private fun RecentsTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Allow Call Log access to show recent calls",
+                            text = "Allow access to view recent calls",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -876,7 +886,7 @@ private fun ContactsTab(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "Allow Contacts access to show device contacts",
+                            text = "Allow access to view your contacts",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.weight(1f),
@@ -1482,7 +1492,7 @@ private fun VoicemailTab(
                         .padding(horizontal = 16.dp, vertical = 6.dp),
                 ) {
                     Text(
-                        text = "Set Alpha Phone as the default Phone app to sync carrier visual voicemails.",
+                        text = "Set Alpha Phone as your default phone app to view voicemails.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1794,9 +1804,9 @@ private fun BlockedNumbersBottomSheet(
 
             Text(
                 text = if (canUseSystemBlocking) {
-                    "System call blocking is active via Android BlockedNumberContract."
+                    "System call blocking is active."
                 } else {
-                    "Saved locally. Set Alpha Phone as default Phone app to enforce system call blocking."
+                    "Set Alpha Phone as your default phone app to block calls automatically."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2062,7 +2072,7 @@ private fun ActiveCallOverlay(
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
-                .padding(horizontal = 32.dp, vertical = 48.dp),
+                .padding(start = 32.dp, end = 32.dp, top = 48.dp, bottom = 112.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.SpaceBetween,
         ) {

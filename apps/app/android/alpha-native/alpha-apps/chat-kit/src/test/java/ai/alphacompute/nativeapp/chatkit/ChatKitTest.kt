@@ -4,6 +4,8 @@ import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import java.time.ZoneOffset
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -200,5 +202,14 @@ class ChatKitTest {
         assertEquals("Now", ChatTimeFormatter.formatListTimestamp(nowMs - 15_000L, nowMs, ZoneOffset.UTC))
         assertEquals("Yesterday", ChatTimeFormatter.formatListTimestamp(nowMs - 86_400_000L, nowMs, ZoneOffset.UTC))
         assertEquals("Today", ChatTimeFormatter.formatDateGroup(nowMs, nowMs, ZoneOffset.UTC))
+    }
+
+    @Test
+    fun alphaInkTokensAndDockClearanceEnforceDesignSystem() {
+        assertEquals(Color(0xFF000000), AlphaInkTokens.CanvasBlack)
+        assertEquals(Color(0xFFFFFFFF), AlphaInkTokens.InkPrimary)
+        assertEquals(Color(0xFF0000FF), AlphaInkTokens.AccentElectric)
+        assertTrue(ALPHA_DOCK_BOTTOM_CLEARANCE >= 96.dp)
+        assertEquals(ALPHA_DOCK_BOTTOM_CLEARANCE, CHAT_COMPOSER_ASK_ALPHA_DOCK_CLEARANCE)
     }
 }

@@ -353,7 +353,7 @@ class SignalApiClient(
             "SessionRevoked" -> "Signal session was revoked. Link this device again."
             "FloodWait" -> "Signal rate limit active. Try again shortly."
             "Unreachable" -> "Signal service is currently unreachable."
-            "StoreFailed" -> "Could not save Signal session on device."
+            "StoreFailed" -> "Could not save Signal session."
             else -> "Signal link issue: ${trouble.trim()}"
         }
 

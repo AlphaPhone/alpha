@@ -4,6 +4,7 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -408,5 +409,10 @@ class ContactsLogicTest {
         assertEquals(true, actions.perform(caller, multiStore.uiState.value, shawLinId, ScreenInput.Press))
         assertEquals("sys-45", multiStore.uiState.value.selectedContactId)
         assertNull(multiStore.uiState.value.pendingDisambiguation)
+    }
+
+    @Test
+    fun dockBottomClearanceExceedsMinimumOverlayHeight() {
+        assertTrue(CONTACTS_ASK_ALPHA_DOCK_CLEARANCE >= 96.dp)
     }
 }
