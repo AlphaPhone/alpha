@@ -251,12 +251,12 @@
         "b2923051a890"
       ],
       "Story: Run Alpha's agent on the phone / The agent is Alpha, made by Alpha Compute, with a system prompt": [
-        "3ff30f7652f0",
+        "4782884ad2aa",
         "d112cecddc0f"
       ],
       "Story: Run Alpha's agent on the phone / The pack carries the plugins the old phone's agent loaded, under the pinned eliza's names, and the launch loads them with the agent's own modules the old agent had": [
-        "2f2e4140e167",
-        "6cd92d1801b2"
+        "cdb9158d8f26",
+        "178090a575ac"
       ],
       "Story: Run Alpha's agent on the phone / The wallet runs on Sepolia and Solana's devnet until its keys can be backed up": [
         "35c0c6c3b1d1",
@@ -271,9 +271,9 @@
         "2f0d9257d8d7"
       ],
       "Story: Run Alpha's agent on the phone / The agent may run the actions the old phone's agent ran plus Alpha's Clock, Reminders and Device Control actions, the wallet's action and the owner's Slack and Telegram actions, and every other action the bundle registers is listed as refused": [
-        "fdf3953c9e62",
-        "d8183bc3e375",
-        "5c5599d3bc0d"
+        "c4f1f3b22011",
+        "0eb9f7b9fa98",
+        "d8d4cb6159c4"
       ],
       "Story: Run Alpha's agent on the phone / Slack questions use the owner's dated message history, and an exact Slack send waits for review": [
         "d7bbddc4bae2",
@@ -403,12 +403,12 @@
       "Story: Build the pack only from the pinned eliza / A pack is admitted only when its manifest names the pinned commit, Node 26, the local speech module, the plugins it carries, the Alpha product plugin, a pinned workflow worker and every allowed action": [
         "78c83e0f9887",
         "9663462a5dd2",
-        "afbc32edff64"
+        "b0fdf0d7ed98"
       ],
       "Story: Build the pack only from the pinned eliza / Every package the bundle carries is the pinned eliza's, except the pack's entry and Alpha's product plugin": [
         "1184ef8f65bc",
         "dafeeb185755",
-        "afbc32edff64"
+        "b0fdf0d7ed98"
       ],
       "Story: Build the pack only from the pinned eliza / The launch names the pack's pinned workflow worker, and the agent refuses any other with its configuration code": [
         "a8f3daf1f3eb",
