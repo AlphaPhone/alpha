@@ -1017,4 +1017,87 @@ class AccountBillingControllerTest {
         assertTrue(bridge.recordedSignInCalls.all { it.first in allowedMethods })
         controller.close()
     }
+
+    @Test
+    fun billingReturnConfirmsCheckoutSessionExactlyOnceAndFallsBackOnResume() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        var activePlan = "free"
+        var checkoutCounter = 0
+        val confirmBodies = mutableListOf<String>()
+        val bridge = FakeSettingsPlatformBridge().apply {
+            signInHandler = { method, _ ->
+                if (method == "status") {
+                    """{"ok":true,"signedIn":true,"credentialId":"cred-bill","account":{"signedIn":true,"userId":"u1","organizationId":"o1","credentialId":"cred-bill"}}"""
+                } else {
+                    """{"ok":true}"""
+                }
+            }
+            corePluginHandler = { plugin, method, args ->
+                when (plugin to method) {
+                    "ElizaCloud" to "openExternal" -> {
+                        val url = SettingsJson.parseObject(args)?.str("url")
+                        if (url != null) openedUrls.add(url)
+                        CorePluginReply(ok = true, result = SettingsJson.parseObject("""{"opened":true}"""))
+                    }
+                    "AlphaDevice" to "takeBillingReturn" -> CorePluginReply(
+                        ok = true,
+                        result = SettingsJson.parseObject("""{"session":null}"""),
+                    )
+                    else -> CorePluginReply(ok = false)
+                }
+            }
+            cloudHandler = { method, path, _, _, body ->
+                when (method to path) {
+                    "GET" to "/api/v1/user" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"id":"u1","email":"bill@alpha.test","name":"Bill","organization_id":"o1"}}""",
+                    )
+                    "GET" to "/api/v1/billing/limits" -> SettingsBrokerReply(
+                        status = 200,
+                        body = """{"data":{"account":{"status":"active"},"balance":{"usdMicros":0},"plan":{"key":"$activePlan","source":"subscription"}}}""",
+                    )
+                    "POST" to "/api/v1/subscriptions/checkout" -> {
+                        checkoutCounter += 1
+                        val sid = if (checkoutCounter == 1) "cs_test_event_123" else "cs_test_resume_456"
+                        SettingsBrokerReply(
+                            status = 200,
+                            body = """{"status":"open","sessionId":"$sid","checkoutUrl":"https://checkout.stripe.test/$sid"}""",
+                        )
+                    }
+                    "POST" to "/api/v1/subscriptions/checkout/confirm" -> {
+                        confirmBodies.add(body.orEmpty())
+                        activePlan = if (checkoutCounter == 1) "plus_monthly" else "pro_monthly"
+                        SettingsBrokerReply(status = 200, body = """{"status":"paid"}""")
+                    }
+                    else -> SettingsBrokerReply(status = 200, body = "{}")
+                }
+            }
+        }
+
+        val controller = AccountBillingController(bridge = bridge, dispatcher = dispatcher, retryDelayMs = 0L)
+        controller.start()
+        advanceUntilIdle()
+        assertEquals("free", controller.state.value.plan?.planKey)
+
+        controller.startPlanCheckout("plus_monthly")
+        advanceUntilIdle()
+        bridge.emitPlatformEvent("billingReturned", """{"session":"cs_test_event_123"}""")
+        advanceUntilIdle()
+        controller.onActivityResumed()
+        advanceUntilIdle()
+
+        assertEquals(1, confirmBodies.size)
+        assertTrue(confirmBodies[0].contains("cs_test_event_123"))
+        assertEquals("plus_monthly", controller.state.value.plan?.planKey)
+
+        controller.startPlanCheckout("pro_monthly")
+        advanceUntilIdle()
+        controller.onActivityResumed()
+        advanceUntilIdle()
+
+        assertEquals(2, confirmBodies.size)
+        assertTrue(confirmBodies[1].contains("cs_test_resume_456"))
+        assertEquals("pro_monthly", controller.state.value.plan?.planKey)
+        controller.close()
+    }
 }

@@ -19,9 +19,10 @@ public final class AlphaBillingReturnActivity extends Activity {
     static final String NATIVE_INBOX_PACKAGE = "ai.alphacompute.native.inbox";
     static final String LEGACY_SETTINGS_PACKAGE = "ai.alphacompute.settings";
     static final String ACTION_WELCOME_SETUP = "ai.alphacompute.os.settings.ACTION_WELCOME_SETUP";
+    static final String EXTRA_AUTO_LAUNCH = "ai.alphacompute.os.settings.EXTRA_AUTO_LAUNCH";
+    static final String EXTRA_RESUME_RETURN = "ai.alphacompute.os.settings.EXTRA_RESUME_RETURN";
     private static final Uri OOBE_STATUS_URI = Uri.parse("content://ai.alphacompute.os.settings.oobe/status");
     private static final String COLUMN_OOBE_COMPLETED = "oobe_completed";
-    private static final String COLUMN_OOBE_CONFIGURED = "configured";
 
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
@@ -94,17 +95,15 @@ public final class AlphaBillingReturnActivity extends Activity {
         }
         try (Cursor cursor = context.getContentResolver().query(
             OOBE_STATUS_URI,
-            new String[] { COLUMN_OOBE_COMPLETED, COLUMN_OOBE_CONFIGURED },
+            new String[] { COLUMN_OOBE_COMPLETED },
             null,
             null,
             null
         )) {
             if (cursor == null || !cursor.moveToFirst()) return false;
             int completedCol = cursor.getColumnIndex(COLUMN_OOBE_COMPLETED);
-            int configuredCol = cursor.getColumnIndex(COLUMN_OOBE_CONFIGURED);
             boolean completed = completedCol >= 0 && !cursor.isNull(completedCol) && cursor.getInt(completedCol) != 0;
-            boolean configured = configuredCol >= 0 && !cursor.isNull(configuredCol) && cursor.getInt(configuredCol) != 0;
-            return !completed && !configured;
+            return !completed;
         } catch (RuntimeException unavailable) {
             return false;
         }
@@ -114,6 +113,8 @@ public final class AlphaBillingReturnActivity extends Activity {
         if (NATIVE_SETTINGS_PACKAGE.equals(packageName) && oobeIncomplete) {
             return new Intent(ACTION_WELCOME_SETUP)
                 .setPackage(NATIVE_SETTINGS_PACKAGE)
+                .putExtra(EXTRA_AUTO_LAUNCH, true)
+                .putExtra(EXTRA_RESUME_RETURN, true)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
         }
         Intent launch = from.getPackageManager().getLaunchIntentForPackage(packageName);

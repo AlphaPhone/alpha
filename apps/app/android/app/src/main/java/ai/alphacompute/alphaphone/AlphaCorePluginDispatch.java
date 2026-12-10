@@ -343,6 +343,18 @@ public final class AlphaCorePluginDispatch {
         String method,
         String argsJson
     ) {
+        return invokeSyncJson(context, policy, AlphaIpcContract.CORE_PACKAGE, pluginName, method, argsJson);
+    }
+
+    /** Synchronously executes a core plugin call while preserving the authenticated calling package. */
+    public static String invokeSyncJson(
+        Context context,
+        AlphaSuitePolicy policy,
+        String callingPackage,
+        String pluginName,
+        String method,
+        String argsJson
+    ) {
         JSONObject options;
         try {
             options = argsJson == null || argsJson.isBlank() ? new JSONObject() : new JSONObject(argsJson);
@@ -353,6 +365,7 @@ public final class AlphaCorePluginDispatch {
         boolean handled = dispatch(
             context,
             policy,
+            callingPackage,
             pluginName,
             method,
             options,
@@ -405,12 +418,29 @@ public final class AlphaCorePluginDispatch {
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
     ) {
+        return dispatch(context, policy, AlphaIpcContract.CORE_PACKAGE, pluginName, method, options, resolve, reject);
+    }
+
+    /** Routes a non-streaming AlphaCore plugin call directly in-process with the authenticated calling package. */
+    public static boolean dispatch(
+        Context context,
+        AlphaSuitePolicy policy,
+        String callingPackage,
+        String pluginName,
+        String method,
+        JSONObject options,
+        Consumer<JSONObject> resolve,
+        BiConsumer<String, String> reject
+    ) {
         Context appContext = context.getApplicationContext();
         JSONObject args = options == null ? new JSONObject() : options;
+        String resolvedCaller = (callingPackage == null || callingPackage.isBlank())
+            ? AlphaIpcContract.CORE_PACKAGE
+            : callingPackage;
         switch (pluginName) {
             case "ElizaSignIn" -> {
                 AlphaCoreSignInHost.shared(appContext).dispatch(
-                    AlphaIpcContract.CORE_PACKAGE,
+                    resolvedCaller,
                     method,
                     args,
                     resolve,
@@ -422,13 +452,21 @@ public final class AlphaCorePluginDispatch {
                 handleLocalLlm(appContext, method, args, resolve, reject);
                 return true;
             }
+            case "ElizaDirectLlm" -> {
+                handleDirectLlm(appContext, method, args, resolve, reject);
+                return true;
+            }
+            case "ElizaDirectVoice" -> {
+                handleDirectVoice(appContext, method, args, resolve, reject);
+                return true;
+            }
             case "AlphaCarrierSetup" -> {
                 handleCarrierSetup(appContext, method, args, resolve, reject);
                 return true;
             }
             case "ElizaCloud" -> {
                 if ("openExternal".equals(method)) {
-                    handleCloudOpenExternal(appContext, args, resolve, reject);
+                    handleCloudOpenExternal(appContext, resolvedCaller, args, resolve, reject);
                     return true;
                 }
                 return false;
@@ -518,7 +556,11 @@ public final class AlphaCorePluginDispatch {
                     .put("status", started.toJson()));
                 return;
             }
-            resolve.accept(AlphaLocalLlmPlugin.invoke(context, method, options));
+            JSONObject result = AlphaLocalLlmPlugin.invoke(context, method, options);
+            if ("setMode".equals(method)) {
+                AlphaAgentService.onAiPreferenceChanged(context);
+            }
+            resolve.accept(result);
         } catch (AlphaLocalModelManager.ModelRefusedException refused) {
             reject.accept(refused.code, refused.getMessage());
         } catch (IOException | JSONException failed) {
@@ -529,8 +571,80 @@ public final class AlphaCorePluginDispatch {
         }
     }
 
+    private static void handleDirectLlm(
+        Context context,
+        String method,
+        JSONObject options,
+        Consumer<JSONObject> resolve,
+        BiConsumer<String, String> reject
+    ) {
+        try {
+            switch (method) {
+                case "getConfig" -> resolve.accept(AlphaDirectConfigStore.readLlmSummaryJson(context));
+                case "saveConfig" -> {
+                    JSONObject config = AlphaDirectConfigStore.saveLlm(context, options);
+                    AlphaAgentService.onDirectConfigChanged(context);
+                    resolve.accept(new JSONObject().put("ok", true).put("config", config));
+                }
+                case "clearConfig" -> {
+                    JSONObject config = AlphaDirectConfigStore.clearLlm(context);
+                    AlphaAgentService.onDirectConfigChanged(context);
+                    resolve.accept(new JSONObject().put("ok", true).put("config", config));
+                }
+                default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaDirectLlm method: " + method);
+            }
+        } catch (IllegalArgumentException invalid) {
+            reject.accept(
+                "INVALID",
+                invalid.getMessage() == null ? "Invalid direct LLM configuration" : invalid.getMessage()
+            );
+        } catch (Exception failed) {
+            reject.accept(
+                "DIRECT_LLM_FAILED",
+                failed.getMessage() == null ? "Could not persist direct LLM configuration" : failed.getMessage()
+            );
+        }
+    }
+
+    private static void handleDirectVoice(
+        Context context,
+        String method,
+        JSONObject options,
+        Consumer<JSONObject> resolve,
+        BiConsumer<String, String> reject
+    ) {
+        try {
+            switch (method) {
+                case "getVoiceConfig", "getDirectVoiceConfig" ->
+                    resolve.accept(AlphaDirectConfigStore.readVoiceSummaryJson(context));
+                case "saveVoiceConfig", "setDirectVoiceConfig" -> {
+                    JSONObject config = AlphaDirectConfigStore.saveVoice(context, options);
+                    AlphaAgentService.onDirectConfigChanged(context);
+                    resolve.accept(new JSONObject().put("ok", true).put("config", config));
+                }
+                case "clearVoiceConfig" -> {
+                    JSONObject config = AlphaDirectConfigStore.clearVoice(context);
+                    AlphaAgentService.onDirectConfigChanged(context);
+                    resolve.accept(new JSONObject().put("ok", true).put("config", config));
+                }
+                default -> reject.accept("UNIMPLEMENTED", "Unsupported ElizaDirectVoice method: " + method);
+            }
+        } catch (IllegalArgumentException invalid) {
+            reject.accept(
+                "INVALID",
+                invalid.getMessage() == null ? "Invalid direct voice configuration" : invalid.getMessage()
+            );
+        } catch (Exception failed) {
+            reject.accept(
+                "DIRECT_VOICE_FAILED",
+                failed.getMessage() == null ? "Could not persist direct voice configuration" : failed.getMessage()
+            );
+        }
+    }
+
     private static void handleCloudOpenExternal(
         Context context,
+        String callingPackage,
         JSONObject options,
         Consumer<JSONObject> resolve,
         BiConsumer<String, String> reject
@@ -542,7 +656,10 @@ public final class AlphaCorePluginDispatch {
             reject.accept("link-refused", "link-refused");
             return;
         }
-        BillingReturn.recordCheckoutCaller(AlphaIpcContract.CORE_PACKAGE);
+        String resolvedCaller = (callingPackage == null || callingPackage.isBlank())
+            ? AlphaIpcContract.CORE_PACKAGE
+            : callingPackage;
+        BillingReturn.recordCheckoutCaller(resolvedCaller);
         Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url))
             .addCategory(Intent.CATEGORY_BROWSABLE)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

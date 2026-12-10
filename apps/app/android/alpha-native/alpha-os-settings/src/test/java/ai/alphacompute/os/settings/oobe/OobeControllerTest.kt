@@ -570,4 +570,16 @@ class OobeControllerTest {
         assertTrue(controller.openMicPermissionSettings())
         assertEquals(1, system.micSettingsOpenedCount)
     }
+
+    @Test
+    fun oobeContractExposesBrowserResumeAndAutoLaunchExtras() {
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_AUTO_LAUNCH",
+            AlphaOobeContract.EXTRA_AUTO_LAUNCH,
+        )
+        assertEquals(
+            "ai.alphacompute.os.settings.EXTRA_RESUME_RETURN",
+            AlphaOobeContract.EXTRA_RESUME_RETURN,
+        )
+    }
 }
