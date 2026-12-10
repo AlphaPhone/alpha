@@ -409,6 +409,7 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test public void keepsTheLiteralInTheMountedComposerWithoutStartingATurn() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();

@@ -1228,6 +1228,7 @@ public final class AlphaOverlayChatClientVoiceTest {
         }
     }
 
+    // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card"
     @Test
     public void sheetCollapseKeepsTheOwnersRecordingAndOnlyClosingAbandonsIt() throws JSONException {
         List<String> calls = new ArrayList<>();

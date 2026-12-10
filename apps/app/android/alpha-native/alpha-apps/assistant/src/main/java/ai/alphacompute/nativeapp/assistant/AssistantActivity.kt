@@ -268,21 +268,26 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
-        val conversationAtStop = transport.conversationId
+        var handedConversation = transport.conversationId
         val handoff = if (shouldHandoffVoice) {
-            store.handOffVoice { handOffVoice(transport.conversationId ?: conversationAtStop, "") }
+            store.handOffVoice { handOffVoice(transport.conversationId ?: handedConversation, "") }
         } else {
             null
         }
         if (handoff == null) {
             store.closeVoiceSheet()
         } else if (!handoff.replyPending) {
-            handOffVoice(conversationAtStop, handoff.heard)
+            handOffVoice(handedConversation, handoff.heard)
         }
         contextPublisher.disconnect()
         val sending = activeSendJob
         if (sending?.isActive == true) {
-            sending.invokeOnCompletion { runOnUiThread { if (!isActivityStarted()) transport.disconnect() } }
+            sending.invokeOnCompletion {
+                runOnUiThread {
+                    handedConversation = transport.conversationId ?: handedConversation
+                    if (!isActivityStarted()) transport.disconnect()
+                }
+            }
         } else {
             transport.disconnect()
         }
