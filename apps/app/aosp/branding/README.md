@@ -13,6 +13,7 @@ Settings, SystemUI, the keyguard, navigation controllers, permissions or account
 | Shade and Quick Settings | Complete AOSP SystemUI controllers, tiles and notification layouts | Shared system palette and Alpha labels |
 | Navigation | Existing Android navigation overlays and security gates | Gesture navigation enabled as the OS boot default via `ro.boot.vendor.overlay.theme`; three buttons remain a Settings option and recovery fallback |
 | Keyboard | Complete AOSP LatinIME input engine, languages, suggestions and accessibility | Alpha light/dark colors; dark default when no theme preference has been saved |
+| Audio | Standard AOSP `/product/media/audio` ringtone, notification and alarm discovery | Minimalist Alpha OGG Vorbis sound pack (`Alpha_Ringtone.ogg`, `Alpha_Notification.ogg`, `Alpha_Alarm.ogg`) wired via `alpha-audio.mk` and `ro.config.*` defaults |
 | First-run setup | Existing Provision enterprise branch, completion and disable logic; existing Alpha account/permission onboarding | An additive welcome step links to the full native Wi-Fi/security screens and then Alpha |
 
 The initial firmware splash and unlocked-bootloader warning belong to Google's signed

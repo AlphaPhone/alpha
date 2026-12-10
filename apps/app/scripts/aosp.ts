@@ -2080,6 +2080,20 @@ export function renderNativePartnerDefaultLayout(baseXml: string): string {
 function stageBrandingDirectory(output: string, withNativeUi: boolean): boolean {
   if (!existsSync(place(SUITE_BRANDING_DIR))) return false;
   copyDirectoryTreeClean(place(SUITE_BRANDING_DIR), join(output, "branding"));
+  const audioMakefile = join(output, "branding/alpha-audio.mk");
+  if (existsSync(audioMakefile)) {
+    const expectedAudioFiles = [
+      "branding/audio/Alpha_Ringtone.ogg",
+      "branding/audio/Alpha_Notification.ogg",
+      "branding/audio/Alpha_Alarm.ogg",
+    ] as const;
+    for (const relPath of expectedAudioFiles) {
+      const audioFile = join(output, relPath);
+      if (!existsSync(audioFile)) throw new Error(`Missing staged Alpha audio file: ${audioFile}`);
+      const header = readFileSync(audioFile).subarray(0, 4).toString("ascii");
+      if (header !== "OggS") throw new Error(`Invalid OGG header in staged Alpha audio file: ${audioFile}`);
+    }
+  }
   if (withNativeUi) {
     const secureCameraOverlay = join(
       output,
