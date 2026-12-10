@@ -120,10 +120,12 @@ const hostedExports: Readonly<Record<string, string>> = {
 }
 
 /**
- * A setting the entry gives a hosted module's runtime before it builds the module, and whether it is a secret. A module
- * given settings is loaded under its package's name: Telegram's account module names itself after its subpath.
+ * A setting the entry gives a hosted module's runtime before it builds the module, and whether it is a secret: `held`
+ * is the value the build fixes, and `launched` reads the value the phone launches the agent with under the setting's
+ * own name, when it gives one. A module given settings is loaded under its package's name: Telegram's account module
+ * names itself after its subpath.
  */
-interface HeldSetting { readonly setting: string; readonly held: string; readonly secret: boolean }
+type HeldSetting = { readonly setting: string; readonly secret: boolean } & ({ readonly held: string } | { readonly launched: true })
 
 const telegramDeviceModel = "Alpha Phone"
 
@@ -149,6 +151,9 @@ export function accountSettings(cloud: string): Readonly<Record<string, readonly
     ],
     [signalModuleName]: [
       ...(signalServiceUrl !== "" ? [{ setting: "SIGNAL_SERVICE_URL", held: signalServiceUrl, secret: false }] : []),
+      { setting: "SIGNAL_SERVICE_URL", launched: true, secret: false },
+      { setting: "ALPHA_SIGNAL_BRIDGE_URL", launched: true, secret: false },
+      { setting: "ALPHA_SIGNAL_BRIDGE_TOKEN", launched: true, secret: true },
     ],
   }
 }
@@ -341,11 +346,8 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
       }
       const given = held[name]
       if (given !== undefined) {
-        const settings = JSON.stringify(given.map(({ setting, held: value, secret }) => [setting, value, secret]))
-        const runtimeEnv = name === signalModuleName
-          ? 'const env = context.launch.environment ?? {}; if (env.SIGNAL_SERVICE_URL) context.runtime.setSetting("SIGNAL_SERVICE_URL", env.SIGNAL_SERVICE_URL, false); if (env.ALPHA_SIGNAL_BRIDGE_URL) context.runtime.setSetting("ALPHA_SIGNAL_BRIDGE_URL", env.ALPHA_SIGNAL_BRIDGE_URL, false); if (env.ALPHA_SIGNAL_BRIDGE_TOKEN) context.runtime.setSetting("ALPHA_SIGNAL_BRIDGE_TOKEN", env.ALPHA_SIGNAL_BRIDGE_TOKEN, true); '
-          : ""
-        factory = `(context) => { for (const [setting, value, secret] of ${settings}) context.runtime.setSetting(setting, value, secret); ${runtimeEnv}return Effect.map(${moduleFactory}(context), (module) => ({ ...module, name: ${JSON.stringify(name)}, plugin: { ...module.plugin, name: ${JSON.stringify(name)} } })); }`
+        const settings = JSON.stringify(given.map((one) => [one.setting, "held" in one ? one.held : null, one.secret]))
+        factory = `(context) => { for (const [setting, value, secret] of ${settings}) { const given = value ?? context.launch.environment?.[setting]; if (given) context.runtime.setSetting(setting, given, secret); } return Effect.map(${moduleFactory}(context), (module) => ({ ...module, name: ${JSON.stringify(name)}, plugin: { ...module.plugin, name: ${JSON.stringify(name)} } })); }`
       }
       if (name === slackModuleName) {
         factory = `(context) => Effect.map((${factory})(context), (module) => withSlackActions(module, context.timeZone))`
