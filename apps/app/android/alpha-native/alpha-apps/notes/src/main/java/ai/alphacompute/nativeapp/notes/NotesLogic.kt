@@ -1786,6 +1786,75 @@ object NotesAgentOpenHandler {
             verified.reply(true, """{"view":"notes"}""", null)
             return true
         }
+        if (firstLower == "folder-create") {
+            val folderName = target.queryOrPayload("name", "folder")?.trim()
+            if (folderName.isNullOrEmpty()) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
+            val created = store.createFolder(folderName)
+            if (created == null) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
+            store.closeEditor()
+            store.selectFolder(created.id)
+            verified.reply(true, """{"view":"notes","action":"folder-create","folderId":"${BinderJsonCodec.escape(created.id)}"}""", null)
+            return true
+        }
+        if (firstLower == "move") {
+            val noteQuery = target.queryOrPayload("noteId", "id", "title")
+            val targetNote = resolveNoteByIdOrTitle(store, noteQuery)
+            if (targetNote == null) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            val targetFolderId = if (requestedFolder.isNullOrBlank()) {
+                null
+            } else {
+                val folder = store.resolveFolderByIdOrName(requestedFolder)
+                if (folder == null) {
+                    verified.reply(false, null, "NotFound")
+                    return false
+                }
+                folder.id
+            }
+            val moved = store.moveNoteToFolder(targetNote.id, targetFolderId)
+            verified.reply(
+                moved,
+                """{"view":"notes","action":"move","noteId":"${BinderJsonCodec.escape(targetNote.id)}"}""",
+                if (moved) null else AlphaAgentOpenContract.FAIL_NOT_READY,
+            )
+            return moved
+        }
+        if (firstLower == "restore") {
+            val noteQuery = target.queryOrPayload("noteId", "id", "title")
+            if (noteQuery.isNullOrBlank()) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            val trashedMatch = store.uiState.value.trashedNotes.firstOrNull { item ->
+                item.note.id == noteQuery || item.note.title.equals(noteQuery, ignoreCase = true)
+            }
+            val targetId = trashedMatch?.note?.id ?: noteQuery
+            val restored = if (trashedMatch != null) {
+                store.restoreTrashedNote(trashedMatch.note.id, trashedMatch.deletedAtIso)
+            } else {
+                val recent = store.uiState.value.recentlyDeletedNote
+                if (recent != null && (recent.id == noteQuery || recent.title.equals(noteQuery, ignoreCase = true))) {
+                    store.undoDelete()
+                    true
+                } else {
+                    store.restoreTrashedNote(targetId, null)
+                }
+            }
+            verified.reply(
+                restored,
+                """{"view":"notes","action":"restore","noteId":"${BinderJsonCodec.escape(targetId)}"}""",
+                if (restored) null else "NotFound",
+            )
+            return restored
+        }
         if (firstLower == "folder") {
             store.closeEditor()
             val folderArg = target.secondSegment() ?: requestedFolder
@@ -1803,7 +1872,8 @@ object NotesAgentOpenHandler {
             return true
         }
         val explicitNoteId = when {
-            firstLower == "note" -> target.secondSegment()
+            firstLower == "note" || firstLower == "open" -> target.secondSegment()
+                ?: target.queryOrPayload("id", "noteId", "title")
             firstLower != null && firstLower != "search" -> first
             else -> target.queryOrPayload("id", "noteId")
         }
@@ -1818,13 +1888,18 @@ object NotesAgentOpenHandler {
                 verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
                 throw e
             }
-            if (!exists) {
+            val resolvedId = if (exists) {
+                explicitNoteId
+            } else {
+                resolveNoteByIdOrTitle(store, explicitNoteId)?.id
+            }
+            if (resolvedId == null) {
                 verified.reply(false, null, "NotFound")
                 return false
             }
-            store.clearFolderFilterIfNoteHidden(explicitNoteId)
-            store.openNote(explicitNoteId)
-            verified.reply(true, """{"view":"notes","noteId":"${BinderJsonCodec.escape(explicitNoteId)}"}""", null)
+            store.clearFolderFilterIfNoteHidden(resolvedId)
+            store.openNote(resolvedId)
+            verified.reply(true, """{"view":"notes","noteId":"${BinderJsonCodec.escape(resolvedId)}"}""", null)
             return true
         }
         if (firstLower == null && (createTitle.isNotEmpty() || createBody.isNotEmpty())) {
@@ -1850,5 +1925,15 @@ object NotesAgentOpenHandler {
         }
         verified.reply(true, """{"view":"notes"}""", null)
         return true
+    }
+
+    private fun resolveNoteByIdOrTitle(store: NotesStore, rawQuery: String?): NoteEntry? {
+        val needle = rawQuery?.trim()
+        if (needle.isNullOrEmpty()) return null
+        val notes = store.uiState.value.notes
+        notes.firstOrNull { it.id == needle }?.let { return it }
+        notes.firstOrNull { it.title.trim().equals(needle, ignoreCase = true) }?.let { return it }
+        val substringMatches = notes.filter { it.title.contains(needle, ignoreCase = true) }
+        return if (substringMatches.size == 1) substringMatches.first() else null
     }
 }

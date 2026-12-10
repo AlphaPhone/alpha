@@ -941,10 +941,6 @@ class NativeSuitePlanTest(unittest.TestCase):
             for spec in EXPECTED_MODULES.values()
             if spec["launcher_class"] is not None
         }
-        drawer_only_native_packages = {
-            "ai.alphacompute.native.contacts",
-            "ai.alphacompute.native.wallet",
-        }
         for pkg, cls in pinned_favorites.items():
             self.assertEqual(
                 cls,
@@ -953,7 +949,7 @@ class NativeSuitePlanTest(unittest.TestCase):
             )
         self.assertEqual(
             set(pinned_favorites.keys()),
-            set(expected_native_classes.keys()) - drawer_only_native_packages,
+            set(expected_native_classes.keys()),
         )
         self.assertEqual(rows, 5)
         self.assertEqual(cols, 5)
@@ -971,16 +967,17 @@ class NativeSuitePlanTest(unittest.TestCase):
             widgets["ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
             (0, 0, 0, 5, 1),
         )
-        for col in range(cols):
-            self.assertNotIn((0, col, 4), occupied_desktop, f"page 0 row 4 col {col} must stay clear above hotseat")
+        self.assertEqual({screen for screen, _, _ in occupied_desktop}, {0, 1})
+        for screen in (0, 1):
+            for col in range(cols):
+                self.assertNotIn((screen, col, 4), occupied_desktop, f"page {screen} row 4 col {col} must stay clear above hotseat")
         self.assertEqual(
             set(widgets.keys()),
             {
                 "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider",
+                "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider",
                 "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider",
                 "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider",
-                "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider",
-                "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider",
             },
         )
 

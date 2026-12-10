@@ -319,7 +319,7 @@ describe("pixel-native-suite", () => {
     expect(layout).not.toContain('packageName="ai.alphacompute.phone"');
     expect(layout).not.toContain("ThinAppActivity");
     expect((layout.match(/container="-101"/g) ?? []).length).toBe(5);
-    expect((layout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect((layout.match(/<appwidget\b/g) ?? []).length).toBe(4);
     expect(layout).not.toContain("AlphaSearchWidgetProvider");
 
     const sourceWallpaper = readFileSync(path.join(repoRoot, ALPHA_NEXT_WALLPAPER_SOURCE));
@@ -434,8 +434,8 @@ describe("pixel-native-suite", () => {
     const favorites = [...rewritten.matchAll(/<favorite\b[^>]*\/>/g)].map((m) => parseAttrs(m[0]));
     const widgets = [...rewritten.matchAll(/<appwidget\b[^>]*\/>/g)].map((m) => parseAttrs(m[0]));
 
-    expect(favorites).toHaveLength(18);
-    expect(widgets).toHaveLength(5);
+    expect(favorites).toHaveLength(20);
+    expect(widgets).toHaveLength(4);
 
     const hotseat = favorites
       .filter((entry) => entry.container === "-101")
@@ -450,10 +450,9 @@ describe("pixel-native-suite", () => {
 
     expect(widgets.map((entry) => [entry.screen, entry.x, entry.y, entry.spanX, entry.spanY, entry.className])).toEqual([
       ["0", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"],
-      ["1", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
-      ["1", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
-      ["2", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
-      ["2", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaBriefWidgetProvider"],
+      ["1", "0", "0", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaClockWidgetProvider"],
+      ["1", "0", "1", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaCommsWidgetProvider"],
+      ["1", "0", "2", "5", "1", "ai.alphacompute.alphaphone.widget.AlphaMailWidgetProvider"],
     ]);
 
     const occupied = new Set<string>();
@@ -481,6 +480,7 @@ describe("pixel-native-suite", () => {
     for (let col = 0; col < 5; col += 1) {
       expect(occupied.has(`0:${col}:0`)).toBe(true);
       expect(occupied.has(`0:${col}:4`)).toBe(false);
+      expect(occupied.has(`1:${col}:4`)).toBe(false);
     }
 
     const page0Apps = favorites
@@ -503,16 +503,17 @@ describe("pixel-native-suite", () => {
       .filter((entry) => entry.container !== "-101" && entry.screen === "1")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
     expect(page1Apps).toEqual([
-      ["2", "0", "ai.alphacompute.native.reminders"],
-      ["2", "1", "ai.alphacompute.native.files"],
+      ["3", "0", "ai.alphacompute.native.reminders"],
+      ["3", "1", "ai.alphacompute.native.files"],
+      ["3", "2", "ai.alphacompute.native.workflows"],
+      ["3", "3", "ai.alphacompute.native.wallet"],
+      ["3", "4", "ai.alphacompute.native.contacts"],
     ]);
 
     const page2Apps = favorites
       .filter((entry) => entry.container !== "-101" && entry.screen === "2")
       .map((entry) => [entry.y, entry.x, entry.packageName]);
-    expect(page2Apps).toEqual([
-      ["2", "0", "ai.alphacompute.native.workflows"],
-    ]);
+    expect(page2Apps).toEqual([]);
 
     const launcherOverlayConfig = readFileSync(
       path.join(repoRoot, "apps/app/aosp/launcher3/overlay/res/values/config.xml"),

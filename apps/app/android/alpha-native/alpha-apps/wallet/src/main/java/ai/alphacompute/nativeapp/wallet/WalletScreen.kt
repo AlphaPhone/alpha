@@ -122,19 +122,12 @@ private fun rememberWalletPalette(): WalletOgPalette {
     }
 }
 
-private val WalletHeaderTitleStyle = TextStyle(
-    fontFamily = FontFamily.Serif,
-    fontWeight = FontWeight.Light,
-    fontSize = 32.sp,
-    lineHeight = 36.sp,
-    letterSpacing = (-0.32).sp,
-)
-
 private val WalletSheetTitleStyle = TextStyle(
-    fontFamily = FontFamily.Serif,
-    fontWeight = FontWeight.Light,
-    fontSize = 24.sp,
-    lineHeight = 28.sp,
+    fontFamily = FontFamily.Default,
+    fontWeight = FontWeight.SemiBold,
+    fontSize = 19.sp,
+    lineHeight = 24.sp,
+    letterSpacing = (-0.2).sp,
 )
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -173,15 +166,15 @@ fun WalletScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(56.dp)
-                .padding(start = 20.dp, end = 8.dp),
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(
-                text = "Wallet",
-                style = WalletHeaderTitleStyle,
-                color = palette.fg,
+            WalletOgSegmentedTabs(
+                selected = activeTab,
+                palette = palette,
+                onSelect = { activeTab = it },
+                modifier = Modifier.weight(1f),
             )
             IconButton(
                 onClick = onRefresh,
@@ -204,16 +197,6 @@ fun WalletScreen(
                 }
             }
         }
-
-        WalletOgSegmentedTabs(
-            selected = activeTab,
-            palette = palette,
-            onSelect = { activeTab = it },
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(top = 2.dp, bottom = 12.dp),
-        )
 
         val showBanner = activeTab == WalletSectionTab.CRYPTO &&
             (uiState.noticeMessage != null || (uiState.errorMessage != null && uiState.custody != WalletCustody.UNLINKED))
@@ -549,10 +532,11 @@ private fun WalletOgAmount(
         Text(
             text = amount,
             style = TextStyle(
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Light,
-                fontSize = if (large) 38.sp else 24.sp,
-                lineHeight = if (large) 42.sp else 28.sp,
+                fontFamily = FontFamily.Default,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = if (large) 34.sp else 22.sp,
+                lineHeight = if (large) 38.sp else 26.sp,
+                letterSpacing = (-0.4).sp,
                 fontFeatureSettings = "tnum",
             ),
             color = palette.fg,

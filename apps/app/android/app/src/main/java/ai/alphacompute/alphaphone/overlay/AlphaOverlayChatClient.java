@@ -390,6 +390,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static final String LEGACY_BROWSER_PACKAGE = "ai.alphacompute.browser";
 
     private volatile SpeechDispatch speechDispatchOverride;
+    private volatile Boolean bridgeCaptureAvailableForTest;
     private final Supplier<AlphaAccessibilityService.CapturedObservation> screenObservation;
     private final Supplier<byte[]> screenJpeg;
     private volatile BooleanSupplier askBeforeActingSupplier;
@@ -1198,6 +1199,54 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         pendingForkContext = forkContextSummary == null ? "" : truncate(forkContextSummary.trim(), 2400);
     }
 
+    void setBridgeCaptureAvailableForTest(Boolean override) {
+        this.bridgeCaptureAvailableForTest = override;
+    }
+
+    boolean canCaptureDisplayViaBridge() {
+        Boolean override = bridgeCaptureAvailableForTest;
+        if (override != null) return override;
+        if (bridgeClient.isConnected() && bridgeClient.supportsCaptureDisplay()) {
+            return true;
+        }
+        return AlphaControlBridgeClient.isVerifiedPlatformBridgeInstalled(appContext.getPackageManager());
+    }
+
+    boolean isActiveContextSensitive() {
+        String raw = AlphaContextRegistryService.currentActiveContextJson();
+        if (raw == null || raw.isBlank()) return false;
+        try {
+            JSONObject root = new JSONObject(raw);
+            if (root.optBoolean("sensitive", false)) return true;
+            JSONObject snapshot = root.optJSONObject("snapshot");
+            if (snapshot != null && snapshot.optBoolean("sensitive", false)) return true;
+            String route = root.optString("route", "").trim();
+            if ("/browser/private".equals(route)) return true;
+        } catch (JSONException ignored) {
+        }
+        return false;
+    }
+
+    boolean isScreenProtectedOrBlocked(ScreenSnapshot screen) {
+        if (screen != null && (screen.protectedScreen || screen.blockedTarget)) {
+            return true;
+        }
+        return isActiveContextSensitive();
+    }
+
+    boolean canCaptureScreenshotNow(ScreenSnapshot screen, boolean seeScreenEnabled, int pendingCount) {
+        if (!seeScreenEnabled || pendingCount >= AlphaOverlayAttachments.MAX_ATTACHMENTS) {
+            return false;
+        }
+        if (isScreenProtectedOrBlocked(screen)) {
+            return false;
+        }
+        if (screen != null && screen.canShare()) {
+            return true;
+        }
+        return canCaptureDisplayViaBridge();
+    }
+
     /** Captures a bounded JPEG screenshot attachment of the underlying non-sensitive screen off the UI thread. */
     void captureScreenshotAttachment(ScreenSnapshot screen, Consumer<AlphaOverlayAttachments.AttachmentItem> callback) {
         if (callback == null) return;
@@ -1209,6 +1258,12 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             AlphaOverlayAttachments.AttachmentItem item = null;
             try {
                 byte[] jpeg = captureScreenJpegForPrompt(screen);
+                if ((jpeg == null || jpeg.length == 0)
+                    && screenObservation.get() == null
+                    && !isScreenProtectedOrBlocked(screen)
+                    && canCaptureDisplayViaBridge()) {
+                    jpeg = screenJpeg.get();
+                }
                 if (jpeg != null && jpeg.length > 0 && jpeg.length <= MAX_SCREEN_JPEG_BYTES) {
                     item = AlphaOverlayAttachments.fromJpegBytes(jpeg, "screenshot.jpg");
                 }
@@ -2814,17 +2869,26 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                         && ((failedStatus >= 400 && isRetryableHttpFailure(failedStatus, effectiveErrorBody))
                             || (failedStatus < 400 && isRetryableBufferedFailure(effectiveErrorBody)));
                     if (retryableTransient && terminalReported.compareAndSet(false, true)) {
+                        logTurnFailure("http-transient-retry", failedStatus, parseJsonObject(effectiveErrorBody), null);
                         done.complete(StreamTurnResult.TRANSIENT_RETRY);
                         return;
                     }
                     if (terminalReported.compareAndSet(false, true) && (turnGen < 0L || isTurnCurrent(turnGen))) {
-                        TurnError bufferedFailure = finalText.isEmpty() ? extractTurnErrorFromJson(effectiveErrorBody) : null;
+                        JSONObject parsedError = finalText.isEmpty() ? parseJsonObject(effectiveErrorBody) : null;
+                        TurnError bufferedFailure = hasFailureFields(parsedError) ? classifyTurnFailure(parsedError) : null;
                         if (failedStatus >= 400 && finalText.isEmpty()) {
-                            notifyAssistantError(classifyHttpStatusError(failedStatus, effectiveErrorBody));
+                            TurnError httpError = classifyHttpStatusError(failedStatus, effectiveErrorBody);
+                            logTurnFailure("http", failedStatus, parsedError, httpError);
+                            notifyAssistantError(httpError);
                         } else if (bufferedFailure != null) {
+                            logTurnFailure("buffered", failedStatus, parsedError, bufferedFailure);
                             notifyAssistantError(bufferedFailure);
                         } else if (!ended && finalText.isEmpty()) {
-                            notifyAssistantError(outcome != null && outcome.code() == FailCode.RESTARTED ? AGENT_STARTING_UP : TURN_FAILED);
+                            String closedMessage = outcome != null && outcome.code() == FailCode.RESTARTED
+                                ? AGENT_STARTING_UP
+                                : TURN_FAILED;
+                            logTurnFailure("stream-eof", failedStatus, null, classifyErrorMessage(closedMessage));
+                            notifyAssistantError(closedMessage);
                         } else {
                             if (speakReply && !finalText.isEmpty()) speakTurnReply(finalText);
                             listener.onAssistantDone(finalText, speakReply && !finalText.isEmpty());
@@ -2921,7 +2985,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         boolean hasActivityOrOutput() {
             return ready
                 || words.length() > 0
-                || acknowledged
                 || ranTool
                 || stepCount > 0
                 || sawToolOrMutation
@@ -3018,10 +3081,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
                 && deferredTransientRetry != null
                 && !reply.hasActivityOrOutput()
                 && isRetryableTransientFailure(obj)) {
+                logTurnFailure("sse-transient-retry", 200, obj, null);
                 deferredTransientRetry.set(true);
                 return true;
             }
-            notifyAssistantError(classifyTurnFailure(obj));
+            TurnError classified = classifyTurnFailure(obj);
+            logTurnFailure("sse-" + type, 200, obj, classified);
+            notifyAssistantError(classified);
             return true;
         }
         if (obj.optBoolean("provisional", false)) return false;
@@ -3525,6 +3591,55 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             || "error".equals(parsed.optString("type", ""));
     }
 
+    static String formatTurnFailureLogSummary(String source, int httpStatus, JSONObject obj, TurnError classified) {
+        String safeSource = source == null || source.isBlank() ? "unknown" : source.trim();
+        String failureKind = obj == null ? "" : obj.optString("failureKind", "").trim();
+        JSONObject nestedError = obj == null ? null : obj.optJSONObject("error");
+        String code = obj == null ? "" : firstNonBlank(
+            obj.optString("code", ""),
+            nestedError != null ? nestedError.optString("code", "") : "",
+            nestedError == null ? obj.optString("error", "") : ""
+        ).trim();
+        String cloudCode = obj == null ? "" : obj.optString("cloudCode", "").trim();
+        String planAction = obj == null ? "" : obj.optString("planAction", "").trim();
+        String rawDetail = obj == null ? "" : firstNonBlank(
+            obj.optString("message", ""),
+            nestedError != null ? nestedError.optString("message", "") : ""
+        );
+        String detail = redactErrorForLog(rawDetail);
+        StringBuilder sb = new StringBuilder("Overlay turn failure source=").append(safeSource);
+        if (httpStatus > 0) sb.append(" http=").append(httpStatus);
+        if (!failureKind.isEmpty()) sb.append(" failureKind=").append(redactTokenLike(failureKind));
+        if (!code.isEmpty()) sb.append(" code=").append(redactTokenLike(code));
+        if (!cloudCode.isEmpty()) sb.append(" cloudCode=").append(redactTokenLike(cloudCode));
+        if (!planAction.isEmpty()) sb.append(" planAction=").append(redactTokenLike(planAction));
+        if (classified != null) sb.append(" action=").append(classified.action());
+        if (!detail.isEmpty()) sb.append(" detail=").append(detail);
+        return sb.toString();
+    }
+
+    static String redactErrorForLog(String raw) {
+        if (raw == null || raw.isBlank()) return "";
+        String cleaned = raw.replace('\r', ' ').replace('\n', ' ').trim();
+        cleaned = cleaned.replaceAll("(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+", "$1[REDACTED]");
+        cleaned = cleaned.replaceAll("(?i)((?:api[_-]?key|token|secret|authorization|cookie|password)\\s*[:=]\\s*)[^\\s,;\"']+", "$1[REDACTED]");
+        cleaned = cleaned.replaceAll("[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}", "[REDACTED_EMAIL]");
+        cleaned = cleaned.replaceAll("\\b(?:sk|pk|eyJ)[A-Za-z0-9._-]{12,}\\b", "[REDACTED_TOKEN]");
+        return truncate(cleaned, 120);
+    }
+
+    private static String redactTokenLike(String value) {
+        if (value == null || value.isBlank()) return "";
+        return truncate(value.replaceAll("[^A-Za-z0-9._:-]", "_"), 48);
+    }
+
+    private static void logTurnFailure(String source, int httpStatus, JSONObject obj, TurnError classified) {
+        try {
+            Log.w(TAG, formatTurnFailureLogSummary(source, httpStatus, obj, classified));
+        } catch (RuntimeException ignored) {
+        }
+    }
+
     private static String extractFailureMessageFromJson(byte[] replyBody) {
         JSONObject parsed = parseJsonObject(replyBody);
         return hasFailureFields(parsed) ? formatTurnFailureMessage(parsed) : null;
@@ -3870,5 +3985,153 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private static String truncate(String value, int maxChars) {
         if (value == null || value.length() <= maxChars) return value == null ? "" : value;
         return value.substring(0, maxChars);
+    }
+
+    /** Summary row for a saved conversation returned by {@code GET /api/conversations}. */
+    public record ConversationSummary(String id, String roomId, String title, long updatedAtMs) {}
+
+    /** Restored message row returned by {@code GET /api/conversations/:id/messages}. */
+    public record StoredMessage(String id, boolean user, String text, long createdAtMs) {}
+
+    String activeConversationId() {
+        return conversationId;
+    }
+
+    /** Resets conversation state so the next message opens a fresh chat thread. */
+    void startNewConversation() {
+        cancelActiveTurn();
+        clearCachedConversation();
+        handedConversation = "";
+        pendingForkContext = "";
+        freshConversation = true;
+    }
+
+    /** Parses the conversation list payload from {@code GET /api/conversations}, newest first. */
+    static List<ConversationSummary> parseConversationList(JSONObject listing) {
+        if (listing == null) return List.of();
+        JSONArray items = listing.optJSONArray("conversations");
+        if (items == null || items.length() == 0) return List.of();
+        List<ConversationSummary> parsed = new ArrayList<>(items.length());
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject obj = items.optJSONObject(i);
+            if (obj == null) continue;
+            String id = obj.optString("id", "").trim();
+            if (id.isEmpty()) continue;
+            String roomId = obj.optString("roomId", "").trim();
+            String title = obj.optString("title", "").trim();
+            if (title.isEmpty()) title = "Ask Alpha";
+            long updatedAt = updatedAtMillis(obj);
+            if (updatedAt == Long.MIN_VALUE) {
+                updatedAt = parseTimestampMillis(obj.opt("createdAt"));
+            }
+            parsed.add(new ConversationSummary(id, roomId, truncate(title, 120), updatedAt));
+        }
+        parsed.sort((a, b) -> Long.compare(b.updatedAtMs(), a.updatedAtMs()));
+        return List.copyOf(parsed);
+    }
+
+    /** Parses the message history payload from {@code GET /api/conversations/:id/messages}. */
+    static List<StoredMessage> parseConversationMessages(JSONObject payload) {
+        if (payload == null) return List.of();
+        JSONArray items = payload.optJSONArray("messages");
+        if (items == null || items.length() == 0) return List.of();
+        List<StoredMessage> parsed = new ArrayList<>(items.length());
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject obj = items.optJSONObject(i);
+            if (obj == null) continue;
+            String text = firstNonBlank(obj.optString("text", ""), obj.optString("content", "")).trim();
+            if (text.isEmpty()) continue;
+            String role = firstNonBlank(obj.optString("role", ""), obj.optString("sender", "")).trim().toLowerCase(Locale.ROOT);
+            boolean user = "user".equals(role) || "owner".equals(role) || "human".equals(role);
+            String id = obj.optString("id", "").trim();
+            long createdAt = parseTimestampMillis(obj.opt("createdAt"));
+            parsed.add(new StoredMessage(id, user, text, createdAt));
+        }
+        return List.copyOf(parsed);
+    }
+
+    private static long parseTimestampMillis(Object raw) {
+        if (raw instanceof Number number) return number.longValue();
+        if (raw == null) return 0L;
+        String text = String.valueOf(raw).trim();
+        if (text.isEmpty()) return 0L;
+        try {
+            return java.time.Instant.parse(text).toEpochMilli();
+        } catch (java.time.format.DateTimeParseException ignored) {
+            return 0L;
+        }
+    }
+
+    /** Fetches saved conversations from the resident agent via {@code GET /api/conversations}. */
+    void fetchConversationHistory(Consumer<List<ConversationSummary>> onLoaded, Consumer<String> onError) {
+        if (closed.get()) return;
+        worker.execute(() -> {
+            if (closed.get()) return;
+            try {
+                AgentChannel channel = channelSupplier.get();
+                if (channel == null) {
+                    if (onError != null) onError.accept("Alpha is still starting up.");
+                    return;
+                }
+                JSONObject listing = conversationRequest(channel, "GET", null);
+                if (listing == null) {
+                    if (onError != null) onError.accept("Could not load chat history.");
+                    return;
+                }
+                if (onLoaded != null) onLoaded.accept(parseConversationList(listing));
+            } catch (Exception failed) {
+                Log.w(TAG, "Failed to load conversation history: " + failed.getMessage());
+                if (onError != null) onError.accept("Could not load chat history.");
+            }
+        });
+    }
+
+    /** Loads messages for a saved conversation and switches the overlay chat to it. */
+    void openConversation(
+        String targetConversationId,
+        String targetRoomId,
+        Consumer<List<StoredMessage>> onLoaded,
+        Consumer<String> onError
+    ) {
+        if (closed.get()) return;
+        String cleanId = targetConversationId == null ? "" : targetConversationId.trim();
+        if (cleanId.isEmpty()) {
+            if (onError != null) onError.accept("Conversation unavailable.");
+            return;
+        }
+        cancelActiveTurn();
+        worker.execute(() -> {
+            if (closed.get()) return;
+            try {
+                AgentChannel channel = channelSupplier.get();
+                if (channel == null) {
+                    if (onError != null) onError.accept("Alpha is still starting up.");
+                    return;
+                }
+                String encodedId = java.net.URLEncoder.encode(cleanId, StandardCharsets.UTF_8.name())
+                    .replace("+", "%20");
+                AgentChannel.Response response = channel
+                    .request(CallerKind.RENDERER, "GET", "/api/conversations/" + encodedId + "/messages", null)
+                    .get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (response == null || response.status() < 200 || response.status() >= 300 || response.body() == null) {
+                    if (onError != null) onError.accept("Could not open conversation.");
+                    return;
+                }
+                String raw = new String(response.body(), StandardCharsets.UTF_8);
+                JSONObject payload = raw.isBlank() ? new JSONObject() : new JSONObject(raw);
+                List<StoredMessage> messages = parseConversationMessages(payload);
+                clearCachedConversation();
+                conversationId = cleanId;
+                conversationRoom = targetRoomId == null ? "" : targetRoomId.trim();
+                conversationEpoch = channel.policy().servingEpoch();
+                handedConversation = "";
+                pendingForkContext = "";
+                freshConversation = false;
+                if (onLoaded != null) onLoaded.accept(messages);
+            } catch (Exception failed) {
+                Log.w(TAG, "Failed to open conversation " + cleanId + ": " + failed.getMessage());
+                if (onError != null) onError.accept("Could not open conversation.");
+            }
+        });
     }
 }

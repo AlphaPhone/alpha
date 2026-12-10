@@ -5,6 +5,7 @@ import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
 import ai.alphacompute.alphaphone.AlphaMediaEnrollmentPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
+import ai.alphacompute.control.AlphaAccessibilityService;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
 import ai.eliza.os.agent.AgentChannel;
@@ -18,9 +19,12 @@ import android.content.ContentResolver;
 import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.media.AudioManager;
 import android.net.Uri;
+import androidx.appcompat.app.AppCompatDelegate;
 import android.provider.CallLog;
 import android.provider.CalendarContract;
 import android.provider.ContactsContract;
@@ -98,6 +102,13 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String CAP_CALENDAR_AVAILABILITY_READ_V1 = "calendar.availability-read.v1";
     static final String CAP_BROWSER_OPEN_NEW_TAB_V1 = "browser.open-new-tab.v1";
     static final String CAP_BROWSER_SEARCH_V1 = "browser.search.v1";
+    static final String CAP_CAMERA_CAPTURE_PHOTO_V1 = "camera.capture-photo.v1";
+    static final String CAP_CAMERA_CAPTURE_LENS_V1 = "camera.capture-lens.v1";
+    static final String CAP_FILES_BROWSER_V1 = "files.browser.v1";
+    static final String CAP_PHOTOS_VIEW_V1 = "photos.view.v1";
+    static final String CAP_PHOTOS_VIEW_NEWEST_V1 = "photos.view-newest.v1";
+    static final String CAP_NOTES_ORGANIZE_V1 = "notes.organize.v1";
+    static final String CAP_SYSTEM_CONTROLS_V1 = "system.controls.v1";
     static final String CAP_SCREEN_CONTROL_V1 = "screen.control.v1";
 
     static final String ROUTE_CAPABILITIES = "/api/client-devices/capabilities";
@@ -109,6 +120,10 @@ public final class AlphaHeadlessDeviceActionClient {
     static final String NOT_DISPATCHED_CODE = "DEVICE_NOT_DISPATCHED";
 
     private static final long RPC_TIMEOUT_MS = 10_000L;
+    private static final long CAMERA_CAPTURE_TIMEOUT_MS = 15_000L;
+    private static final long ACTION_RECEIPT_TIMEOUT_MS = 5_000L;
+    private static final String SYSTEM_PREFS_NAME = "alpha_device_system_controls";
+    private static final int[] TEXT_SIZE_STEPS = {85, 100, 115, 130};
     private static final long DAY_MS = 86_400_000L;
     private static final int MAX_TRACKED_PROPOSALS = 128;
     private static final int MAX_CALL_ROWS = 20;
@@ -229,8 +244,47 @@ public final class AlphaHeadlessDeviceActionClient {
         CalendarReadNextOperation,
         CalendarAvailabilityOperation,
         BrowserNavigateOperation,
-        BrowserSearchOperation {
+        BrowserSearchOperation,
+        CameraCapturePhotoOperation,
+        FilesFilterOperation,
+        FilesOpenOperation,
+        FilesFolderCreateOperation,
+        PhotosFilterOperation,
+        PhotosOpenOperation,
+        NotesFolderCreateOperation,
+        NotesMoveOperation,
+        NotesRestoreOperation,
+        SystemVolumeOperation,
+        SystemAppearanceOperation,
+        SystemTextSizeOperation,
+        ScreenPressOperation,
+        ScreenFillOperation {
         String type();
+    }
+
+    /** Parsed {@code screen_press} operation targeting a visible screen control by label. */
+    public record ScreenPressOperation(String label) implements DeviceOperation {
+        @Override public String type() {
+            return "screen_press";
+        }
+    }
+
+    /** Parsed {@code screen_fill} operation targeting a visible editable field by label. */
+    public record ScreenFillOperation(String label, String value) implements DeviceOperation {
+        @Override public String type() {
+            return "screen_fill";
+        }
+    }
+
+    /** Deterministic outcome for {@code screen_press} and {@code screen_fill} execution. */
+    public enum ScreenControlOutcome {
+        APPLIED,
+        NOT_FOUND,
+        AMBIGUOUS,
+        DISABLED,
+        PROTECTED,
+        UNCONFIRMED,
+        UNAVAILABLE
     }
 
     /** Parsed {@code sms_compose} operation from a pending client-device proposal. */
@@ -407,6 +461,108 @@ public final class AlphaHeadlessDeviceActionClient {
     public record BrowserSearchOperation(String query, String site) implements DeviceOperation {
         @Override public String type() {
             return "browser_search";
+        }
+    }
+
+    public record CameraCapturePhotoOperation(String lens) implements DeviceOperation {
+        @Override public String type() {
+            return "camera_capture_photo";
+        }
+    }
+
+    public record FilesFilterOperation(String text, String kind, String folder) implements DeviceOperation {
+        @Override public String type() {
+            return "files_filter";
+        }
+    }
+
+    public record FilesOpenOperation(String path, Integer shown) implements DeviceOperation {
+        @Override public String type() {
+            return "files_open";
+        }
+    }
+
+    public record FilesFolderCreateOperation(String parent, String name) implements DeviceOperation {
+        @Override public String type() {
+            return "files_folder_create";
+        }
+    }
+
+    public record PhotosFilterOperation(String text, String kind) implements DeviceOperation {
+        @Override public String type() {
+            return "photos_filter";
+        }
+    }
+
+    public record PhotosOpenOperation(boolean newest, String kind, String id) implements DeviceOperation {
+        @Override public String type() {
+            return "photos_open";
+        }
+    }
+
+    public record NotesFolderCreateOperation(String name) implements DeviceOperation {
+        @Override public String type() {
+            return "notes_folder_create";
+        }
+    }
+
+    public record NotesMoveOperation(String noteId, String title, String folder) implements DeviceOperation {
+        @Override public String type() {
+            return "notes_move";
+        }
+    }
+
+    public record NotesRestoreOperation(String noteId, String title) implements DeviceOperation {
+        @Override public String type() {
+            return "notes_restore";
+        }
+    }
+
+    public record SystemVolumeOperation(String stream, String change, Integer percent) implements DeviceOperation {
+        @Override public String type() {
+            return "system_volume";
+        }
+    }
+
+    public record SystemAppearanceOperation(String theme) implements DeviceOperation {
+        @Override public String type() {
+            return "system_appearance";
+        }
+    }
+
+    public record SystemTextSizeOperation(String change, Integer percent) implements DeviceOperation {
+        @Override public String type() {
+            return "system_text_size";
+        }
+    }
+
+    public record CameraCaptureResult(boolean taken, String mediaId, int width, int height) {
+        public static CameraCaptureResult unavailable() {
+            return new CameraCaptureResult(false, null, 0, 0);
+        }
+    }
+
+    public record PhotosFilterResult(boolean ok, int shown, boolean more) {
+        public static PhotosFilterResult unavailable() {
+            return new PhotosFilterResult(false, 0, false);
+        }
+    }
+
+    public record SystemVolumeResult(boolean ok, String stream, int percent, boolean muted) {
+        public static SystemVolumeResult unavailable(String stream) {
+            return new SystemVolumeResult(false, stream, 0, false);
+        }
+    }
+
+    public record SystemAppearanceResult(boolean ok, String theme) {
+        public static SystemAppearanceResult unavailable() {
+            return new SystemAppearanceResult(false, null);
+        }
+    }
+
+    public record SystemTextSizeResult(boolean ok, int percent) {
+        public static SystemTextSizeResult unavailable() {
+            return new SystemTextSizeResult(false, 0);
         }
     }
 
@@ -740,6 +896,66 @@ public final class AlphaHeadlessDeviceActionClient {
         default boolean searchBrowser(String query, String site) {
             return false;
         }
+
+        default boolean supportsSystemControls() {
+            return false;
+        }
+
+        default CameraCaptureResult capturePhoto(String lens) {
+            return CameraCaptureResult.unavailable();
+        }
+
+        default boolean filterFiles(FilesFilterOperation op) {
+            return false;
+        }
+
+        default boolean openFile(FilesOpenOperation op) {
+            return false;
+        }
+
+        default boolean createFilesFolder(FilesFolderCreateOperation op) {
+            return false;
+        }
+
+        default PhotosFilterResult filterPhotos(PhotosFilterOperation op) {
+            return PhotosFilterResult.unavailable();
+        }
+
+        default boolean openPhoto(PhotosOpenOperation op) {
+            return false;
+        }
+
+        default boolean createNotesFolder(NotesFolderCreateOperation op) {
+            return false;
+        }
+
+        default boolean moveNote(NotesMoveOperation op) {
+            return false;
+        }
+
+        default boolean restoreNote(NotesRestoreOperation op) {
+            return false;
+        }
+
+        default SystemVolumeResult applySystemVolume(SystemVolumeOperation op) {
+            return SystemVolumeResult.unavailable(op.stream());
+        }
+
+        default SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op) {
+            return SystemAppearanceResult.unavailable();
+        }
+
+        default SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op) {
+            return SystemTextSizeResult.unavailable();
+        }
+
+        default ScreenControlOutcome pressScreenControl(String label) {
+            return ScreenControlOutcome.UNAVAILABLE;
+        }
+
+        default ScreenControlOutcome fillScreenControl(String label, String value) {
+            return ScreenControlOutcome.UNAVAILABLE;
+        }
     }
 
     private final KeyProvider keyProvider;
@@ -936,6 +1152,23 @@ public final class AlphaHeadlessDeviceActionClient {
             addIfOffered(negotiated, offered, CAP_BROWSER_OPEN_NEW_TAB_V1);
             addIfOffered(negotiated, offered, CAP_BROWSER_SEARCH_V1);
         }
+        if (actionExecutor.isAppInstalled("camera")) {
+            addIfOffered(negotiated, offered, CAP_CAMERA_CAPTURE_PHOTO_V1);
+            addIfOffered(negotiated, offered, CAP_CAMERA_CAPTURE_LENS_V1);
+        }
+        if (actionExecutor.isAppInstalled("files")) {
+            addIfOffered(negotiated, offered, CAP_FILES_BROWSER_V1);
+        }
+        if (actionExecutor.isAppInstalled("photos")) {
+            addIfOffered(negotiated, offered, CAP_PHOTOS_VIEW_V1);
+            addIfOffered(negotiated, offered, CAP_PHOTOS_VIEW_NEWEST_V1);
+        }
+        if (actionExecutor.isAppInstalled("notes")) {
+            addIfOffered(negotiated, offered, CAP_NOTES_ORGANIZE_V1);
+        }
+        if (actionExecutor.supportsSystemControls()) {
+            addIfOffered(negotiated, offered, CAP_SYSTEM_CONTROLS_V1);
+        }
         return List.copyOf(negotiated);
     }
 
@@ -945,7 +1178,12 @@ public final class AlphaHeadlessDeviceActionClient {
             || actionExecutor.isAppInstalled("phone")
             || actionExecutor.isAppInstalled("contacts")
             || actionExecutor.isAppInstalled("calendar")
-            || actionExecutor.isAppInstalled("browser");
+            || actionExecutor.isAppInstalled("browser")
+            || actionExecutor.isAppInstalled("camera")
+            || actionExecutor.isAppInstalled("files")
+            || actionExecutor.isAppInstalled("photos")
+            || actionExecutor.isAppInstalled("notes")
+            || actionExecutor.supportsSystemControls();
     }
 
     private static void addIfOffered(Set<String> target, Set<String> offered, String capability) {
@@ -1277,6 +1515,20 @@ public final class AlphaHeadlessDeviceActionClient {
             case "calendar_availability" -> parseCalendarAvailabilityOperation(operation);
             case "browser_navigate" -> parseBrowserNavigateOperation(operation);
             case "browser_search" -> parseBrowserSearchOperation(operation);
+            case "camera_capture_photo" -> parseCameraCapturePhotoOperation(operation);
+            case "files_filter" -> parseFilesFilterOperation(operation);
+            case "files_open" -> parseFilesOpenOperation(operation);
+            case "files_folder_create" -> parseFilesFolderCreateOperation(operation);
+            case "photos_filter" -> parsePhotosFilterOperation(operation);
+            case "photos_open" -> parsePhotosOpenOperation(operation);
+            case "notes_folder_create" -> parseNotesFolderCreateOperation(operation);
+            case "notes_move" -> parseNotesMoveOperation(operation);
+            case "notes_restore" -> parseNotesRestoreOperation(operation);
+            case "system_volume" -> parseSystemVolumeOperation(operation);
+            case "system_appearance" -> parseSystemAppearanceOperation(operation);
+            case "system_text_size" -> parseSystemTextSizeOperation(operation);
+            case "screen_press" -> parseScreenPressOperation(operation);
+            case "screen_fill" -> parseScreenFillOperation(operation);
             default -> null;
         };
     }
@@ -1491,6 +1743,166 @@ public final class AlphaHeadlessDeviceActionClient {
         return new BrowserSearchOperation(query, site);
     }
 
+    private static CameraCapturePhotoOperation parseCameraCapturePhotoOperation(JSONObject operation) {
+        String rawLens = optTrimmedString(operation, "lens");
+        if (rawLens == null) return new CameraCapturePhotoOperation(null);
+        String norm = rawLens.toLowerCase(Locale.ROOT);
+        if ("front".equals(norm)) return new CameraCapturePhotoOperation("front");
+        if ("back".equals(norm) || "rear".equals(norm)) return new CameraCapturePhotoOperation("back");
+        return null;
+    }
+
+    private static FilesFilterOperation parseFilesFilterOperation(JSONObject operation) {
+        String text = optTrimmedString(operation, "text");
+        if (text == null) text = optTrimmedString(operation, "query");
+        String kind = optTrimmedString(operation, "kind");
+        String folder = optTrimmedString(operation, "folder");
+        if (folder == null) folder = optTrimmedString(operation, "place");
+        if (text != null && text.length() > 256) return null;
+        if (folder != null && folder.length() > 256) return null;
+        return new FilesFilterOperation(text, kind, folder);
+    }
+
+    private static FilesOpenOperation parseFilesOpenOperation(JSONObject operation) {
+        String path = optTrimmedString(operation, "path");
+        Integer shown = operation.has("shown") && !operation.isNull("shown") ? operation.optInt("shown", -1) : null;
+        if (shown != null && shown <= 0) return null;
+        if (path == null && shown == null) return null;
+        if (path != null && path.length() > 1024) return null;
+        return new FilesOpenOperation(path, shown);
+    }
+
+    private static FilesFolderCreateOperation parseFilesFolderCreateOperation(JSONObject operation) {
+        String name = optTrimmedString(operation, "name");
+        if (name == null || name.length() > 128 || name.contains("/") || name.contains("..")) return null;
+        String parent = optTrimmedString(operation, "parent");
+        if (parent != null && (parent.length() > 512 || parent.contains(".."))) return null;
+        return new FilesFolderCreateOperation(parent, name);
+    }
+
+    private static PhotosFilterOperation parsePhotosFilterOperation(JSONObject operation) {
+        String text = optTrimmedString(operation, "text");
+        String kind = optTrimmedString(operation, "kind");
+        if (kind != null && !"image".equals(kind) && !"video".equals(kind)) return null;
+        if (text != null && text.length() > 256) return null;
+        return new PhotosFilterOperation(text, kind);
+    }
+
+    private static PhotosOpenOperation parsePhotosOpenOperation(JSONObject operation) {
+        boolean newest = operation.optBoolean("newest", false);
+        String kind = optTrimmedString(operation, "kind");
+        if (kind != null && !"image".equals(kind) && !"video".equals(kind)) return null;
+        String id = optTrimmedString(operation, "id");
+        if (!newest && id == null) newest = true;
+        return new PhotosOpenOperation(newest, kind, id);
+    }
+
+    private static NotesFolderCreateOperation parseNotesFolderCreateOperation(JSONObject operation) {
+        String name = optTrimmedString(operation, "name");
+        if (name == null || name.length() > 128) return null;
+        return new NotesFolderCreateOperation(name);
+    }
+
+    private static NotesMoveOperation parseNotesMoveOperation(JSONObject operation) {
+        String noteId = optTrimmedString(operation, "noteId");
+        if (noteId == null) noteId = optTrimmedString(operation, "id");
+        String title = optTrimmedString(operation, "title");
+        String folder = optTrimmedString(operation, "folder");
+        if (noteId == null && title == null) return null;
+        return new NotesMoveOperation(noteId, title, folder);
+    }
+
+    private static NotesRestoreOperation parseNotesRestoreOperation(JSONObject operation) {
+        String noteId = optTrimmedString(operation, "noteId");
+        if (noteId == null) noteId = optTrimmedString(operation, "id");
+        String title = optTrimmedString(operation, "title");
+        if (noteId == null && title == null) return null;
+        return new NotesRestoreOperation(noteId, title);
+    }
+
+    private static SystemVolumeOperation parseSystemVolumeOperation(JSONObject operation) {
+        String stream = optTrimmedString(operation, "stream");
+        if (stream == null) return null;
+        String normStream = stream.toLowerCase(Locale.ROOT);
+        if (!"media".equals(normStream) && !"ring".equals(normStream) && !"alarm".equals(normStream)) return null;
+        String change = optTrimmedString(operation, "change");
+        if (change != null) {
+            change = change.toLowerCase(Locale.ROOT);
+            if (!"up".equals(change) && !"down".equals(change) && !"max".equals(change)
+                && !"mute".equals(change) && !"unmute".equals(change)) return null;
+        }
+        Integer percent = null;
+        if (operation.has("percent") && !operation.isNull("percent")) {
+            int p = operation.optInt("percent", -1);
+            if (p < 0 || p > 100) return null;
+            percent = p;
+        }
+        if (change == null && percent == null) return null;
+        return new SystemVolumeOperation(normStream, change, percent);
+    }
+
+    private static SystemAppearanceOperation parseSystemAppearanceOperation(JSONObject operation) {
+        String theme = optTrimmedString(operation, "theme");
+        if (theme == null) return null;
+        String norm = theme.toLowerCase(Locale.ROOT);
+        if (!"light".equals(norm) && !"dark".equals(norm) && !"system".equals(norm)) return null;
+        return new SystemAppearanceOperation(norm);
+    }
+
+    private static SystemTextSizeOperation parseSystemTextSizeOperation(JSONObject operation) {
+        String change = optTrimmedString(operation, "change");
+        if (change != null) {
+            change = change.toLowerCase(Locale.ROOT);
+            if (!"smaller".equals(change) && !"larger".equals(change)) return null;
+        }
+        Integer percent = null;
+        if (operation.has("percent") && !operation.isNull("percent")) {
+            int p = operation.optInt("percent", -1);
+            if (p < 50 || p > 200) return null;
+            percent = p;
+        }
+        if (change == null && percent == null) return null;
+        return new SystemTextSizeOperation(change, percent);
+    }
+
+    private static ScreenPressOperation parseScreenPressOperation(JSONObject operation) {
+        String label = optTrimmedString(operation, "label");
+        if (label == null || label.length() > 200 || hasDisallowedControlChars(label, false)) {
+            return null;
+        }
+        return new ScreenPressOperation(label);
+    }
+
+    private static ScreenFillOperation parseScreenFillOperation(JSONObject operation) {
+        String label = optTrimmedString(operation, "label");
+        if (label == null || label.length() > 200 || hasDisallowedControlChars(label, false)) {
+            return null;
+        }
+        if (!operation.has("value") || operation.isNull("value")) {
+            return null;
+        }
+        Object rawValue = operation.opt("value");
+        if (!(rawValue instanceof String value) || value.length() > 4000 || hasDisallowedControlChars(value, true)) {
+            return null;
+        }
+        return new ScreenFillOperation(label, value);
+    }
+
+    private static boolean hasDisallowedControlChars(String text, boolean allowNewlineAndTab) {
+        for (int i = 0; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (c == '\u2028' || c == '\u2029' || c == 0x7F) {
+                return true;
+            }
+            if (c < 0x20) {
+                if (!allowNewlineAndTab || (c != '\n' && c != '\t')) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /** Surfaces the mandatory owner-review card for an SMS {@code proposal} and settles only after owner decision. */
     public CompletableFuture<ExecutionOutcome> reviewAndExecuteProposal(
         Rpc rpc,
@@ -1533,7 +1945,14 @@ public final class AlphaHeadlessDeviceActionClient {
             || op instanceof BrowserSearchOperation
             || op instanceof OpenViewOperation
             || op instanceof PhoneKeypadOperation
-            || op instanceof ContactShowOperation) {
+            || op instanceof ContactShowOperation
+            || op instanceof FilesFilterOperation
+            || op instanceof FilesOpenOperation
+            || op instanceof PhotosFilterOperation
+            || op instanceof PhotosOpenOperation
+            || op instanceof SystemVolumeOperation
+            || op instanceof SystemAppearanceOperation
+            || op instanceof SystemTextSizeOperation) {
             return true;
         }
         if (op instanceof SmsComposeOperation sms) {
@@ -1750,6 +2169,75 @@ public final class AlphaHeadlessDeviceActionClient {
                 : "Search " + search.site() + " for: " + search.query();
             return new ReviewPrompt("Search in Browser?", detail, "Search", "Cancel");
         }
+        if (op instanceof CameraCapturePhotoOperation cam) {
+            String detail = cam.lens() == null
+                ? "Open Camera to take a photo."
+                : "Open the " + ("front".equals(cam.lens()) ? "front" : "rear") + " camera to take a photo.";
+            return new ReviewPrompt("Take a photo?", detail, "Take photo", "Cancel");
+        }
+        if (op instanceof FilesFilterOperation filter) {
+            StringBuilder sb = new StringBuilder("Show matching files");
+            if (filter.folder() != null) sb.append(" in ").append(filter.folder());
+            if (filter.kind() != null) sb.append(" (").append(filter.kind()).append(')');
+            if (filter.text() != null) sb.append(": ").append(filter.text());
+            return new ReviewPrompt("Filter Files?", sb.toString(), "Filter", "Cancel");
+        }
+        if (op instanceof FilesOpenOperation open) {
+            String detail = open.path() != null ? open.path() : ("Item " + open.shown() + " in Files");
+            return new ReviewPrompt("Open file?", detail, "Open file", "Cancel");
+        }
+        if (op instanceof FilesFolderCreateOperation folder) {
+            String target = folder.parent() == null ? folder.name() : (folder.parent() + "/" + folder.name());
+            return new ReviewPrompt("Create folder?", target, "Create folder", "Cancel");
+        }
+        if (op instanceof PhotosFilterOperation filter) {
+            String detail = filter.text() != null ? filter.text()
+                : ("video".equals(filter.kind()) ? "Show videos in Photos." : "Show photos in Photos.");
+            return new ReviewPrompt("Filter Photos?", detail, "Show", "Cancel");
+        }
+        if (op instanceof PhotosOpenOperation) {
+            return new ReviewPrompt("Open photo?", "Show the requested item in Photos.", "Open", "Cancel");
+        }
+        if (op instanceof NotesFolderCreateOperation folder) {
+            return new ReviewPrompt("Create Notes folder?", "Folder: " + folder.name(), "Create", "Cancel");
+        }
+        if (op instanceof NotesMoveOperation move) {
+            String dest = move.folder() == null ? "All notes" : move.folder();
+            return new ReviewPrompt("Move note?", "Move note to " + dest + ".", "Move", "Cancel");
+        }
+        if (op instanceof NotesRestoreOperation) {
+            return new ReviewPrompt("Restore note?", "Restore the deleted note in Notes.", "Restore", "Cancel");
+        }
+        if (op instanceof SystemVolumeOperation vol) {
+            String target = vol.percent() != null ? (vol.percent() + "%") : vol.change();
+            return new ReviewPrompt("Change volume?", "Set " + vol.stream() + " volume (" + target + ").", "Apply", "Cancel");
+        }
+        if (op instanceof SystemAppearanceOperation app) {
+            return new ReviewPrompt("Change theme?", "Switch appearance to " + app.theme() + ".", "Apply", "Cancel");
+        }
+        if (op instanceof SystemTextSizeOperation size) {
+            String target = size.percent() != null ? (size.percent() + "%") : size.change();
+            return new ReviewPrompt("Change text size?", "Adjust text size (" + target + ").", "Apply", "Cancel");
+        }
+        if (op instanceof ScreenPressOperation press) {
+            return new ReviewPrompt(
+                "Press on screen?",
+                "Press \"" + press.label() + "\" on the current screen.",
+                "Press",
+                "Cancel"
+            );
+        }
+        if (op instanceof ScreenFillOperation fill) {
+            String preview = fill.value().length() > 80
+                ? fill.value().substring(0, 80) + "..."
+                : fill.value();
+            return new ReviewPrompt(
+                "Fill screen field?",
+                "Enter text into \"" + fill.label() + "\":\n" + preview,
+                "Fill",
+                "Cancel"
+            );
+        }
         CalendarAvailabilityOperation avail = (CalendarAvailabilityOperation) op;
         return new ReviewPrompt(
             "Share calendar availability?",
@@ -1905,8 +2393,157 @@ public final class AlphaHeadlessDeviceActionClient {
             postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
             return ExecutionOutcome.APPLIED;
         }
+        if (op instanceof CameraCapturePhotoOperation cam) {
+            CameraCaptureResult shot = actionExecutor.capturePhoto(cam.lens());
+            if (shot == null || !shot.taken() || shot.mediaId() == null || shot.mediaId().isBlank()
+                || shot.width() <= 0 || shot.height() <= 0) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            JSONObject receipt = new JSONObject()
+                .put("version", 1)
+                .put("kind", "camera_capture_photo")
+                .put("operationId", attemptId)
+                .put("mediaId", shot.mediaId())
+                .put("width", shot.width())
+                .put("height", shot.height())
+                .put("mime", "image/jpeg");
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied", receipt);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof FilesFilterOperation filter) {
+            if (!actionExecutor.filterFiles(filter)) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof FilesOpenOperation open) {
+            if (!actionExecutor.openFile(open)) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof FilesFolderCreateOperation folder) {
+            if (!actionExecutor.createFilesFolder(folder)) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof PhotosFilterOperation filter) {
+            PhotosFilterResult res = actionExecutor.filterPhotos(filter);
+            if (res == null || !res.ok()) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "photos_filter").put("shown", res.shown()).put("more", res.more()));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof PhotosOpenOperation open) {
+            if (!actionExecutor.openPhoto(open)) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "photos_open").put("opened", true));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof NotesFolderCreateOperation folder) {
+            if (!actionExecutor.createNotesFolder(folder)) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof NotesMoveOperation move) {
+            if (!actionExecutor.moveNote(move)) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof NotesRestoreOperation restore) {
+            if (!actionExecutor.restoreNote(restore)) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postNoResultAppliedReceipt(rpc, state, id, digest, attemptId);
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof SystemVolumeOperation vol) {
+            SystemVolumeResult res = actionExecutor.applySystemVolume(vol);
+            if (res == null || !res.ok()) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject()
+                    .put("kind", "system_volume")
+                    .put("stream", res.stream())
+                    .put("percent", res.percent())
+                    .put("muted", res.muted()));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof SystemAppearanceOperation app) {
+            SystemAppearanceResult res = actionExecutor.applySystemAppearance(app);
+            if (res == null || !res.ok()) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "system_appearance").put("theme", res.theme()));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof SystemTextSizeOperation size) {
+            SystemTextSizeResult res = actionExecutor.applySystemTextSize(size);
+            if (res == null || !res.ok()) {
+                postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
+                return ExecutionOutcome.UNAVAILABLE;
+            }
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", "system_text_size").put("percent", res.percent()));
+            return ExecutionOutcome.APPLIED;
+        }
+        if (op instanceof ScreenPressOperation press) {
+            return executeScreenControl(rpc, state, id, digest, attemptId, "screen_press", press.label(),
+                actionExecutor.pressScreenControl(press.label()));
+        }
+        if (op instanceof ScreenFillOperation fill) {
+            return executeScreenControl(rpc, state, id, digest, attemptId, "screen_fill", fill.label(),
+                actionExecutor.fillScreenControl(fill.label(), fill.value()));
+        }
         postNotDispatchedReceipt(rpc, state, id, digest, attemptId);
         return ExecutionOutcome.UNAVAILABLE;
+    }
+
+    private ExecutionOutcome executeScreenControl(
+        Rpc rpc,
+        EnrollmentState state,
+        String id,
+        String digest,
+        String attemptId,
+        String kind,
+        String label,
+        ScreenControlOutcome outcome
+    ) throws Exception {
+        ScreenControlOutcome resolved = outcome == null ? ScreenControlOutcome.UNAVAILABLE : outcome;
+        if (resolved == ScreenControlOutcome.APPLIED) {
+            postResultReceipt(rpc, state, id, digest, attemptId, "applied",
+                new JSONObject().put("kind", kind).put("status", "applied").put("label", label));
+            return ExecutionOutcome.APPLIED;
+        }
+        String status = resolved.name().toLowerCase(Locale.ROOT);
+        postResultReceipt(rpc, state, id, digest, attemptId, "failed",
+            new JSONObject().put("kind", kind).put("status", status).put("label", label));
+        return resolved == ScreenControlOutcome.NOT_FOUND ? ExecutionOutcome.NOT_FOUND : ExecutionOutcome.UNAVAILABLE;
     }
 
     private ExecutionOutcome executeSmsCompose(
@@ -3166,7 +3803,338 @@ public final class AlphaHeadlessDeviceActionClient {
                 }
                 return launchSignedAlphaUri(appContext, "browser", deepUri, payloadJson) != null;
             }
+
+            @Override public boolean supportsSystemControls() {
+                return true;
+            }
+
+            @Override public CameraCaptureResult capturePhoto(String lens) {
+                String uri = buildCameraCaptureUri(lens);
+                String payload = "";
+                try {
+                    JSONObject obj = new JSONObject().put("view", "Camera").put("action", "capture");
+                    if (lens != null && !lens.isBlank()) obj.put("lens", lens);
+                    payload = obj.toString();
+                } catch (JSONException ignored) {
+                }
+                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
+                    launchSignedAlphaUriWithReceipt(appContext, "camera", uri, payload, CAMERA_CAPTURE_TIMEOUT_MS);
+                if (receipt == null || !receipt.switched() || receipt.resultJson() == null) {
+                    return CameraCaptureResult.unavailable();
+                }
+                try {
+                    JSONObject parsed = new JSONObject(receipt.resultJson());
+                    String mediaId = optTrimmedString(parsed, "mediaId");
+                    int width = parsed.optInt("width", 0);
+                    int height = parsed.optInt("height", 0);
+                    if (mediaId == null || width <= 0 || height <= 0) {
+                        return CameraCaptureResult.unavailable();
+                    }
+                    return new CameraCaptureResult(true, mediaId, width, height);
+                } catch (JSONException ignored) {
+                    return CameraCaptureResult.unavailable();
+                }
+            }
+
+            @Override public boolean filterFiles(FilesFilterOperation op) {
+                String uri = buildFilesFilterUri(op);
+                return launchSignedAlphaUri(appContext, "files", uri, "") != null;
+            }
+
+            @Override public boolean openFile(FilesOpenOperation op) {
+                String uri = buildFilesOpenUri(op);
+                return uri != null && launchSignedAlphaUri(appContext, "files", uri, "") != null;
+            }
+
+            @Override public boolean createFilesFolder(FilesFolderCreateOperation op) {
+                String uri = buildFilesFolderCreateUri(op);
+                return launchSignedAlphaUri(appContext, "files", uri, "") != null;
+            }
+
+            @Override public PhotosFilterResult filterPhotos(PhotosFilterOperation op) {
+                String uri = buildPhotosFilterUri(op);
+                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
+                    launchSignedAlphaUriWithReceipt(appContext, "photos", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
+                if (receipt == null || !receipt.switched()) {
+                    return PhotosFilterResult.unavailable();
+                }
+                int shown = 0;
+                if (receipt.resultJson() != null) {
+                    try {
+                        shown = Math.max(0, new JSONObject(receipt.resultJson()).optInt("count", 0));
+                    } catch (JSONException ignored) {
+                    }
+                }
+                return new PhotosFilterResult(true, shown, false);
+            }
+
+            @Override public boolean openPhoto(PhotosOpenOperation op) {
+                String uri = buildPhotosOpenUri(op);
+                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
+                    launchSignedAlphaUriWithReceipt(appContext, "photos", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
+                return receipt != null && receipt.switched();
+            }
+
+            @Override public boolean createNotesFolder(NotesFolderCreateOperation op) {
+                String uri = AlphaIpcContract.SCHEME_ALPHA + "://notes/folder-create?name=" + encodeUriComponent(op.name());
+                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
+                    launchSignedAlphaUriWithReceipt(appContext, "notes", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
+                return receipt != null && receipt.switched();
+            }
+
+            @Override public boolean moveNote(NotesMoveOperation op) {
+                String uri = buildNotesMoveUri(op);
+                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
+                    launchSignedAlphaUriWithReceipt(appContext, "notes", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
+                return receipt != null && receipt.switched();
+            }
+
+            @Override public boolean restoreNote(NotesRestoreOperation op) {
+                String uri = buildNotesRestoreUri(op);
+                AlphaHeadlessViewOpenHandler.ActionOpenReceipt receipt =
+                    launchSignedAlphaUriWithReceipt(appContext, "notes", uri, "", ACTION_RECEIPT_TIMEOUT_MS);
+                return receipt != null && receipt.switched();
+            }
+
+            @Override public SystemVolumeResult applySystemVolume(SystemVolumeOperation op) {
+                return applyAndroidSystemVolume(appContext, op);
+            }
+
+            @Override public SystemAppearanceResult applySystemAppearance(SystemAppearanceOperation op) {
+                return applyAndroidSystemAppearance(appContext, op);
+            }
+
+            @Override public SystemTextSizeResult applySystemTextSize(SystemTextSizeOperation op) {
+                return applyAndroidSystemTextSize(appContext, op);
+            }
+
+            @Override public ScreenControlOutcome pressScreenControl(String label) {
+                AlphaAccessibilityService service = AlphaAccessibilityService.live();
+                if (service == null) return ScreenControlOutcome.UNAVAILABLE;
+                return mapScreenControlOutcome(service.pressControlByLabel(label));
+            }
+
+            @Override public ScreenControlOutcome fillScreenControl(String label, String value) {
+                AlphaAccessibilityService service = AlphaAccessibilityService.live();
+                if (service == null) return ScreenControlOutcome.UNAVAILABLE;
+                return mapScreenControlOutcome(service.fillControlByLabel(label, value));
+            }
         };
+    }
+
+    private static ScreenControlOutcome mapScreenControlOutcome(AlphaAccessibilityService.NamedControlOutcome outcome) {
+        if (outcome == null) return ScreenControlOutcome.UNAVAILABLE;
+        return switch (outcome) {
+            case APPLIED -> ScreenControlOutcome.APPLIED;
+            case NOT_FOUND -> ScreenControlOutcome.NOT_FOUND;
+            case AMBIGUOUS -> ScreenControlOutcome.AMBIGUOUS;
+            case DISABLED -> ScreenControlOutcome.DISABLED;
+            case PROTECTED -> ScreenControlOutcome.PROTECTED;
+            case UNCONFIRMED -> ScreenControlOutcome.UNCONFIRMED;
+            case UNAVAILABLE -> ScreenControlOutcome.UNAVAILABLE;
+        };
+    }
+
+    static String buildCameraCaptureUri(String lens) {
+        String base = AlphaIpcContract.SCHEME_ALPHA + "://camera/capture";
+        return (lens == null || lens.isBlank()) ? base : (base + "?lens=" + encodeUriComponent(lens));
+    }
+
+    static String buildFilesFilterUri(FilesFilterOperation op) {
+        String segment = "recent";
+        if (op.folder() != null) {
+            String f = op.folder().toLowerCase(Locale.ROOT);
+            if (f.contains("download")) segment = "downloads";
+            else if (f.contains("document")) segment = "documents";
+            else if (f.contains("trash")) segment = "trash";
+            else segment = "browse";
+        } else if (op.kind() != null) {
+            String k = op.kind().toLowerCase(Locale.ROOT);
+            if ("pdf".equals(k) || "document".equals(k)) segment = "documents";
+            else if ("image".equals(k)) segment = "images";
+            else if ("video".equals(k)) segment = "videos";
+            else if ("audio".equals(k)) segment = "audio";
+        }
+        List<String> query = new ArrayList<>();
+        if (op.text() != null && !op.text().isBlank()) query.add("q=" + encodeUriComponent(op.text()));
+        if (op.kind() != null && !op.kind().isBlank()) query.add("kind=" + encodeUriComponent(op.kind()));
+        String base = AlphaIpcContract.SCHEME_ALPHA + "://files/" + segment;
+        return query.isEmpty() ? base : (base + "?" + String.join("&", query));
+    }
+
+    static String buildFilesOpenUri(FilesOpenOperation op) {
+        if (op.path() != null && !op.path().isBlank()) {
+            return AlphaIpcContract.SCHEME_ALPHA + "://files/open?path=" + encodeUriComponent(op.path());
+        }
+        if (op.shown() != null && op.shown() > 0) {
+            return AlphaIpcContract.SCHEME_ALPHA + "://files/open?shown=" + op.shown();
+        }
+        return null;
+    }
+
+    static String buildFilesFolderCreateUri(FilesFolderCreateOperation op) {
+        List<String> query = new ArrayList<>();
+        query.add("name=" + encodeUriComponent(op.name()));
+        if (op.parent() != null && !op.parent().isBlank()) query.add("parent=" + encodeUriComponent(op.parent()));
+        return AlphaIpcContract.SCHEME_ALPHA + "://files/mkdir?" + String.join("&", query);
+    }
+
+    static String buildPhotosFilterUri(PhotosFilterOperation op) {
+        String segment = "video".equals(op.kind()) ? "videos" : "all";
+        String base = AlphaIpcContract.SCHEME_ALPHA + "://photos/" + segment;
+        if (op.text() != null && !op.text().isBlank()) {
+            return base + "?q=" + encodeUriComponent(op.text());
+        }
+        return base;
+    }
+
+    static String buildPhotosOpenUri(PhotosOpenOperation op) {
+        if (op.id() != null && !op.id().isBlank()) {
+            return AlphaIpcContract.SCHEME_ALPHA + "://photos/item/" + encodeUriComponent(op.id());
+        }
+        String base = AlphaIpcContract.SCHEME_ALPHA + "://photos/newest";
+        return op.kind() != null ? (base + "?kind=" + encodeUriComponent(op.kind())) : base;
+    }
+
+    static String buildNotesMoveUri(NotesMoveOperation op) {
+        List<String> query = new ArrayList<>();
+        if (op.noteId() != null) query.add("noteId=" + encodeUriComponent(op.noteId()));
+        if (op.title() != null) query.add("title=" + encodeUriComponent(op.title()));
+        if (op.folder() != null) query.add("folder=" + encodeUriComponent(op.folder()));
+        return AlphaIpcContract.SCHEME_ALPHA + "://notes/move?" + String.join("&", query);
+    }
+
+    static String buildNotesRestoreUri(NotesRestoreOperation op) {
+        List<String> query = new ArrayList<>();
+        if (op.noteId() != null) query.add("noteId=" + encodeUriComponent(op.noteId()));
+        if (op.title() != null) query.add("title=" + encodeUriComponent(op.title()));
+        return AlphaIpcContract.SCHEME_ALPHA + "://notes/restore?" + String.join("&", query);
+    }
+
+    private static String encodeUriComponent(String raw) {
+        return URLEncoder.encode(raw == null ? "" : raw, StandardCharsets.UTF_8).replace("+", "%20");
+    }
+
+    private static AlphaHeadlessViewOpenHandler.ActionOpenReceipt launchSignedAlphaUriWithReceipt(
+        Context appContext,
+        String appKey,
+        String deepUri,
+        String payloadJson,
+        long timeoutMs
+    ) {
+        if (appContext == null || appKey == null || deepUri == null || deepUri.isBlank()) return null;
+        AlphaSuitePolicy policy = AlphaSuitePolicyLoader.load(appContext);
+        List<AlphaSuitePolicy.AppRule> candidates = AlphaCorePluginDispatch.resolveLaunchCandidates(policy, appKey);
+        AlphaHeadlessViewOpenHandler.LaunchExecutor launcher =
+            AlphaHeadlessViewOpenHandler.createAndroidExecutor(appContext);
+        for (AlphaSuitePolicy.AppRule rule : candidates) {
+            String pkg = rule.applicationId();
+            if (!launcher.isSignedAlphaInstalled(pkg)) continue;
+            CompletableFuture<AlphaHeadlessViewOpenHandler.ActionOpenReceipt> future = new CompletableFuture<>();
+            if (launcher.launchAgentOpenWithReceipt(pkg, deepUri, UUID.randomUUID().toString(), payloadJson, future::complete)) {
+                launcher.collapseOverlay();
+                try {
+                    return future.get(timeoutMs, TimeUnit.MILLISECONDS);
+                } catch (Exception timedOut) {
+                    return new AlphaHeadlessViewOpenHandler.ActionOpenReceipt(false, null, "Timeout");
+                }
+            }
+        }
+        return null;
+    }
+
+    static SystemVolumeResult applyAndroidSystemVolume(Context appContext, SystemVolumeOperation op) {
+        if (appContext == null || op == null) return SystemVolumeResult.unavailable(op == null ? "media" : op.stream());
+        AudioManager audio = (AudioManager) appContext.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) return SystemVolumeResult.unavailable(op.stream());
+        int streamType = switch (op.stream()) {
+            case "ring" -> AudioManager.STREAM_RING;
+            case "alarm" -> AudioManager.STREAM_ALARM;
+            default -> AudioManager.STREAM_MUSIC;
+        };
+        int max = audio.getStreamMaxVolume(streamType);
+        if (max <= 0) return SystemVolumeResult.unavailable(op.stream());
+        int before = audio.getStreamVolume(streamType);
+        SharedPreferences prefs = appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE);
+        String keptKey = "volume_before_mute_" + op.stream();
+        int target = before;
+        if (op.percent() != null) {
+            target = Math.max(0, Math.min(max, Math.round((op.percent() / 100.0f) * max)));
+        } else if ("max".equals(op.change())) {
+            target = max;
+        } else if ("up".equals(op.change())) {
+            target = Math.min(max, before + Math.max(1, Math.round(max / 8.0f)));
+        } else if ("down".equals(op.change())) {
+            target = Math.max(0, before - Math.max(1, Math.round(max / 8.0f)));
+        } else if ("mute".equals(op.change())) {
+            if (before > 0) prefs.edit().putInt(keptKey, before).apply();
+            target = 0;
+        } else if ("unmute".equals(op.change())) {
+            int kept = prefs.getInt(keptKey, Math.max(1, max / 2));
+            target = Math.max(1, Math.min(max, kept));
+        }
+        try {
+            audio.setStreamVolume(streamType, target, AudioManager.FLAG_SHOW_UI);
+        } catch (SecurityException denied) {
+            return SystemVolumeResult.unavailable(op.stream());
+        }
+        int after = audio.getStreamVolume(streamType);
+        int pct = Math.max(0, Math.min(100, Math.round((after * 100.0f) / max)));
+        boolean muted = after == 0 || audio.isStreamMute(streamType);
+        return new SystemVolumeResult(true, op.stream(), pct, muted);
+    }
+
+    static SystemAppearanceResult applyAndroidSystemAppearance(Context appContext, SystemAppearanceOperation op) {
+        if (appContext == null || op == null) return SystemAppearanceResult.unavailable();
+        int nightMode = switch (op.theme()) {
+            case "light" -> AppCompatDelegate.MODE_NIGHT_NO;
+            case "dark" -> AppCompatDelegate.MODE_NIGHT_YES;
+            default -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
+        };
+        appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putString("appearance_theme", op.theme())
+            .apply();
+        try {
+            AppCompatDelegate.setDefaultNightMode(nightMode);
+        } catch (RuntimeException ignored) {
+        }
+        return new SystemAppearanceResult(true, op.theme());
+    }
+
+    static SystemTextSizeResult applyAndroidSystemTextSize(Context appContext, SystemTextSizeOperation op) {
+        if (appContext == null || op == null) return SystemTextSizeResult.unavailable();
+        SharedPreferences prefs = appContext.getSharedPreferences(SYSTEM_PREFS_NAME, Context.MODE_PRIVATE);
+        int current = prefs.getInt("text_size_percent", 100);
+        int wanted = current;
+        if (op.percent() != null) {
+            int nearest = TEXT_SIZE_STEPS[0];
+            int bestDiff = Math.abs(op.percent() - nearest);
+            for (int step : TEXT_SIZE_STEPS) {
+                int diff = Math.abs(op.percent() - step);
+                if (diff < bestDiff) {
+                    bestDiff = diff;
+                    nearest = step;
+                }
+            }
+            wanted = nearest;
+        } else if ("larger".equals(op.change())) {
+            for (int step : TEXT_SIZE_STEPS) {
+                if (step > current) {
+                    wanted = step;
+                    break;
+                }
+            }
+        } else if ("smaller".equals(op.change())) {
+            for (int i = TEXT_SIZE_STEPS.length - 1; i >= 0; i--) {
+                if (TEXT_SIZE_STEPS[i] < current) {
+                    wanted = TEXT_SIZE_STEPS[i];
+                    break;
+                }
+            }
+        }
+        prefs.edit().putInt("text_size_percent", wanted).apply();
+        return new SystemTextSizeResult(true, wanted);
     }
 
     private static boolean isSignedAlphaAppInstalled(Context appContext, String appKey) {

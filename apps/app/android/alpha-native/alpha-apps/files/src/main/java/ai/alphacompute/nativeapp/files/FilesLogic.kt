@@ -625,20 +625,33 @@ object FilesContextBuilder {
         } else {
             "/files/${state.section.wireId}"
         }
+        val visibleItems = state.visibleEntries.take(15).map { entry ->
+            if (entry.isDirectory) "${entry.name}/" else entry.name
+        }
+        val overflowCount = (state.visibleEntries.size - visibleItems.size).coerceAtLeast(0)
+        val summaryText = if (visibleItems.isEmpty()) {
+            "${state.visibleEntries.size} items in ${state.section.label}"
+        } else {
+            val suffix = if (overflowCount > 0) " (+$overflowCount more)" else ""
+            "${state.visibleEntries.size} items in ${state.section.label}: ${visibleItems.joinToString(", ")}$suffix"
+        }
         return ForegroundContextSnapshot(
             view = "files",
             route = route,
             screen = state.section.wireId,
             focusedEntityId = if (state.section == FilesSection.BROWSE) state.currentDirectoryPath else null,
-            summary = "${state.visibleEntries.size} items in ${state.section.label}",
+            summary = summaryText,
             sensitive = false,
-            metadata = mapOf(
-                "section" to state.section.wireId,
-                "sortField" to state.sortField.wireId,
-                "itemCount" to state.visibleEntries.size.toString(),
-                "searchActive" to state.searchQuery.isNotBlank().toString(),
-                "openDocumentMode" to state.isOpenDocumentMode.toString(),
-            ),
+            metadata = buildMap {
+                put("section", state.section.wireId)
+                put("sortField", state.sortField.wireId)
+                put("itemCount", state.visibleEntries.size.toString())
+                put("searchActive", state.searchQuery.isNotBlank().toString())
+                put("openDocumentMode", state.isOpenDocumentMode.toString())
+                if (visibleItems.isNotEmpty()) {
+                    put("visibleItems", visibleItems.joinToString("\n"))
+                }
+            },
         )
     }
 }
@@ -648,6 +661,8 @@ object FilesAgentOpenHandler {
         store: FilesStore,
         verified: VerifiedAgentOpen,
         onLaunchDocumentScan: () -> Boolean = { false },
+        onOpenEntry: ((FileEntry) -> Boolean)? = null,
+        onCreateFolder: ((String) -> Boolean)? = null,
     ): Boolean {
         val target = verified.parseTarget()
         if (target == null || !AlphaAgentOpenRouter.hostMatchesView(target.host, "files")) {
@@ -665,6 +680,62 @@ object FilesAgentOpenHandler {
                 if (launched) null else AlphaAgentOpenContract.FAIL_NOT_READY,
             )
             return launched
+        }
+        if (first == "open") {
+            val rawPath = target.queryOrPayload("path")
+            val shownIndex = target.queryOrPayload("shown")?.toIntOrNull()
+            val entries = store.uiState.value.visibleEntries
+            val match = when {
+                !rawPath.isNullOrBlank() -> entries.firstOrNull { entry ->
+                    entry.path?.equals(rawPath, ignoreCase = true) == true ||
+                        entry.name.equals(rawPath, ignoreCase = true) ||
+                        entry.displayLocation.equals(rawPath, ignoreCase = true)
+                }
+                shownIndex != null && shownIndex in 1..entries.size -> entries[shownIndex - 1]
+                else -> null
+            }
+            if (match == null) {
+                verified.reply(false, null, "NotFound")
+                return false
+            }
+            val opened = onOpenEntry?.invoke(match) ?: run {
+                store.openInfo(match)
+                true
+            }
+            verified.reply(
+                opened,
+                """{"view":"files","action":"open","name":"${BinderJsonCodec.escape(match.name)}"}""",
+                if (opened) null else AlphaAgentOpenContract.FAIL_NOT_READY,
+            )
+            return opened
+        }
+        if (first == "mkdir") {
+            val folderName = target.queryOrPayload("name")?.trim()
+            if (folderName.isNullOrEmpty() || folderName.contains("/") || folderName.contains("..")) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
+            val rawParent = target.queryOrPayload("parent")?.trim()
+            if (!rawParent.isNullOrEmpty()) {
+                if (rawParent.contains("..")) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                    return false
+                }
+                val root = store.uiState.value.rootPath.trimEnd('/')
+                val resolvedParent = if (rawParent.startsWith("/")) {
+                    rawParent
+                } else {
+                    "$root/${rawParent.trimStart('/')}"
+                }
+                store.navigateToDirectory(resolvedParent)
+            }
+            val created = onCreateFolder?.invoke(folderName) ?: false
+            verified.reply(
+                created,
+                """{"view":"files","action":"mkdir","name":"${BinderJsonCodec.escape(folderName)}"}""",
+                if (created) null else AlphaAgentOpenContract.FAIL_NOT_READY,
+            )
+            return created
         }
         FilesSection.fromWire(first)?.let { section ->
             store.closePreview()

@@ -382,21 +382,44 @@ private fun OgWorkflowsHomeView(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-                    .padding(start = 20.dp, end = 12.dp, top = 8.dp, bottom = 6.dp),
+                    .heightIn(min = 48.dp)
+                    .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Text(
-                    text = "Workflows",
-                    fontFamily = FontFamily.Serif,
-                    fontWeight = FontWeight.Light,
-                    fontSize = 32.sp,
-                    lineHeight = 36.sp,
-                    letterSpacing = (-0.32).sp,
-                    color = palette.foreground,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                )
+                Row(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable(onClick = onOpenFilters)
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = filterHeading,
+                        fontFamily = FontFamily.Default,
+                        fontSize = 19.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = (-0.2).sp,
+                        color = palette.foreground,
+                        maxLines = 1,
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Filter workflows",
+                        tint = palette.foreground,
+                        modifier = Modifier.size(19.dp),
+                    )
+                    Text(
+                        text = itemCount.toString(),
+                        fontSize = 13.sp,
+                        color = palette.mutedForeground,
+                        style = TextStyle(fontFeatureSettings = "tnum"),
+                        modifier = Modifier.padding(start = 4.dp),
+                    )
+                }
+
                 IconButton(
                     onClick = onOpenAdd,
                     modifier = Modifier.size(44.dp),
@@ -417,44 +440,6 @@ private fun OgWorkflowsHomeView(
                         .height(2.dp),
                     color = AlphaElectricBlue,
                     trackColor = Color.Transparent,
-                )
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .padding(horizontal = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .clickable(onClick = onOpenFilters)
-                        .padding(vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Text(
-                        text = filterHeading,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Normal,
-                        color = palette.foreground,
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = "Filter workflows",
-                        tint = palette.foreground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-
-                Text(
-                    text = itemCount.toString(),
-                    fontSize = 13.sp,
-                    color = palette.mutedForeground,
-                    style = TextStyle(fontFeatureSettings = "tnum"),
                 )
             }
 
@@ -800,10 +785,11 @@ private fun OgRoutineDetailView(
                         if (isRoutineSteps) {
                             Text(
                                 text = routine.name,
-                                fontFamily = FontFamily.Serif,
-                                fontWeight = FontWeight.Light,
-                                fontSize = 36.sp,
-                                lineHeight = 40.sp,
+                                fontFamily = FontFamily.Default,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 22.sp,
+                                lineHeight = 28.sp,
+                                letterSpacing = (-0.2).sp,
                                 color = palette.foreground,
                             )
                         }
@@ -1647,9 +1633,10 @@ private fun OgScheduledWorkflowEditorOverlay(
                     ) {
                         Text(
                             text = if (draft.editingTriggerId == null) "New automation" else "Edit automation",
-                            fontFamily = FontFamily.Serif,
-                            fontWeight = FontWeight.Light,
-                            fontSize = 26.sp,
+                            fontFamily = FontFamily.Default,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 19.sp,
+                            letterSpacing = (-0.2).sp,
                             color = palette.foreground,
                             modifier = Modifier.weight(1f),
                         )

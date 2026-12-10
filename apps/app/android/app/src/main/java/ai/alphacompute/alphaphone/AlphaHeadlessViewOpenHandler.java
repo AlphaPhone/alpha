@@ -1,11 +1,13 @@
 package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.headless.AlphaHeadlessLocationProvider;
+import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
 import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
 import ai.alphacompute.alphaphone.ipc.AlphaSuitePolicyLoader;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayController;
 import ai.alphacompute.alphaphone.overlay.AlphaOverlayChatClient;
 import ai.alphacompute.control.AlphaAccessibilityService;
+import ai.alphacompute.control.AlphaControlBridgeClient;
 import ai.alphacompute.control.AlphaControlPolicy;
 import ai.alphacompute.ipc.AlphaIpcContract;
 import ai.alphacompute.ipc.AlphaSuitePolicy;
@@ -27,6 +29,7 @@ import android.os.Bundle;
 import android.os.UserManager;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.KeyEvent;
 import java.io.ByteArrayOutputStream;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -189,9 +192,10 @@ public final class AlphaHeadlessViewOpenHandler {
         String requestKey
     ) {
         public String buildAlphaUri() {
-            String segment = startNavigation ? "navigate" : "place";
+            boolean isSearch = "MAPS_PLACE".equals(action);
+            String segment = startNavigation ? "navigate" : (isSearch ? "search" : "place");
             List<String> params = new ArrayList<>();
-            boolean hasCoords = latitude != null && longitude != null
+            boolean hasCoords = !isSearch && latitude != null && longitude != null
                 && Double.isFinite(latitude) && Double.isFinite(longitude)
                 && latitude >= -90.0 && latitude <= 90.0
                 && longitude >= -180.0 && longitude <= 180.0;
@@ -223,9 +227,11 @@ public final class AlphaHeadlessViewOpenHandler {
 
         public String toPayloadJson() {
             try {
+                boolean isSearch = "MAPS_PLACE".equals(action);
                 JSONObject obj = new JSONObject()
                     .put("view", "Maps")
-                    .put("action", startNavigation ? "navigate" : "place");
+                    .put("action", startNavigation ? "navigate" : (isSearch ? "search" : "place"));
+                if (isSearch && name != null && !name.isBlank()) obj.put("query", name.trim());
                 if (name != null && !name.isBlank()) obj.put("name", name.trim());
                 if (address != null && !address.isBlank()) obj.put("address", address.trim());
                 if (providerPlaceId != null && !providerPlaceId.isBlank()) {
@@ -358,7 +364,13 @@ public final class AlphaHeadlessViewOpenHandler {
         }
         boolean launchPackage(String packageName);
         boolean launchHome();
+        default boolean performBack() {
+            return launchHome();
+        }
         void collapseOverlay();
+        default void collapseOverlayForBrowserPage() {
+            collapseOverlay();
+        }
     }
 
     /** Minimal agent RPC seam for claiming and settling view interactions. */
@@ -516,12 +528,16 @@ public final class AlphaHeadlessViewOpenHandler {
     private static final ConcurrentHashMap<String, AtomicLong> TURN_EPOCHS = new ConcurrentHashMap<>();
 
     private static final Map<String, String> ACTIVE_VIEW_FEED_SUBSCRIPTIONS = new LinkedHashMap<>();
+    private static final long LAST_LAUNCHED_VIEW_WINDOW_MS = 180_000L;
+    private static volatile String lastLaunchedView = "";
+    private static volatile long lastLaunchedViewAtMs;
 
     private AlphaHeadlessViewOpenHandler() {}
 
     private static Map<String, ViewTarget> buildViewTargets() {
         Map<String, ViewTarget> map = new LinkedHashMap<>();
         register(map, new ViewTarget("home", "home", "/", null, true), "home screen", "launcher");
+        register(map, new ViewTarget("back", "back", "/", null, false), "go back", "previous");
         register(map, new ViewTarget("phone", "phone", "/", null, false), "dialer", "keypad");
         register(map, new ViewTarget("messages", "messages", "/", null, false), "sms", "texts");
         register(map, new ViewTarget("contacts", "contacts", "/", null, false), "people");
@@ -719,6 +735,7 @@ public final class AlphaHeadlessViewOpenHandler {
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, policy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
+        JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
         boolean enriched = enrichTurnPayload(
             payload,
             clientId,
@@ -728,7 +745,8 @@ public final class AlphaHeadlessViewOpenHandler {
             locationFix,
             sensitive,
             foregroundView,
-            askBeforeActing
+            askBeforeActing,
+            phoneStatus
         );
         if (clientId != null && CLIENT_ID_PATTERN.matcher(clientId).matches()) {
             bumpTurnEpoch(clientId);
@@ -783,6 +801,33 @@ public final class AlphaHeadlessViewOpenHandler {
         String foregroundView,
         boolean askBeforeActing
     ) {
+        return enrichTurnPayload(
+            payload,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView,
+            askBeforeActing,
+            null
+        );
+    }
+
+    /** Pure overload enriching {@code payload.metadata} with view delivery, timezone, day, location, foreground view, askFirst, and phoneStatus. */
+    public static boolean enrichTurnPayload(
+        JSONObject payload,
+        String clientId,
+        List<String> uiViews,
+        String timeZoneId,
+        String localDay,
+        AlphaHeadlessLocationProvider.LocationFix locationFix,
+        boolean sensitive,
+        String foregroundView,
+        boolean askBeforeActing,
+        JSONObject phoneStatus
+    ) {
         if (payload == null) return false;
         boolean changed = false;
         try {
@@ -822,12 +867,29 @@ public final class AlphaHeadlessViewOpenHandler {
             if (attachLocationAndTimeMetadata(metadata, timeZoneId, localDay, locationFix, sensitive, foregroundView)) {
                 changed = true;
             }
+            if (attachPhoneStatusMetadata(metadata, phoneStatus, sensitive)) {
+                changed = true;
+            }
             if (askBeforeActing && !Boolean.TRUE.equals(metadata.opt("askBeforeActing"))) {
                 metadata.put("askBeforeActing", true);
                 changed = true;
             }
             return changed;
         } catch (JSONException invalid) {
+            return false;
+        }
+    }
+
+    /** Attaches {@code metadata.phoneStatus} only when non-sensitive and not already supplied by caller. */
+    public static boolean attachPhoneStatusMetadata(JSONObject metadata, JSONObject phoneStatus, boolean sensitive) {
+        if (metadata == null || phoneStatus == null || phoneStatus.length() == 0) return false;
+        JSONObject existingObs = metadata.optJSONObject("observation");
+        boolean effectiveSensitive = sensitive || (existingObs != null && existingObs.optBoolean("sensitive", false));
+        if (effectiveSensitive || metadata.has("phoneStatus")) return false;
+        try {
+            metadata.put("phoneStatus", phoneStatus);
+            return true;
+        } catch (JSONException ignored) {
             return false;
         }
     }
@@ -863,7 +925,14 @@ public final class AlphaHeadlessViewOpenHandler {
                 changed = true;
             }
             JSONObject obsLoc = toObservationLocationJson(safeFix);
+            String explicitView = normalizeObservationView(foregroundView);
             if (existingObs != null) {
+                if (explicitView != null
+                    && !OBSERVATION_VIEW_HOME.equals(explicitView)
+                    && OBSERVATION_VIEW_HOME.equals(existingObs.optString("view", ""))) {
+                    existingObs.put("view", explicitView);
+                    changed = true;
+                }
                 if (cleanZone != null && !existingObs.has("timeZone")) {
                     existingObs.put("timeZone", cleanZone);
                     changed = true;
@@ -873,7 +942,6 @@ public final class AlphaHeadlessViewOpenHandler {
                     changed = true;
                 }
             } else {
-                String explicitView = normalizeObservationView(foregroundView);
                 String resolvedView = explicitView != null
                     ? explicitView
                     : resolveForegroundObservationView(metadata, null, null, null, null);
@@ -922,6 +990,7 @@ public final class AlphaHeadlessViewOpenHandler {
             sensitive ? null : AlphaHeadlessLocationProvider.readCurrentLocation(appContext);
         String foregroundView = resolveCurrentForegroundView(appContext, existingMetadata, effectivePolicy);
         boolean askBeforeActing = AlphaOverlayChatClient.queryAskBeforeActingEnabled(appContext);
+        JSONObject phoneStatus = sensitive ? null : AlphaHeadlessPhoneStatus.readPhoneStatusJson(appContext);
         EnrichedTurnBody enriched = enrichTurnBodyBytes(
             method,
             path,
@@ -933,7 +1002,8 @@ public final class AlphaHeadlessViewOpenHandler {
             locationFix,
             sensitive,
             foregroundView,
-            askBeforeActing
+            askBeforeActing,
+            phoneStatus
         );
         String boundClientId = enriched.clientId();
         if (boundClientId != null && CLIENT_ID_PATTERN.matcher(boundClientId).matches()) {
@@ -1003,6 +1073,37 @@ public final class AlphaHeadlessViewOpenHandler {
         String foregroundView,
         boolean askBeforeActing
     ) {
+        return enrichTurnBodyBytes(
+            method,
+            path,
+            body,
+            clientId,
+            uiViews,
+            timeZoneId,
+            localDay,
+            locationFix,
+            sensitive,
+            foregroundView,
+            askBeforeActing,
+            null
+        );
+    }
+
+    /** Pure overload enriching JSON turn bytes with view delivery, timezone, day, location, foreground view, askFirst, and phoneStatus. */
+    public static EnrichedTurnBody enrichTurnBodyBytes(
+        String method,
+        String path,
+        byte[] body,
+        String clientId,
+        List<String> uiViews,
+        String timeZoneId,
+        String localDay,
+        AlphaHeadlessLocationProvider.LocationFix locationFix,
+        boolean sensitive,
+        String foregroundView,
+        boolean askBeforeActing,
+        JSONObject phoneStatus
+    ) {
         if (body == null || body.length == 0 || !isConversationTurnRequest(method, path)) {
             return new EnrichedTurnBody(body, null);
         }
@@ -1010,7 +1111,7 @@ public final class AlphaHeadlessViewOpenHandler {
             JSONObject payload = new JSONObject(new String(body, StandardCharsets.UTF_8));
             JSONObject beforeMeta = payload.optJSONObject("metadata");
             boolean hadViewDelivery = beforeMeta != null && (beforeMeta.has("viewDelivery") || beforeMeta.has("voiceUi"));
-            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView, askBeforeActing)) {
+            if (!enrichTurnPayload(payload, clientId, uiViews, timeZoneId, localDay, locationFix, sensitive, foregroundView, askBeforeActing, phoneStatus)) {
                 return new EnrichedTurnBody(body, null);
             }
             JSONObject afterMeta = payload.optJSONObject("metadata");
@@ -1038,8 +1139,14 @@ public final class AlphaHeadlessViewOpenHandler {
         AlphaSuitePolicy policy
     ) {
         String activeContextJson = null;
+        String registeredView = null;
+        String registeredPackage = null;
+        String appBarPackage = null;
         try {
             activeContextJson = AlphaContextRegistryService.currentActiveContextJson();
+            registeredView = AlphaContextRegistryService.currentForegroundRegisteredView();
+            registeredPackage = AlphaContextRegistryService.currentForegroundRegisteredPackage();
+            appBarPackage = AlphaContextRegistryService.currentForegroundAppBarOwnerPackage();
         } catch (RuntimeException ignored) {
         }
         String a11yPackage = null;
@@ -1050,14 +1157,49 @@ public final class AlphaHeadlessViewOpenHandler {
             }
         } catch (RuntimeException ignored) {
         }
+        String recentCallerPackage = null;
+        try {
+            recentCallerPackage = AlphaAgentBrokerService.currentRecentNativeCallerPackage();
+        } catch (RuntimeException ignored) {
+        }
         String defaultHomePackage = resolveDefaultHomePackage(appContext);
         return resolveForegroundObservationView(
             metadata,
             activeContextJson,
             a11yPackage,
             policy,
-            defaultHomePackage
+            defaultHomePackage,
+            registeredView,
+            registeredPackage,
+            appBarPackage,
+            recentCallerPackage,
+            currentLastLaunchedView()
         );
+    }
+
+    static void recordLaunchedView(String viewId) {
+        String normalized = normalizeObservationView(viewId);
+        if (normalized == null || OBSERVATION_VIEW_HOME.equals(normalized) || "back".equals(normalized)) {
+            clearLastLaunchedView();
+            return;
+        }
+        lastLaunchedView = normalized;
+        lastLaunchedViewAtMs = System.currentTimeMillis();
+    }
+
+    static void clearLastLaunchedView() {
+        lastLaunchedView = "";
+        lastLaunchedViewAtMs = 0L;
+    }
+
+    private static String currentLastLaunchedView() {
+        String view = lastLaunchedView;
+        long at = lastLaunchedViewAtMs;
+        if (view == null || view.isEmpty() || at <= 0L) return null;
+        if ((System.currentTimeMillis() - at) > LAST_LAUNCHED_VIEW_WINDOW_MS) {
+            return null;
+        }
+        return view;
     }
 
     static String resolveForegroundObservationView(
@@ -1066,6 +1208,32 @@ public final class AlphaHeadlessViewOpenHandler {
         String accessibilityForegroundPackage,
         AlphaSuitePolicy policy,
         String defaultHomePackage
+    ) {
+        return resolveForegroundObservationView(
+            metadata,
+            activeContextJson,
+            accessibilityForegroundPackage,
+            policy,
+            defaultHomePackage,
+            null,
+            null,
+            null,
+            null,
+            null
+        );
+    }
+
+    static String resolveForegroundObservationView(
+        JSONObject metadata,
+        String activeContextJson,
+        String accessibilityForegroundPackage,
+        AlphaSuitePolicy policy,
+        String defaultHomePackage,
+        String registeredView,
+        String registeredPackage,
+        String appBarPackage,
+        String recentBrokerCallerPackage,
+        String recentLaunchedView
     ) {
         String overlayPackage = null;
         if (metadata != null) {
@@ -1104,6 +1272,24 @@ public final class AlphaHeadlessViewOpenHandler {
             if (mapped != null) {
                 return mapped;
             }
+        }
+        String normalizedRegistered = normalizeObservationView(registeredView);
+        if (normalizedRegistered != null && !OBSERVATION_VIEW_HOME.equals(normalizedRegistered)) {
+            return normalizedRegistered;
+        }
+        String[] fallbackPackages = new String[] { registeredPackage, appBarPackage, recentBrokerCallerPackage };
+        for (String candidatePkg : fallbackPackages) {
+            String cleanPkg = nonOverlayPackageOrNull(candidatePkg);
+            if (cleanPkg != null) {
+                String mapped = resolveCanonicalViewForPackage(cleanPkg, policy, defaultHomePackage);
+                if (mapped != null && !OBSERVATION_VIEW_HOME.equals(mapped)) {
+                    return mapped;
+                }
+            }
+        }
+        String launched = normalizeObservationView(recentLaunchedView);
+        if (launched != null && !OBSERVATION_VIEW_HOME.equals(launched)) {
+            return launched;
         }
         return OBSERVATION_VIEW_HOME;
     }
@@ -1392,6 +1578,55 @@ public final class AlphaHeadlessViewOpenHandler {
         return matched;
     }
 
+    /** Extracts a {@code MAPS_PLACE} search query handoff to pair with an explicit {@code VIEWS("maps")} open. */
+    static PreparedMapsHandoff extractPreparedMapsPlaceSearch(
+        JSONArray actionResults,
+        String expectedClientId,
+        String turnKey
+    ) {
+        if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
+        String safeTurnKey = turnKey == null ? "" : turnKey.trim();
+        PreparedMapsHandoff matched = null;
+        for (int index = 0; index < actionResults.length(); index++) {
+            JSONObject entry = actionResults.optJSONObject(index);
+            if (entry == null || !"MAPS_PLACE".equals(entry.optString("action", "").trim())) continue;
+            JSONObject data = entry.optJSONObject("data");
+            if (data == null) continue;
+            JSONObject scope = data;
+            if (!scope.has("query") && !scope.has("place") && !scope.has("places")) {
+                JSONObject values = data.optJSONObject("values");
+                if (values != null) scope = values;
+            }
+            String query = blankToNull(scope.optString("query", ""));
+            if (query == null) {
+                JSONObject placeObj = scope.optJSONObject("place");
+                if (placeObj != null) query = blankToNull(placeObj.optString("name", ""));
+            }
+            if (query == null) {
+                JSONArray places = scope.optJSONArray("places");
+                if (places != null && places.length() > 0) {
+                    JSONObject first = places.optJSONObject(0);
+                    if (first != null) query = blankToNull(first.optString("name", ""));
+                }
+            }
+            if (query == null) continue;
+            PreparedMapsHandoff provisional = new PreparedMapsHandoff(
+                "MAPS_PLACE", false, query, null, null, null, null, null, ""
+            );
+            String deepUri = provisional.buildAlphaUri();
+            if (deepUri.isEmpty()) continue;
+            String entryId = scope.optString("requestId", entry.optString("id", "")).trim();
+            String scopeToken = !entryId.isEmpty()
+                ? entryId
+                : (!safeTurnKey.isEmpty() ? safeTurnKey : "epoch-" + currentTurnEpoch(expectedClientId));
+            String requestKey = VIEW_TYPE_MAPS_HANDOFF + "|" + expectedClientId + "|" + scopeToken + "|" + deepUri;
+            matched = new PreparedMapsHandoff(
+                "MAPS_PLACE", false, query, null, null, null, null, null, requestKey
+            );
+        }
+        return matched;
+    }
+
     /** Extracts an unexecuted {@code BROWSER_BACK}, {@code BROWSER_FORWARD}, or {@code BROWSER_RELOAD} action handoff. */
     public static PreparedBrowserCommand extractPreparedBrowserCommand(
         JSONArray actionResults,
@@ -1529,17 +1764,22 @@ public final class AlphaHeadlessViewOpenHandler {
         }
         PreparedMapsHandoff mapsHandoff = extractPreparedMapsHandoff(actionResults, expectedClientId, turnKey);
         if (matched != null) {
-            if ("maps".equals(matched.viewId()) && mapsHandoff != null) {
-                String serialized = mapsHandoff.serialize();
-                if (!serialized.isEmpty()) {
-                    return new PreparedView(
-                        matched.requestId(),
-                        matched.clientId(),
-                        matched.viewId(),
-                        matched.viewType(),
-                        matched.installationId(),
-                        MAPS_HANDOFF_SUBVIEW_PREFIX + serialized
-                    );
+            if ("maps".equals(matched.viewId())) {
+                PreparedMapsHandoff effectiveMaps = mapsHandoff != null
+                    ? mapsHandoff
+                    : extractPreparedMapsPlaceSearch(actionResults, expectedClientId, turnKey);
+                if (effectiveMaps != null) {
+                    String serialized = effectiveMaps.serialize();
+                    if (!serialized.isEmpty()) {
+                        return new PreparedView(
+                            matched.requestId(),
+                            matched.clientId(),
+                            matched.viewId(),
+                            matched.viewType(),
+                            matched.installationId(),
+                            MAPS_HANDOFF_SUBVIEW_PREFIX + serialized
+                        );
+                    }
                 }
             }
             return matched;
@@ -2188,7 +2428,8 @@ public final class AlphaHeadlessViewOpenHandler {
             String pkg = rule.applicationId();
             if (!executor.isSignedAlphaInstalled(pkg)) continue;
             if (executor.launchAgentOpen(pkg, deepUri, null, payloadJson, null)) {
-                executor.collapseOverlay();
+                recordLaunchedView("browser");
+                executor.collapseOverlayForBrowserPage();
                 return true;
             }
         }
@@ -2495,17 +2736,29 @@ public final class AlphaHeadlessViewOpenHandler {
         ViewTarget route = resolveViewRoute(rawViewId);
         if (route == null) return false;
         if (route.home()) {
+            clearLastLaunchedView();
+            AlphaContextRegistryService.clearForegroundRegistered();
+            AlphaAgentBrokerService.clearRecentNativeCaller();
             executor.collapseOverlay();
             return executor.launchHome();
         }
+        if ("back".equals(route.canonicalViewId())) {
+            clearLastLaunchedView();
+            AlphaContextRegistryService.clearForegroundRegistered();
+            AlphaAgentBrokerService.clearRecentNativeCaller();
+            executor.collapseOverlay();
+            return executor.performBack();
+        }
         if (route.systemSettingsAction() != null && !route.systemSettingsAction().isBlank()) {
             if (executor.launchSystemSettings(route.systemSettingsAction())) {
+                recordLaunchedView(route.canonicalViewId());
                 executor.collapseOverlay();
                 return true;
             }
             if (route.fallbackSystemSettingsAction() != null
                 && !route.fallbackSystemSettingsAction().isBlank()
                 && executor.launchSystemSettings(route.fallbackSystemSettingsAction())) {
+                recordLaunchedView(route.canonicalViewId());
                 executor.collapseOverlay();
                 return true;
             }
@@ -2529,6 +2782,7 @@ public final class AlphaHeadlessViewOpenHandler {
             if (OS_SETTINGS_PACKAGE.equals(pkg)) {
                 String settingsRoute = route.settingsRoute() == null ? "hub" : route.settingsRoute();
                 if (executor.launchSettingsRoute(pkg, settingsRoute) || executor.launchPackage(pkg)) {
+                    recordLaunchedView(route.canonicalViewId());
                     executor.collapseOverlay();
                     return true;
                 }
@@ -2544,6 +2798,7 @@ public final class AlphaHeadlessViewOpenHandler {
                     payloadJson,
                     callbackResult == null ? null : callbackResult::complete
                 )) {
+                recordLaunchedView(route.canonicalViewId());
                 executor.collapseOverlay();
                 if (!awaitCallback) {
                     return true;
@@ -2564,6 +2819,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 }
             }
             if (!savedNote && executor.launchPackage(pkg)) {
+                recordLaunchedView(route.canonicalViewId());
                 executor.collapseOverlay();
                 return true;
             }
@@ -2868,10 +3124,39 @@ public final class AlphaHeadlessViewOpenHandler {
                 }
             }
 
+            @Override public boolean performBack() {
+                AlphaAccessibilityService a11y = AlphaAccessibilityService.live();
+                if (a11y != null && a11y.runGlobalAction("back")) {
+                    return true;
+                }
+                AlphaControlBridgeClient bridge = new AlphaControlBridgeClient(appContext);
+                try {
+                    if (bridge.connect(500L) && bridge.supportsInjectEvents()) {
+                        boolean down = bridge.injectKeyEvent(KeyEvent.KEYCODE_BACK, 0, KeyEvent.ACTION_DOWN);
+                        boolean up = bridge.injectKeyEvent(KeyEvent.KEYCODE_BACK, 0, KeyEvent.ACTION_UP);
+                        if (down && up) {
+                            return true;
+                        }
+                    }
+                } catch (RuntimeException ignored) {
+                } finally {
+                    bridge.disconnect();
+                }
+                return launchHome();
+            }
+
             @Override public void collapseOverlay() {
                 if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
                 try {
-                    AlphaFloatingOverlayController.shared(appContext).collapseToPill();
+                    AlphaFloatingOverlayController.shared(appContext).collapseToPillForViewOpen(false);
+                } catch (RuntimeException ignored) {
+                }
+            }
+
+            @Override public void collapseOverlayForBrowserPage() {
+                if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
+                try {
+                    AlphaFloatingOverlayController.shared(appContext).collapseToPillForViewOpen(true);
                 } catch (RuntimeException ignored) {
                 }
             }

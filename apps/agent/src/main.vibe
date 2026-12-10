@@ -260,6 +260,29 @@ const hostServices = [
   "}",
 ]
 
+const disableUndiciHttp2 = [
+  "function disableUndiciHttp2() {",
+  "  try {",
+  '    const key = Symbol.for("undici.globalDispatcher.2")',
+  "    let current = globalThis[key]",
+  '    if (current === undefined && typeof globalThis.fetch === "function") {',
+  "      const ac = new AbortController()",
+  "      ac.abort()",
+  '      Promise.resolve(globalThis.fetch("http://127.0.0.1:1", { signal: ac.signal })).catch(() => undefined)',
+  "      current = globalThis[key]",
+  "    }",
+  '    if (current !== undefined && typeof current.constructor === "function") {',
+  "      const replacement = new current.constructor({ allowH2: false })",
+  "      globalThis[key] = replacement",
+  '      if (typeof current.close === "function") Promise.resolve(current.close()).catch(() => undefined)',
+  "      return true",
+  "    }",
+  "  } catch {}",
+  "  return false",
+  "}",
+  "disableUndiciHttp2()",
+]
+
 /**
  * The pack's entry: eliza's agent command started with each bundled plugin, each hosted package's module, the Alpha product plugin, and the entry's runtime services.
  * The command is imported from agent-host's own CLI module, as eliza's bundle entry does: the package's root also exports the bundle
@@ -283,6 +306,7 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     ] : []),
     ...bundled.map((name, index) => `import * as plugin${index} from ${JSON.stringify(name)}`),
     ...allHosted.map(({ name, module }, index) => `import { ${module} as host${index}${name === product.name ? ", makeNativeNotesCleanup, notesTranscriptionRoutes, withAlphaSignalAndroidBridge, withInboxReads, withNotesAskFirst, withSlackActions" : name === localSpeechModule ? ", localInferenceProvider" : name === slackModuleName ? ", slackPlugin" : name === signalModuleName ? ", signalAccountModuleWith" : ""} } from ${JSON.stringify(name)}`),
+    ...disableUndiciHttp2,
     ...hostServices,
     `const notesCleanup = makeNativeNotesCleanup(${JSON.stringify(nativeNotesCleanup)})`,
     'const earlierVectorPath = join(dirname(fileURLToPath(import.meta.url)), "vector.tar.gz")',

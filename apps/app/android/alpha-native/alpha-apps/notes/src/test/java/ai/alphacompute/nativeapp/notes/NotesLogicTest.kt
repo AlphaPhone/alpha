@@ -1061,4 +1061,59 @@ class NotesLogicTest {
         assertEquals("Trips", editorCtx.metadata["folderName"])
         assertFalse(editorCtx.toBoundedSnapshotJson().contains("Passport"))
     }
+
+    @Test
+    fun agentOpenSupportsFolderCreateMoveRestoreAndTitleLookup() = runTest {
+        val store = createStore(initialSeedNotes = fixtureNotes())
+        val replies = mutableListOf<Pair<Boolean, String?>>()
+
+        val createFolder = VerifiedAgentOpen(
+            uri = "alpha://notes/folder-create?name=Travel",
+            claimId = "og-1",
+            ticket = 1,
+            nonce = "nog-1",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, createFolder))
+        val travelFolder = store.resolveFolderByIdOrName("Travel")
+        assertNotNull(travelFolder)
+        assertEquals(true to null, replies.last())
+
+        val moveNote = VerifiedAgentOpen(
+            uri = "alpha://notes/move?title=Flight%20Checklist&folder=Travel",
+            claimId = "og-2",
+            ticket = 2,
+            nonce = "nog-2",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, moveNote))
+        assertEquals(travelFolder?.id, store.uiState.value.notes.first { it.id == "note-packing" }.folderId)
+
+        val openByTitle = VerifiedAgentOpen(
+            uri = "alpha://notes/open?title=Flight%20Checklist",
+            claimId = "og-3",
+            ticket = 3,
+            nonce = "nog-3",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, openByTitle))
+        assertEquals("note-packing", store.uiState.value.editingNoteId)
+
+        store.deleteNote("note-packing")
+        assertFalse(store.uiState.value.notes.any { it.id == "note-packing" })
+
+        val restoreNote = VerifiedAgentOpen(
+            uri = "alpha://notes/restore?title=Flight%20Checklist",
+            claimId = "og-4",
+            ticket = 4,
+            nonce = "nog-4",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, err -> replies += switched to err },
+        )
+        assertTrue(NotesAgentOpenHandler.apply(store, restoreNote))
+        assertTrue(store.uiState.value.notes.any { it.id == "note-packing" })
+    }
 }

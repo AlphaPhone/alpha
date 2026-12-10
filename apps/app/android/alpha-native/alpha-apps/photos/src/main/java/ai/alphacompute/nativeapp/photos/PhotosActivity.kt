@@ -193,7 +193,20 @@ class PhotosActivity : ScreenActionActivity<PhotosUiState>() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            PhotosAgentOpenHandler.apply(store, verified)
+            val segment = verified.parseTarget()?.firstSegment()?.lowercase(java.util.Locale.ROOT)
+            val needsLibraryLoad = (segment == "newest" || segment == "viewer" || segment == "item") &&
+                store.uiState.value.items.isEmpty() &&
+                store.uiState.value.permissionState != PhotosPermissionState.DENIED
+            if (needsLibraryLoad) {
+                lifecycleScope.launch {
+                    store.setLoadingLibrary(true)
+                    val items = MediaStorePhotosRepository.loadLibrary(applicationContext)
+                    store.replaceItems(items)
+                    PhotosAgentOpenHandler.apply(store, verified)
+                }
+            } else {
+                PhotosAgentOpenHandler.apply(store, verified)
+            }
             return
         }
         when (val parsed = PhotosIntentParser.parse(intent.action, intent.dataString, intent.type)) {

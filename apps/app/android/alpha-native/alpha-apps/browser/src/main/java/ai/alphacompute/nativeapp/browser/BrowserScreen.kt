@@ -1287,9 +1287,10 @@ private fun BrowserTabsOverlay(
             Text(
                 text = countLabel,
                 color = palette.foreground,
-                fontFamily = FontFamily.Serif,
-                fontWeight = FontWeight.Light,
-                fontSize = 24.sp,
+                fontFamily = FontFamily.Default,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 19.sp,
+                letterSpacing = (-0.2).sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
@@ -1935,9 +1936,10 @@ private fun PageErrorOverlay(
         Text(
             text = "Page unavailable",
             color = palette.foreground,
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Light,
-            fontSize = 28.sp,
+            fontFamily = FontFamily.Default,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 20.sp,
+            letterSpacing = (-0.2).sp,
         )
         Spacer(modifier = Modifier.height(10.dp))
         Text(

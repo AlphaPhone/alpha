@@ -1,0 +1,336 @@
+package ai.alphacompute.alphaphone.overlay;
+
+import android.app.Application;
+import android.content.Intent;
+import android.provider.Settings;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.widget.ScrollView;
+import android.widget.TextView;
+
+import org.json.JSONObject;
+import org.junit.Assume;
+import org.junit.Before;
+import org.junit.Test;
+import org.junit.runner.RunWith;
+import org.robolectric.RobolectricTestRunner;
+import org.robolectric.RuntimeEnvironment;
+import org.robolectric.Shadows;
+import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowChoreographer;
+import org.robolectric.shadows.ShadowLooper;
+import org.robolectric.shadows.ShadowSettings;
+
+import java.time.Duration;
+import java.util.List;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+import ai.alphacompute.alphaphone.BuildConfig;
+import ai.alphacompute.alphaphone.R;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertTrue;
+
+@RunWith(RobolectricTestRunner.class)
+@Config(sdk = 34)
+public class AlphaOverlayEightPolishFixesTest {
+    private Application app;
+
+    @Before
+    public void setUp() {
+        app = RuntimeEnvironment.getApplication();
+        Settings.Global.putFloat(app.getContentResolver(), Settings.Global.ANIMATOR_DURATION_SCALE, 0f);
+    }
+
+    private static void settleMainLooper() {
+        ShadowLooper.shadowMainLooper().idleFor(Duration.ofMillis(120));
+        ShadowLooper.shadowMainLooper().runToEndOfTasks();
+    }
+
+    private void runWithExpandedSheet(Consumer<AlphaFloatingOverlayController> scenario) {
+        Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        ShadowChoreographer.setPaused(true);
+        ShadowChoreographer.setFrameDelay(Duration.ofMillis(16));
+        ShadowSettings.setCanDrawOverlays(true);
+        AlphaFloatingOverlayController controller = AlphaFloatingOverlayController.shared(app);
+        try {
+            controller.resetCustomPosition();
+            controller.attachFallbackService(app);
+            settleMainLooper();
+            controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
+            settleMainLooper();
+            controller.expandFromAssist("launcher", "", false);
+            settleMainLooper();
+            scenario.accept(controller);
+        } finally {
+            controller.setImeBottomInsetForTest(0);
+            controller.setBridgeCaptureAvailableForTest(null);
+            controller.setCapturedScreenForTest(null);
+            controller.onAssistantDone("", false);
+            controller.collapseToPill();
+            controller.resetCustomPosition();
+            controller.detachFallbackService(app);
+            settleMainLooper();
+            ShadowSettings.setCanDrawOverlays(false);
+            ShadowChoreographer.reset();
+        }
+    }
+
+    private static View findDescendant(View root, String contentDescription, String textNeedle) {
+        if (root == null) return null;
+        if (contentDescription != null) {
+            CharSequence cd = root.getContentDescription();
+            if (cd != null && contentDescription.contentEquals(cd)) return root;
+        }
+        if (textNeedle != null && root instanceof TextView tv) {
+            CharSequence txt = tv.getText();
+            if (txt != null && txt.toString().contains(textNeedle)) return tv;
+        }
+        if (root instanceof ViewGroup group) {
+            for (int i = 0; i < group.getChildCount(); i++) {
+                View hit = findDescendant(group.getChildAt(i), contentDescription, textNeedle);
+                if (hit != null) return hit;
+            }
+        }
+        return null;
+    }
+
+    @Test
+    public void halfSheetStaysOpenAcrossRecentsAndNonBrowserViewOpensWhileFullAndBrowserCollapse() {
+        runWithExpandedSheet(controller -> {
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertEquals(AlphaOverlaySheetPhysics.SheetDetent.HALF, controller.currentSheetDetent());
+
+            controller.onForegroundWindowChanged("com.android.systemui", "Recents", false, false);
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertTrue(controller.isSystemOverlayHidden());
+
+            controller.onForegroundWindowChanged("ai.alphacompute.native.notes", "Notes", false, false);
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertFalse(controller.isSystemOverlayHidden());
+
+            controller.collapseToPillForViewOpen(false);
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+
+            controller.collapseToPillForViewOpen(true);
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+
+            controller.expandFromAssist("launcher", "", false);
+            settleMainLooper();
+            View expandBtn = controller.debugRootView().findViewById(R.id.alpha_overlay_expand);
+            assertNotNull(expandBtn);
+            expandBtn.performClick();
+            settleMainLooper();
+            assertEquals(AlphaOverlaySheetPhysics.SheetDetent.FULL, controller.currentSheetDetent());
+
+            controller.collapseToPillForViewOpen(false);
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+
+            controller.expandFromAssist("launcher", "", false);
+            settleMainLooper();
+            expandBtn.performClick();
+            settleMainLooper();
+            controller.onForegroundWindowChanged("com.android.systemui", "Recents", false, false);
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+        });
+    }
+
+    @Test
+    public void singleMonochromeShimmerProgressRowMutatesInPlaceWithoutStackedRows() {
+        runWithExpandedSheet(controller -> {
+            controller.beginAssistantTurnForTest();
+            assertEquals("Thinking", controller.activeAssistantBubbleTextForTest());
+            assertTrue(controller.isActiveAssistantShimmerActive());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+
+            controller.onAssistantProgress(
+                "",
+                List.of(
+                    new AlphaOverlayChatClient.StepSummary("Checking notes", "done"),
+                    new AlphaOverlayChatClient.StepSummary("Updating draft", "running")
+                )
+            );
+            settleMainLooper();
+            assertEquals("Updating draft", controller.activeAssistantBubbleTextForTest());
+            assertTrue(controller.isActiveAssistantShimmerActive());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+
+            controller.onAssistantDelta("Draft updated.");
+            settleMainLooper();
+            assertEquals("Draft updated.", controller.activeAssistantBubbleTextForTest());
+            assertFalse(controller.isActiveAssistantShimmerActive());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+        });
+    }
+
+    @Test
+    public void attachButtonRotatesSmoothlyBetweenPlusAndCloseOnToggleAndCollapse() {
+        runWithExpandedSheet(controller -> {
+            View root = controller.debugRootView();
+            View attachBtn = root.findViewById(R.id.alpha_overlay_attach);
+            View attachSheet = root.findViewById(R.id.alpha_overlay_attach_sheet);
+            assertNotNull(attachBtn);
+            assertNotNull(attachSheet);
+            assertEquals(0f, attachBtn.getRotation(), 0.01f);
+            assertEquals("Add attachment", attachBtn.getContentDescription());
+
+            attachBtn.performClick();
+            settleMainLooper();
+            assertEquals(View.VISIBLE, attachSheet.getVisibility());
+            assertEquals(45f, attachBtn.getRotation(), 0.01f);
+            assertEquals("Close attachments", attachBtn.getContentDescription());
+
+            attachBtn.performClick();
+            settleMainLooper();
+            assertEquals(View.GONE, attachSheet.getVisibility());
+            assertEquals(0f, attachBtn.getRotation(), 0.01f);
+            assertEquals("Add attachment", attachBtn.getContentDescription());
+
+            attachBtn.performClick();
+            settleMainLooper();
+            assertEquals(45f, attachBtn.getRotation(), 0.01f);
+
+            controller.collapseToPill();
+            settleMainLooper();
+            assertEquals(0f, attachBtn.getRotation(), 0.01f);
+            assertEquals("Add attachment", attachBtn.getContentDescription());
+        });
+    }
+
+    @Test
+    public void screenshotTileWorksViaBridgeWithoutAccessibilityAndSurfacesSettingsNoticeWhenUnavailable() {
+        runWithExpandedSheet(controller -> {
+            View root = controller.debugRootView();
+            View attachBtn = root.findViewById(R.id.alpha_overlay_attach);
+            View attachSheet = root.findViewById(R.id.alpha_overlay_attach_sheet);
+            View messagesList = ((ViewGroup) root.findViewById(R.id.alpha_overlay_messages)).getChildAt(0);
+            attachBtn.performClick();
+            settleMainLooper();
+
+            View screenshotTile = findDescendant(attachSheet, "Capture screenshot", null);
+            assertNotNull(screenshotTile);
+
+            controller.setSeeScreenEnabledForTest(true);
+            controller.setCapturedScreenForTest(null);
+            controller.setBridgeCaptureAvailableForTest(Boolean.TRUE);
+            settleMainLooper();
+            assertTrue(screenshotTile.isEnabled());
+            assertEquals(1f, screenshotTile.getAlpha(), 0.01f);
+
+            controller.setBridgeCaptureAvailableForTest(Boolean.FALSE);
+            settleMainLooper();
+            assertTrue(screenshotTile.isEnabled());
+            assertTrue(screenshotTile.getAlpha() > 0.7f);
+
+            screenshotTile.performClick();
+            settleMainLooper();
+            View openSettingsPill = findDescendant(messagesList, null, "Open Settings");
+            assertNotNull(openSettingsPill);
+            openSettingsPill.performClick();
+            settleMainLooper();
+            Intent started = Shadows.shadowOf(app).getNextStartedActivity();
+            assertNotNull(started);
+            assertEquals(Settings.ACTION_ACCESSIBILITY_SETTINGS, started.getAction());
+
+            controller.expandFromAssist("launcher", "", false);
+            settleMainLooper();
+            controller.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(
+                "ai.alphacompute.native.browser",
+                "Browser",
+                null,
+                true,
+                false,
+                "Private",
+                1
+            ));
+            controller.setBridgeCaptureAvailableForTest(Boolean.TRUE);
+            settleMainLooper();
+            assertFalse(screenshotTile.isEnabled());
+            assertTrue(screenshotTile.getAlpha() < 0.6f);
+        });
+    }
+
+    @Test
+    public void messagesScrollLockedAndApprovalCardAboveKeyboardRaisesSheetHeight() {
+        runWithExpandedSheet(controller -> {
+            View root = controller.debugRootView();
+            ScrollView messagesScroll = root.findViewById(R.id.alpha_overlay_messages);
+            assertNotNull(messagesScroll);
+
+            int heightBeforeDrag = controller.currentSheetHeightPx();
+            long t = 5000L;
+            MotionEvent down = MotionEvent.obtain(t, t, MotionEvent.ACTION_DOWN, 180f, 200f, 0);
+            MotionEvent move = MotionEvent.obtain(t, t + 16L, MotionEvent.ACTION_MOVE, 180f, 520f, 0);
+            MotionEvent up = MotionEvent.obtain(t, t + 32L, MotionEvent.ACTION_UP, 180f, 640f, 0);
+            messagesScroll.dispatchTouchEvent(down);
+            messagesScroll.dispatchTouchEvent(move);
+            messagesScroll.dispatchTouchEvent(up);
+            down.recycle();
+            move.recycle();
+            up.recycle();
+            settleMainLooper();
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            assertEquals(heightBeforeDrag, controller.currentSheetHeightPx());
+
+            controller.setImeBottomInsetForTest(360);
+            settleMainLooper();
+            int imeHeightWithoutReview = controller.currentSheetHeightPx();
+
+            AtomicReference<Boolean> decision = new AtomicReference<>();
+            controller.onTrackedProposalReview(
+                "review-cal-1",
+                "action",
+                "Open new calendar event draft:",
+                "Team standup tomorrow at 9:00 AM",
+                "Approve",
+                "Cancel",
+                decision::set
+            );
+            settleMainLooper();
+
+            int imeHeightWithReview = controller.currentSheetHeightPx();
+            assertTrue(imeHeightWithReview >= imeHeightWithoutReview);
+            View messagesList = ((ViewGroup) root.findViewById(R.id.alpha_overlay_messages)).getChildAt(0);
+            assertNotNull(findDescendant(messagesList, null, "Open new calendar event draft:"));
+            assertTrue(messagesList.getPaddingTop() >= 8);
+
+            TextView cancelBtn = (TextView) findDescendant(messagesList, null, "Cancel");
+            assertNotNull(cancelBtn);
+            assertFalse(cancelBtn.isFocusable());
+            assertFalse(cancelBtn.isFocusableInTouchMode());
+            assertTrue(cancelBtn.getMinHeight() >= 40);
+            assertTrue(cancelBtn.performClick());
+            settleMainLooper();
+            assertEquals(Boolean.FALSE, decision.get());
+        });
+    }
+
+    @Test
+    public void turnFailureLogSummaryRedactsSecretsAndEmailsWhilePreservingDiagnostics() throws Exception {
+        JSONObject payload = new JSONObject()
+            .put("failureKind", "provider_issue")
+            .put("code", "upstream_502")
+            .put("cloudCode", "cloud_gateway_error")
+            .put("message", "Bearer secretToken123 failed for owner@example.com with api_key=sk-test1234567890abcdef");
+        AlphaOverlayChatClient.TurnError classified = AlphaOverlayChatClient.classifyTurnFailure(payload);
+        String summary = AlphaOverlayChatClient.formatTurnFailureLogSummary("sse-error", 502, payload, classified);
+        assertTrue(summary.contains("source=sse-error"));
+        assertTrue(summary.contains("http=502"));
+        assertTrue(summary.contains("failureKind=provider_issue"));
+        assertTrue(summary.contains("code=upstream_502"));
+        assertTrue(summary.contains("cloudCode=cloud_gateway_error"));
+        assertFalse(summary.contains("secretToken123"));
+        assertFalse(summary.contains("owner@example.com"));
+        assertFalse(summary.contains("sk-test1234567890abcdef"));
+    }
+}

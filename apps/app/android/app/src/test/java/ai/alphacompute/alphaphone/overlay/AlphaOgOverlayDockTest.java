@@ -1785,10 +1785,10 @@ public final class AlphaOgOverlayDockTest {
                 )
             );
             drainFrame();
-            assertEquals("Looking Carson up in your contacts...", controller.activeAssistantBubbleTextForTest());
+            assertEquals("Using Messages", controller.activeAssistantBubbleTextForTest());
             assertTrue(controller.isActiveAssistantShimmerActive());
-            assertEquals(2, controller.activeAssistantProgressRowCountForTest());
-            assertEquals(List.of("Using Contacts", "Using Messages"), controller.activeAssistantProgressLabelsForTest());
+            assertEquals(0, controller.activeAssistantProgressRowCountForTest());
+            assertEquals(List.of(), controller.activeAssistantProgressLabelsForTest());
 
             controller.onAssistantDelta("Sent to Carson.");
             drainFrame();
