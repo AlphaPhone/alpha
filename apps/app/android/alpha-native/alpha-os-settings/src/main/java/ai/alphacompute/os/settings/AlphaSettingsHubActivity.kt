@@ -189,6 +189,7 @@ private fun AlphaSettingsNavApp(
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
+    val crossAppNotificationsState by viewModel.crossAppNotificationsState.collectAsStateWithLifecycle()
     val devicePrivacyState by devicePrivacyController.state.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
     val askBeforeActingEnabled by viewModel.askBeforeActingEnabled.collectAsStateWithLifecycle()
@@ -465,6 +466,9 @@ private fun AlphaSettingsNavApp(
         composable(AlphaSettingsRoute.NOTIFICATIONS) { entry ->
             val listState = rememberLazyListState()
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
+            LaunchedEffect(Unit) {
+                viewModel.refreshCrossAppNotifications()
+            }
             SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 NotificationsScreen(
                     state = state.notifications,
@@ -474,6 +478,12 @@ private fun AlphaSettingsNavApp(
                     onModeChange = viewModel::setNotificationSummaryMode,
                     onAppToggle = viewModel::setAppNotificationSummarize,
                     choices = choices,
+                    crossAppState = crossAppNotificationsState,
+                    onCrossAppCollectionToggle = viewModel::setCrossAppCollectionEnabled,
+                    onCrossAppHistoryToggle = viewModel::setCrossAppHistoryEnabled,
+                    onResumeCrossAppCollection = viewModel::resumeCrossAppCollection,
+                    onClearCrossAppHistory = viewModel::clearCrossAppNotificationHistory,
+                    onOpenNotificationAccess = viewModel::openNotificationAccessSettings,
                 )
             }
         }

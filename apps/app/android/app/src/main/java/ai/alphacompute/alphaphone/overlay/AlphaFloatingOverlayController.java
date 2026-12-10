@@ -644,6 +644,10 @@ public final class AlphaFloatingOverlayController implements
     private ImageButton sheetSearchPrevButton;
     private ImageButton sheetSearchNextButton;
     private ImageButton sheetSearchCloseButton;
+    private LinearLayout sheetHistoryPanel;
+    private TextView sheetHistoryStatus;
+    private LinearLayout sheetHistoryList;
+    private long sheetHistoryGeneration;
     private HorizontalScrollView pendingAttachmentsScroll;
     private LinearLayout pendingAttachmentsRow;
     private LinearLayout quoteEditBar;
@@ -1498,6 +1502,7 @@ public final class AlphaFloatingOverlayController implements
         rememberedSheetShare = 0f;
         clearPendingKeyboardFocus();
         closeSheetSearchBar(false);
+        closeSheetHistoryPanel();
         closeAttachMediaSheet();
         closeExpandedMessageActions();
         dismissReviewCards();
@@ -3264,6 +3269,10 @@ public final class AlphaFloatingOverlayController implements
         sheetSearchPrevButton = null;
         sheetSearchNextButton = null;
         sheetSearchCloseButton = null;
+        sheetHistoryPanel = null;
+        sheetHistoryStatus = null;
+        sheetHistoryList = null;
+        sheetHistoryGeneration++;
         sheetSearchQuery = "";
         sheetSearchMatches.clear();
         sheetSearchMatchIndex = -1;
@@ -4214,6 +4223,15 @@ public final class AlphaFloatingOverlayController implements
         leaseBar = lease;
         leasePromptText = leaseText;
 
+        LinearLayout historyPanel = buildSheetHistoryPanel(hostContext);
+        LinearLayout.LayoutParams historyLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        historyLp.bottomMargin = dp(8);
+        card.addView(historyPanel, historyLp);
+        sheetHistoryPanel = historyPanel;
+
         ScrollView scroll = new ScrollView(hostContext) {
             @Override public boolean onInterceptTouchEvent(MotionEvent ev) {
                 if (ev != null && getParent() != null) {
@@ -4581,6 +4599,7 @@ public final class AlphaFloatingOverlayController implements
     private void openSheetSearchBar() {
         if (sheetSearchBar == null) return;
         closeAttachMediaSheet();
+        closeSheetHistoryPanel();
         closeExpandedMessageActions();
         sheetSearchBar.animate().cancel();
         sheetSearchBar.setVisibility(View.VISIBLE);
@@ -4793,7 +4812,255 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
+
+        LinearLayout chatsRow = new LinearLayout(ctx);
+        chatsRow.setOrientation(LinearLayout.HORIZONTAL);
+        chatsRow.setGravity(Gravity.CENTER_VERTICAL);
+        chatsRow.addView(createAttachTile(ctx, "New chat", "New chat", R.drawable.ic_alpha_lucide_plus,
+            this::startNewChatFromOverlay));
+        chatsRow.addView(createAttachTile(ctx, "Chat history", "History", R.drawable.ic_alpha_lucide_corner_up_left,
+            this::openSheetHistoryPanel));
+        LinearLayout.LayoutParams chatsRowLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        chatsRowLp.topMargin = dp(8);
+        sheet.addView(chatsRow, chatsRowLp);
+
         return sheet;
+    }
+
+    private LinearLayout buildSheetHistoryPanel(Context ctx) {
+        LinearLayout panel = new LinearLayout(ctx);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setContentDescription("Chat history");
+        panel.setPadding(dp(12), dp(10), dp(12), dp(10));
+        panel.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(18)));
+        panel.setVisibility(View.GONE);
+
+        LinearLayout headerRow = new LinearLayout(ctx);
+        headerRow.setOrientation(LinearLayout.HORIZONTAL);
+        headerRow.setGravity(Gravity.CENTER_VERTICAL);
+
+        TextView title = new TextView(ctx);
+        title.setText("Chat history");
+        title.setTextColor(activePalette.ink());
+        title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
+        title.setTypeface(Typeface.DEFAULT_BOLD);
+        headerRow.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView newChatBtn = new TextView(ctx);
+        newChatBtn.setText("New chat");
+        newChatBtn.setContentDescription("Start new chat");
+        newChatBtn.setTextColor(activePalette.onAlphaBlue());
+        newChatBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f);
+        newChatBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        newChatBtn.setPadding(dp(12), dp(6), dp(12), dp(6));
+        newChatBtn.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(14)));
+        newChatBtn.setOnClickListener(view -> startNewChatFromOverlay());
+        LinearLayout.LayoutParams newLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        );
+        newLp.setMarginEnd(dp(8));
+        headerRow.addView(newChatBtn, newLp);
+
+        ImageButton closeBtn = createDockIconButton(
+            ctx,
+            View.NO_ID,
+            "Close chat history",
+            R.drawable.ic_alpha_lucide_x,
+            32
+        );
+        closeBtn.setOnClickListener(view -> closeSheetHistoryPanel());
+        headerRow.addView(closeBtn, new LinearLayout.LayoutParams(dp(32), dp(32)));
+
+        panel.addView(headerRow, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+
+        TextView status = new TextView(ctx);
+        status.setTextColor(activePalette.secondary());
+        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        status.setPadding(0, dp(8), 0, dp(4));
+        status.setVisibility(View.GONE);
+        panel.addView(status, new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        sheetHistoryStatus = status;
+
+        ScrollView scroll = new ScrollView(ctx);
+        scroll.setVerticalScrollBarEnabled(false);
+        scroll.setNestedScrollingEnabled(true);
+        LinearLayout list = new LinearLayout(ctx);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ));
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            dp(190)
+        );
+        scrollLp.topMargin = dp(8);
+        panel.addView(scroll, scrollLp);
+        sheetHistoryList = list;
+
+        return panel;
+    }
+
+    private void openSheetHistoryPanel() {
+        if (sheetHistoryPanel == null) return;
+        closeAttachMediaSheet();
+        closeSheetSearchBar(false);
+        sheetHistoryPanel.setVisibility(View.VISIBLE);
+        if (sheetHistoryList != null) sheetHistoryList.removeAllViews();
+        if (sheetHistoryStatus != null) {
+            sheetHistoryStatus.setText("Loading chats...");
+            sheetHistoryStatus.setVisibility(View.VISIBLE);
+        }
+        long gen = ++sheetHistoryGeneration;
+        chatClient.fetchConversationHistory(
+            items -> mainHandler.post(() -> {
+                if (gen != sheetHistoryGeneration || sheetHistoryPanel == null
+                    || sheetHistoryPanel.getVisibility() != View.VISIBLE) {
+                    return;
+                }
+                renderSheetHistoryItems(items);
+            }),
+            errorMessage -> mainHandler.post(() -> {
+                if (gen != sheetHistoryGeneration || sheetHistoryStatus == null) return;
+                sheetHistoryStatus.setText(errorMessage == null || errorMessage.isBlank()
+                    ? "Could not load chat history." : errorMessage);
+                sheetHistoryStatus.setVisibility(View.VISIBLE);
+            })
+        );
+    }
+
+    private void closeSheetHistoryPanel() {
+        sheetHistoryGeneration++;
+        if (sheetHistoryPanel != null) {
+            sheetHistoryPanel.setVisibility(View.GONE);
+        }
+    }
+
+    private void renderSheetHistoryItems(List<AlphaOverlayChatClient.ConversationSummary> items) {
+        if (sheetHistoryList == null || sheetHistoryStatus == null || sheetHistoryPanel == null) return;
+        sheetHistoryList.removeAllViews();
+        if (items == null || items.isEmpty()) {
+            sheetHistoryStatus.setText("No saved chats yet.");
+            sheetHistoryStatus.setVisibility(View.VISIBLE);
+            return;
+        }
+        sheetHistoryStatus.setVisibility(View.GONE);
+        Context ctx = sheetHistoryPanel.getContext();
+        String activeId = chatClient.activeConversationId();
+        int limit = Math.min(items.size(), 25);
+        for (int i = 0; i < limit; i++) {
+            AlphaOverlayChatClient.ConversationSummary item = items.get(i);
+            boolean current = !activeId.isEmpty() && activeId.equals(item.id());
+            LinearLayout row = new LinearLayout(ctx);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(12), dp(10), dp(12), dp(10));
+            row.setBackground(roundedRect(
+                current ? activePalette.accentTint() : activePalette.surface(),
+                current ? activePalette.alphaBlue() : activePalette.border(),
+                dp(1),
+                dp(12)
+            ));
+            row.setContentDescription("Open chat " + item.title());
+            row.setOnClickListener(view -> selectHistoryConversation(item));
+
+            TextView titleView = new TextView(ctx);
+            titleView.setText(item.title());
+            titleView.setTextColor(activePalette.ink());
+            titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+            titleView.setSingleLine(true);
+            titleView.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            row.addView(titleView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            if (current) {
+                TextView badge = new TextView(ctx);
+                badge.setText("Current");
+                badge.setTextColor(activePalette.accent());
+                badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                badge.setTypeface(Typeface.DEFAULT_BOLD);
+                LinearLayout.LayoutParams badgeLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                );
+                badgeLp.setMarginStart(dp(8));
+                row.addView(badge, badgeLp);
+            }
+
+            LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            );
+            if (i > 0) rowLp.topMargin = dp(6);
+            sheetHistoryList.addView(row, rowLp);
+        }
+    }
+
+    private void startNewChatFromOverlay() {
+        closeAttachMediaSheet();
+        closeSheetSearchBar(false);
+        closeSheetHistoryPanel();
+        clearSheetMessagesForSwitch();
+        chatClient.startNewConversation();
+        updateComposerActionButton();
+        updateSheetComposerMode();
+    }
+
+    private void selectHistoryConversation(AlphaOverlayChatClient.ConversationSummary summary) {
+        if (summary == null) return;
+        long gen = ++sheetHistoryGeneration;
+        if (sheetHistoryStatus != null) {
+            sheetHistoryStatus.setText("Opening chat...");
+            sheetHistoryStatus.setVisibility(View.VISIBLE);
+        }
+        chatClient.openConversation(
+            summary.id(),
+            summary.roomId(),
+            messages -> mainHandler.post(() -> {
+                if (gen != sheetHistoryGeneration) return;
+                closeSheetHistoryPanel();
+                clearSheetMessagesForSwitch();
+                if (messages != null) {
+                    for (AlphaOverlayChatClient.StoredMessage msg : messages) {
+                        appendMessageEntry(msg.user(), msg.text(), false, "", List.of());
+                    }
+                }
+                updateComposerActionButton();
+                updateSheetComposerMode();
+            }),
+            errorMessage -> mainHandler.post(() -> {
+                if (gen != sheetHistoryGeneration || sheetHistoryStatus == null) return;
+                sheetHistoryStatus.setText(errorMessage == null || errorMessage.isBlank()
+                    ? "Could not open conversation." : errorMessage);
+                sheetHistoryStatus.setVisibility(View.VISIBLE);
+            })
+        );
+    }
+
+    private void clearSheetMessagesForSwitch() {
+        uiTurnEpoch.incrementAndGet();
+        closeExpandedMessageActions();
+        clearQuoteAndEditState();
+        clearVoiceInterimBubble();
+        dismissReviewCards();
+        readingAloudMessageId = "";
+        turnInFlight = false;
+        activeAssistantBubble = null;
+        activeAssistantEntry = null;
+        activeTurnDraft = null;
+        messageEntries.clear();
+        if (messagesList != null) {
+            messagesList.removeAllViews();
+        }
     }
 
     private LinearLayout createAttachTile(Context ctx, String contentDesc, String label, int iconRes, Runnable action) {
@@ -5084,6 +5351,9 @@ public final class AlphaFloatingOverlayController implements
         }
         if (leaseBar != null) {
             leaseBar.setTranslationY(clearancePx);
+        }
+        if (sheetHistoryPanel != null) {
+            sheetHistoryPanel.setTranslationY(clearancePx);
         }
         if (messagesScroll != null) {
             messagesScroll.setTranslationY(clearancePx);

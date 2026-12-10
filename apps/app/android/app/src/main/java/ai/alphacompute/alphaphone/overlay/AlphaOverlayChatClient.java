@@ -3986,4 +3986,152 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (value == null || value.length() <= maxChars) return value == null ? "" : value;
         return value.substring(0, maxChars);
     }
+
+    /** Summary row for a saved conversation returned by {@code GET /api/conversations}. */
+    public record ConversationSummary(String id, String roomId, String title, long updatedAtMs) {}
+
+    /** Restored message row returned by {@code GET /api/conversations/:id/messages}. */
+    public record StoredMessage(String id, boolean user, String text, long createdAtMs) {}
+
+    String activeConversationId() {
+        return conversationId;
+    }
+
+    /** Resets conversation state so the next message opens a fresh chat thread. */
+    void startNewConversation() {
+        cancelActiveTurn();
+        clearCachedConversation();
+        handedConversation = "";
+        pendingForkContext = "";
+        freshConversation = true;
+    }
+
+    /** Parses the conversation list payload from {@code GET /api/conversations}, newest first. */
+    static List<ConversationSummary> parseConversationList(JSONObject listing) {
+        if (listing == null) return List.of();
+        JSONArray items = listing.optJSONArray("conversations");
+        if (items == null || items.length() == 0) return List.of();
+        List<ConversationSummary> parsed = new ArrayList<>(items.length());
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject obj = items.optJSONObject(i);
+            if (obj == null) continue;
+            String id = obj.optString("id", "").trim();
+            if (id.isEmpty()) continue;
+            String roomId = obj.optString("roomId", "").trim();
+            String title = obj.optString("title", "").trim();
+            if (title.isEmpty()) title = "Ask Alpha";
+            long updatedAt = updatedAtMillis(obj);
+            if (updatedAt == Long.MIN_VALUE) {
+                updatedAt = parseTimestampMillis(obj.opt("createdAt"));
+            }
+            parsed.add(new ConversationSummary(id, roomId, truncate(title, 120), updatedAt));
+        }
+        parsed.sort((a, b) -> Long.compare(b.updatedAtMs(), a.updatedAtMs()));
+        return List.copyOf(parsed);
+    }
+
+    /** Parses the message history payload from {@code GET /api/conversations/:id/messages}. */
+    static List<StoredMessage> parseConversationMessages(JSONObject payload) {
+        if (payload == null) return List.of();
+        JSONArray items = payload.optJSONArray("messages");
+        if (items == null || items.length() == 0) return List.of();
+        List<StoredMessage> parsed = new ArrayList<>(items.length());
+        for (int i = 0; i < items.length(); i++) {
+            JSONObject obj = items.optJSONObject(i);
+            if (obj == null) continue;
+            String text = firstNonBlank(obj.optString("text", ""), obj.optString("content", "")).trim();
+            if (text.isEmpty()) continue;
+            String role = firstNonBlank(obj.optString("role", ""), obj.optString("sender", "")).trim().toLowerCase(Locale.ROOT);
+            boolean user = "user".equals(role) || "owner".equals(role) || "human".equals(role);
+            String id = obj.optString("id", "").trim();
+            long createdAt = parseTimestampMillis(obj.opt("createdAt"));
+            parsed.add(new StoredMessage(id, user, text, createdAt));
+        }
+        return List.copyOf(parsed);
+    }
+
+    private static long parseTimestampMillis(Object raw) {
+        if (raw instanceof Number number) return number.longValue();
+        if (raw == null) return 0L;
+        String text = String.valueOf(raw).trim();
+        if (text.isEmpty()) return 0L;
+        try {
+            return java.time.Instant.parse(text).toEpochMilli();
+        } catch (java.time.format.DateTimeParseException ignored) {
+            return 0L;
+        }
+    }
+
+    /** Fetches saved conversations from the resident agent via {@code GET /api/conversations}. */
+    void fetchConversationHistory(Consumer<List<ConversationSummary>> onLoaded, Consumer<String> onError) {
+        if (closed.get()) return;
+        worker.execute(() -> {
+            if (closed.get()) return;
+            try {
+                AgentChannel channel = channelSupplier.get();
+                if (channel == null) {
+                    if (onError != null) onError.accept("Alpha is still starting up.");
+                    return;
+                }
+                JSONObject listing = conversationRequest(channel, "GET", null);
+                if (listing == null) {
+                    if (onError != null) onError.accept("Could not load chat history.");
+                    return;
+                }
+                if (onLoaded != null) onLoaded.accept(parseConversationList(listing));
+            } catch (Exception failed) {
+                Log.w(TAG, "Failed to load conversation history: " + failed.getMessage());
+                if (onError != null) onError.accept("Could not load chat history.");
+            }
+        });
+    }
+
+    /** Loads messages for a saved conversation and switches the overlay chat to it. */
+    void openConversation(
+        String targetConversationId,
+        String targetRoomId,
+        Consumer<List<StoredMessage>> onLoaded,
+        Consumer<String> onError
+    ) {
+        if (closed.get()) return;
+        String cleanId = targetConversationId == null ? "" : targetConversationId.trim();
+        if (cleanId.isEmpty()) {
+            if (onError != null) onError.accept("Conversation unavailable.");
+            return;
+        }
+        cancelActiveTurn();
+        worker.execute(() -> {
+            if (closed.get()) return;
+            try {
+                AgentChannel channel = channelSupplier.get();
+                if (channel == null) {
+                    if (onError != null) onError.accept("Alpha is still starting up.");
+                    return;
+                }
+                String encodedId = java.net.URLEncoder.encode(cleanId, StandardCharsets.UTF_8.name())
+                    .replace("+", "%20");
+                AgentChannel.Response response = channel
+                    .request(CallerKind.RENDERER, "GET", "/api/conversations/" + encodedId + "/messages", null)
+                    .get(CONTROL_TIMEOUT_MS, TimeUnit.MILLISECONDS);
+                if (response == null || response.status() < 200 || response.status() >= 300 || response.body() == null) {
+                    if (onError != null) onError.accept("Could not open conversation.");
+                    return;
+                }
+                String raw = new String(response.body(), StandardCharsets.UTF_8);
+                JSONObject payload = raw.isBlank() ? new JSONObject() : new JSONObject(raw);
+                List<StoredMessage> messages = parseConversationMessages(payload);
+                clearCachedConversation();
+                conversationId = cleanId;
+                conversationRoom = targetRoomId == null ? "" : targetRoomId.trim();
+                conversationEpoch = channel.policy().servingEpoch();
+                handedConversation = "";
+                pendingForkContext = "";
+                freshConversation = false;
+                if (onLoaded != null) onLoaded.accept(messages);
+            } catch (Exception failed) {
+                Log.w(TAG, "Failed to open conversation " + cleanId + ": " + failed.getMessage());
+                if (onError != null) onError.accept("Could not open conversation.");
+            }
+        });
+    }
 }
