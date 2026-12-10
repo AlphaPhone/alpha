@@ -192,6 +192,15 @@ describe("agent Signal spec contract", () => {
     for (const check of admittedTargets) {
       expect(gate.admit({ method: check.method, target: check.target, streamed: false, body: undefined }).tag, check.target).toBe("Admitted");
     }
+    for (const target of [
+      "/api/signal/account/chats?limit=1000",
+      "/api/signal/account/history?chat=aci%3Aalice&limit=0",
+      "/api/signal/account/search?query=dinner&cursor=%3Cscript%3E",
+      "/api/signal/account/send-media",
+      "/api/signal/account/media?id=att1",
+    ]) {
+      expect(gate.admit({ method: target.includes("send-media") ? "POST" : "GET", target, streamed: false, body: undefined }).tag, target).not.toBe("Admitted");
+    }
     expect(pageQueries.filter((q) => q.path.startsWith("/api/signal/account/")).length).toBe(11);
   });
 });

@@ -196,15 +196,15 @@
 { "method": "GET", "path": "/api/signal/account/devices" }
 { "method": "POST", "path": "/api/signal/account/devices/link-companion", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/signal/account/devices/unlink", "maxBodyBytes": 512 }
-{ "method": "GET", "path": "/api/signal/account/chats", "query": [{ "key": "filter", "accepts": { "kind": "any" } }, { "key": "query", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/signal/account/chats", "query": [{ "key": "filter", "accepts": { "kind": "any" } }, { "key": "query", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "pattern", "pattern": "[A-Za-z0-9_=+/:.-]{1,256}" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
 { "method": "POST", "path": "/api/signal/account/chats/new", "maxBodyBytes": 1024 }
 { "method": "POST", "path": "/api/signal/account/chats/{id}/pin", "maxBodyBytes": 256 }
 { "method": "POST", "path": "/api/signal/account/chats/{id}/mute", "maxBodyBytes": 256 }
 { "method": "POST", "path": "/api/signal/account/chats/{id}/archive", "maxBodyBytes": 256 }
 { "method": "POST", "path": "/api/signal/account/chats/{id}/request", "maxBodyBytes": 256 }
 { "method": "POST", "path": "/api/signal/account/chats/{id}/disappearing", "maxBodyBytes": 256 }
-{ "method": "GET", "path": "/api/signal/account/history", "query": [{ "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
-{ "method": "GET", "path": "/api/signal/account/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "any" } }, { "key": "limit", "accepts": { "kind": "any" } }] }
+{ "method": "GET", "path": "/api/signal/account/history", "query": [{ "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "pattern", "pattern": "[A-Za-z0-9_=+/:.-]{1,256}" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
+{ "method": "GET", "path": "/api/signal/account/search", "query": [{ "key": "query", "accepts": { "kind": "any" } }, { "key": "chat", "accepts": { "kind": "any" } }, { "key": "cursor", "accepts": { "kind": "pattern", "pattern": "[A-Za-z0-9_=+/:.-]{1,256}" } }, { "key": "limit", "accepts": { "kind": "pattern", "pattern": "[1-9][0-9]{0,2}" } }] }
 { "method": "POST", "path": "/api/signal/account/send", "maxBodyBytes": 16384 }
 { "method": "POST", "path": "/api/signal/account/reply", "maxBodyBytes": 16384 }
 { "method": "POST", "path": "/api/signal/account/react", "maxBodyBytes": 1024 }
