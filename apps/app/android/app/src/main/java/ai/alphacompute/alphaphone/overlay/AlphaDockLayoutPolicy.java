@@ -11,7 +11,8 @@ import java.util.Set;
  * Keeps the Ask Alpha dock horizontally centered at the bottom across Home and apps without
  * automatic app-switch shifting, tucking, or right-edge shoving. Only transitions between the wide
  * bar, centered 3-icon compact pill, or custom user-dragged edge when the user explicitly swipes
- * or drags it (or during active voice/control sessions).
+ * or drags it (or during active voice/control sessions). Swiped down, Ask Alpha is stowed as a small white pill,
+ * lifted clear of an app's own bottom bar or bottom controls so they stay usable.
  */
 final class AlphaDockLayoutPolicy {
     static final String PREFS_NAME = "alpha_overlay_dock_position";
@@ -24,7 +25,7 @@ final class AlphaDockLayoutPolicy {
     static final int CAMERA_TOP_MARGIN_DP = 76;
     static final int DEFAULT_BOTTOM_MARGIN_DP = 8;
     static final int SWIPE_UP_THRESHOLD_DP = 32;
-    static final int SWIPE_DOWN_TUCK_THRESHOLD_DP = 24;
+    static final int SWIPE_DOWN_STOW_THRESHOLD_DP = 24;
     static final float SWIPE_UP_FLICK_DP_PER_SEC = 520f;
     static final float SWIPE_DOWN_FLICK_DP_PER_SEC = 480f;
     static final int DRAG_SLOP_DP = 10;
@@ -78,6 +79,7 @@ final class AlphaDockLayoutPolicy {
         TOP_RIGHT_CAMERA_BUBBLE,
         BOTTOM_NAV_EDGE_PILL,
         COMPACT_CENTER_PILL,
+        STOWED_PILL,
         USER_DRAGGED_EDGE
     }
 
@@ -141,9 +143,9 @@ final class AlphaDockLayoutPolicy {
         String packageName,
         boolean voiceOrControlActive,
         PersistedPosition customPosition,
-        boolean pillTucked
+        boolean stowed
     ) {
-        return resolvePlacement(appMode, packageName, voiceOrControlActive, customPosition, pillTucked, false);
+        return resolvePlacement(appMode, packageName, voiceOrControlActive, customPosition, stowed, false);
     }
 
     static ResolvedPlacement resolvePlacement(
@@ -151,9 +153,20 @@ final class AlphaDockLayoutPolicy {
         String packageName,
         boolean voiceOrControlActive,
         PersistedPosition customPosition,
-        boolean pillTucked,
+        boolean stowed,
         boolean bottomInteractiveControls
     ) {
+        if (stowed && appMode != AlphaFloatingOverlayController.AppMode.CAMERA) {
+            return new ResolvedPlacement(
+                DockPlacement.STOWED_PILL,
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
+                0,
+                bottomInteractiveControls ? BOTTOM_NAV_CLEARANCE_DP : DEFAULT_BOTTOM_MARGIN_DP,
+                false,
+                true,
+                false
+            );
+        }
         if (voiceOrControlActive) {
             return new ResolvedPlacement(
                 DockPlacement.BOTTOM_WIDE_BAR,
@@ -173,17 +186,6 @@ final class AlphaDockLayoutPolicy {
                 Gravity.BOTTOM | horizontalGravity,
                 EDGE_MARGIN_DP,
                 clampedY,
-                false,
-                true,
-                false
-            );
-        }
-        if (pillTucked) {
-            return new ResolvedPlacement(
-                DockPlacement.COMPACT_CENTER_PILL,
-                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL,
-                0,
-                DEFAULT_BOTTOM_MARGIN_DP,
                 false,
                 true,
                 false
@@ -213,7 +215,7 @@ final class AlphaDockLayoutPolicy {
         return deltaY <= -thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.15f;
     }
 
-    static boolean isSwipeDownToTuckPill(float deltaX, float deltaY, float thresholdPx) {
+    static boolean isSwipeDownToStow(float deltaX, float deltaY, float thresholdPx) {
         return deltaY >= thresholdPx && Math.abs(deltaY) > Math.abs(deltaX) * 1.15f;
     }
 
