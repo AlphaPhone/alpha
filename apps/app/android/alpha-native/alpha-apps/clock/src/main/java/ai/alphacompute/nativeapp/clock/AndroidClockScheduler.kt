@@ -13,6 +13,7 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
@@ -69,17 +70,21 @@ class AndroidClockAlertScheduler(context: Context) : ClockAlertScheduler {
     }
 
     override fun cancelAlarm(alarmId: String) {
-        val manager = alarmManager ?: return
-        val existing = buildAlarmPendingIntent(
-            action = ClockAlertContract.ACTION_ALARM_FIRE,
-            id = alarmId,
-            title = "",
-            vibrate = false,
-            flags = PendingIntent.FLAG_NO_CREATE,
-        ) ?: return
-        manager.cancel(existing)
-        existing.cancel()
+        val manager = alarmManager
+        if (manager != null) {
+            buildAlarmPendingIntent(
+                action = ClockAlertContract.ACTION_ALARM_FIRE,
+                id = alarmId,
+                title = "",
+                vibrate = false,
+                flags = PendingIntent.FLAG_NO_CREATE,
+            )?.let { existing ->
+                manager.cancel(existing)
+                existing.cancel()
+            }
+        }
         cancelNotification(appContext, alarmId)
+        ClockRingerController.stopAlertInProcess(alarmId, appContext)
     }
 
     override fun scheduleTimer(timer: TimerRecord) {
@@ -99,17 +104,21 @@ class AndroidClockAlertScheduler(context: Context) : ClockAlertScheduler {
     }
 
     override fun cancelTimer(timerId: String) {
-        val manager = alarmManager ?: return
-        val existing = buildAlarmPendingIntent(
-            action = ClockAlertContract.ACTION_TIMER_FIRE,
-            id = timerId,
-            title = "",
-            vibrate = false,
-            flags = PendingIntent.FLAG_NO_CREATE,
-        ) ?: return
-        manager.cancel(existing)
-        existing.cancel()
+        val manager = alarmManager
+        if (manager != null) {
+            buildAlarmPendingIntent(
+                action = ClockAlertContract.ACTION_TIMER_FIRE,
+                id = timerId,
+                title = "",
+                vibrate = false,
+                flags = PendingIntent.FLAG_NO_CREATE,
+            )?.let { existing ->
+                manager.cancel(existing)
+                existing.cancel()
+            }
+        }
         cancelNotification(appContext, timerId)
+        ClockRingerController.stopAlertInProcess(timerId, appContext)
     }
 
     private fun scheduleExactOrFallback(
@@ -191,31 +200,22 @@ class AndroidClockAlertScheduler(context: Context) : ClockAlertScheduler {
     }
 }
 
-class ClockRingerController(context: Context) {
+enum class ClockVibrationUsage {
+    ALARM,
+}
+
+interface ClockRingerBackend {
+    fun startSound(ringtoneUri: String?)
+    fun stopSound()
+    fun startVibration(pattern: LongArray, repeatIndex: Int, usage: ClockVibrationUsage)
+    fun stopVibration()
+}
+
+private class AndroidClockRingerBackend(context: Context) : ClockRingerBackend {
     private val appContext = context.applicationContext
     private var activeRingtone: Ringtone? = null
-    private var activeAlertId: String? = null
 
-    fun syncRinging(alert: RingingAlert?) {
-        if (alert == null) {
-            stop()
-            return
-        }
-        if (activeAlertId == alert.id) return
-        stop()
-        activeAlertId = alert.id
-        startSound(alert.ringtoneUri)
-        if (alert.vibrate) startVibration()
-    }
-
-    fun stop() {
-        activeAlertId = null
-        runCatching { activeRingtone?.stop() }
-        activeRingtone = null
-        stopVibration()
-    }
-
-    private fun startSound(ringtoneUri: String?) {
+    override fun startSound(ringtoneUri: String?) {
         if (ringtoneUri == "silent") return
         val uri = ringtoneUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
@@ -235,27 +235,146 @@ class ClockRingerController(context: Context) {
         }
     }
 
+    override fun stopSound() {
+        runCatching { activeRingtone?.stop() }
+        activeRingtone = null
+    }
+
     @Suppress("DEPRECATION")
-    private fun startVibration() {
-        val pattern = longArrayOf(0L, 450L, 350L, 450L, 700L)
+    override fun startVibration(pattern: LongArray, repeatIndex: Int, usage: ClockVibrationUsage) {
         runCatching {
-            val vibrator = resolveVibrator() ?: return
-            if (vibrator.hasVibrator()) {
-                vibrator.vibrate(VibrationEffect.createWaveform(pattern, 0))
+            val vibrator = ClockRingerController.resolveVibrator(appContext) ?: return
+            if (!vibrator.hasVibrator()) return
+            val effect = VibrationEffect.createWaveform(pattern, repeatIndex)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val vibrationAttrs = VibrationAttributes.Builder()
+                    .setUsage(
+                        when (usage) {
+                            ClockVibrationUsage.ALARM -> VibrationAttributes.USAGE_ALARM
+                        },
+                    )
+                    .build()
+                vibrator.vibrate(effect, vibrationAttrs)
+            } else {
+                val audioAttrs = AudioAttributes.Builder()
+                    .setUsage(
+                        when (usage) {
+                            ClockVibrationUsage.ALARM -> AudioAttributes.USAGE_ALARM
+                        },
+                    )
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                vibrator.vibrate(effect, audioAttrs)
             }
         }
     }
 
-    private fun stopVibration() {
-        runCatching { resolveVibrator()?.cancel() }
+    override fun stopVibration() {
+        ClockRingerController.cancelSystemVibrator(appContext)
+    }
+}
+
+class ClockRingerController(
+    private val backend: ClockRingerBackend,
+) {
+    constructor(context: Context) : this(AndroidClockRingerBackend(context))
+
+    private var activeAlertId: String? = null
+    private var activeVibrating: Boolean = false
+
+    init {
+        registerController(this)
     }
 
-    @Suppress("DEPRECATION")
-    private fun resolveVibrator(): Vibrator? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            appContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
-        } else {
-            appContext.getSystemService(Vibrator::class.java)
+    val currentAlertId: String?
+        @Synchronized get() = activeAlertId
+
+    val isVibrating: Boolean
+        @Synchronized get() = activeVibrating
+
+    @Synchronized
+    fun syncRinging(alert: RingingAlert?) {
+        if (alert == null) {
+            stop()
+            return
+        }
+        if (activeAlertId == alert.id) return
+        stop()
+        activeAlertId = alert.id
+        backend.startSound(alert.ringtoneUri)
+        if (alert.vibrate) {
+            activeVibrating = true
+            backend.startVibration(ALARM_VIBRATION_PATTERN, 0, ClockVibrationUsage.ALARM)
+        }
+    }
+
+    @Synchronized
+    fun stop() {
+        activeAlertId = null
+        activeVibrating = false
+        backend.stopSound()
+        backend.stopVibration()
+    }
+
+    fun release() {
+        stop()
+        unregisterController(this)
+    }
+
+    companion object {
+        val ALARM_VIBRATION_PATTERN: LongArray = longArrayOf(0L, 450L, 350L, 450L, 700L)
+        private val registryLock = Any()
+        private val activeControllers = LinkedHashSet<ClockRingerController>()
+
+        private fun registerController(controller: ClockRingerController) {
+            synchronized(registryLock) {
+                activeControllers.add(controller)
+            }
+        }
+
+        private fun unregisterController(controller: ClockRingerController) {
+            synchronized(registryLock) {
+                activeControllers.remove(controller)
+            }
+        }
+
+        fun stopAlertInProcess(alertId: String, context: Context? = null) {
+            val snapshot = synchronized(registryLock) { activeControllers.toList() }
+            var otherActive = false
+            for (controller in snapshot) {
+                when (controller.currentAlertId) {
+                    alertId -> controller.stop()
+                    null -> Unit
+                    else -> otherActive = true
+                }
+            }
+            if (!otherActive && context != null) {
+                cancelSystemVibrator(context)
+            }
+        }
+
+        fun stopAllInProcess(context: Context? = null) {
+            val snapshot = synchronized(registryLock) { activeControllers.toList() }
+            for (controller in snapshot) {
+                controller.stop()
+            }
+            if (context != null) {
+                cancelSystemVibrator(context)
+            }
+        }
+
+        internal fun cancelSystemVibrator(context: Context) {
+            runCatching { resolveVibrator(context)?.cancel() }
+        }
+
+        @Suppress("DEPRECATION")
+        internal fun resolveVibrator(context: Context): Vibrator? {
+            val appContext = context.applicationContext
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                appContext.getSystemService(VibratorManager::class.java)?.defaultVibrator
+            } else {
+                appContext.getSystemService(Vibrator::class.java)
+            }
         }
     }
 }
@@ -279,6 +398,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 ClockAlertContract.ACTION_ALARM_FIRE -> {
                     val id = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID) ?: return
                     val alarm = persistence.loadAlarms().firstOrNull { it.id == id } ?: return
+                    if (!shouldFireAlarm(alarm)) {
+                        AndroidClockAlertScheduler.cancelNotification(context, id)
+                        ClockRingerController.stopAlertInProcess(id, context)
+                        return
+                    }
                     persistence.upsertAlarm(alarm.copy(isRinging = true))
                     postRingingNotification(
                         context = context,
@@ -293,8 +417,17 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                 ClockAlertContract.ACTION_TIMER_FIRE -> {
                     val id = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID) ?: return
                     val timer = persistence.loadTimers().firstOrNull { it.id == id } ?: return
+                    if (!shouldFireTimer(timer)) {
+                        AndroidClockAlertScheduler.cancelNotification(context, id)
+                        ClockRingerController.stopAlertInProcess(id, context)
+                        return
+                    }
                     persistence.upsertTimer(
-                        timer.copy(remainingMs = 0L, endEpochMs = 0L, status = TimerStatus.RINGING),
+                        timer.copy(
+                            remainingMs = 0L,
+                            endEpochMs = System.currentTimeMillis(),
+                            status = TimerStatus.RINGING,
+                        ),
                     )
                     postRingingNotification(
                         context = context,
@@ -315,6 +448,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                     } else {
                         store.dismissAlarm(id)
                     }
+                    ClockRingerController.stopAlertInProcess(id, context)
                     AndroidClockAlertScheduler.cancelNotification(context, id)
                 }
 
@@ -322,6 +456,7 @@ class ClockAlarmReceiver : BroadcastReceiver() {
                     val id = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID) ?: return
                     val store = ClockStore(persistence = persistence, scheduler = scheduler)
                     store.snoozeAlarm(id)
+                    ClockRingerController.stopAlertInProcess(id, context)
                     AndroidClockAlertScheduler.cancelNotification(context, id)
                 }
             }
@@ -426,5 +561,11 @@ class ClockAlarmReceiver : BroadcastReceiver() {
         runCatching {
             nm.notify(AndroidClockAlertScheduler.notificationIdFor(id), builder.build())
         }
+    }
+
+    companion object {
+        internal fun shouldFireAlarm(alarm: AlarmRecord?): Boolean = alarm != null && alarm.enabled
+
+        internal fun shouldFireTimer(timer: TimerRecord?): Boolean = timer != null && timer.status == TimerStatus.RUNNING
     }
 }

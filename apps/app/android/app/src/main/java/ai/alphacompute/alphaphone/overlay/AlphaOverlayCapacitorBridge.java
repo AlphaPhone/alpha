@@ -428,12 +428,11 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
         ScreenAttachment attachment = screenAttachment;
         if (attachment == null || attachment.session() != session) return;
         screenAttachment = null;
-        if (BuildConfig.ALPHA_CORE_HEADLESS) stopCoreScreen();
         speechHost.onOverlayHide();
     }
 
     void startCoreScreen(AlphaVoiceInteractionSession session, AlphaCoreScreenTurn turn) {
-        if (closed || !turn.current() || !session.nativeScreen().foregroundAvailable()) {
+        if (closed || !turn.onScreen() || !session.nativeScreen().foregroundAvailable()) {
             turn.end(AlphaCoreScreenTurn.End.UNAVAILABLE, "");
             return;
         }
@@ -632,7 +631,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
                 } else {
                     turn.prepared(null);
                     attachment.session().nativeScreen().prepare(options.optString("lease"), options.optString("label"), turn::yieldFocus, preview -> {
-                        if (preview == null || !turn.current() || attachment != screenAttachment) {
+                        if (preview == null || !turn.onScreen() || attachment != screenAttachment) {
                             resolveCall(callId, new JSONObject());
                             return;
                         }
@@ -1167,7 +1166,7 @@ final class AlphaOverlayCapacitorBridge implements AutoCloseable {
 
     private boolean sameAssistant(ScreenAttachment attachment) {
         return !closed && attachment != null && attachment == screenAttachment
-            && (BuildConfig.ALPHA_CORE_HEADLESS ? coreScreenTurn != null && coreScreenTurn.current()
+            && (BuildConfig.ALPHA_CORE_HEADLESS ? coreScreenTurn != null && coreScreenTurn.onScreen()
                 : AlphaOverlayHostPlugin.currentHost() == attachment.session());
     }
 

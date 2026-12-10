@@ -158,7 +158,6 @@ public final class AlphaVoiceInteractionSessionService extends VoiceInteractionS
         }
 
         void onSessionHide(AlphaVoiceInteractionSession session) {
-            if (pendingCoreRequest != null && pendingCoreRequest.session() == session) retireCoreRequest(pendingCoreRequest);
             AlphaOverlayCapacitorBridge bridge = capacitorBridge;
             if (bridge != null) {
                 bridge.onSessionHide(session);

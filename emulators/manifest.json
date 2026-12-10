@@ -203,6 +203,19 @@
       "notes": "BYOK OpenRouter OpenAI-compatible chat completions preset covered structurally by the local OpenAI-compatible provider routes. Unverified against live OpenRouter API."
     },
     {
+      "service": "parallel",
+      "kind": "http",
+      "provider": "vibestack-custom",
+      "baseUrlEnv": "",
+      "docsUrl": "https://docs.parallel.ai/integrations/mcp/search-mcp",
+      "files": [
+        "apps/agent/test/fakes/parallel-search.ts"
+      ],
+      "status": "unverified",
+      "contractHash": "16b638693f87a1aba0d9dbdadccc3e89a21bbf3690f51b9551c3a1f82ecaa96d",
+      "notes": "Loopback Parallel Search MCP emulator (POST /mcp, JSON-RPC tools/call web_search answered as server-sent events) that @elizaos/plugin-web-search webSearchEdgePlugin calls at its fixed https://mcp.parallel.ai origin; the journey routes that origin to loopback through the fake fetch, which refuses any other origin. Scripted HTTP status (outage, 429 with Retry-After), malformed-body, unsafe-URL (loopback, credentialed, link-local) and dropped-connection faults for WEB_SEARCH tests. Pending a live capture."
+    },
+    {
       "service": "slack",
       "kind": "http",
       "provider": "vibestack-custom",

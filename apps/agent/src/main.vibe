@@ -107,6 +107,8 @@ const telegramModuleName = "@elizaos/plugin-telegram"
 const workflowPluginName = "@elizaos/plugin-workflow"
 /** The bundled plugin whose Inbox read the entry configures for this phone. */
 const inboxPluginName = "@elizaos/plugin-inbox"
+/** The bundled web search plugin whose credential-free edge export the entry loads. */
+const webSearchPluginName = "@elizaos/plugin-web-search"
 const hostedExports: Readonly<Record<string, string>> = {
   "@elizaos/plugin-notes": "notesModuleWith",
   [walletModuleName]: "walletModule",
@@ -310,7 +312,9 @@ export function entrySource(bundled: readonly string[], hosted: readonly { name:
     "  runtimeServices,",
     "  bundled: [",
     ...bundled.map((name, index) => {
-      const plugin = `plugin${index}.default ?? plugin${index}.plugin`
+      const plugin = name === webSearchPluginName
+        ? `{ ...plugin${index}.webSearchEdgePlugin, name: ${JSON.stringify(webSearchPluginName)} }`
+        : `plugin${index}.default ?? plugin${index}.plugin`
       const wrapped = name === workflowPluginName ? `startedLater(${plugin})`
         : name === inboxPluginName ? `withInboxReads(${plugin})` : plugin
       return `    { packageName: ${JSON.stringify(name)}, plugin: ${wrapped} },`
