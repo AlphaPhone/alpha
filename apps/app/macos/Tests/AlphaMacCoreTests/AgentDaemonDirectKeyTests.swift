@@ -240,11 +240,10 @@ final class AgentDaemonDirectKeyTests: XCTestCase {
         let unbundledLeaks = emittedAllowed.filter { !manifestActions.contains($0) }
         XCTAssertEqual(unbundledLeaks, [], "Launch document leaked unbundled actions: \(unbundledLeaks)")
 
-        // All 13 unbundled desktop-only actions must be filtered out when not in dist/bundle/manifest.json.
         let unbundledDesktopActions = [
             "COMPUTER_USE", "WINDOW", "CLIPBOARD", "COMPUTER_USE_AGENT",
             "READ", "WRITE", "EDIT", "FILE", "SHELL", "WORKTREE",
-            "WEB_FETCH", "WEB_SEARCH", "PTY_SESSION",
+            "WEB_FETCH", "PTY_SESSION",
         ]
         for action in unbundledDesktopActions {
             XCTAssertFalse(emittedAllowed.contains(action), "Expected unbundled action \(action) to be filtered out")
@@ -263,7 +262,7 @@ final class AgentDaemonDirectKeyTests: XCTestCase {
             "NOTES_CREATE", "NOTES_LIST", "CLOCK_ALARM", "CLOCK_TIMER", "CLOCK_WORLD",
             "REMINDERS_MANAGE", "CALENDAR", "INBOX_READ", "INBOX_COMPOSE_EMAIL",
             "MAPS_PLACE", "BROWSER", "BROWSER_OPEN", "WORKFLOW", "WALLET",
-            "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT",
+            "DEVICE_CONTROL", "MEMORY_GRAPH", "SAFARI_COPILOT", "WEB_SEARCH",
         ] {
             XCTAssertTrue(emittedAllowed.contains(expectedBundled), "Expected bundled action \(expectedBundled) to be kept")
         }

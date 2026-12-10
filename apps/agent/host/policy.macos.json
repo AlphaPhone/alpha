@@ -20,9 +20,9 @@
       "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_REACT_MESSAGE",
       "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
       "SIGNAL_VERIFY_SAFETY_NUMBER", "SIGNAL_MANAGE_DEVICES",
-      "CONTACTS_SEARCH", "WEATHER_LOOKUP",
+      "CONTACTS_SEARCH", "WEATHER_LOOKUP", "WEB_SEARCH",
       "COMPUTER_USE", "WINDOW", "CLIPBOARD", "COMPUTER_USE_AGENT",
-      "READ", "WRITE", "EDIT", "FILE", "SHELL", "WORKTREE", "WEB_FETCH", "WEB_SEARCH",
+      "READ", "WRITE", "EDIT", "FILE", "SHELL", "WORKTREE", "WEB_FETCH",
       "PTY_SESSION"
     ],
     "refused": {
@@ -42,7 +42,7 @@
     "load": [
       "@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes",
       "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser",
-      "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-computeruse",
+      "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-web-search", "@elizaos/plugin-computeruse",
       "@elizaos/plugin-coding-tools", "@elizaos/plugin-pty",
       "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications",
       "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface"
