@@ -557,6 +557,23 @@ object PhotosAgentOpenHandler {
                 }
                 store.openViewer(match.uriString)
             }
+            "newest" -> {
+                val kindFilter = target.queryOrPayload("kind")?.lowercase(Locale.ROOT)
+                val match = store.uiState.value.items
+                    .filter { item ->
+                        when (kindFilter) {
+                            "image" -> item.kind == MediaKind.IMAGE
+                            "video" -> item.kind == MediaKind.VIDEO
+                            else -> true
+                        }
+                    }
+                    .maxByOrNull { it.dateTakenMs }
+                if (match == null) {
+                    verified.reply(false, null, "NotFound")
+                    return false
+                }
+                store.openViewer(match.uriString)
+            }
         }
         target.queryOrPayload("search", "q")?.let { q ->
             store.closeViewer()

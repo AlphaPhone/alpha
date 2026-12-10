@@ -228,4 +228,44 @@ class PhotosLogicTest {
         assertEquals(true, actions.perform("caller", store.uiState.value, closeBtn.id, ScreenInput.Press))
         assertNull(store.uiState.value.activeViewerUri)
     }
+
+    @Test
+    fun agentOpenNewestOpensLatestMatchingMediaKind() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+
+        val newestVideo = VerifiedAgentOpen(
+            uri = "alpha://photos/newest?kind=video",
+            claimId = "p-new-vid",
+            ticket = 1,
+            nonce = "n-p-vid",
+            payload = null,
+        )
+        assertTrue(PhotosAgentOpenHandler.apply(store, newestVideo))
+        assertEquals(MediaKind.VIDEO, store.uiState.value.activeViewerItem?.kind)
+
+        val newestImage = VerifiedAgentOpen(
+            uri = "alpha://photos/newest?kind=image",
+            claimId = "p-new-img",
+            ticket = 2,
+            nonce = "n-p-img",
+            payload = null,
+        )
+        assertTrue(PhotosAgentOpenHandler.apply(store, newestImage))
+        assertEquals(MediaKind.IMAGE, store.uiState.value.activeViewerItem?.kind)
+
+        val emptyStore = PhotosStore()
+        var notFoundErr: String? = null
+        val missingNewest = VerifiedAgentOpen(
+            uri = "alpha://photos/newest",
+            claimId = "p-new-empty",
+            ticket = 3,
+            nonce = "n-p-empty",
+            payload = null,
+            replySink = { _, _, _, err -> notFoundErr = err },
+        )
+        assertFalse(PhotosAgentOpenHandler.apply(emptyStore, missingNewest))
+        assertEquals("NotFound", notFoundErr)
+    }
 }

@@ -2,6 +2,7 @@ package ai.alphacompute.nativeapp.files
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
+import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
@@ -269,7 +270,19 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            if (FilesAgentOpenHandler.apply(store, verified, onLaunchDocumentScan = ::launchDocumentScanner)) {
+            val segment = verified.parseTarget()?.firstSegment()?.lowercase(java.util.Locale.ROOT)
+            if (segment == "open" && store.uiState.value.entries.isEmpty()) {
+                val state = store.uiState.value
+                lifecycleScope.launch {
+                    val entries = AndroidFilesRepository.loadSection(
+                        context = applicationContext,
+                        section = state.section,
+                        directoryPath = state.currentDirectoryPath,
+                    )
+                    store.replaceEntries(entries)
+                    applyFilesAgentOpen(verified)
+                }
+            } else if (applyFilesAgentOpen(verified)) {
                 refreshActiveListing()
             }
             return
@@ -284,6 +297,22 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
             }
             null -> Unit
         }
+    }
+
+    private fun applyFilesAgentOpen(verified: VerifiedAgentOpen): Boolean {
+        return FilesAgentOpenHandler.apply(
+            store = store,
+            verified = verified,
+            onLaunchDocumentScan = ::launchDocumentScanner,
+            onOpenEntry = { entry ->
+                handleEntryClick(entry)
+                true
+            },
+            onCreateFolder = { name ->
+                performCreateFolder(name)
+                true
+            },
+        )
     }
 
     private fun openUriInFiles(uri: Uri, fallbackMimeType: String?) {
