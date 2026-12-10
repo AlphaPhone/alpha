@@ -2797,8 +2797,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(overlayConfig).toContain('package="com.android.internal.systemui.navbar.threebutton" mutable="true" enabled="false"');
     expect(partnerLayout).not.toContain("xmlns:launcher");
     expect((partnerLayout.match(/container="-101"/g) ?? []).length).toBe(5);
-    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(18);
-    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(5);
+    expect((partnerLayout.match(/<favorite\b/g) ?? []).length).toBe(20);
+    expect((partnerLayout.match(/<appwidget\b/g) ?? []).length).toBe(4);
     expect(partnerLayout).toContain('className="ai.alphacompute.alphaphone.widget.AlphaDayWidgetProvider"');
     expect(partnerLayout).not.toContain("AlphaSearchWidgetProvider");
     expect(launcherOverlayConfig).toContain('<bool name="config_alpha_qsb_ask_bar">false</bool>');
