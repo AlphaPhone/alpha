@@ -1481,7 +1481,9 @@ public final class AlphaHeadlessDeviceActionClientTest {
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "sms_send")));
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "mms_send")));
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "phone_call")));
-        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(new JSONObject().put("type", "camera_capture_photo")));
+        assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
+            new JSONObject().put("type", "camera_capture_photo").put("lens", "macro")
+        ));
         assertNull(AlphaHeadlessDeviceActionClient.parseDeviceOperation(
             new JSONObject().put("type", "browser_navigate").put("url", "javascript:alert(1)")
         ));

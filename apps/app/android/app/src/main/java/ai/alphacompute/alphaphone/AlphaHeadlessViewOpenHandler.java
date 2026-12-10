@@ -192,9 +192,10 @@ public final class AlphaHeadlessViewOpenHandler {
         String requestKey
     ) {
         public String buildAlphaUri() {
-            String segment = startNavigation ? "navigate" : "place";
+            boolean isSearch = "MAPS_PLACE".equals(action);
+            String segment = startNavigation ? "navigate" : (isSearch ? "search" : "place");
             List<String> params = new ArrayList<>();
-            boolean hasCoords = latitude != null && longitude != null
+            boolean hasCoords = !isSearch && latitude != null && longitude != null
                 && Double.isFinite(latitude) && Double.isFinite(longitude)
                 && latitude >= -90.0 && latitude <= 90.0
                 && longitude >= -180.0 && longitude <= 180.0;
@@ -226,9 +227,11 @@ public final class AlphaHeadlessViewOpenHandler {
 
         public String toPayloadJson() {
             try {
+                boolean isSearch = "MAPS_PLACE".equals(action);
                 JSONObject obj = new JSONObject()
                     .put("view", "Maps")
-                    .put("action", startNavigation ? "navigate" : "place");
+                    .put("action", startNavigation ? "navigate" : (isSearch ? "search" : "place"));
+                if (isSearch && name != null && !name.isBlank()) obj.put("query", name.trim());
                 if (name != null && !name.isBlank()) obj.put("name", name.trim());
                 if (address != null && !address.isBlank()) obj.put("address", address.trim());
                 if (providerPlaceId != null && !providerPlaceId.isBlank()) {
@@ -1575,6 +1578,55 @@ public final class AlphaHeadlessViewOpenHandler {
         return matched;
     }
 
+    /** Extracts a {@code MAPS_PLACE} search query handoff to pair with an explicit {@code VIEWS("maps")} open. */
+    static PreparedMapsHandoff extractPreparedMapsPlaceSearch(
+        JSONArray actionResults,
+        String expectedClientId,
+        String turnKey
+    ) {
+        if (actionResults == null || expectedClientId == null || expectedClientId.isBlank()) return null;
+        String safeTurnKey = turnKey == null ? "" : turnKey.trim();
+        PreparedMapsHandoff matched = null;
+        for (int index = 0; index < actionResults.length(); index++) {
+            JSONObject entry = actionResults.optJSONObject(index);
+            if (entry == null || !"MAPS_PLACE".equals(entry.optString("action", "").trim())) continue;
+            JSONObject data = entry.optJSONObject("data");
+            if (data == null) continue;
+            JSONObject scope = data;
+            if (!scope.has("query") && !scope.has("place") && !scope.has("places")) {
+                JSONObject values = data.optJSONObject("values");
+                if (values != null) scope = values;
+            }
+            String query = blankToNull(scope.optString("query", ""));
+            if (query == null) {
+                JSONObject placeObj = scope.optJSONObject("place");
+                if (placeObj != null) query = blankToNull(placeObj.optString("name", ""));
+            }
+            if (query == null) {
+                JSONArray places = scope.optJSONArray("places");
+                if (places != null && places.length() > 0) {
+                    JSONObject first = places.optJSONObject(0);
+                    if (first != null) query = blankToNull(first.optString("name", ""));
+                }
+            }
+            if (query == null) continue;
+            PreparedMapsHandoff provisional = new PreparedMapsHandoff(
+                "MAPS_PLACE", false, query, null, null, null, null, null, ""
+            );
+            String deepUri = provisional.buildAlphaUri();
+            if (deepUri.isEmpty()) continue;
+            String entryId = scope.optString("requestId", entry.optString("id", "")).trim();
+            String scopeToken = !entryId.isEmpty()
+                ? entryId
+                : (!safeTurnKey.isEmpty() ? safeTurnKey : "epoch-" + currentTurnEpoch(expectedClientId));
+            String requestKey = VIEW_TYPE_MAPS_HANDOFF + "|" + expectedClientId + "|" + scopeToken + "|" + deepUri;
+            matched = new PreparedMapsHandoff(
+                "MAPS_PLACE", false, query, null, null, null, null, null, requestKey
+            );
+        }
+        return matched;
+    }
+
     /** Extracts an unexecuted {@code BROWSER_BACK}, {@code BROWSER_FORWARD}, or {@code BROWSER_RELOAD} action handoff. */
     public static PreparedBrowserCommand extractPreparedBrowserCommand(
         JSONArray actionResults,
@@ -1712,17 +1764,22 @@ public final class AlphaHeadlessViewOpenHandler {
         }
         PreparedMapsHandoff mapsHandoff = extractPreparedMapsHandoff(actionResults, expectedClientId, turnKey);
         if (matched != null) {
-            if ("maps".equals(matched.viewId()) && mapsHandoff != null) {
-                String serialized = mapsHandoff.serialize();
-                if (!serialized.isEmpty()) {
-                    return new PreparedView(
-                        matched.requestId(),
-                        matched.clientId(),
-                        matched.viewId(),
-                        matched.viewType(),
-                        matched.installationId(),
-                        MAPS_HANDOFF_SUBVIEW_PREFIX + serialized
-                    );
+            if ("maps".equals(matched.viewId())) {
+                PreparedMapsHandoff effectiveMaps = mapsHandoff != null
+                    ? mapsHandoff
+                    : extractPreparedMapsPlaceSearch(actionResults, expectedClientId, turnKey);
+                if (effectiveMaps != null) {
+                    String serialized = effectiveMaps.serialize();
+                    if (!serialized.isEmpty()) {
+                        return new PreparedView(
+                            matched.requestId(),
+                            matched.clientId(),
+                            matched.viewId(),
+                            matched.viewType(),
+                            matched.installationId(),
+                            MAPS_HANDOFF_SUBVIEW_PREFIX + serialized
+                        );
+                    }
                 }
             }
             return matched;
