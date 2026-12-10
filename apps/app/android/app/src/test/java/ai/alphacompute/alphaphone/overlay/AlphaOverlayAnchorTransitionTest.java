@@ -114,23 +114,24 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
 
-        controller.tuckBarToCompactPillForTest();
+        controller.stowDockForTest();
         advanceMs(300);
-        assertTrue(controller.isPillTucked());
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
 
         controller.onForegroundWindowChanged("ai.alphacompute.native.signal", "SignalActivity", false, false);
         advanceMs(200);
-        assertTrue(controller.isPillTucked());
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertNull(getField(controller, "pillWidthAnimator"));
 
         controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
-        advanceMs(200);
-        assertTrue(controller.isPillTucked());
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        advanceMs(600);
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
+        assertEquals(AlphaDockLayoutPolicy.DEFAULT_BOTTOM_MARGIN_DP, controller.currentPlacement().yMarginDp());
         assertNull(getField(controller, "pillWidthAnimator"));
 
         FrameLayout ring = getField(controller, "pillRingFrame");
@@ -146,10 +147,10 @@ public final class AlphaOverlayAnchorTransitionTest {
         controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
         advanceMs(200);
         layoutDockRoot();
-        controller.tuckBarToCompactPillForTest();
+        controller.stowDockForTest();
         advanceMs(300);
-        assertTrue(controller.isPillTucked());
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
 
         controller.onForegroundWindowChanged("com.android.systemui", "NotificationShade", false, false);
         controller.onOverlayEnvironmentChanged(true, false, false);
@@ -166,8 +167,8 @@ public final class AlphaOverlayAnchorTransitionTest {
 
         advanceMs(280);
         assertEquals(View.VISIBLE, root.getVisibility());
-        assertTrue(controller.isPillTucked());
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertNull(getField(controller, "pillWidthAnimator"));
 
@@ -178,8 +179,8 @@ public final class AlphaOverlayAnchorTransitionTest {
         controller.onForegroundWindowChanged("com.android.launcher3", "Launcher", false, false);
         advanceMs(240);
         assertEquals(View.VISIBLE, root.getVisibility());
-        assertTrue(controller.isPillTucked());
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertTrue(controller.isPillStowed());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
 
         FrameLayout ring = getField(controller, "pillRingFrame");
@@ -198,16 +199,16 @@ public final class AlphaOverlayAnchorTransitionTest {
         assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
 
-        controller.tuckBarToCompactPillForTest();
+        controller.stowDockForTest();
         advanceMs(16);
 
-        assertEquals(AlphaDockLayoutPolicy.DockPlacement.COMPACT_CENTER_PILL, controller.currentPlacement().placement());
+        assertEquals(AlphaDockLayoutPolicy.DockPlacement.STOWED_PILL, controller.currentPlacement().placement());
         assertEquals(Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL, controller.currentWindowGravity());
         assertFalse(Boolean.TRUE.equals(getField(controller, "dockAnchorTransitionActive")));
         assertNotNull(getField(controller, "pillWidthAnimator"));
 
         advanceMs(300);
-        controller.untuckCompactPillToBarForTest();
+        controller.unstowDockForTest();
         advanceMs(16);
         assertEquals(AlphaDockLayoutPolicy.DockPlacement.BOTTOM_WIDE_BAR, controller.currentPlacement().placement());
         assertNotNull(getField(controller, "pillWidthAnimator"));

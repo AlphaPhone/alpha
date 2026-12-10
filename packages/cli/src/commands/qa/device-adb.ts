@@ -53,6 +53,15 @@ export async function readySerials(): Promise<readonly string[]> {
   return stdout.split("\n").slice(1).map((line) => line.trim().split(/\s+/)).filter(([, state]) => state === "device").map(([serial]) => serial ?? "");
 }
 
+/** The phone a QA command drives: `wanted`, or the one ready device; otherwise why there is none. */
+export async function pickSerial(wanted: string | undefined): Promise<{ readonly serial: Serial } | { readonly refused: string; readonly usage: boolean }> {
+  const ready = await readySerials();
+  const serial = wanted ?? (ready.length === 1 ? ready[0] : undefined);
+  if (serial === undefined || !isSerial(serial)) return { refused: `Pass --serial: adb lists ${ready.length === 0 ? "no ready device" : ready.join(", ")}.`, usage: true };
+  if (!ready.includes(serial)) return { refused: `adb does not list ${serial} as a ready device.`, usage: false };
+  return { serial };
+}
+
 /** The phone `serial` names. */
 export function adbFor(serial: Serial): Adb {
   const host = async (args: readonly string[]) => (await run("adb", ["-s", serial, ...args], { maxBuffer: 64 << 20 })).stdout;
@@ -81,7 +90,7 @@ export async function tap(adb: Adb, point: ScreenPoint): Promise<void> {
 }
 
 /** Presses one Android key, by its KEYCODE name. */
-export async function pressKey(adb: Adb, key: "HOME" | "WAKEUP" | "ENTER" | "DEL" | "BACK" | "APP_SWITCH"): Promise<void> {
+export async function pressKey(adb: Adb, key: "HOME" | "WAKEUP" | "SLEEP" | "ENTER" | "DEL" | "BACK" | "APP_SWITCH"): Promise<void> {
   await adb.shell(`input keyevent KEYCODE_${key}`);
 }
 

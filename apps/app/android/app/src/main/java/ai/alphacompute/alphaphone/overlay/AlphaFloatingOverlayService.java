@@ -17,6 +17,8 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.UserManager;
 import android.util.Log;
+import java.io.FileDescriptor;
+import java.io.PrintWriter;
 
 /**
  * Persistent foreground service keeping the native floating Ask Alpha overlay and cross-app
@@ -25,6 +27,10 @@ import android.util.Log;
 public final class AlphaFloatingOverlayService extends Service {
     public static final String ACTION_HANDOFF_VOICE = "ai.alphacompute.alphaphone.action.HANDOFF_VOICE";
     public static final String EXTRA_HANDOFF_SOURCE = "handoff_source";
+    /** Opens the floating Ask Alpha sheet over the calling Alpha app, sending {@link #EXTRA_PROMPT} or starting voice. */
+    public static final String ACTION_ASK_ALPHA = "ai.alphacompute.alphaphone.action.ASK_ALPHA";
+    public static final String EXTRA_PROMPT = "prompt";
+    public static final String EXTRA_START_VOICE = "start_voice";
     public static final String EXTRA_HANDOFF_CONVERSATION = "handoff_conversation";
     public static final String EXTRA_HANDOFF_HEARD = "handoff_heard";
 
@@ -163,6 +169,8 @@ public final class AlphaFloatingOverlayService extends Service {
                 intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION),
                 intent.getStringExtra(EXTRA_HANDOFF_HEARD)
             );
+        } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())) {
+            controller.askFromApp(intent.getStringExtra(EXTRA_PROMPT), intent.getBooleanExtra(EXTRA_START_VOICE, false));
         }
         return START_STICKY;
     }
@@ -179,6 +187,11 @@ public final class AlphaFloatingOverlayService extends Service {
 
     @Override public IBinder onBind(Intent intent) {
         return null;
+    }
+
+    /** Prints Ask Alpha's state for {@code dumpsys}; Android calls this on the main thread. */
+    @Override protected void dump(FileDescriptor fd, PrintWriter out, String[] args) {
+        AlphaFloatingOverlayController.shared(this).dumpState(out);
     }
 
     private void promoteForeground() {

@@ -217,7 +217,7 @@ function drawsAppBack(view, isDetail = false) {
 function askAlphaDrawn(S) {
   if (!S) return true;
   if (S.startupFailure || S.startupSignInOpen || S.startupAccessOpen || S.updateHolding) return false;
-  if (S.assistantDetent === "Bar" && (COMMS_VIEWS.has(S.view) || S.view === "Signal")) return false;
+  if (S.assistantDetent === "Bar" && S.view === "Signal") return false;
   return true;
 }
 
@@ -434,6 +434,7 @@ function createCoreState() {
     shadeOpen: false,
     assistantDetent: "Bar", // "Bar" | "Typing" | "Sheet" | "Full"
     dockPill: false,
+    stow: "Resting", // "Resting" | "Stowed" | "Shown"
     toast: null,
     keptNotices: [], // [{ id, text, actionLabel?, onAction? }]
     confirmDialog: null, // { title, description, confirmLabel, cancelLabel, danger, onConfirm, onCancel }
@@ -592,7 +593,7 @@ function bootPrototype(config = {}) {
     S.view = view;
     S.drawerOpen = false;
     S.shadeOpen = false;
-    S.dockPill = view !== "Home" && view !== "Browser" && !COMMS_VIEWS.has(view);
+    S.dockPill = view !== "Home" && view !== "Browser";
     if (S.assistantDetent === "Full") S.assistantDetent = "Bar";
     for (const d of domains) {
       if (typeof d.onNavigate === "function") d.onNavigate(S, view, opts, ctx);
@@ -635,7 +636,7 @@ function bootPrototype(config = {}) {
     if (S.trail.length > 0) {
       S.trail = S.trail.slice(0, -1);
       S.view = S.trail[S.trail.length - 1] || "Home";
-      S.dockPill = S.view !== "Home" && S.view !== "Browser" && !COMMS_VIEWS.has(S.view);
+      S.dockPill = S.view !== "Home" && S.view !== "Browser";
       render();
       return;
     }
@@ -653,6 +654,7 @@ function bootPrototype(config = {}) {
     S.view = "Home";
     S.trail = [];
     S.dockPill = false;
+    S.stow = "Resting";
     S.assistantDetent = "Bar";
     S.drawerOpen = false;
     S.shadeOpen = name === "shade";
@@ -688,7 +690,7 @@ function bootPrototype(config = {}) {
     } else {
       S.trail = [match.view];
       S.view = match.view;
-      S.dockPill = match.view !== "Browser" && !COMMS_VIEWS.has(match.view);
+      S.dockPill = match.view !== "Browser";
     }
     S.drawerOpen = Boolean(match.drawerOpen);
     if (match.detent) S.assistantDetent = match.detent;
@@ -882,6 +884,7 @@ function bootPrototype(config = {}) {
   let holdState = null;
   let suppressNextClick = false;
   let dragState = null;
+  let swipeState = null;
 
   function clearHold() {
     if (holdState && holdState.timer) clearTimeout(holdState.timer);
@@ -919,6 +922,9 @@ function bootPrototype(config = {}) {
       return;
     }
 
+    const swipeEl = e.target.closest("[data-swipe-down-act], [data-swipe-up-act]");
+    if (swipeEl) swipeState = { pointerId: e.pointerId, y: e.clientY, el: swipeEl };
+
     const holdEl = e.target.closest("[data-hold-act]");
     if (!holdEl || holdEl.disabled) return;
     const startX = e.clientX;
@@ -950,6 +956,16 @@ function bootPrototype(config = {}) {
 
   root.addEventListener("pointerup", (e) => {
     if (holdState && holdState.pointerId === e.pointerId) clearHold();
+    if (swipeState && swipeState.pointerId === e.pointerId) {
+      const { el, y } = swipeState;
+      swipeState = null;
+      const dy = e.clientY - y;
+      const act = dy > 24 ? el.dataset.swipeDownAct : dy < -24 ? el.dataset.swipeUpAct : undefined;
+      if (act) {
+        suppressNextClick = true;
+        runDomainAction(act, el, e);
+      }
+    }
     if (dragState && dragState.pointerId === e.pointerId) {
       const d = dragState;
       clearDrag();
@@ -968,7 +984,7 @@ function bootPrototype(config = {}) {
     }
   });
 
-  root.addEventListener("pointercancel", () => { clearHold(); clearDrag(); });
+  root.addEventListener("pointercancel", () => { clearHold(); clearDrag(); swipeState = null; });
 
   root.addEventListener("contextmenu", (e) => {
     const holdEl = e.target.closest("[data-hold-act]");

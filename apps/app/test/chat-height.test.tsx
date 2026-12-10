@@ -13,7 +13,7 @@ import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { Talk } from "../src/assistant/talk.vibe";
 import { MessagingBridge } from "../src/messaging/bridge.vibe";
-import { closeAll, drawn, fill, open, press, underAct, until } from "./alpha.tsx";
+import { closeAll, drawn, fill, later, open, press, underAct, until } from "./alpha.tsx";
 import { prepared } from "./fakes/notes.ts";
 import { scene, type Scene } from "./fakes/scene.ts";
 import * as From from "../src/runtime/senders.auth.vibe";
@@ -93,14 +93,15 @@ async function setShell(
   }
 }
 
-async function tuckBar(
+async function stowBar(
   alpha: Awaited<ReturnType<typeof open>>["alpha"],
   area: ReturnType<typeof assistant.runtime>,
 ) {
-  await drawn(() => area.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "press", detent: "Bar", now: 100 }))));
+  await drawn(() => area.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "press", detent: "Bar", now: 0 }))));
   await drawn(() => area.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "drag" }))));
-  await drawn(() => area.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "release", direction: "Down", flick: false, height: 100, floor: 80, full: 800, now: 200 }))));
-  await until(alpha, area, Dock, (s) => s.tucked);
+  await drawn(() => area.runPromise(Effect.flatMap(Dock, (m) => m.send({ type: "release", direction: "Down", flick: false, height: 100, floor: 80, full: 800, now: 0 }))));
+  await until(alpha, area, Dock, (s) => s.stow === "Stowed");
+  await later(alpha, 450);
 }
 
 async function openHeightWorld(signedIn = true) {
@@ -125,7 +126,7 @@ describe("observation.chatHeight", () => {
     expect(metaAt(world, 0)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "sheet" });
 
     await setShell(alpha, undefined, "Bar");
-    await until(alpha, area, Dock, (s) => !s.tucked);
+    await until(alpha, area, Dock, (s) => s.stow !== "Stowed");
     await sendFromCurrentHeight(alpha, area, "From resting Home bar", 2);
     expect(metaAt(world, 1)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "bar" });
 
@@ -138,18 +139,21 @@ describe("observation.chatHeight", () => {
     expect(metaAt(world, 3)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "full" });
 
     await setShell(alpha, undefined, "Bar");
-    await tuckBar(alpha, area);
-    await sendFromCurrentHeight(alpha, area, "From tucked Home pill", 5);
+    await stowBar(alpha, area);
+    await sendFromCurrentHeight(alpha, area, "From stowed Home pill", 5);
     expect(metaAt(world, 4)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "hidden" });
 
     await setShell(alpha, "Notes", "Bar");
     await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Notes");
+    await until(alpha, area, Dock, (s) => s.stow === "Stowed");
+    await press("Show Ask Alpha");
+    await until(alpha, area, Dock, (s) => s.stow !== "Stowed");
     await sendFromCurrentHeight(alpha, area, "From Notes pill", 6);
     expect(metaAt(world, 5)?.observation).toMatchObject({ view: "notes", sensitive: false, chatHeight: "hidden" });
 
     await setShell(alpha, "Browser", "Bar");
     await until(alpha, area, Conversation, (s) => s.context.showing.tag === "App" && s.context.showing.view === "Browser");
-    await until(alpha, area, Dock, (s) => !s.tucked);
+    await until(alpha, area, Dock, (s) => s.stow !== "Stowed");
     await sendFromCurrentHeight(alpha, area, "From Browser resting bar", 7);
     expect(metaAt(world, 6)?.observation).toMatchObject({ view: "browser", sensitive: false, chatHeight: "bar" });
 
@@ -161,7 +165,7 @@ describe("observation.chatHeight", () => {
   });
 
   // spec/app/assistant/context.md, "A turn reports the assistant overlay height from the shell detent and dock state, only when the screen is not sensitive and the peer takes optional fields"; spec/app/assistant/context.md, "A spoken turn carries what a typed turn sent at that moment would, the view claim included"
-  it("reports the live overlay height on spoken turns across bar, tucked hidden, notes hidden, typing, sheet, and full", async () => {
+  it("reports the live overlay height on spoken turns across bar, notes hidden, typing, sheet, full, and the bar a stowed pill comes back to", async () => {
     const { world, alpha, area } = await openHeightWorld(false);
     await until(alpha, area, Voice.Machine, (s) => s.warmed);
 
@@ -194,11 +198,13 @@ describe("observation.chatHeight", () => {
     await press("Stop voice conversation");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Idle");
     await until(alpha, area, Dock, (s) => !s.voice);
-    await tuckBar(alpha, area);
+    await stowBar(alpha, area);
+    await press("Show Ask Alpha");
+    await until(alpha, area, Dock, (s) => s.stow !== "Stowed");
     await press("Talk");
     await until(alpha, area, Voice.Machine, (s) => s.phase === "Listening" && s.mic === "On");
     await speakAndWait(alpha, area, world, "Check tomorrow's forecast", "turn-6");
-    expect(metaAt(world, 5)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "hidden" });
+    expect(metaAt(world, 5)?.observation).toMatchObject({ view: "home", sensitive: false, chatHeight: "bar" });
   });
 
   // spec/app/shell/index.md, "Agent navigation shows an admitted app or Home, lowering Ask Alpha only where it would hide it"; spec/app/assistant/index.md, "A complete reply may take the owner Home, once, as it may open a view"

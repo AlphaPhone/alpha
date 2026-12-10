@@ -659,11 +659,13 @@ describe("Ask Alpha dock", () => {
     }
   });
 
-  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's Browser bar (45f6bed30 chat-overlay-motion-adapter.ts:637-646), a bar dragged down and let go is the pill where it is, with no entrance that drops it and lifts it again
-  it("a swipe down on the Browser's bar shows the pill in place, with no entrance", async () => {
+  // spec/app/assistant/dock.md, "Story: Drag Ask Alpha where I want it": as v119's Browser bar (45f6bed30 chat-overlay-motion-adapter.ts:637-646), a bar dragged down and let go is the pill where it is, with no entrance that drops it and lifts it again; spec/app/assistant/dock.md, "Stowed, Ask Alpha rests as a small white pill centred above the bottom edge, in every view, and on Phone, Messages and Contacts it rests there stowed"
+  it("a swipe down on the Browser's bar stows it as the white pill in place, with no entrance, giving the page back the bar's room", async () => {
     await page.viewport(390, 844);
     const { runtime } = await mountDock({ view: "Browser" });
-    const pill = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha'] [data-alpha-pill]");
+    const pill = () => document.querySelector<HTMLElement>("section[aria-label='Ask Alpha'] [data-alpha-stowed]");
+    const room = () => document.querySelector("section[aria-label='Ask Alpha']")?.getBoundingClientRect().height ?? 0;
+    const barRoom = room();
     const mark = document.querySelector("section[aria-label='Ask Alpha'] [aria-label='Open conversation']");
     const pause = (ms: number) => Effect.runPromise(Effect.sleep(`${ms} millis`));
     const finger = (type: string, clientY: number) =>
@@ -678,6 +680,8 @@ describe("Ask Alpha dock", () => {
     expect((await runtime.runPromise(Effect.flatMap(Shell, (m) => m.get()))).assistant).toBe("Bar");
     expect(pill()?.getAnimations()).toEqual([]);
     expect(getComputedStyle(pill() as HTMLElement).opacity).toBe("1");
+    const target = page.getByRole("button", { name: "Show Ask Alpha" }).element().getBoundingClientRect();
+    expect({ reachable: target.height >= 44, smaller: room() < barRoom }).toEqual({ reachable: true, smaller: true });
   });
 
   // spec/app/assistant/reply.md, "Each step the agent marked untold draws Alpha's step notice under its reply, live and read again, and a reply with no text that marks one is answered, never declined"
