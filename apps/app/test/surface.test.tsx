@@ -767,13 +767,13 @@ describe('Overlay external control banner (spec/app/control/overlay.md, "Story: 
       await drawn(() => button("Approve")?.click());
       await settled((state) => state.grant.outcome === "Confirmed");
       expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha control active in org.mozilla.firefox");
-      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("0/6");
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("0/40");
 
       lease = { ...lease, usedOps: 1 };
       pending = { opId: 1 };
       await polled((state) => state.shown.acting);
       expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("Alpha acting in org.mozilla.firefox");
-      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("1/6");
+      expect(host.querySelector("[data-alpha-control-banner]")?.textContent).toContain("1/40");
 
       await drawn(() => button("Stop")?.click());
       await settled((state) => state.stopping.outcome === "Confirmed");

@@ -284,6 +284,23 @@ function projectState(state: ControlState): ObservedControlView {
   };
 }
 
+function observeScreen(
+  coordinator: CoordinatorLike,
+  seen: { readonly snapId: number; readonly appId: number; readonly targetKind: TargetKind; readonly protection: ScreenProtection },
+  detail: Record<string, unknown>,
+): ControlEffect[] | null {
+  const moved = coordinator.observe({
+    tier: coordinator.readState().tier,
+    snapshotId: seen.snapId,
+    packageName: packageFor(seen.appId, seen.targetKind),
+    activityName: "",
+    protection: seen.protection,
+    windowCount: 1,
+    ...detail,
+  }, 0);
+  return moved.ok ? moved.effects.map(specEffectOf) : null;
+}
+
 /** Conformance driver exercising `AlphaControlCoordinator` against `spec/app/control/index.md` v2. */
 export const driver: Driver<ObservedControlView> = {
   reset: () => {
@@ -303,39 +320,23 @@ export const driver: Driver<ObservedControlView> = {
       }
       case "observe": {
         if (by !== "Phone" || event.appId < 0) return "refused";
-        const current = coordinator.readState();
-        const moved = coordinator.observe({
-          tier: current.tier,
-          snapshotId: event.snapId,
-          packageName: packageFor(event.appId, event.targetKind),
-          activityName: "",
-          protection: event.protection,
-          windowCount: 1,
+        const out = observeScreen(coordinator, event, {
           nodes: [{
             nodeId: "n1", role: "field", hintText: "Fixture name", editable: true, clickable: true,
             bounds: { left: 10, top: 10, right: 100, bottom: 40 },
           }],
-        }, 0);
-        if (!moved.ok) return "refused";
-        entry.out = moved.effects.map(specEffectOf);
+        });
+        if (out === null) return "refused";
+        entry.out = out;
         return "accepted";
       }
       case "readback": {
         const current = coordinator.readState();
         if (by !== "Phone" || event.appId < 0 || current.pending?.opId !== event.opId || event.snapId <= current.pending.boundSnapId
           || current.pending.op.type === "ui_click" || current.pending.op.type === "ui_set_text") return "refused";
-        const moved = coordinator.observe({
-          tier: current.tier,
-          snapshotId: event.snapId,
-          packageName: packageFor(event.appId, event.targetKind),
-          activityName: "",
-          protection: event.protection,
-          windowCount: 1,
-          nodes: [],
-          readbackOpId: event.opId,
-        }, 0);
-        if (!moved.ok) return "refused";
-        entry.out = moved.effects.map(specEffectOf);
+        const out = observeScreen(coordinator, event, { nodes: [], readbackOpId: event.opId });
+        if (out === null) return "refused";
+        entry.out = out;
         return "accepted";
       }
       case "grantLease": {
