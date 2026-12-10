@@ -1546,6 +1546,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         return voiceCapture != null || speaking.get() || voicePaused.get() || spokenTurn.get() != 0L;
     }
 
+    /** Returns true while the turn in flight is a spoken one whose reply will be spoken. */
+    public boolean isSpokenTurnPending() {
+        return spokenTurn.get() != 0L;
+    }
+
     /** Explicitly stops any active voice capture, paused voice state, the spoken reply still to come, and spoken reply playback. */
     public void stopActiveVoiceSession() {
         spokenTurn.set(0L);
@@ -2317,12 +2322,24 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         JSONArray conversations = listing == null ? null : listing.optJSONArray("conversations");
         if (conversations == null || conversations.length() == 0) return null;
-        if (wanted.isEmpty()) return conversations.optJSONObject(0);
+        JSONObject latest = null;
         for (int index = 0; index < conversations.length(); index++) {
             JSONObject conversation = conversations.optJSONObject(index);
-            if (conversation != null && wanted.equals(conversation.optString("id", ""))) return conversation;
+            if (conversation == null) continue;
+            if (!wanted.isEmpty() && wanted.equals(conversation.optString("id", ""))) return conversation;
+            if (wanted.isEmpty() && (latest == null || updatedAtMillis(conversation) > updatedAtMillis(latest))) latest = conversation;
         }
-        return null;
+        return latest;
+    }
+
+    private static long updatedAtMillis(JSONObject conversation) {
+        Object updatedAt = conversation.opt("updatedAt");
+        if (updatedAt instanceof Number number) return number.longValue();
+        try {
+            return java.time.Instant.parse(String.valueOf(updatedAt)).toEpochMilli();
+        } catch (java.time.format.DateTimeParseException unreadable) {
+            return Long.MIN_VALUE;
+        }
     }
 
     private JSONObject conversationRequest(AgentChannel channel, String method, byte[] body) throws Exception {

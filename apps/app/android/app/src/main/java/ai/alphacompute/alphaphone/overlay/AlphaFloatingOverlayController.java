@@ -2584,8 +2584,8 @@ public final class AlphaFloatingOverlayController implements
     }
 
     /**
-     * Sends what the owner said as the next voice turn. Words said while Alpha is still thinking give up that reply
-     * and become the next turn; words that cannot be sent now are kept in the message box, and the owner is told.
+     * Sends what the owner said as the next voice turn. Words said while Alpha is still thinking about a spoken turn
+     * give up that reply and become the next turn; words that cannot be sent now are kept in the message box, and the owner is told.
      */
     private void deliverAmbientVoice(String transcript) {
         voiceTranscribing = false;
@@ -2599,7 +2599,8 @@ public final class AlphaFloatingOverlayController implements
         boolean opening = mode != Mode.SHEET;
         boolean typed = inputField.length() != 0;
         if (opening) expandSheet(null, PillAction.OPEN, null);
-        boolean held = pendingScreenReviewRequiresCoreVisit || pendingLease != null || screenFocusYield != null;
+        boolean held = pendingScreenReviewRequiresCoreVisit || pendingLease != null || screenFocusYield != null
+            || (turnInFlight && !chatClient.isSpokenTurnPending());
         var visit = new ComposerVisit(sheetPresentation, coreAssistVisit, sheetCard, inputField);
         if (typed || held || !(opening || currentComposer(visit))) {
             keepSpokenWords(transcript);

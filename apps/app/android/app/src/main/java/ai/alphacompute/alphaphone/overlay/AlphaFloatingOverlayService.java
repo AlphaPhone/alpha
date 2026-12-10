@@ -195,15 +195,16 @@ public final class AlphaFloatingOverlayService extends Service {
         }
         boolean hasRecordAudio = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         int types = resolveForegroundServiceTypes(hasRecordAudio, voiceMicActive, voicePlaybackActive);
+        boolean listening = (types & ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE) != 0;
         String contentText = voiceMicActive
-            ? (microphoneRefused ? "Open Ask Alpha to keep listening" : "Listening across apps")
+            ? (listening || !microphoneRefused ? "Listening across apps" : "Open Ask Alpha to keep listening")
             : (voicePlaybackActive ? "Speaking across apps" : "Ready on screen");
         Notification notification = notification(contentText);
         if (Build.VERSION.SDK_INT >= 34) {
             try {
                 startForeground(NOTIFICATION_ID, notification, types);
                 activeForegroundTypes = types;
-                if (!voiceMicActive) microphoneRefused = false;
+                if (listening || !voiceMicActive) microphoneRefused = false;
             } catch (SecurityException refused) {
                 int fallbackTypes = resolveForegroundServiceTypes(false, false, voicePlaybackActive);
                 Log.w(TAG, "Microphone FGS promotion unavailable: " + refused.getMessage());
