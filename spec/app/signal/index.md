@@ -112,3 +112,79 @@ pure def signalNoticeOpens(signedIn: bool, chat: bool, listed: bool): SignalNoti
 pure def lawSignalNoticeOpensOnlyAListedChat(signedIn: bool, chat: bool, listed: bool): bool =
   signalNoticeOpens(signedIn, chat, listed) == SignalOpensChat implies (signedIn and chat and listed)
 ```
+
+## Story: Shield sensitive Signal setup, companion linking and safety surfaces on the phone
+
+> As the owner, when I create a new Signal account, link a secondary or
+> companion device, transfer or restore an account, or inspect a safety number
+> on my phone, I want the onboarding hub to offer all three entry paths, every
+> sensitive surface to stay shielded from ambient screen capture, and companion
+> device linking to appear only when this phone is my primary Signal device.
+
+### Any unauthenticated onboarding, safety-number, companion-linking, or migration surface is marked sensitive and withholds ambient context
+
+Whenever the Signal account is not yet authenticated (onboarding hub, phone
+registration, CAPTCHA handoff, SMS or voice verification, profile and PIN setup,
+secondary QR linking, or migration via PIN, device transfer or encrypted backup),
+or whenever an authenticated owner is inspecting a safety number, linking a
+companion device, or running a migration or transfer sheet, the phone marks the
+surface with `data-alpha-sensitive="true"` and withholds ambient Signal context
+from `MessagingBridge`.
+
+```quint
+pure def signalSensitiveSurface(stage: str, viewingSafety: bool, linkingCompanion: bool, migrating: bool): bool =
+  stage != "Authenticated" or viewingSafety or linkingCompanion or migrating
+pure def lawSignalUnauthenticatedSurfaceIsAlwaysSensitive(stage: str, viewingSafety: bool, linkingCompanion: bool, migrating: bool): bool =
+  stage != "Authenticated" implies signalSensitiveSurface(stage, viewingSafety, linkingCompanion, migrating)
+pure def lawSignalSensitiveSurfaceShieldsSecrets(stage: str, viewingSafety: bool, linkingCompanion: bool, migrating: bool): bool =
+  (viewingSafety or linkingCompanion or migrating) implies signalSensitiveSurface(stage, viewingSafety, linkingCompanion, migrating)
+```
+
+### Only a primary authenticated Signal device offers companion device linking on the phone
+
+Linking a secondary companion device (`sgnl://linkdevice?...`) is available only
+when the agent reports the Signal account authenticated in `PrimaryDevice` mode.
+A phone running in `LinkedDevice` mode or signed out never offers companion
+device linking.
+
+```quint
+pure def signalPrimaryCanLinkCompanion(stage: str, mode: str): bool =
+  stage == "Authenticated" and mode == "PrimaryDevice"
+pure def lawSignalLinkedDeviceNeverOffersCompanionLink(stage: str, mode: str): bool =
+  signalPrimaryCanLinkCompanion(stage, mode) implies (stage == "Authenticated" and mode == "PrimaryDevice")
+```
+
+### The onboarding hub shows create-account, link-device, and migrate paths whenever Signal is offered and not yet authenticated
+
+Whenever the agent answers Signal status without HTTP 404 and the stage is not
+`Authenticated`, the phone presents the onboarding hub with choices to create a
+new account, link an existing account as a secondary device, or transfer and
+restore an existing account.
+
+```quint
+pure def signalShowsOnboardingHub(status: int, stage: str): bool =
+  signalOffered(status) and not(signalShowsChats(stage))
+pure def lawSignalOnboardingHubNeedsOfferAndNotAuthenticated(status: int, stage: str): bool =
+  signalShowsOnboardingHub(status, stage) implies (status != 404 and stage != "Authenticated")
+```
+
+## Story: Share bounded Signal context with Ask Alpha only on non-sensitive authenticated views
+
+> As the owner, I want to talk to Ask Alpha from my Signal chats list or an open
+> thread so Alpha can summarize unread messages, search chats, or draft replies
+> for my review, while withholding Signal context whenever I am on a sensitive
+> view or have disallowed Signal context sharing.
+
+### Ask Alpha receives Signal context only when authenticated, not on a sensitive surface, and Signal sharing is allowed
+
+The phone shares bounded Signal context with the integrated Ask Alpha panel and
+assistant bridge only when the account is authenticated, the active Signal
+surface is not sensitive, and the owner's privacy preferences allow
+`SignalContext`.
+
+```quint
+pure def signalAlphaContextAllowed(authenticated: bool, sensitive: bool, privacyShareAllowed: bool): bool =
+  authenticated and not(sensitive) and privacyShareAllowed
+pure def lawSignalAlphaContextNeverLeaksSensitiveSurface(authenticated: bool, sensitive: bool, privacyShareAllowed: bool): bool =
+  signalAlphaContextAllowed(authenticated, sensitive, privacyShareAllowed) implies (authenticated and not(sensitive) and privacyShareAllowed)
+```

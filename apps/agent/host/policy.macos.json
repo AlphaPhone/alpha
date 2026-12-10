@@ -3,7 +3,7 @@
   "actions": {
     "allowed": [
       "REPLY", "IGNORE", "NONE",
-      "OWNER_REMINDERS", "OWNER_GOALS", "TODO", "OWNER_ROUTINES", "BRIEF",
+      "OWNER_REMINDERS", "OWNER_GOALS", "OWNER_TODOS", "OWNER_ROUTINES", "BRIEF",
       "CALENDAR",
       "INBOX_READ", "INBOX_COMPOSE_EMAIL",
       "WORKFLOW",
@@ -16,20 +16,32 @@
       "WALLET",
       "SLACK_LIST_CONVERSATIONS", "SLACK_READ_MESSAGES", "SLACK_SEARCH_MESSAGES", "SLACK_SEND_MESSAGE",
       "TELEGRAM_LIST_CHATS", "TELEGRAM_READ_MESSAGES", "TELEGRAM_SEARCH_MESSAGES", "TELEGRAM_SEND_MESSAGE", "TELEGRAM_READ_DAY",
-      "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SEND_MESSAGE",
+      "SIGNAL_STATUS", "SIGNAL_LIST_CHATS", "SIGNAL_READ_MESSAGES", "SIGNAL_SEARCH_MESSAGES", "SIGNAL_SUMMARIZE_THREAD",
+      "SIGNAL_LIST_DEVICES", "SIGNAL_GET_SAFETY_NUMBER", "SIGNAL_SEND_MESSAGE", "SIGNAL_REPLY_MESSAGE", "SIGNAL_REACT_MESSAGE",
+      "SIGNAL_EDIT_MESSAGE", "SIGNAL_DELETE_MESSAGE", "SIGNAL_MANAGE_CHAT", "SIGNAL_MANAGE_GROUP",
+      "SIGNAL_VERIFY_SAFETY_NUMBER", "SIGNAL_MANAGE_DEVICES",
       "COMPUTER_USE", "WINDOW", "CLIPBOARD", "COMPUTER_USE_AGENT",
       "READ", "WRITE", "EDIT", "FILE", "SHELL", "WORKTREE", "WEB_FETCH", "WEB_SEARCH",
       "PTY_SESSION"
     ],
     "refused": {
-      "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action."
+      "CALCULATE": "The old phone's agent had no calculator: develop's plugins registered no calculate action.",
+      "INBOX": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
+      "INBOX_APPROVE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
+      "INBOX_ARCHIVE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
+      "INBOX_LIST_MESSAGES": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
+      "INBOX_REPLY": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
+      "INBOX_SEARCH": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
+      "INBOX_SNOOZE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
+      "INBOX_SUMMARIZE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy.",
+      "INBOX_TRIAGE": "Added in a newer Eliza pin and refused until reviewed for Alpha's inbox policy."
     }
   },
   "plugins": {
     "load": [
       "@elizaos/plugin-personal-assistant", "@elizaos/plugin-calendar", "@elizaos/plugin-inbox", "@elizaos/plugin-notes",
       "@elizaos/plugin-files", "@elizaos/plugin-workflow", "@elizaos/plugin-maps", "@elizaos/plugin-browser",
-      "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-computeruse",
+      "@elizaos/plugin-local-inference", "@elizaos/plugin-wallet", "@elizaos/plugin-slack", "@elizaos/plugin-telegram", "@elizaos/plugin-signal", "@elizaos/plugin-computeruse",
       "@elizaos/plugin-coding-tools", "@elizaos/plugin-pty",
       "@elizaos/agent/device-actions", "@elizaos/agent/reply-draft", "@elizaos/agent/approvals", "@elizaos/agent/notifications",
       "@elizaos/agent/views", "@elizaos/agent/scheduled-tasks", "@elizaos/agent/tasks", "@elizaos/agent/triggers", "@elizaos/agent/surface"

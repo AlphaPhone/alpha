@@ -9,9 +9,8 @@ import { AlphaLocalLlmController, localLlmRoutes, registerLocalLlmModels } from 
 import { AlphaMemoryGraphCoordinator, memoryGraphActions, memoryGraphProvider, memoryGraphRoutes } from "./memory-graph.ts";
 import { decidePendingReviewAction, pendingReviewsProvider } from "./pending-reviews.ts";
 import { remindersAction, remindersProvider, remindersRoutes } from "./reminders.ts";
-import { SignalCoordinator, signalActions, signalProvider, signalRoutes } from "./signal/index.ts";
 import { AlphaAppsStore } from "./store.ts";
-import type { AgentRuntimeLike, NotificationServiceLike } from "./types.ts";
+import type { AgentRuntimeLike } from "./types.ts";
 
 /** Product plugin name registered with eliza's resident agent. */
 export const alphaAppsPluginName = "alpha-apps";
@@ -25,9 +24,6 @@ export function createAlphaAppsPlugin(options: {
   readonly control?: AlphaControlCoordinator;
   readonly localLlm?: AlphaLocalLlmController;
   readonly memoryGraph?: AlphaMemoryGraphCoordinator;
-  readonly signal?: SignalCoordinator;
-  readonly storageKey?: Buffer;
-  readonly notifications?: NotificationServiceLike;
   readonly launchBackend?: string;
   readonly environment?: Readonly<Record<string, string>>;
   readonly controlWaitTimeoutMs?: number;
@@ -44,7 +40,6 @@ export function createAlphaAppsPlugin(options: {
   readonly control: AlphaControlCoordinator;
   readonly localLlm: AlphaLocalLlmController;
   readonly memoryGraph: AlphaMemoryGraphCoordinator;
-  readonly signal: SignalCoordinator;
 } {
   const store = options.store ?? new AlphaAppsStore({ stateDirectory: options.stateDirectory });
   const control = options.control ?? new AlphaControlCoordinator();
@@ -54,17 +49,11 @@ export function createAlphaAppsPlugin(options: {
     launchBackend: options.launchBackend,
     environment: options.environment,
   });
-  const signal = options.signal ?? new SignalCoordinator({
-    stateDirectory: options.stateDirectory,
-    storageKey: options.storageKey,
-    environment: options.environment,
-    notifications: options.notifications,
-  });
   const timeZone = options.timeZone ?? "UTC";
   const askFirst = new DestructiveActionGate();
   const plugin: AgentPlugin = {
     name: alphaAppsPluginName,
-    description: "Alpha first-party Clock, Reminders, Signal, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
+    description: "Alpha first-party Clock, Reminders, Local LLM, Memory Graph, Safari Co-Pilot, and bounded Device Control actions, providers, and HTTP routes.",
     init: async (_config, runtime) => {
       registerLocalLlmModels(runtime, localLlm);
       const contexts = (runtime as { contexts?: { tryRegister?: (ctx: unknown) => void } } | undefined)?.contexts;
@@ -73,14 +62,6 @@ export function createAlphaAppsPlugin(options: {
         label: "Clock",
         description: "Alarms, countdown timers, the stopwatch, and world clock.",
         descriptionCompressed: "Alarms, timers, stopwatch, and world clock.",
-        sensitivity: "personal",
-        cacheScope: "agent",
-      });
-      contexts?.tryRegister?.({
-        id: "signal",
-        label: "Signal",
-        description: "The owner's own linked Signal account: end-to-end encrypted chats, messages, and owner-approved sends.",
-        descriptionCompressed: "The owner's Signal.",
         sensitivity: "personal",
         cacheScope: "agent",
       });
@@ -102,7 +83,6 @@ export function createAlphaAppsPlugin(options: {
       ...controlActions(control, () => Date.now(), options.controlWaitTimeoutMs),
       ...memoryGraphActions(memoryGraph),
       decidePendingReviewAction(),
-      ...signalActions(signal),
     ],
     providers: [
       clockProvider(store, timeZone),
@@ -110,7 +90,6 @@ export function createAlphaAppsPlugin(options: {
       controlProvider(control),
       memoryGraphProvider(memoryGraph),
       pendingReviewsProvider(),
-      signalProvider(signal),
     ],
     routes: [
       ...clockRoutes(store, timeZone),
@@ -118,10 +97,9 @@ export function createAlphaAppsPlugin(options: {
       ...controlRoutes(control),
       ...localLlmRoutes(localLlm),
       ...memoryGraphRoutes(memoryGraph),
-      ...signalRoutes(signal),
     ],
   };
-  return { plugin, store, control, localLlm, memoryGraph, signal };
+  return { plugin, store, control, localLlm, memoryGraph };
 }
 
 /**
@@ -134,13 +112,10 @@ export function alphaAppsModuleWith(options: { readonly openLegacyStore?: Legacy
   return (context: ModuleContext) => {
     const environment = context.launch.environment;
     const launch = context.launch as { readonly model?: { readonly backend?: string } } | undefined;
-    const rawKey = (context as { readonly storageKey?: Uint8Array } | undefined)?.storageKey;
-    const storageKey = rawKey !== undefined && rawKey.length === 32 ? Buffer.from(rawKey) : undefined;
     const { plugin } = createAlphaAppsPlugin({
       stateDirectory: context.stateDirectory,
       timeZone: context.timeZone,
       runtime: context.runtime,
-      storageKey,
       launchBackend: launch?.model?.backend,
       environment,
       earlierImport: {

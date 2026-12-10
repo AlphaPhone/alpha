@@ -3,6 +3,7 @@ const P = (window.AlphaProto = window.AlphaProto || {});
 const BUILTIN_APPS = [
   { id: "Phone", label: "Phone", icon: "phone", onHome: true, waiting: "1 missed" },
   { id: "Messages", label: "Messages", icon: "messages", onHome: true, waiting: "2 unread" },
+  { id: "Signal", label: "Signal", icon: "signal", onHome: true, waiting: "3 unread" },
   { id: "Inbox", label: "Inbox", icon: "inbox", onHome: true, waiting: "3 unread" },
   { id: "Calendar", label: "Calendar", icon: "calendar", onHome: true },
   { id: "Browser", label: "Browser", icon: "browser", onHome: true },
@@ -24,10 +25,291 @@ const BUILTIN_APPS = [
 const INSTALLED_APPS = [
   { id: "app:firefox", label: "Firefox", packageName: "org.mozilla.firefox", icon: "browser", pinned: false },
   { id: "app:spotify", label: "Spotify", packageName: "com.spotify.music", icon: "volume", pinned: false },
-  { id: "app:signal", label: "Signal", packageName: "org.thoughtcrime.securesms", icon: "messages", pinned: false },
   { id: "app:protonpass", label: "Proton Pass", packageName: "proton.android.pass", icon: "key", pinned: false },
   { id: "app:obsidian", label: "Obsidian", packageName: "md.obsidian", icon: "notes", profile: "Work", pinned: false },
 ];
+
+function createInitialSignalState() {
+  return {
+    stage: "authenticated", // onboarding | register | link-secondary | migrate | authenticated
+    accountMode: "primary", // primary | linked
+    profile: {
+      name: "Alex Rivera",
+      initials: "AR",
+      phone: "+1 (415) 555-0199",
+      username: "alex.42",
+      deviceId: 1,
+      aci: "7f4e9b21-4c8d-41a0-a319-10c2e8a4d501",
+    },
+    reg: {
+      step: 1, // 1 phone, 2 captcha, 3 code, 4 profile+pin
+      phone: "+14155550199",
+      transport: "sms", // sms | voice
+      requireCaptcha: true,
+      captchaToken: "",
+      code: "",
+      resendSec: 42,
+      displayName: "Alex Rivera",
+      pin: "",
+      pinConfirm: "",
+      regLock: true,
+      error: null,
+    },
+    linkSecondary: {
+      substep: "qr", // qr | naming
+      nonce: 1,
+      uri: "sgnl://linkdevice?uuid=8d4c2a19-6f3b-42e1-b9a0-3c7f1e8b4d22&pub_key=BXi7K2q9vL3nR8pT4wM1cF6yH5jD0sA2eG9uQ3zV7xN4",
+      expiresSec: 294,
+      deviceName: "Alpha Phone",
+      error: null,
+    },
+    migrate: {
+      tab: "pin", // pin | transfer | backup
+      phone: "+14155550199",
+      pin: "",
+      pinTriesLeft: 10,
+      pinError: null,
+      pinLocked: false,
+      transferStep: "qr", // qr | sas
+      sasCode: "482 917",
+      transferUri: "sgnl://transfer?session=tr-9941&sas_hash=482917a1",
+      transferError: null,
+      backupFile: "signal-2026-12-01.backup",
+      backupSize: "48.2 MB",
+      backupPassphrase: "",
+      backupError: null,
+    },
+    filter: "all", // all | unread | groups | requests | archived
+    searchOpen: false,
+    searchQuery: "",
+    overflowOpen: false,
+    activeChatId: null,
+    inChatSearchOpen: false,
+    inChatSearchQuery: "",
+    composerMode: "chat", // chat | alpha
+    composerText: "",
+    replyToMsgId: null,
+    editingMsgId: null,
+    stagedDraft: null, // { chatId, text, proposalId }
+    actionMsgId: null,
+    deleteConfirm: null, // { chatId, msgId, forEveryone }
+    sheet: null, // new-chat | new-group | chat-info | safety-number | linked-devices | settings | attach | disappearing
+    alphaPanelOpen: false,
+    alphaDraft: "",
+    alphaMessages: [
+      {
+        id: "sa-1",
+        role: "assistant",
+        text: "Signal is connected as Primary Device. You have 3 unread messages and 1 message request. I staged a reply to Maya Chen for your approval.",
+        proposalId: "sp-1",
+      },
+    ],
+    proposals: [
+      {
+        id: "sp-1",
+        revision: 1,
+        kind: "send",
+        chatId: "sig-maya",
+        chatTitle: "Maya Chen",
+        title: "Reply to Maya Chen",
+        text: "Thursday 2:00 PM in Studio B works — I'll bring unit #14.",
+        status: "pending", // pending | approved | declined
+      },
+    ],
+    devices: [
+      { id: 1, name: "Alpha Phone", kind: "primary", lastSeen: "Active now", created: "Nov 12, 2026" },
+      { id: 2, name: "MacBook Pro · Desktop", kind: "linked", lastSeen: "Today · 9:14 AM", created: "Nov 18, 2026" },
+      { id: 3, name: "iPad mini", kind: "linked", lastSeen: "Yesterday", created: "Nov 24, 2026" },
+    ],
+    companionLink: {
+      uri: "",
+      fingerprint: null,
+      reviewOpen: false,
+      error: null,
+    },
+    unlinkConfirmId: null,
+    signOutConfirm: false,
+    newChatQuery: "",
+    newGroupDraft: {
+      name: "",
+      members: ["Maya Chen", "Elena Rostova"],
+      timer: 86400,
+    },
+    settings: {
+      readReceipts: true,
+      typingIndicators: true,
+      sealedSender: true,
+      defaultTimer: 0,
+      pinEnabled: true,
+      regLock: true,
+      agentPolicy: "proposal-only", // proposal-only | auto-allowlist
+      autoChats: ["sig-note", "sig-maya"],
+      undoWindowSec: 5,
+    },
+    chats: [
+      {
+        id: "sig-note",
+        kind: "note",
+        title: "Note to Self",
+        initials: "AR",
+        phone: "+1 (415) 555-0199",
+        pinned: true,
+        muted: false,
+        archived: false,
+        requestState: "accepted",
+        safetyState: "verified",
+        safetyNumber: "19482 77310 55291 04827 33918 66204 81739 40512 92841 63057 21948 77503",
+        disappearingSec: 0,
+        unread: 0,
+        typing: false,
+        lastTime: "8:05 AM",
+        messages: [
+          { id: "sn-1", from: "me", senderName: "You", text: "Flight UA 524 confirmation: H8K2LM · Gate F14", time: "Yesterday", status: "read", reactions: ["✈️"] },
+          { id: "sn-2", from: "me", senderName: "You", text: "Bring 65W charger + thermal probe to Studio B", time: "8:05 AM", status: "read", attachment: { name: "studio-b-checklist.pdf", size: "420 KB" } },
+        ],
+      },
+      {
+        id: "sig-maya",
+        kind: "direct",
+        title: "Maya Chen",
+        initials: "MC",
+        phone: "+1 (415) 555-0183",
+        pinned: true,
+        muted: false,
+        archived: false,
+        requestState: "accepted",
+        safetyState: "verified",
+        safetyNumber: "48291 03948 11827 65042 99184 20375 61829 44012 73915 88204 51639 02741",
+        disappearingSec: 86400,
+        unread: 2,
+        typing: true,
+        lastTime: "9:46 AM",
+        messages: [
+          { id: "sm-1", from: "them", senderName: "Maya Chen", text: "Morning! Pilot units cleared thermal soak overnight.", time: "9:38 AM", status: "read" },
+          { id: "sm-2", from: "me", senderName: "You", text: "Awesome — did unit #14 hold under 39°C?", time: "9:40 AM", status: "read", edited: true },
+          { id: "sm-3", from: "them", senderName: "Maya Chen", text: "Peaked at 37.8°C. Attached the bench sheet.", time: "9:44 AM", status: "read", quote: { sender: "You", text: "Awesome — did unit #14 hold under 39°C?" }, attachment: { name: "thermal-bench-v4.pdf", size: "2.4 MB" }, reactions: ["🔥", "👍"] },
+          { id: "sm-4", from: "them", senderName: "Maya Chen", text: "Can we lock Thursday 2:00 PM in Studio B for the hardware demo?", time: "9:46 AM", status: "read" },
+        ],
+      },
+      {
+        id: "sig-group-hw",
+        kind: "group",
+        title: "Alpha Hardware Pilot",
+        initials: "AH",
+        members: [
+          { name: "Alex Rivera (You)", role: "Admin" },
+          { name: "Maya Chen", role: "Admin" },
+          { name: "Elena Rostova", role: "Member" },
+          { name: "Marcus Vance", role: "Member" },
+          { name: "Daniel Park", role: "Member" },
+        ],
+        isAdmin: true,
+        pinned: true,
+        muted: false,
+        archived: false,
+        requestState: "accepted",
+        safetyState: "verified",
+        safetyNumber: "81726 39405 11298 47563 20914 88372 56109 34827 90123 45678 19283 74650",
+        disappearingSec: 604800,
+        unread: 1,
+        typing: false,
+        lastTime: "9:22 AM",
+        messages: [
+          { id: "sg-1", from: "them", senderName: "Marcus Vance", text: "Build 412 OTA signature verified on Pixel + Alpha PVT.", time: "9:10 AM", status: "read", reactions: ["✅"] },
+          { id: "sg-2", from: "me", senderName: "You", text: "Shipping carrier bundle checklist right after Design Review.", time: "9:15 AM", status: "delivered" },
+          { id: "sg-3", from: "them", senderName: "Elena Rostova", text: "FYI I switched to my new Alpha test handset — safety number reset.", time: "9:22 AM", status: "read" },
+        ],
+      },
+      {
+        id: "sig-elena",
+        kind: "direct",
+        title: "Elena Rostova",
+        initials: "ER",
+        phone: "+1 (415) 555-0148",
+        pinned: false,
+        muted: false,
+        archived: false,
+        requestState: "accepted",
+        safetyState: "changed",
+        safetyNumber: "92041 58372 64910 38275 19402 77581 30492 61847 25903 84176 50291 63847",
+        disappearingSec: 0,
+        unread: 0,
+        typing: false,
+        lastTime: "8:54 AM",
+        messages: [
+          { id: "se-1", from: "them", senderName: "Elena Rostova", text: "Just moved Signal over to PVT handset #09.", time: "8:52 AM", status: "read" },
+          { id: "se-2", from: "them", senderName: "Elena Rostova", text: "Let me know once you verify my new safety number.", time: "8:54 AM", status: "read" },
+        ],
+      },
+      {
+        id: "sig-daniel",
+        kind: "direct",
+        title: "Daniel Park",
+        initials: "DP",
+        phone: "+1 (415) 555-0194",
+        pinned: false,
+        muted: true,
+        archived: false,
+        requestState: "accepted",
+        safetyState: "unverified",
+        safetyNumber: "30581 94726 18293 40596 71829 30485 61928 47362 50194 82736 19485 62037",
+        disappearingSec: 0,
+        unread: 0,
+        typing: false,
+        lastTime: "Yesterday",
+        messages: [
+          { id: "sd-1", from: "them", senderName: "Daniel Park", text: "Denton display optical metrics look clean at 150% scale.", time: "Yesterday", status: "read" },
+          { id: "sd-2", from: "me", senderName: "You", text: "Perfect, pulling them into the Signal build today.", time: "Yesterday", status: "sent" },
+        ],
+      },
+      {
+        id: "sig-req-sam",
+        kind: "direct",
+        title: "Samira Patel",
+        initials: "SP",
+        phone: "+1 (650) 555-0177",
+        pinned: false,
+        muted: false,
+        archived: false,
+        requestState: "pending",
+        safetyState: "unverified",
+        safetyNumber: "61920 48371 92048 57162 83940 12847 59301 64829 73018 49265 18394 72051",
+        disappearingSec: 0,
+        unread: 1,
+        typing: false,
+        lastTime: "9:12 AM",
+        messages: [
+          { id: "sr-1", from: "them", senderName: "Samira Patel", text: "Hi Alex — Elena shared your Signal for the Shenzhen CNC pilot quote. Mind if I send the revised tolerances?", time: "9:12 AM", status: "delivered" },
+        ],
+      },
+      {
+        id: "sig-archived-ops",
+        kind: "group",
+        title: "Carrier Certification",
+        initials: "CC",
+        members: [
+          { name: "Alex Rivera (You)", role: "Admin" },
+          { name: "Marcus Vance", role: "Member" },
+          { name: "Priya Nair", role: "Member" },
+        ],
+        isAdmin: true,
+        pinned: false,
+        muted: true,
+        archived: true,
+        requestState: "accepted",
+        safetyState: "verified",
+        safetyNumber: "55102 84937 26104 93857 12049 68372 41905 82736 19402 58371 64920 38174",
+        disappearingSec: 0,
+        unread: 0,
+        typing: false,
+        lastTime: "Nov 28",
+        messages: [
+          { id: "sa-arch-1", from: "them", senderName: "Priya Nair", text: "PTCRB lab sign-off completed and archived.", time: "Nov 28", status: "read" },
+        ],
+      },
+    ],
+  };
+}
 
 function createInitialState() {
   return {
@@ -35,6 +317,7 @@ function createInitialState() {
     scenario: "happy",
     view: "Home",
     telegram: { chat: null, menu: false, signedOut: false },
+    signal: createInitialSignalState(),
     trail: [],
     homeTiles: BUILTIN_APPS.filter((a) => a.onHome).map((a) => `view:${a.id}`),
     homeEditing: false,
@@ -265,5 +548,6 @@ function createInitialState() {
 }
 P.BUILTIN_APPS = BUILTIN_APPS;
 P.INSTALLED_APPS = INSTALLED_APPS;
+P.createInitialSignalState = createInitialSignalState;
 P.createInitialState = createInitialState;
 })();

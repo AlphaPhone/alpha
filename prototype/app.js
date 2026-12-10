@@ -18,12 +18,27 @@ const {
   renderOtherApp,
   renderOverlays,
   renderSettings,
+  renderSignal,
+  handleSignalAction,
+  handleSignalInput,
+  handleSignalBack,
+  handleSignalTick,
 } = P;
 
 const ROUTE_MAP = {
   home: { view: "Home" },
   assistant: { view: "Home", detent: "sheet" },
   inbox: { view: "Inbox" },
+  signal: { view: "Signal" },
+  "signal-onboarding": { view: "Signal", signalStage: "onboarding" },
+  "signal-register": { view: "Signal", signalStage: "register" },
+  "signal-link": { view: "Signal", signalStage: "link-secondary" },
+  "signal-migrate": { view: "Signal", signalStage: "migrate" },
+  "signal-chats": { view: "Signal", signalStage: "authenticated", signalChat: null },
+  "signal-thread": { view: "Signal", signalStage: "authenticated", signalChat: "sig-maya" },
+  "signal-devices": { view: "Signal", signalStage: "authenticated", signalSheet: "linked-devices" },
+  "signal-settings": { view: "Signal", signalStage: "authenticated", signalSheet: "settings" },
+  "signal-alpha": { view: "Signal", signalStage: "authenticated", signalAlpha: true },
   approvals: { view: "Home", scenario: "approval" },
   account: { view: "Settings", settingsPage: "Account" },
   browser: { view: "Browser" },
@@ -64,6 +79,7 @@ const SCENARIOS = [
 
 const PAGES = [
   ["index.html", "Home"],
+  ["signal.html", "Signal"],
   ["assistant.html", "Ask Alpha"],
   ["inbox.html", "Inbox"],
   ["approvals.html", "Approvals"],
@@ -91,6 +107,13 @@ function bootPrototype(config = {}) {
   function applyScenario(name) {
     S.scenario = name;
     S.telegram = { chat: null, menu: false, signedOut: name === "signed-out" };
+    if (S.signal) {
+      S.signal.stage = name === "signed-out" ? "onboarding" : "authenticated";
+      S.signal.sheet = null;
+      S.signal.overflowOpen = false;
+      S.signal.alphaPanelOpen = false;
+      if (name === "signed-out") S.signal.activeChatId = null;
+    }
     S.homeEditing = false;
     S.addHomeOpen = false;
     S.voice.open = false;
@@ -145,6 +168,12 @@ function bootPrototype(config = {}) {
     if (match.settingsPage) S.settingsPage = match.settingsPage;
     if (match.detent) S.assistantDetent = match.detent;
     if (match.scenario) applyScenario(match.scenario);
+    if (match.signalStage && S.signal) {
+      S.signal.stage = match.signalStage;
+      S.signal.sheet = match.signalSheet || null;
+      S.signal.alphaPanelOpen = Boolean(match.signalAlpha);
+      if ("signalChat" in match) S.signal.activeChatId = match.signalChat;
+    }
   }
 
   if (config.initialHash) applyHashOrInitial(config.initialHash);
@@ -163,6 +192,10 @@ function bootPrototype(config = {}) {
   function goBack() {
     if (S.drawerOpen) { S.drawerOpen = false; render(); return; }
     if (S.assistantDetent !== "bar") { S.assistantDetent = "bar"; render(); return; }
+    if (S.view === "Signal" && handleSignalBack(S)) {
+      render();
+      return;
+    }
     if (S.view === "Telegram" && (S.telegram.menu || S.telegram.chat)) {
       if (S.telegram.menu) S.telegram.menu = false;
       else S.telegram.chat = null;
@@ -185,6 +218,7 @@ function bootPrototype(config = {}) {
       case "Contacts": return renderContacts(S);
       case "Files": return renderFiles(S);
       case "Settings": return renderSettings(S);
+      case "Signal": return renderSignal(S);
       default: return renderOtherApp(S);
     }
   }
@@ -198,9 +232,33 @@ function bootPrototype(config = {}) {
     document.documentElement.dataset.theme = S.theme;
 
     const appList = [
-      "Home", "Inbox", "Calendar", "Browser", "Camera", "Clock", "Contacts", "Files", "Settings",
+      "Home", "Signal", "Inbox", "Calendar", "Browser", "Camera", "Clock", "Contacts", "Files", "Settings",
       "Phone", "Messages", "Notes", "Reminders", "Photos", "Maps", "Workflows", "Wallet", "Telegram", "Slack",
     ];
+    const sigFlowOptions = [
+      ["chats", "Signal: Chats"],
+      ["thread-maya", "Signal: Thread (Maya)"],
+      ["thread-safety", "Signal: Safety Changed"],
+      ["thread-request", "Signal: Request"],
+      ["onboarding", "Signal: Onboarding"],
+      ["register", "Signal: Register"],
+      ["link-secondary", "Signal: Link QR"],
+      ["migrate", "Signal: Migrate"],
+      ["devices", "Signal: Linked Devices"],
+      ["settings", "Signal: Settings"],
+      ["alpha", "Signal: Ask Alpha"],
+    ];
+    const currentSigFlow = S.signal.alphaPanelOpen ? "alpha"
+      : S.signal.sheet === "linked-devices" ? "devices"
+      : S.signal.sheet === "settings" ? "settings"
+      : S.signal.stage === "onboarding" ? "onboarding"
+      : S.signal.stage === "register" ? "register"
+      : S.signal.stage === "link-secondary" ? "link-secondary"
+      : S.signal.stage === "migrate" ? "migrate"
+      : S.signal.activeChatId === "sig-elena" ? "thread-safety"
+      : S.signal.activeChatId === "sig-req-sam" ? "thread-request"
+      : S.signal.activeChatId ? "thread-maya"
+      : "chats";
 
     root.innerHTML = `<div class="proto-stage">
       <nav class="proto-bar" aria-label="Prototype controls" data-proto-id="proto-toolbar">
@@ -218,6 +276,10 @@ function bootPrototype(config = {}) {
         <select id="proto-scenario-select" class="proto-select" data-change="jump-scenario" data-proto-id="proto-scenario-select" aria-label="State scenario">
           ${SCENARIOS.map(([k, label]) => `<option value="${k}" ${S.scenario === k ? "selected" : ""}>State: ${label}</option>`).join("")}
         </select>
+        ${S.view === "Signal" ? `<label class="sr-only" for="proto-signal-flow">Signal screen</label>
+        <select id="proto-signal-flow" class="proto-select" data-change="jump-signal-flow" data-proto-id="signal-flow-select" aria-label="Signal screen">
+          ${sigFlowOptions.map(([k, label]) => `<option value="${k}" ${currentSigFlow === k ? "selected" : ""}>${label}</option>`).join("")}
+        </select>` : ""}
         <span class="proto-bar-spacer"></span>
         <button type="button" class="proto-pill" data-act="toggle-theme" data-proto-id="proto-theme-toggle" aria-label="Toggle theme">
           ${icon(dark ? "sun" : "moon", "ico-sm")} ${dark ? "Light" : "Dark"}
@@ -251,6 +313,10 @@ function bootPrototype(config = {}) {
 
     const act = target.dataset.act;
     const id = target.dataset.id;
+
+    if (act && act.startsWith("sig-") && handleSignalAction(S, act, target, { render, showToast })) {
+      return;
+    }
 
     switch (act) {
       case "noop": return;
@@ -1329,6 +1395,7 @@ function bootPrototype(config = {}) {
     else if (key === "files-query") S.filesQuery = t.value;
     else if (key === "signin-address") S.signInFlow.address = t.value;
     else if (key === "signin-code") S.signInFlow.code = t.value;
+    else if (key.startsWith("sig-")) handleSignalInput(S, key, t.value);
 
     const selStart = t.selectionStart;
     const protoId = t.dataset.protoId;
@@ -1351,6 +1418,27 @@ function bootPrototype(config = {}) {
     } else if (t.dataset.change === "jump-scenario") {
       applyScenario(t.value);
       render();
+    } else if (t.dataset.change === "jump-signal-flow") {
+      const f = t.value;
+      S.view = "Signal";
+      S.signal.sheet = null;
+      S.signal.alphaPanelOpen = false;
+      S.signal.overflowOpen = false;
+      S.signal.actionMsgId = null;
+      if (f === "onboarding" || f === "register" || f === "link-secondary" || f === "migrate") {
+        S.signal.stage = f;
+        S.signal.activeChatId = null;
+      } else {
+        S.signal.stage = "authenticated";
+        if (f === "chats") { S.signal.activeChatId = null; S.signal.filter = "all"; }
+        else if (f === "thread-maya") S.signal.activeChatId = "sig-maya";
+        else if (f === "thread-safety") S.signal.activeChatId = "sig-elena";
+        else if (f === "thread-request") S.signal.activeChatId = "sig-req-sam";
+        else if (f === "devices") { S.signal.activeChatId = null; S.signal.sheet = "linked-devices"; }
+        else if (f === "settings") { S.signal.activeChatId = null; S.signal.sheet = "settings"; }
+        else if (f === "alpha") { S.signal.alphaPanelOpen = true; }
+      }
+      render();
     }
   });
 
@@ -1358,11 +1446,18 @@ function bootPrototype(config = {}) {
     if (e.key === "Enter" && e.target.dataset.enter === "asst-send") {
       e.preventDefault();
       sendAssistantMessage();
+    } else if (e.key === "Enter" && e.target.dataset.enter === "sig-composer-send") {
+      e.preventDefault();
+      handleSignalAction(S, "sig-composer-send", e.target, { render, showToast });
+    } else if (e.key === "Enter" && e.target.dataset.enter === "sig-alpha-send") {
+      e.preventDefault();
+      handleSignalAction(S, "sig-alpha-send", e.target, { render, showToast });
     }
   });
 
   window.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
+      if (S.view === "Signal" && handleSignalBack(S)) { render(); return; }
       if (S.voice.open) { S.voice.open = false; render(); return; }
       if (S.forbiddenNotice) { S.forbiddenNotice = null; render(); return; }
       const p = S.approvals.find((x) => x.showing);
@@ -1400,6 +1495,7 @@ function bootPrototype(config = {}) {
       S.stopwatch.elapsedMs += 1000;
       dirty = true;
     }
+    if (handleSignalTick(S)) dirty = true;
     if (dirty) render();
   }, 1000);
 

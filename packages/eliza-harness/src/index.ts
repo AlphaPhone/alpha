@@ -55,6 +55,29 @@ export {
   startQaSlack,
   startSlackProvider,
 } from "./providers/slack-provider.ts";
+export {
+  DEFAULT_SIGNAL_MAX_ATTACHMENT_BYTES,
+  DEFAULT_SIGNAL_MAX_PIN_TRIES,
+  DEFAULT_SIGNAL_RESEND_COOLDOWN_MS,
+  DEFAULT_SIGNAL_VERIFY_CODE,
+  SIGNAL_VALID_EXPIRE_TIMERS,
+  type RunningSignalProvider,
+  type SignalAccountRecord,
+  type SignalAttachmentRecord,
+  type SignalBackupRecord,
+  type SignalDeviceRecord,
+  type SignalGroupMember,
+  type SignalGroupRecord,
+  type SignalMessageRecord,
+  type SignalPreKeyBundle,
+  type SignalProviderOptions,
+  type SignalSeedAccount,
+  type SignalSeedThread,
+  type SignalSvr2Record,
+  type SignalTransferSession,
+  type SignalVerificationSession,
+  startSignalProvider,
+} from "./providers/signal-provider.ts";
 export { type LatLng, type MapsSeed, type SeededPlace, qaHere, qaMaps } from "./providers/google-maps.ts";
 export type { AgentAsked } from "./qa.ts";
 export { eliza } from "./serve.ts";

@@ -31,6 +31,9 @@ function appMeta(tileId) {
 function renderHome(S) {
   const unreadMail = S.mails.filter((m) => m.folder === "Incoming" && m.unread).length;
   const unreadSms = S.smsThreads.filter((t) => t.unread).length;
+  const unreadSignal = S.signal.stage === "authenticated"
+    ? S.signal.chats.filter((c) => !c.archived && c.requestState === "accepted").reduce((sum, c) => sum + c.unread, 0)
+    : 0;
   const nextEvent = S.events.find((e) => e.day === 2) || S.events[0];
   const isEmpty = S.scenario === "empty";
   const isLoading = S.scenario === "loading";
@@ -58,6 +61,13 @@ function renderHome(S) {
                 <span>${esc(nextEvent ? nextEvent.time : "No more events")}</span>
                 <span class="home-agenda-origin">${isOffline ? "Not up to date" : esc(nextEvent ? nextEvent.origin : "Calendar")}</span>
               </span>
+            </span>
+          </button>
+          <button type="button" class="home-card row" data-act="nav" data-view="Signal" data-proto-id="home-card-signal">
+            <span class="home-card-icon">${icon("signal", "ico-sm")}${unreadSignal > 0 ? `<span class="home-card-badge">${unreadSignal}</span>` : ""}</span>
+            <span class="home-card-col">
+              <span class="home-card-line-top"><span class="home-card-title">Signal · Maya Chen</span><span class="home-card-meta">9:46 AM</span></span>
+              <span class="home-card-detail">Can we lock Thursday 2:00 PM in Studio B?</span>
             </span>
           </button>
           <button type="button" class="home-card row" data-act="nav" data-view="Messages" data-proto-id="home-card-messages">
@@ -1018,9 +1028,10 @@ function renderOtherApp(S) {
 function renderAssistant(S) {
   const resting = S.assistantDetent === "bar";
   const full = S.assistantDetent === "full";
+  if (resting && S.view === "Signal") return "";
   const written = S.assistantDraft.trim().length > 0 || S.assistantAttachments.length > 0;
   const activeTab = S.view === "Browser" ? S.browserTabs.find((t) => t.id === S.browserActiveTab) : null;
-  const sensitive = Boolean(activeTab && activeTab.sensitive);
+  const sensitive = Boolean((activeTab && activeTab.sensitive) || (S.view === "Signal" && P.isSignalSensitive && P.isSignalSensitive(S.signal)));
 
   if (resting) {
     return `<div class="dock-wrap" data-proto-id="ask-dock">
