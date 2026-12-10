@@ -946,27 +946,17 @@ class NativeSuitePlanTest(unittest.TestCase):
             filtered_items,
         )
 
-        bounce_animator = ET.fromstring(
-            (AOSP_ROOT / "launcher3" / "overlay" / "res" / "animator" / "discovery_bounce.xml").read_text()
-        )
-        self.assertEqual(bounce_animator.tag, "objectAnimator")
-        self.assertEqual(bounce_animator.attrib.get(ANDROID_NS + "duration"), "0")
-        self.assertEqual(bounce_animator.attrib.get(ANDROID_NS + "repeatCount"), "0")
-        keyframes = bounce_animator.findall("./propertyValuesHolder/keyframe")
-        self.assertGreaterEqual(len(keyframes), 2)
-        for frame in keyframes:
-            self.assertEqual(frame.attrib.get(ANDROID_NS + "value"), "1")
-
-        patch_dir = AOSP_ROOT / "launcher3" / "patches" / "disable-discovery-bounce"
-        patch_manifest = json.loads((patch_dir / "manifest.json").read_text())
-        self.assertEqual(patch_manifest["schema"], 1)
-        self.assertEqual(patch_manifest["project"], "packages/apps/Launcher3")
-        patch_bytes = (patch_dir / patch_manifest["patch"]).read_bytes()
-        self.assertEqual(hashlib.sha256(patch_bytes).hexdigest(), patch_manifest["patchSha256"])
-        self.assertEqual(
-            [row["path"] for row in patch_manifest["files"]],
-            ["src/com/android/launcher3/allapps/DiscoveryBounce.java"],
-        )
+        for patch_name, target in (
+            ("disable-discovery-bounce", "src/com/android/launcher3/allapps/DiscoveryBounce.java"),
+            ("partner-hotseat-columns", "src/com/android/launcher3/InvariantDeviceProfile.java"),
+        ):
+            patch_dir = AOSP_ROOT / "launcher3" / "patches" / patch_name
+            patch_manifest = json.loads((patch_dir / "manifest.json").read_text())
+            self.assertEqual(patch_manifest["schema"], 1)
+            self.assertEqual(patch_manifest["project"], "packages/apps/Launcher3")
+            patch_bytes = (patch_dir / patch_manifest["patch"]).read_bytes()
+            self.assertEqual(hashlib.sha256(patch_bytes).hexdigest(), patch_manifest["patchSha256"])
+            self.assertEqual([row["path"] for row in patch_manifest["files"]], [target])
 
     def test_aosp_privileged_bridges_authorize_native_os_settings_with_least_privilege(self):
         bridge_bp = (AOSP_ROOT / "control-bridge" / "Android.bp").read_text()

@@ -67,6 +67,7 @@ export interface PixelNativeSuiteStageResult {
   readonly skippedThinIds: readonly string[];
   readonly screenshotActionPatch: "applied" | "already-applied" | "skipped";
   readonly launcherNoBouncePatch: "applied" | "already-applied" | "skipped";
+  readonly launcherHotseatPatch: "applied" | "already-applied" | "skipped";
   readonly wallpaperSha256: string;
   readonly suiteManifestFile: string;
   readonly suiteManifestSha256: string;
@@ -83,6 +84,7 @@ export interface StagedDefaultWallpaper {
 const CORE_PACKAGE = "ai.alphacompute.alphaphone";
 const SCREENSHOT_ACTION_MANIFEST = "apps/app/aosp/branding/screenshot-action/manifest.json";
 const LAUNCHER_NO_BOUNCE_MANIFEST = "apps/app/aosp/launcher3/patches/disable-discovery-bounce/manifest.json";
+const LAUNCHER_HOTSEAT_MANIFEST = "apps/app/aosp/launcher3/patches/partner-hotseat-columns/manifest.json";
 const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const SAFE_APK_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.apk$/;
@@ -1006,6 +1008,9 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
   const launcherNoBouncePatch = options.aospRoot === undefined
     ? "skipped"
     : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_NO_BOUNCE_MANIFEST);
+  const launcherHotseatPatch = options.aospRoot === undefined
+    ? "skipped"
+    : applyVerifiedSourcePatch(options.repoRoot, options.aospRoot, LAUNCHER_HOTSEAT_MANIFEST);
 
   const headlessCoreSha256 = digests.get(HEADLESS_CORE_APK_NAME);
   if (headlessCoreSha256 === undefined) throw new Error("Verified Headless Core digest missing");
@@ -1072,6 +1077,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     signerSha256,
     screenshotActionPatch,
     launcherNoBouncePatch,
+    launcherHotseatPatch,
     wallpaper: {
       source: ALPHA_NEXT_WALLPAPER_SOURCE,
       overlayDrawable: FRAMEWORK_DEFAULT_WALLPAPER_REL,
@@ -1107,6 +1113,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     skippedThinIds: skippedIds,
     screenshotActionPatch,
     launcherNoBouncePatch,
+    launcherHotseatPatch,
     wallpaperSha256: wallpaper.sha256,
     suiteManifestFile: manifestFile,
     suiteManifestSha256: sha256File(manifestFile),

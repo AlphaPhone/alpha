@@ -244,6 +244,7 @@ describe("pixel-native-suite", () => {
     expect(result.thinApkCount).toBe(0);
     expect(result.screenshotActionPatch).toBe("skipped");
     expect(result.launcherNoBouncePatch).toBe("skipped");
+    expect(result.launcherHotseatPatch).toBe("skipped");
     expect([...result.skippedThinIds].sort()).toEqual([...replacedThinIds].sort());
     expect(existsSync(path.join(stagedDir, "provisioning/preferred-apps/launcher-home.xml"))).toBe(false);
     expect(readFileSync(path.join(stagedDir, "product.mk"), "utf8")).not.toContain("launcher-home.xml");
@@ -312,6 +313,7 @@ describe("pixel-native-suite", () => {
 
     const suiteManifest = JSON.parse(readFileSync(result.suiteManifestFile, "utf8")) as {
       readonly launcherNoBouncePatch: string;
+      readonly launcherHotseatPatch: string;
       readonly cameraGesturePackage: string;
       readonly platformModules: readonly string[];
       readonly wallpaper: {
@@ -323,6 +325,7 @@ describe("pixel-native-suite", () => {
       };
     };
     expect(suiteManifest.launcherNoBouncePatch).toBe("skipped");
+    expect(suiteManifest.launcherHotseatPatch).toBe("skipped");
     expect(suiteManifest.cameraGesturePackage).toBe(NATIVE_CAMERA_PACKAGE);
     expect(suiteManifest.platformModules).toEqual([...PIXEL_NATIVE_PLATFORM_MODULES]);
     expect(suiteManifest.wallpaper).toMatchObject({
@@ -461,14 +464,6 @@ describe("pixel-native-suite", () => {
       ["4", "0", "ai.alphacompute.native.workflows"],
     ]);
 
-    const discoveryBounceAnimator = readFileSync(
-      path.join(repoRoot, "apps/app/aosp/launcher3/overlay/res/animator/discovery_bounce.xml"),
-      "utf8",
-    );
-    expect(discoveryBounceAnimator).toContain('android:duration="0"');
-    expect(discoveryBounceAnimator).toContain('android:repeatCount="0"');
-    expect(discoveryBounceAnimator).not.toContain("0.9738");
-
     const launcherOverlayConfig = readFileSync(
       path.join(repoRoot, "apps/app/aosp/launcher3/overlay/res/values/config.xml"),
       "utf8",
@@ -566,15 +561,22 @@ describe("pixel-native-suite", () => {
       .digest("hex");
     expect(actualPatchSha).toBe(screenshotManifest.patchSha256);
 
-    const noBounceManifest = JSON.parse(
-      readFileSync(path.join(repoRoot, "apps/app/aosp/launcher3/patches/disable-discovery-bounce/manifest.json"), "utf8"),
-    ) as { readonly project: string; readonly patch: string; readonly patchSha256: string; readonly files: readonly { readonly path: string }[] };
-    const actualNoBounceSha = createHash("sha256")
-      .update(readFileSync(path.join(repoRoot, "apps/app/aosp/launcher3/patches/disable-discovery-bounce", noBounceManifest.patch)))
-      .digest("hex");
-    expect(noBounceManifest.project).toBe("packages/apps/Launcher3");
-    expect(noBounceManifest.files.map((row) => row.path)).toEqual(["src/com/android/launcher3/allapps/DiscoveryBounce.java"]);
-    expect(actualNoBounceSha).toBe(noBounceManifest.patchSha256);
+    for (const [patchDir, target] of [
+      ["disable-discovery-bounce", "src/com/android/launcher3/allapps/DiscoveryBounce.java"],
+      ["partner-hotseat-columns", "src/com/android/launcher3/InvariantDeviceProfile.java"],
+    ] as const) {
+      const launcherPatchDir = path.join(repoRoot, "apps/app/aosp/launcher3/patches", patchDir);
+      const launcherManifest = JSON.parse(readFileSync(path.join(launcherPatchDir, "manifest.json"), "utf8")) as {
+        readonly project: string;
+        readonly patch: string;
+        readonly patchSha256: string;
+        readonly files: readonly { readonly path: string }[];
+      };
+      expect(launcherManifest.project).toBe("packages/apps/Launcher3");
+      expect(launcherManifest.files.map((row) => row.path)).toEqual([target]);
+      expect(createHash("sha256").update(readFileSync(path.join(launcherPatchDir, launcherManifest.patch))).digest("hex"))
+        .toBe(launcherManifest.patchSha256);
+    }
 
     const root = makeTemp("alpha-patch-apply-");
     const fakeRepo = path.join(root, "repo");

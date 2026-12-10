@@ -1,0 +1,15 @@
+{
+  "schema": 1,
+  "project": "packages/apps/Launcher3",
+  "revision": "c612e6ece389f21c40f8cb9cd9a4b44239f00009",
+  "patch": "alpha-partner-hotseat-columns.patch",
+  "patchSha256": "4e60b9c1b6da05b673697b8e7645f7668bc9de8b109c4e5be794e501e340de5b",
+  "files": [
+    {
+      "path": "src/com/android/launcher3/InvariantDeviceProfile.java",
+      "beforeSha256": "f6fce445f15262630d72bdc71d82f4d1223cc465c6f8be5b18f91b04b08ce83e",
+      "afterSha256": "b489c1bbbd69f1165bd0b0603b607e2657758c6ba6c48a3670ec4fceb3876c03",
+      "url": "https://android.googlesource.com/platform/packages/apps/Launcher3/+/c612e6ece389f21c40f8cb9cd9a4b44239f00009/src/com/android/launcher3/InvariantDeviceProfile.java"
+    }
+  ]
+}
