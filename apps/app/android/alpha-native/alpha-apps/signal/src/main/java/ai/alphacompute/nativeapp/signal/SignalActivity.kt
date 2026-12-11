@@ -144,7 +144,11 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 }
 
                 BackHandler(enabled = uiState.activeChatId != null) {
-                    lifecycleScope.launch { store.closeChat() }
+                    when {
+                        uiState.editingMessage != null -> store.cancelEdit()
+                        uiState.replyingToMessage != null -> store.cancelReply()
+                        else -> lifecycleScope.launch { store.closeChat() }
+                    }
                 }
 
                 SignalScreen(
@@ -163,6 +167,18 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                     onComposerChange = store::updateComposer,
                     onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
                     onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                    onStartReply = store::startReply,
+                    onCancelReply = store::cancelReply,
+                    onStartEdit = store::startEdit,
+                    onCancelEdit = store::cancelEdit,
+                    onRequestDeleteMessage = store::requestDeleteMessage,
+                    onDismissDeleteMessage = store::dismissDeleteMessage,
+                    onConfirmDeleteMessage = { forEveryone ->
+                        lifecycleScope.launch { store.confirmDeleteMessage(forEveryone) }
+                    },
+                    onReactToMessage = { messageId, emoji ->
+                        lifecycleScope.launch { store.reactToMessage(messageId, emoji) }
+                    },
                     onPickPhoto = ::launchPhotoPicker,
                     onPickFile = ::launchFilePicker,
                     onRemovePendingAttachment = store::removePendingAttachment,

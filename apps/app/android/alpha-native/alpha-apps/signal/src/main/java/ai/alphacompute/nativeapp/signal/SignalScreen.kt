@@ -18,16 +18,22 @@ import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,6 +43,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -48,12 +55,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Logout
+import androidx.compose.material.icons.automirrored.outlined.Reply
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.material.icons.outlined.Refresh
@@ -68,7 +79,10 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -78,15 +92,21 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -108,6 +128,14 @@ internal fun SignalScreen(
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
+    onStartReply: (SignalMessage) -> Unit = {},
+    onCancelReply: () -> Unit = {},
+    onStartEdit: (SignalMessage) -> Unit = {},
+    onCancelEdit: () -> Unit = {},
+    onRequestDeleteMessage: (SignalMessage) -> Unit = {},
+    onDismissDeleteMessage: () -> Unit = {},
+    onConfirmDeleteMessage: (Boolean) -> Unit = {},
+    onReactToMessage: (String, String) -> Unit = { _, _ -> },
     onPickPhoto: () -> Unit = {},
     onPickFile: () -> Unit = {},
     onRemovePendingAttachment: (String) -> Unit = {},
@@ -164,6 +192,12 @@ internal fun SignalScreen(
                 onComposerChange = onComposerChange,
                 onSendMessage = onSendMessage,
                 onRequestAiDraft = onRequestAiDraft,
+                onStartReply = onStartReply,
+                onCancelReply = onCancelReply,
+                onStartEdit = onStartEdit,
+                onCancelEdit = onCancelEdit,
+                onRequestDeleteMessage = onRequestDeleteMessage,
+                onReactToMessage = onReactToMessage,
                 onPickPhoto = onPickPhoto,
                 onPickFile = onPickFile,
                 onRemovePendingAttachment = onRemovePendingAttachment,
@@ -191,6 +225,58 @@ internal fun SignalScreen(
                 onDismissBanner = onDismissBanner,
             )
         }
+    }
+
+    uiState.pendingDeleteMessage?.let { target ->
+        AlertDialog(
+            onDismissRequest = onDismissDeleteMessage,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+            title = { Text("Delete message?") },
+            text = {
+                Text(
+                    if (target.isOutbound) {
+                        "Choose whether to remove this message for everyone in the chat or only on this phone."
+                    } else {
+                        "Remove this message from this phone?"
+                    },
+                )
+            },
+            confirmButton = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (target.isOutbound) {
+                        Button(
+                            onClick = { onConfirmDeleteMessage(true) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                        ) {
+                            Text("Delete for everyone")
+                        }
+                        OutlinedButton(
+                            onClick = { onConfirmDeleteMessage(false) },
+                        ) {
+                            Text("Delete for me")
+                        }
+                    } else {
+                        Button(
+                            onClick = { onConfirmDeleteMessage(false) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError,
+                            ),
+                        ) {
+                            Text("Delete for me")
+                        }
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDeleteMessage) {
+                    Text("Cancel")
+                }
+            },
+        )
     }
 
     if (uiState.unlinkConfirmOpen) {
@@ -686,6 +772,12 @@ private fun SignalConversationScreen(
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
+    onStartReply: (SignalMessage) -> Unit,
+    onCancelReply: () -> Unit,
+    onStartEdit: (SignalMessage) -> Unit,
+    onCancelEdit: () -> Unit,
+    onRequestDeleteMessage: (SignalMessage) -> Unit,
+    onReactToMessage: (String, String) -> Unit,
     onPickPhoto: () -> Unit,
     onPickFile: () -> Unit,
     onRemovePendingAttachment: (String) -> Unit,
@@ -698,6 +790,8 @@ private fun SignalConversationScreen(
     onDeclineProposal: () -> Unit,
     onDismissBanner: () -> Unit,
 ) {
+    val context = LocalContext.current
+    var actionTarget by remember { mutableStateOf<SignalMessage?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(uiState.messages.size) {
         if (uiState.messages.isNotEmpty()) {
@@ -785,88 +879,111 @@ private fun SignalConversationScreen(
                     .fillMaxWidth()
                     .background(MaterialTheme.colorScheme.surface),
             ) {
+                uiState.editingMessage?.let { editing ->
+                    SignalComposerContextBanner(
+                        title = "Editing message",
+                        detail = editing.text,
+                        busy = uiState.sendingMessage,
+                        onClear = onCancelEdit,
+                    )
+                } ?: uiState.replyingToMessage?.let { replying ->
+                    val replySender = if (replying.isOutbound) "You" else replying.senderName.ifBlank { chat.title }
+                    SignalComposerContextBanner(
+                        title = "Replying to $replySender",
+                        detail = replying.previewLabel,
+                        busy = false,
+                        onClear = onCancelReply,
+                    )
+                }
                 if (uiState.pendingAttachments.isNotEmpty()) {
                     SignalPendingAttachmentsRow(
                         attachments = uiState.pendingAttachments,
                         onRemove = onRemovePendingAttachment,
                     )
                 }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                if (uiState.editingMessage == null) {
+                    Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(enabled = !uiState.sendingMessage, onClick = onPickPhoto),
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(enabled = !uiState.sendingMessage, onClick = onPickPhoto),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Image,
-                                contentDescription = "Attach photo",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "Photo",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Image,
+                                    contentDescription = "Attach photo",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "Photo",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable(enabled = !uiState.sendingMessage, onClick = onPickFile),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable(enabled = !uiState.sendingMessage, onClick = onPickFile),
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AttachFile,
-                                contentDescription = "Attach file",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = "File",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AttachFile,
+                                    contentDescription = "Attach file",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                                Text(
+                                    text = "File",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                         }
+                        Spacer(modifier = Modifier.weight(1f))
+                        Text(
+                            text = if (uiState.pendingAttachments.isEmpty()) {
+                                "E2EE media"
+                            } else {
+                                "${uiState.pendingAttachments.size}/${SignalStore.MAX_PENDING_ATTACHMENTS} attached"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
-                    Spacer(modifier = Modifier.weight(1f))
-                    Text(
-                        text = if (uiState.pendingAttachments.isEmpty()) {
-                            "E2EE media"
-                        } else {
-                            "${uiState.pendingAttachments.size}/${SignalStore.MAX_PENDING_ATTACHMENTS} attached"
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 ChatComposerBar(
                     value = uiState.composerText,
-                    placeholder = if (uiState.pendingAttachments.isEmpty()) SIGNAL_MESSAGE_FIELD_LABEL else "Add a caption (optional)",
+                    placeholder = when {
+                        uiState.editingMessage != null -> "Edit message"
+                        uiState.pendingAttachments.isNotEmpty() -> "Add a caption (optional)"
+                        uiState.replyingToMessage != null -> "Reply"
+                        else -> SIGNAL_MESSAGE_FIELD_LABEL
+                    },
                     onValueChange = onComposerChange,
                     onSend = onSendMessage,
-                    onRequestAiDraft = onRequestAiDraft,
+                    onRequestAiDraft = if (uiState.editingMessage == null) onRequestAiDraft else null,
                     isDraftLoading = uiState.draftingReply,
                     isSending = uiState.sendingMessage,
                     sendEnabled = uiState.canSendMessage,
@@ -963,16 +1080,30 @@ private fun SignalConversationScreen(
                         Spacer(modifier = Modifier.height(if (groupedPrev) 3.dp else 10.dp))
                     }
 
-                    ChatMessageBubble(
-                        body = msg.text.ifBlank { msg.previewLabel },
-                        fromMe = msg.isOutbound,
+                    val resolvedQuote = msg.quote ?: msg.replyTo?.let { refId ->
+                        uiState.messages.firstOrNull { it.id == refId }?.let { ref ->
+                            SignalQuote(
+                                id = ref.id,
+                                author = if (ref.isOutbound) "You" else ref.senderName.ifBlank { chat.title },
+                                text = ref.previewLabel,
+                            )
+                        }
+                    }
+                    SignalMessageBubble(
+                        message = msg,
+                        quote = resolvedQuote,
                         senderName = if (!msg.isOutbound && chat.isGroup) msg.senderName else null,
                         timeLabel = ChatTimeFormatter.formatBubbleTime(msg.timestamp),
-                        metaSuffix = if (msg.isOutbound) "E2EE" else null,
                         groupedWithPrev = groupedPrev,
                         groupedWithNext = groupedNext,
                         showMeta = !groupedNext,
-                        footerContent = if (msg.attachments.isEmpty()) {
+                        onLongPress = {
+                            if (!msg.deletedForEveryone) {
+                                actionTarget = msg
+                            }
+                        },
+                        onTapReaction = { emoji -> onReactToMessage(msg.id, emoji) },
+                        footerContent = if (msg.deletedForEveryone || msg.attachments.isEmpty()) {
                             null
                         } else {
                             {
@@ -987,6 +1118,322 @@ private fun SignalConversationScreen(
                                 )
                             }
                         },
+                    )
+                }
+            }
+        }
+    }
+
+    actionTarget?.let { target ->
+        val quickEmojis = listOf(
+            "\uD83D\uDC4D",
+            "\u2764\uFE0F",
+            "\uD83D\uDE02",
+            "\uD83D\uDD25",
+            "\uD83D\uDE4F",
+            "\uD83D\uDC40",
+        )
+        ModalBottomSheet(
+            onDismissRequest = { actionTarget = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 16.dp),
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    quickEmojis.forEach { emoji ->
+                        val chosen = target.reactions.any { it.emoji == emoji && it.chosen }
+                        Surface(
+                            shape = CircleShape,
+                            color = if (chosen) AlphaBrandBlue else MaterialTheme.colorScheme.surfaceContainerHigh,
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable {
+                                    actionTarget = null
+                                    onReactToMessage(target.id, emoji)
+                                },
+                        ) {
+                            Text(
+                                text = emoji,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            )
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ListItem(
+                    leadingContent = { Icon(Icons.AutoMirrored.Outlined.Reply, contentDescription = null) },
+                    headlineContent = { Text("Reply") },
+                    modifier = Modifier.clickable {
+                        actionTarget = null
+                        onStartReply(target)
+                    },
+                )
+                if (target.text.isNotBlank()) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.ContentCopy, contentDescription = null) },
+                        headlineContent = { Text("Copy text") },
+                        modifier = Modifier.clickable {
+                            ChatClipboardHelper.copyText(context, "Signal message", target.text)
+                            actionTarget = null
+                        },
+                    )
+                }
+                if (target.isOutbound) {
+                    ListItem(
+                        leadingContent = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                        headlineContent = { Text("Edit") },
+                        modifier = Modifier.clickable {
+                            actionTarget = null
+                            onStartEdit(target)
+                        },
+                    )
+                }
+                ListItem(
+                    leadingContent = {
+                        Icon(
+                            Icons.Outlined.Delete,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                        )
+                    },
+                    headlineContent = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                    modifier = Modifier.clickable {
+                        actionTarget = null
+                        onRequestDeleteMessage(target)
+                    },
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+private fun SignalMessageBubble(
+    message: SignalMessage,
+    quote: SignalQuote?,
+    senderName: String?,
+    timeLabel: String,
+    groupedWithPrev: Boolean,
+    groupedWithNext: Boolean,
+    showMeta: Boolean,
+    onLongPress: () -> Unit,
+    onTapReaction: (String) -> Unit,
+    footerContent: (@Composable () -> Unit)? = null,
+) {
+    val haptic = LocalHapticFeedback.current
+    val fromMe = message.isOutbound
+    val shape = if (fromMe) {
+        RoundedCornerShape(
+            topStart = 18.dp,
+            topEnd = if (groupedWithPrev) 6.dp else 18.dp,
+            bottomStart = 18.dp,
+            bottomEnd = if (groupedWithNext) 6.dp else 18.dp,
+        )
+    } else {
+        RoundedCornerShape(
+            topStart = if (groupedWithPrev) 6.dp else 18.dp,
+            topEnd = 18.dp,
+            bottomStart = if (groupedWithNext) 6.dp else 18.dp,
+            bottomEnd = 18.dp,
+        )
+    }
+    val bubbleColor = if (fromMe) AlphaInkTokens.AccentElectric else MaterialTheme.colorScheme.surfaceContainerHigh
+    val contentColor = if (fromMe) Color.White else MaterialTheme.colorScheme.onSurface
+    val mutedColor = if (fromMe) Color.White.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (fromMe) Alignment.End else Alignment.Start,
+    ) {
+        if (!fromMe && !senderName.isNullOrBlank() && !groupedWithPrev) {
+            Text(
+                text = senderName,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.padding(start = 6.dp, bottom = 3.dp),
+            )
+        }
+        Surface(
+            shape = shape,
+            color = bubbleColor,
+            contentColor = contentColor,
+            modifier = Modifier
+                .widthIn(max = 304.dp)
+                .clip(shape)
+                .combinedClickable(
+                    onClick = {},
+                    onLongClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    },
+                ),
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (quote != null && !message.deletedForEveryone) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(IntrinsicSize.Min)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(contentColor.copy(alpha = 0.1f))
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .fillMaxHeight()
+                                .background(contentColor),
+                        )
+                        Column {
+                            Text(
+                                text = quote.author,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = contentColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = quote.text,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = mutedColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                val body = if (message.deletedForEveryone) {
+                    "You deleted this message."
+                } else {
+                    message.text.ifBlank { message.previewLabel }
+                }
+                if (body.isNotBlank()) {
+                    Text(
+                        text = body,
+                        style = MaterialTheme.typography.bodyLarge,
+                        fontStyle = if (message.deletedForEveryone) FontStyle.Italic else FontStyle.Normal,
+                        color = if (message.deletedForEveryone) mutedColor else contentColor,
+                    )
+                }
+                if (footerContent != null) {
+                    footerContent()
+                }
+                if (!message.deletedForEveryone && message.reactions.isNotEmpty()) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(top = 2.dp),
+                    ) {
+                        message.reactions.forEach { reaction ->
+                            Surface(
+                                shape = CircleShape,
+                                color = if (reaction.chosen) contentColor.copy(alpha = 0.24f) else contentColor.copy(alpha = 0.12f),
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .clickable { onTapReaction(reaction.emoji) },
+                            ) {
+                                Text(
+                                    text = "${reaction.emoji} ${reaction.count}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = contentColor,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val metaParts = listOfNotNull(
+            timeLabel.takeIf { it.isNotBlank() },
+            if (message.edited && !message.deletedForEveryone) "edited" else null,
+            if (fromMe && !message.deletedForEveryone) "E2EE" else null,
+        )
+        if (showMeta && metaParts.isNotEmpty()) {
+            Text(
+                text = metaParts.joinToString(" | "),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, start = 6.dp, end = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SignalComposerContextBanner(
+    title: String,
+    detail: String,
+    busy: Boolean,
+    onClear: () -> Unit,
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(30.dp)
+                    .background(AlphaBrandBlue, RoundedCornerShape(2.dp)),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (detail.isNotBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (busy) {
+                CircularProgressIndicator(
+                    modifier = Modifier
+                        .padding(end = 8.dp)
+                        .size(18.dp),
+                    strokeWidth = 2.dp,
+                    color = AlphaBrandBlue,
+                )
+            } else {
+                IconButton(onClick = onClear, modifier = Modifier.size(32.dp)) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Cancel",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp),
                     )
                 }
             }
