@@ -2317,11 +2317,13 @@ it(`admits production enrollment and the separate disabled-device ledger for the
         verifiedBootDigest:digest("stock vbmeta"), fingerprint:"google/stallion/stallion:17/CP3A.261005.005/123:user/release-keys",
         sdkObserved:boot("google/stallion/stallion:17/CP3A.261005.005/123:user/release-keys","SlotA"),sdkProblems:[]},
       sourceEvidence:{"stock-flash-test":digest("flash"),"stock-verify-test":digest("verify")} }) };
-  const historicalManifest = evidenceFile("historical-full", { schema: 1, product, device, url: osArchiveUrl("alpha-os-v1532.zip", undefined, "os-stable"),
-    buildFingerprint: target.fingerprint, buildTimestamp: Number(newerPublic.data.build.dateUtc), sizeBytes: newerPublic.data.artifacts.ota.sizeBytes, sha256: target.otaSha256 });
+  const publishedBytes = readFileSync(new URL("fixtures/pixel-release/v1532-publication.json",import.meta.url));
+  const historicalManifest = {file:"aosp/release-evidence/historical-full.json",sha256:digestOf(publishedBytes)};
+  writeFileSync(join(directory,historicalManifest.file),publishedBytes);
+  const publication = {run:"48788653797",attempt:"1",commit:"ec4b6ef2ebd4099dd1add969220b5e7264d752f3"};
   const historicalEvents = events.map(e => e.type === "check" ? { ...e, base: { ...e.base, build: e.base.build ? Number(older.data.build.dateUtc) : 0 },
     goal: { ...e.goal, build: Number(e.goal.build === 1 ? older.data.build.dateUtc : newerPublic.data.build.dateUtc) } } : e);
-  const config = { ...privateApproval, knownGood: older.ref, publishedRelease: newerPublic.ref, manifest: historicalManifest,
+  const config = { ...privateApproval, publication, knownGood: older.ref, publishedRelease: newerPublic.ref, manifest: historicalManifest,
     ledger: evidenceFile("historical-private-ledger", { taken: historicalEvents.filter(e => e.type !== "pass" && e.type !== "enable") }),
     historicalApply: evidenceFile("historical-application", packet), evidence: physical };
   write(directory, "aosp/pixel10a-ota-channel.json", { product, device, otaCertificateSha256: certificate, avbPublicKeySha256: avb, downgradeAllowed: false,
@@ -2337,7 +2339,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const { historicalApply: _application, ...noBridge } = config;
   write(directory, "aosp/pixel10a-qualification.json", { ...noBridge, evidence: { ...physical, "signed-update": signedEvidence } });
   expect(privateGate).toThrow("canonical v1532 full was never verified");
-  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, knownGood: older.ref, manifest: historicalManifest, historicalApply: config.historicalApply,
+  write(directory, "aosp/pixel10a-enrollment.json", { ...approval, publication, knownGood: older.ref, manifest: historicalManifest, historicalApply: config.historicalApply,
     ledger: evidenceFile("historical-fleet-ledger", { taken: historicalEvents }), evidence: { ...Object.fromEntries(Object.keys(gates).map(gate => [gate, evidenceFile("history-gate-" + gate, {gate})])), ...physical, "signed-update": signedEvidence } });
   expect(() => reviewedPixelEnrollment(directory)).toThrow("separate full cable and unattended observations");
   const correctedSourceSha256 = "4446c2868409fa0f73834a9fe63cfd7d6a3308be61d3271de70fcdd231712625";
@@ -2387,7 +2389,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     const unattended = evidenceFile("daemon-full",auto);
     const historicalApply = evidenceFile("fleet-packet",{...packet,fullDrills:{correctedRecovery:recovery,cable,unattended,
       compilerReceipt:{review:builder,stored:immutable(corrected.root+"build/receipt.json",builder.sha256)}}});
-    write(directory, "aosp/pixel10a-enrollment.json", { ...approval, knownGood:older.ref,manifest:historicalManifest,historicalApply,
+    write(directory, "aosp/pixel10a-enrollment.json", { ...approval, publication, knownGood:older.ref,manifest:historicalManifest,historicalApply,
       ledger:evidenceFile("historical-fleet-ledger",{taken:historicalEvents}),evidence:{...Object.fromEntries(Object.keys(gates).map(gate =>
         [gate,evidenceFile("gate-leg-"+gate,{gate})])),...physical,"signed-update":signedEvidence}});
     return reviewedPixelEnrollment(directory);

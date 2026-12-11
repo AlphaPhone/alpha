@@ -1344,8 +1344,12 @@ const knownSourceRecord = "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b5
 const knownPublicFull = "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2";
 
 function historicalQualification(purpose: "fleet" | "qualification", approval: {
-  readonly knownGood: ReviewFile; readonly evidence: Readonly<Record<string, ReviewFile>>;
+  readonly knownGood: ReviewFile; readonly manifest: ReviewFile; readonly publication: { run: string; attempt: string; commit: string };
+  readonly evidence: Readonly<Record<string, ReviewFile>>;
 }, packetRef: ReviewFile, read: ReadReviewed, manifest: { readonly sha256: string; readonly buildFingerprint: string; readonly buildTimestamp: number }) {
+  requireHistorical(approval.manifest.sha256 === "780da344e2d6ac82c1f3f30e427f71c92cc7fab938ab00c077cff213ae77bd1c" &&
+    approval.publication.run === "48788653797" && approval.publication.attempt === "1" &&
+    approval.publication.commit === "ec4b6ef2ebd4099dd1add969220b5e7264d752f3", "original public v1532 publisher and full manifest are required");
   const packet = Schema.decodeUnknownSync(historicalPacket)(read(packetRef));
   const signer = protectedPixelSigner(packet.signer, read);
   const source = Schema.decodeUnknownSync(readReleaseSchema)(read(approval.knownGood));
@@ -1646,7 +1650,8 @@ function reviewedPixelRelease(root: string, purpose: "fleet" | "qualification") 
     const actual = Schema.decodeUnknownSync(Schema.Struct({ journal: reviewFile }))(load(reviewed(approval.evidence["signed-update"])));
     const journal = Schema.decodeUnknownSync(journalReview)(load(reviewed(actual.journal))).journal;
     requireHistorical(journal.state.phase === "Verified" && journal.binding.installedRecord === knownSourceRecord &&
-      journal.binding.ota === knownPublicFull && journal.state.start.candidateBuild === manifest.buildFingerprint && journal.events.some(event =>
+      journal.binding.ota === knownPublicFull && journal.binding.candidateRecord === "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813" &&
+      journal.state.start.installedBuild === release.build.fingerprint && journal.state.start.candidateBuild === manifest.buildFingerprint && journal.events.some(event =>
         event.phase === "Verified" && Schema.is(bootReading)(event.observed) && event.observed.fingerprint === manifest.buildFingerprint &&
         event.observed.slot !== journal.state.start.originalSlot), "canonical v1532 full was never verified on this spare");
   }
