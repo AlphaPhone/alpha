@@ -135,6 +135,7 @@ internal fun InboxScreen(
     onSearchOpen: (Boolean) -> Unit,
     onMenuOpen: (Boolean) -> Unit,
     onSearchPlaced: (MountedSearchPill, Boolean) -> Unit,
+    avatarLoader: InboxSenderAvatarLoader,
     onSearchChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
     onSelectAccount: (String) -> Unit,
@@ -185,6 +186,7 @@ internal fun InboxScreen(
             InboxMessageViewer(
                 uiState = uiState,
                 remoteImageLoader = remoteImageLoader,
+                avatarLoader = avatarLoader,
                 snackbarHostState = snackbarHostState,
                 onBack = onCloseMessage,
                 onReply = { summary -> onOpenReply(summary, false) },
@@ -201,6 +203,7 @@ internal fun InboxScreen(
         else -> {
             InboxListView(
                 uiState = uiState,
+                avatarLoader = avatarLoader,
                 snackbarHostState = snackbarHostState,
                 onSearchOpen = onSearchOpen,
                 onMenuOpen = onMenuOpen,
@@ -225,6 +228,7 @@ internal fun InboxScreen(
 @Composable
 private fun InboxListView(
     uiState: InboxUiState,
+    avatarLoader: InboxSenderAvatarLoader,
     snackbarHostState: SnackbarHostState,
     onSearchOpen: (Boolean) -> Unit,
     onMenuOpen: (Boolean) -> Unit,
@@ -500,6 +504,8 @@ private fun InboxListView(
                     items(visible, key = { it.id }) { item ->
                         MailThreadRow(
                             message = item,
+                            avatarLoader = avatarLoader,
+                            allowRemoteAvatars = uiState.loadRemoteImages,
                             onClick = { onOpenMessage(item.id) },
                             onToggleStar = { onToggleStar(item.id) },
                         )
@@ -600,12 +606,21 @@ private fun InboxSenderAvatar(
     from: String,
     displayName: String,
     size: Dp,
+    avatarLoader: InboxSenderAvatarLoader,
+    allowRemoteLogos: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val resolved = remember(from, displayName) {
         InboxSenderAvatarPalette.resolve(rawFrom = from, displayName = displayName)
     }
+    var loadedAvatar by remember(from, allowRemoteLogos) {
+        mutableStateOf(avatarLoader.peek(from, allowRemoteLogos))
+    }
+    LaunchedEffect(from, allowRemoteLogos) {
+        loadedAvatar = avatarLoader.load(from, allowRemoteLogos)
+    }
+
     val container = if (darkTheme) resolved.tone.darkContainer else resolved.tone.lightContainer
     val foreground = if (darkTheme) resolved.tone.darkForeground else resolved.tone.lightForeground
     val fontSize = when {
@@ -613,6 +628,33 @@ private fun InboxSenderAvatar(
         size >= 38.dp -> 14.sp
         else -> 12.sp
     }
+    val active = loadedAvatar
+    if (active != null) {
+        val backingColor = when (active.kind) {
+            SenderAvatarSourceKind.CONTACT_PHOTO -> container
+            SenderAvatarSourceKind.BRAND_LOGO -> if (darkTheme) Color(0xFFF5F5F7) else Color.White
+        }
+        val ringColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = if (darkTheme) 0.55f else 0.45f)
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(backingColor)
+                .border(0.75.dp, ringColor, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                bitmap = active.image.asImageBitmap(),
+                contentDescription = displayName,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape),
+            )
+        }
+        return
+    }
+
     Box(
         modifier = modifier
             .size(size)
@@ -634,6 +676,8 @@ private fun InboxSenderAvatar(
 @Composable
 private fun MailThreadRow(
     message: MailSummary,
+    avatarLoader: InboxSenderAvatarLoader,
+    allowRemoteAvatars: Boolean,
     onClick: () -> Unit,
     onToggleStar: () -> Unit,
 ) {
@@ -655,6 +699,8 @@ private fun MailThreadRow(
                     from = message.from,
                     displayName = senderName,
                     size = 42.dp,
+                    avatarLoader = avatarLoader,
+                    allowRemoteLogos = allowRemoteAvatars,
                 )
                 if (message.isUnread) {
                     Box(
@@ -765,6 +811,7 @@ private fun MailThreadRow(
 private fun InboxMessageViewer(
     uiState: InboxUiState,
     remoteImageLoader: InboxRemoteImageLoader,
+    avatarLoader: InboxSenderAvatarLoader,
     snackbarHostState: SnackbarHostState,
     onBack: () -> Unit,
     onReply: (MailSummary) -> Unit,
@@ -902,6 +949,7 @@ private fun InboxMessageViewer(
                         msg = msg,
                         loadRemoteImages = uiState.loadRemoteImages || msg.summary.id in uiState.shownImageMessageIds,
                         remoteImageLoader = remoteImageLoader,
+                        avatarLoader = avatarLoader,
                         onShowImages = { onShowImages(msg.summary.id) },
                         onOpenLink = onOpenLink,
                     )
@@ -910,6 +958,8 @@ private fun InboxMessageViewer(
                     item(key = "message-preview-fallback") {
                         MessageLoadingPreviewSection(
                             summary = activeSummary,
+                            avatarLoader = avatarLoader,
+                            allowRemoteAvatars = uiState.loadRemoteImages,
                             isLoading = uiState.isLoadingThread,
                             onRetry = onRetryLoad,
                         )
@@ -925,6 +975,8 @@ private fun MessageSenderHeader(
     from: String,
     receivedAt: String,
     to: List<String>,
+    avatarLoader: InboxSenderAvatarLoader,
+    allowRemoteAvatars: Boolean,
     cc: List<String> = emptyList(),
 ) {
     val senderName = remember(from) {
@@ -938,6 +990,8 @@ private fun MessageSenderHeader(
             from = from,
             displayName = senderName,
             size = 38.dp,
+            avatarLoader = avatarLoader,
+            allowRemoteLogos = allowRemoteAvatars,
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
@@ -987,6 +1041,8 @@ private fun MessageSenderHeader(
 @Composable
 private fun MessageLoadingPreviewSection(
     summary: MailSummary,
+    avatarLoader: InboxSenderAvatarLoader,
+    allowRemoteAvatars: Boolean,
     isLoading: Boolean,
     onRetry: () -> Unit,
 ) {
@@ -1002,6 +1058,8 @@ private fun MessageLoadingPreviewSection(
             from = summary.from,
             receivedAt = summary.receivedAt,
             to = summary.to,
+            avatarLoader = avatarLoader,
+            allowRemoteAvatars = allowRemoteAvatars,
             cc = summary.cc,
         )
 
@@ -1052,6 +1110,7 @@ private fun MessageBodySection(
     msg: MailFullMessage,
     loadRemoteImages: Boolean,
     remoteImageLoader: InboxRemoteImageLoader,
+    avatarLoader: InboxSenderAvatarLoader,
     onShowImages: () -> Unit,
     onOpenLink: (String) -> Unit,
 ) {
@@ -1073,6 +1132,8 @@ private fun MessageBodySection(
             from = msg.summary.from,
             receivedAt = msg.summary.receivedAt,
             to = msg.summary.to,
+            avatarLoader = avatarLoader,
+            allowRemoteAvatars = loadRemoteImages,
             cc = msg.summary.cc,
         )
 

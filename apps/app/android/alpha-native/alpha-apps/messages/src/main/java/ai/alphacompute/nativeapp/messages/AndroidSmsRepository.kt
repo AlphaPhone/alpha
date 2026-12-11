@@ -104,7 +104,7 @@ object SmsProviderMappers {
             .map { (threadId, threadRows) ->
                 val ordered = threadRows.sortedBy { it.dateEpochMs }
                 val latest = ordered.last()
-                val address = latest.address.trim().ifBlank { "Unknown" }
+                val address = ordered.lastOrNull { it.address.isNotBlank() }?.address?.trim() ?: "Unknown"
                 val displayName = resolveContactName(address)?.takeIf { it.isNotBlank() } ?: address
                 val unreadCount = ordered.count { it.type == MESSAGE_TYPE_INBOX && !it.read }
                 val bubbles = ordered.map { row ->

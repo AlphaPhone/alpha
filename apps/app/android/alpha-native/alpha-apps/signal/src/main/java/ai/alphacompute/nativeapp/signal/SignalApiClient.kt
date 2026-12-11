@@ -181,6 +181,11 @@ class SignalApiClient(
         return when (val res = agent.post("$ROOT/send", body)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal send response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered" || json.boolOrNull("sent") == false) {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Signal message could not be delivered."
+                    return SignalApiResult.Error(reason)
+                }
                 val message = json.objectOrNull("message")?.let { parseMessage(it, fallbackChatId = chatId) }
                     ?: return SignalApiResult.Error("Signal send response missing message receipt.")
                 SignalApiResult.Ok(message)
@@ -212,6 +217,11 @@ class SignalApiClient(
         return when (val res = agent.post("$ROOT/send", body, timeoutMs = MEDIA_TIMEOUT_MS)) {
             is AgentHttpResult.Success -> {
                 val json = res.json ?: return SignalApiResult.Error("Malformed Signal media send response.")
+                val outcome = json.stringOrNull("outcome")
+                if (outcome == "not-delivered" || json.boolOrNull("sent") == false) {
+                    val reason = json.nonBlankStringOrNull("reason") ?: "Signal media message could not be delivered."
+                    return SignalApiResult.Error(reason)
+                }
                 val message = json.objectOrNull("message")?.let { parseMessage(it, fallbackChatId = chatId) }
                     ?: return SignalApiResult.Error("Signal media send response missing message receipt.")
                 SignalApiResult.Ok(message)
@@ -350,10 +360,15 @@ class SignalApiClient(
         private fun formatTroubleMessage(trouble: String?): String? = when (trouble?.trim()) {
             null, "", "Fine" -> null
             "QrExpired" -> "QR code expired. Generate a new code to link."
+            "InvalidLinkUri" -> "Linking URI is not valid. Generate a new code."
             "SessionRevoked" -> "Signal session was revoked. Link this device again."
             "FloodWait" -> "Signal rate limit active. Try again shortly."
             "Unreachable" -> "Signal service is currently unreachable."
             "StoreFailed" -> "Could not save Signal session on device."
+            "PinMismatch" -> "That Signal PIN did not match."
+            "PinLocked" -> "Signal PIN recovery is locked after too many attempts."
+            "BackupCorrupt" -> "Could not decrypt Signal backup with that passphrase."
+            "TransferSasMismatch" -> "Verification codes did not match. Transfer canceled."
             else -> "Signal link issue: ${trouble.trim()}"
         }
 
@@ -379,6 +394,8 @@ class SignalApiClient(
                 val deviceId = profile?.intOrNull("deviceId")?.takeIf { it > 0 }
                     ?: auth.intOrNull("deviceId")?.takeIf { it > 0 }
                     ?: json.intOrNull("deviceId")?.takeIf { it > 0 }
+                val serverNowMs = json.longOrNull("now") ?: json.longOrNull("lastSyncAt") ?: 0L
+                val qrExpiresAt = auth.longOrNull("qrExpiresAt") ?: json.longOrNull("expiresAt") ?: 0L
                 return SignalStatus(
                     state = state,
                     connected = connected,
@@ -398,9 +415,14 @@ class SignalApiClient(
                     error = json.nonBlankStringOrNull("error") ?: formatTroubleMessage(trouble),
                     backend = json.nonBlankStringOrNull("backend") ?: auth.nonBlankStringOrNull("mode"),
                     authStage = stage,
+                    configured = json.boolOrNull("configured") ?: true,
+                    qrExpiresAt = qrExpiresAt,
+                    serverNowMs = serverNowMs,
+                    troubleCode = trouble,
                 )
             }
             val state = SignalConnectionState.fromWire(json.stringOrNull("state"))
+            val lastSyncAt = json.longOrNull("lastSyncAt")
             return SignalStatus(
                 state = state,
                 connected = json.boolOrNull("connected") ?: (state == SignalConnectionState.CONNECTED),
@@ -415,9 +437,12 @@ class SignalApiClient(
                 chatCount = (json.intOrNull("chatCount") ?: 0).coerceAtLeast(0),
                 unreadCount = (json.intOrNull("unreadCount") ?: 0).coerceAtLeast(0),
                 websocketConnected = json.boolOrNull("websocketConnected") ?: false,
-                lastSyncAt = json.longOrNull("lastSyncAt"),
+                lastSyncAt = lastSyncAt,
                 error = json.nonBlankStringOrNull("error"),
                 backend = json.nonBlankStringOrNull("backend"),
+                configured = json.boolOrNull("configured") ?: true,
+                qrExpiresAt = json.longOrNull("expiresAt") ?: 0L,
+                serverNowMs = json.longOrNull("now") ?: lastSyncAt ?: 0L,
             )
         }
 

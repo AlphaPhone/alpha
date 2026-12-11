@@ -20,6 +20,7 @@ import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.core.TorchState
+import androidx.camera.core.ZoomState
 import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -36,6 +37,8 @@ import androidx.camera.view.PreviewView
 import androidx.concurrent.futures.await
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LiveData
+import androidx.lifecycle.Observer
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executor
@@ -66,6 +69,8 @@ class CameraXController(
     private var videoCapture: VideoCapture<Recorder>? = null
     private var activeRecording: Recording? = null
     private var activePreviewView: PreviewView? = null
+    private var observedZoomState: LiveData<ZoomState>? = null
+    private var zoomObserver: Observer<ZoomState>? = null
 
     suspend fun bind(
         lifecycleOwner: LifecycleOwner,
@@ -77,6 +82,7 @@ class CameraXController(
         onCapabilities: (
             hasBack: Boolean,
             hasFront: Boolean,
+            boundLens: CameraLens,
             hasFlash: Boolean,
             minZoom: Float,
             maxZoom: Float,
@@ -103,11 +109,16 @@ class CameraXController(
             return
         }
 
-        val selector = when {
-            lens == CameraLens.FRONT && hasFront -> CameraSelector.DEFAULT_FRONT_CAMERA
-            lens == CameraLens.BACK && hasBack -> CameraSelector.DEFAULT_BACK_CAMERA
-            hasBack -> CameraSelector.DEFAULT_BACK_CAMERA
-            else -> CameraSelector.DEFAULT_FRONT_CAMERA
+        val resolvedBoundLens = when {
+            lens == CameraLens.FRONT && hasFront -> CameraLens.FRONT
+            lens == CameraLens.BACK && hasBack -> CameraLens.BACK
+            hasBack -> CameraLens.BACK
+            else -> CameraLens.FRONT
+        }
+        val selector = if (resolvedBoundLens == CameraLens.FRONT) {
+            CameraSelector.DEFAULT_FRONT_CAMERA
+        } else {
+            CameraSelector.DEFAULT_BACK_CAMERA
         }
 
         val preview = Preview.Builder().build().also {
@@ -116,7 +127,7 @@ class CameraXController(
         previewUseCase = preview
 
         try {
-            activeCamera?.cameraInfo?.zoomState?.removeObservers(lifecycleOwner)
+            clearZoomObserver()
             activeCamera = null
             provider.unbindAll()
             imageAnalysis?.clearAnalyzer()
@@ -189,16 +200,19 @@ class CameraXController(
             onCapabilities(
                 hasBack,
                 hasFront,
+                resolvedBoundLens,
                 boundCamera.cameraInfo.hasFlashUnit(),
                 zoom?.minZoomRatio ?: 1.0f,
                 zoom?.maxZoomRatio ?: 4.0f,
                 zoom?.zoomRatio ?: 1.0f,
             )
-            boundCamera.cameraInfo.zoomState.observe(lifecycleOwner) { state ->
-                if (state != null && activeCamera === boundCamera && activePreviewView === previewView) {
+            val zoomLiveData = boundCamera.cameraInfo.zoomState
+            val observer = Observer<ZoomState> { state ->
+                if (activeCamera === boundCamera && activePreviewView === previewView) {
                     onCapabilities(
                         hasBack,
                         hasFront,
+                        resolvedBoundLens,
                         boundCamera.cameraInfo.hasFlashUnit(),
                         state.minZoomRatio,
                         state.maxZoomRatio,
@@ -206,6 +220,9 @@ class CameraXController(
                     )
                 }
             }
+            observedZoomState = zoomLiveData
+            zoomObserver = observer
+            zoomLiveData.observe(lifecycleOwner, observer)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (t: Throwable) {
@@ -443,6 +460,7 @@ class CameraXController(
     }
 
     fun release() {
+        clearZoomObserver()
         runCatching { activeRecording?.stop() }
         activeRecording = null
         runCatching { imageAnalysis?.clearAnalyzer() }
@@ -453,6 +471,16 @@ class CameraXController(
         videoCapture = null
         previewUseCase = null
         runCatching { analysisExecutor.shutdown() }
+    }
+
+    private fun clearZoomObserver() {
+        val observer = zoomObserver
+        val liveData = observedZoomState
+        zoomObserver = null
+        observedZoomState = null
+        if (observer != null && liveData != null) {
+            runCatching { liveData.removeObserver(observer) }
+        }
     }
 
     private fun toCameraXFlash(flashMode: FlashMode): Int = when (flashMode) {

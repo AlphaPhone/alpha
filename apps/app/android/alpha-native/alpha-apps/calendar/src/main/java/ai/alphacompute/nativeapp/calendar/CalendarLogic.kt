@@ -15,6 +15,7 @@ import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -554,9 +555,14 @@ class CalendarStore(
         val zone = zoneProvider()
         val (windowStart, windowEnd) = CalendarDateMath.queryWindowForMonth(_uiState.value.visibleMonth, zone)
         _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = true)) }
-        val result = runCatching {
+        val result = try {
             remoteSyncClient.fetchRemoteSnapshot(windowStart, windowEnd, zone)
-        }.getOrNull()
+        } catch (e: CancellationException) {
+            _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = false)) }
+            throw e
+        } catch (_: Throwable) {
+            null
+        }
         if (result == null) {
             _uiState.update { it.copy(syncStatus = it.syncStatus.copy(isSyncing = false)) }
             return
@@ -652,10 +658,18 @@ class CalendarStore(
     }
 
     fun openEvent(eventId: String): Boolean {
-        if (_uiState.value.events.none { it.id == eventId }) return false
+        val target = _uiState.value.events.firstOrNull { it.id == eventId || it.eventId == eventId }
+            ?: return false
+        val eventDate = if (target.isAllDay) {
+            Instant.ofEpochMilli(target.startEpochMs).atZone(ZoneOffset.UTC).toLocalDate()
+        } else {
+            Instant.ofEpochMilli(target.startEpochMs).atZone(zoneProvider()).toLocalDate()
+        }
         _uiState.update {
             it.copy(
-                selectedEventId = eventId,
+                selectedDate = eventDate,
+                visibleMonth = YearMonth.from(eventDate),
+                selectedEventId = target.id,
                 draft = null,
                 pendingDeleteEventId = null,
             )

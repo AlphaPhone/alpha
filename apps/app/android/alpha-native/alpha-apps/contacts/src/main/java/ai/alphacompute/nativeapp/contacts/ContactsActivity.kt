@@ -137,6 +137,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        store.refreshFromSystemProvider()
         handleIntent(intent)
     }
 

@@ -173,6 +173,7 @@ class CalendarActivity : ScreenActionActivity<CalendarScreenFrame>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        store.refreshLocalCalendar()
         handleIntent(intent)
     }
 

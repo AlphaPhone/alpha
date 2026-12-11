@@ -43,6 +43,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var cacheDb: AlphaInboxCacheDatabase
     private lateinit var remoteImageLoader: InboxRemoteImageLoader
+    private lateinit var avatarLoader: InboxSenderAvatarLoader
     private lateinit var store: InboxStore
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: InboxUiState? = null
@@ -60,6 +61,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         contextPublisher = AlphaContextPublisher.create(applicationContext, "inbox")
         cacheDb = AlphaInboxCacheDatabase(applicationContext)
         remoteImageLoader = InboxRemoteImageLoader()
+        avatarLoader = InboxSenderAvatarLoader(applicationContext, remoteImageLoader)
         store = InboxStore(
             cloudClient = InboxCloudClient(cloudProbe),
             cache = SqliteInboxCachePersistence(cacheDb),
@@ -98,6 +100,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     InboxScreen(
                         uiState = uiState,
                         remoteImageLoader = remoteImageLoader,
+                        avatarLoader = avatarLoader,
                         onSearchOpen = store::setSearchOpen,
                         onMenuOpen = store::setMenuOpen,
                         onSearchPlaced = { pill, visible ->
@@ -181,7 +184,10 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         isActivityResumed = true
         lifecycleScope.launch {
             val allowed = withContext(Dispatchers.IO) { AlphaShareChoices.readImagesAllowed(applicationContext) }
-            if (!allowed) remoteImageLoader.clear()
+            if (!allowed) {
+                remoteImageLoader.clear()
+                avatarLoader.clearRemoteCache()
+            }
             store.readSettingsImages(allowed)
         }
         if (cloudProbe.isConnected) {
@@ -203,6 +209,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     override fun onDestroy() {
+        avatarLoader.clearAll()
         remoteImageLoader.clear()
         contextPublisher.close()
         cacheDb.close()

@@ -44,6 +44,7 @@
     </exception>
     <exception package="ai.alphacompute.native.inbox">
         <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />
+        <permission name="android.permission.READ_CONTACTS" fixed="false" />
     </exception>
     <exception package="ai.alphacompute.native.telegram">
         <permission name="android.permission.POST_NOTIFICATIONS" fixed="false" />

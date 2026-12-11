@@ -686,4 +686,58 @@ class CalendarLogicTest {
         assertEquals("conn-99", ev.grantId)
         assertEquals("v7", ev.providerVersion)
     }
+
+    @Test
+    fun agentOpenEventMatchesRawEventIdAndSyncFailureClearsIsSyncing() = runTest {
+        val targetDate = LocalDate.of(2026, 12, 18)
+        val startMs = targetDate.atTime(14, 0).atZone(utc).toInstant().toEpochMilli()
+        val provider = FakeCalendarSystemProvider(
+            events = mutableListOf(
+                CalendarEvent(
+                    id = "dev-42",
+                    eventId = "42",
+                    calendarId = "1",
+                    calendarName = "Primary",
+                    source = CalendarSource.DEVICE,
+                    title = "Release Review",
+                    startEpochMs = startMs,
+                    endEpochMs = startMs + 3_600_000L,
+                ),
+            ),
+        )
+        val failingRemote = object : CalendarRemoteSyncClient {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun fetchRemoteSnapshot(
+                windowStartMs: Long,
+                windowEndMs: Long,
+                zone: ZoneId,
+            ): CalendarRemoteSnapshot {
+                error("transient broker error")
+            }
+        }
+        val store = CalendarStore(
+            systemProvider = provider,
+            remoteSyncClient = failingRemote,
+            zoneProvider = { utc },
+            todayProvider = { fixedToday },
+        )
+        store.refreshLocalCalendar()
+        store.syncRemoteSources()
+        assertFalse(store.uiState.value.syncStatus.isSyncing)
+
+        var replied = false
+        val openRawEvent = VerifiedAgentOpen(
+            uri = "alpha://calendar/event?id=42",
+            claimId = "cal-raw-42",
+            ticket = 1,
+            nonce = "nc-raw-42",
+            payload = null,
+            replySink = AgentOpenReplySink { _, switched, _, _ -> replied = switched },
+        )
+        assertTrue(CalendarAgentOpenHandler.apply(store, openRawEvent, utc))
+        assertTrue(replied)
+        assertEquals("dev-42", store.uiState.value.selectedEventId)
+        assertEquals(targetDate, store.uiState.value.selectedDate)
+    }
 }

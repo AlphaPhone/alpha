@@ -66,6 +66,7 @@ class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
     private var appliedFlash: Pair<PreviewView, FlashMode>? = null
     private var appliedZoom: Pair<PreviewView, Float>? = null
     private var countdownJob: Job? = null
+    private var permissionRequestLaunchedInCreate = false
 
     private val scanCacheDir: File
         get() = File(cacheDir, "doc_scans")
@@ -108,7 +109,7 @@ class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
         syncPermissions(afterRequest = false)
         handleIncomingIntent(intent)
 
-        if (!store.uiState.value.hasCameraPermission) {
+        if (!store.uiState.value.hasCameraPermission && !permissionRequestLaunchedInCreate) {
             requestCameraPermissions()
         }
 
@@ -152,7 +153,7 @@ class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
                         lens = targetLens,
                         flashMode = uiState.flashMode,
                         qrAnalyzer = analyzer,
-                        onCapabilities = { hasBack, hasFront, hasFlash, minZoom, maxZoom, currentZoom ->
+                        onCapabilities = { hasBack, hasFront, actualBoundLens, hasFlash, minZoom, maxZoom, currentZoom ->
                             store.updateHardwareCapabilities(
                                 hasBackCamera = hasBack,
                                 hasFrontCamera = hasFront,
@@ -162,7 +163,7 @@ class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
                                 currentZoomRatio = currentZoom,
                             )
                             boundMode = targetMode
-                            boundLens = store.uiState.value.lens
+                            boundLens = actualBoundLens
                             boundPreview = view
                         },
                         onError = { message ->
@@ -297,6 +298,8 @@ class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
     }
 
     override fun onStop() {
+        pendingAgentCapture?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+        pendingAgentCapture = null
         contextPublisher.disconnect()
         super.onStop()
     }
@@ -409,6 +412,7 @@ class CameraActivity : ScreenActionActivity<CameraPreviewFrame>() {
     }
 
     private fun requestCameraPermissions() {
+        permissionRequestLaunchedInCreate = true
         val requested = buildList {
             add(Manifest.permission.CAMERA)
             add(Manifest.permission.RECORD_AUDIO)

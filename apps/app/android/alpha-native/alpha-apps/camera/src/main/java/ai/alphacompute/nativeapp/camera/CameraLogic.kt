@@ -701,12 +701,13 @@ object CameraAgentOpenHandler {
         }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
         val isCapture = first == "capture" || first == "take" || first == "shutter"
+        var lensApplied = true
         when (first) {
             "capture", "take", "shutter", "photo", "still", "qr" -> store.selectMode(CameraMode.PHOTO)
             "video", "record" -> store.selectMode(CameraMode.VIDEO)
             "scan", "document", "doc" -> store.selectMode(CameraMode.SCAN)
-            "selfie", "front" -> store.setLens(CameraLens.FRONT)
-            "back", "rear" -> store.setLens(CameraLens.BACK)
+            "selfie", "front" -> lensApplied = store.setLens(CameraLens.FRONT)
+            "back", "rear" -> lensApplied = store.setLens(CameraLens.BACK)
         }
         target.queryOrPayload("mode")?.lowercase(Locale.ROOT)?.let { rawMode ->
             when (rawMode) {
@@ -716,7 +717,9 @@ object CameraAgentOpenHandler {
             }
         }
         target.queryOrPayload("lens", "facing")?.let { rawLens ->
-            CameraLens.fromWire(rawLens)?.let(store::setLens)
+            CameraLens.fromWire(rawLens)?.let { requestedLens ->
+                lensApplied = store.setLens(requestedLens)
+            }
         }
         target.queryOrPayload("flash")?.let { rawFlash ->
             FlashMode.fromWire(rawFlash)?.let(store::setFlash)
@@ -728,6 +731,10 @@ object CameraAgentOpenHandler {
             store.setZoomRatio(zoom)
         }
         if (isCapture && onTriggerPhotoCapture != null) {
+            if (!lensApplied || store.uiState.value.mode != CameraMode.PHOTO) {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                return false
+            }
             onTriggerPhotoCapture(verified)
             return true
         }

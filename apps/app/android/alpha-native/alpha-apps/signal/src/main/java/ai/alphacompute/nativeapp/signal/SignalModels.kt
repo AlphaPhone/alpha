@@ -38,6 +38,10 @@ data class SignalStatus(
     val error: String? = null,
     val backend: String? = null,
     val authStage: String? = null,
+    val configured: Boolean = true,
+    val qrExpiresAt: Long = 0L,
+    val serverNowMs: Long = 0L,
+    val troubleCode: String? = null,
 ) {
     val isLinked: Boolean
         get() = connected && state == SignalConnectionState.CONNECTED

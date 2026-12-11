@@ -581,6 +581,13 @@ class MessagesStore(
             userInitiatedTap = true,
         )
         if (outcome == SmsDispatchOutcome.BLOCKED_SAFETY_GATE) {
+            _uiState.update { state ->
+                state.copy(
+                    composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
+                    attachmentVisit = null,
+                    lastSendError = "Enter a valid phone number to send a text message.",
+                )
+            }
             return outcome
         }
         if (outcome == SmsDispatchOutcome.FAILED_CARRIER_ERROR) {

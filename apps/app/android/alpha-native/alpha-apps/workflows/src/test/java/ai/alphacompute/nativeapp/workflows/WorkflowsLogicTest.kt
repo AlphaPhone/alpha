@@ -419,4 +419,36 @@ class WorkflowsLogicTest {
     fun workflowsDockClearanceClearsAskAlphaDock() {
         assertTrue(WORKFLOWS_ASK_ALPHA_DOCK_CLEARANCE.value >= 104f)
     }
+
+    @Test
+    fun storeClearsLoadingAndBusyFlagsWhenBrokerThrows() = runTest {
+        val seeded = RoutineItem(
+            id = "wf-1",
+            kind = AutomationKind.WORKFLOW,
+            name = "Morning Sync",
+            description = "Sync notes and mail",
+            enabled = true,
+            status = "active",
+        )
+        val cache = InMemoryWorkflowsCachePersistence().apply { saveRoutines(listOf(seeded)) }
+        val throwingProbe = FakeWorkflowsProbe(isConnected = true) {
+            error("broker crashed")
+        }
+        val store = WorkflowsStore(WorkflowsAgentClient(throwingProbe), cache)
+
+        assertFalse(store.refreshAll())
+        assertFalse(store.uiState.value.isLoading)
+
+        assertTrue(store.openRoutineDetail("wf-1"))
+        assertFalse(store.uiState.value.isLoadingDetail)
+
+        assertFalse(store.toggleRoutineEnabled("wf-1"))
+        assertTrue(store.uiState.value.busyItemIds.isEmpty())
+
+        assertFalse(store.runRoutineNow("wf-1"))
+        assertTrue(store.uiState.value.busyItemIds.isEmpty())
+
+        assertFalse(store.stopExecution("run-1", "wf-1"))
+        assertTrue(store.uiState.value.busyItemIds.isEmpty())
+    }
 }

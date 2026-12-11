@@ -209,6 +209,7 @@ internal fun SlackScreen(
                 onToggleChannelsCollapsed = onToggleChannelsCollapsed,
                 onToggleDirectMessagesCollapsed = onToggleDirectMessagesCollapsed,
                 onConnectAnother = onConnectWorkspace,
+                onCancelConnect = onCancelConnect,
                 onSectionChange = onSectionChange,
                 onSearchChange = onSearchChange,
                 onRunSearch = onRunSearch,
@@ -376,6 +377,11 @@ private fun SlackOnboardingScreen(
                         )
                         Spacer(modifier = Modifier.height(6.dp))
                         if (uiState.isOAuthInProgress) {
+                            val progressLabel = when {
+                                uiState.startingOAuth -> "Starting Slack sign-in..."
+                                uiState.completingOAuth -> "Finishing Slack sign-in..."
+                                else -> "Waiting for Slack..."
+                            }
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -391,13 +397,15 @@ private fun SlackOnboardingScreen(
                                         color = AlphaBrandBlue,
                                     )
                                     Text(
-                                        text = "Waiting for Slack...",
+                                        text = progressLabel,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
                                 }
-                                TextButton(onClick = onCancelConnect) {
-                                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (!uiState.completingOAuth) {
+                                    TextButton(onClick = onCancelConnect) {
+                                        Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
                                 }
                             }
                         } else {
@@ -441,6 +449,7 @@ private fun SlackChannelsListScreen(
     onToggleChannelsCollapsed: () -> Unit,
     onToggleDirectMessagesCollapsed: () -> Unit,
     onConnectAnother: () -> Unit,
+    onCancelConnect: () -> Unit,
     onSectionChange: (SlackSection) -> Unit,
     onSearchChange: (String) -> Unit,
     onRunSearch: () -> Unit,
@@ -617,6 +626,50 @@ private fun SlackChannelsListScreen(
                     )
                 }
             }
+            if (uiState.isOAuthInProgress) {
+                item(key = "slack-oauth-adding") {
+                    val progressLabel = when {
+                        uiState.startingOAuth -> "Starting Slack sign-in..."
+                        uiState.completingOAuth -> "Finishing Slack sign-in..."
+                        else -> "Waiting for Slack..."
+                    }
+                    HairlineCard(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 6.dp),
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = AlphaBrandBlue,
+                                )
+                                Text(
+                                    text = progressLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            if (!uiState.completingOAuth) {
+                                TextButton(onClick = onCancelConnect) {
+                                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
 
             items(uiState.openDrafts, key = { "draft-${it.id}" }) { draft ->
                 PendingProposalCard(
@@ -649,7 +702,7 @@ private fun SlackChannelsListScreen(
                 }
             }
 
-            if (groups.totalCount == 0 && !uiState.loadingConversations) {
+            if (groups.totalCount == 0 && uiState.searchMatches.isEmpty() && !uiState.loadingConversations) {
                 item(key = "slack-empty") {
                     EmptyCenterMessage(
                         title = if (uiState.searchQuery.isBlank()) "No conversations" else "No matching channels",

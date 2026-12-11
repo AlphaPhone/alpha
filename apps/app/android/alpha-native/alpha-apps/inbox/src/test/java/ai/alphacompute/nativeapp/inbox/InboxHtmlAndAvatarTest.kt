@@ -251,7 +251,7 @@ class InboxHtmlAndAvatarTest {
         assertTrue(image.contentEquals(png))
     }
 
-    private class FakeImageConnection(
+    internal class FakeImageConnection(
         url: URL,
         private val code: Int = 200,
         private val location: String? = null,

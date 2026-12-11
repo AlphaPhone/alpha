@@ -516,4 +516,88 @@ class FilesLogicTest {
         assertFalse(FilesAgentOpenHandler.apply(store, badMkdir))
         assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, refusedErr)
     }
+
+    @Test
+    fun filesSectionAliasesAndApplyMkdirReportRealFailuresCleanly() = runTest {
+        assertEquals(FilesSection.RECENTS, FilesSection.fromWire("recent"))
+        assertEquals(FilesSection.DOWNLOADS, FilesSection.fromWire("download"))
+        assertEquals(FilesSection.DOCUMENTS, FilesSection.fromWire("document"))
+        assertEquals(FilesSection.DOCUMENTS, FilesSection.fromWire("pdf"))
+        assertEquals(FilesSection.IMAGES, FilesSection.fromWire("image"))
+        assertEquals(FilesSection.VIDEOS, FilesSection.fromWire("video"))
+        assertEquals(FilesSection.BROWSE, FilesSection.fromWire("all-files"))
+
+        val store = FilesStore()
+        store.setRootPath("/storage/emulated/0")
+        store.replaceEntries(sampleEntries)
+        assertTrue(store.uiState.value.isHomeScreen)
+
+        val recentFilter = VerifiedAgentOpen(
+            uri = "alpha://files/recent?q=readme",
+            claimId = "f-recent-1",
+            ticket = 1,
+            nonce = "n-recent-1",
+            payload = null,
+        )
+        assertTrue(FilesAgentOpenHandler.apply(store, recentFilter))
+        assertFalse(store.uiState.value.isHomeScreen)
+        assertEquals(FilesSection.RECENTS, store.uiState.value.section)
+        assertEquals("readme", store.uiState.value.searchQuery)
+        assertEquals(1, store.uiState.value.visibleEntries.size)
+
+        val kindFilter = VerifiedAgentOpen(
+            uri = "alpha://files/?kind=pdf",
+            claimId = "f-kind-1",
+            ticket = 2,
+            nonce = "n-kind-1",
+            payload = null,
+        )
+        assertTrue(FilesAgentOpenHandler.apply(store, kindFilter))
+        assertEquals(FilesSection.DOCUMENTS, store.uiState.value.section)
+
+        var mkdirErr: String? = null
+        val failingMkdir = VerifiedAgentOpen(
+            uri = "alpha://files/mkdir?name=Reports&parent=Documents",
+            claimId = "f-mkdir-fail",
+            ticket = 3,
+            nonce = "n-mkdir-fail",
+            payload = null,
+            replySink = { _, _, _, err -> mkdirErr = err },
+        )
+        assertFalse(
+            FilesAgentOpenHandler.applyMkdir(store, failingMkdir) { _, _ -> false },
+        )
+        assertEquals(AlphaAgentOpenContract.FAIL_NOT_READY, mkdirErr)
+
+        var okParent: String? = null
+        var okName: String? = null
+        val succeedingMkdir = VerifiedAgentOpen(
+            uri = "alpha://files/mkdir?name=Reports&parent=Documents",
+            claimId = "f-mkdir-ok",
+            ticket = 4,
+            nonce = "n-mkdir-ok",
+            payload = null,
+        )
+        assertTrue(
+            FilesAgentOpenHandler.applyMkdir(store, succeedingMkdir) { parent, name ->
+                okParent = parent
+                okName = name
+                true
+            },
+        )
+        assertEquals("/storage/emulated/0/Documents", okParent)
+        assertEquals("Reports", okName)
+
+        var escapeErr: String? = null
+        val escapedParentMkdir = VerifiedAgentOpen(
+            uri = "alpha://files/mkdir?name=Reports&parent=/etc",
+            claimId = "f-mkdir-escape",
+            ticket = 5,
+            nonce = "n-mkdir-escape",
+            payload = null,
+            replySink = { _, _, _, err -> escapeErr = err },
+        )
+        assertFalse(FilesAgentOpenHandler.applyMkdir(store, escapedParentMkdir) { _, _ -> true })
+        assertEquals(AlphaAgentOpenContract.FAIL_ROUTE_REFUSED, escapeErr)
+    }
 }

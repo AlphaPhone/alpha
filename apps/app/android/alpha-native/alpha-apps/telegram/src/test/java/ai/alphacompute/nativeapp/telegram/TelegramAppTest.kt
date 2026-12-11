@@ -544,4 +544,63 @@ class TelegramAppTest {
         assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/telegram/account/sign-in/back"])
         assertEquals(AlphaBinderContract.DEFAULT_REQUEST_TIMEOUT_MS, byPath["/api/telegram/account/sign-out"])
     }
+
+    @Test
+    fun countrySwitchStripsPrefixAndUnconfiguredAndExpiredQrAndTroubleMessagesWork() = runTest {
+        val statusJson = requireNotNull(
+            JsonParser.parseObjectOrNull(
+                """{"configured":false,"now":1764750200000,"auth":{"stage":"QrPending","work":"Idle","trouble":"SessionRevoked","qrExpiresAt":1764750100000,"floodUntil":1764750215000},"qrUrl":"tg://login?token=abc"}""",
+            ),
+        )
+        val parsed = TelegramApiClient.parseStatus(statusJson)
+        assertFalse(parsed.configured)
+        assertEquals(TelegramAuthStage.QR_PENDING, parsed.stage)
+        assertTrue(parsed.isQrExpired)
+        assertEquals(15L, parsed.floodWaitSeconds)
+        assertEquals("Telegram ended this sign-in session. Sign in again.", parsed.troubleMessage())
+        assertEquals(TelegramAuthStage.SESSION_EXPIRED, TelegramAuthStage.fromWire("SessionExpired"))
+        assertEquals(
+            "Could not reach Telegram. Check your connection and try again.",
+            parsed.copy(trouble = "Unreachable").troubleMessage(),
+        )
+        assertEquals(
+            "Bot accounts cannot sign in here.",
+            parsed.copy(trouble = "BotRefused").troubleMessage(),
+        )
+
+        val unconfiguredProbe = object : BinderBrokerProbe {
+            override val isConnected: Boolean = true
+            override fun tryBind(onConnected: (statusJson: String?) -> Unit, onDisconnected: () -> Unit): Boolean {
+                onConnected("""{"model":"Gemma 4 E2B"}""")
+                return true
+            }
+            override fun unbind() {}
+            override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame =
+                BrokerResponseFrame(
+                    frame.callId,
+                    200,
+                    """{"configured":false,"now":1764750200000,"auth":{"stage":"SignedOut","work":"Idle","trouble":"Fine"}}""",
+                )
+        }
+        val unconfiguredClient = BinderResidentAgentClient(unconfiguredProbe, "tg-unconfigured")
+        unconfiguredClient.connect()
+        val unconfiguredStore = TelegramStore(TelegramApiClient(unconfiguredClient))
+        unconfiguredStore.refreshStatusAndData()
+
+        unconfiguredStore.updatePhoneInput("+1 415 555 0199")
+        assertEquals("US", unconfiguredStore.uiState.value.selectedCountry.code)
+        val uk = TelegramPhoneNormalizer.countries.first { it.code == "GB" }
+        unconfiguredStore.selectCountry(uk)
+        assertEquals("GB", unconfiguredStore.uiState.value.selectedCountry.code)
+        assertEquals("415 555 0199", unconfiguredStore.uiState.value.phoneInput)
+        assertEquals("+444155550199", TelegramPhoneNormalizer.normalize(uk.dial, unconfiguredStore.uiState.value.phoneInput))
+
+        assertFalse(unconfiguredStore.submitPhone())
+        assertEquals("Telegram sign-in is not set up on this phone.", unconfiguredStore.uiState.value.errorBanner)
+        assertFalse(unconfiguredStore.startQrSignIn())
+        assertEquals("Telegram sign-in is not set up on this phone.", unconfiguredStore.uiState.value.errorBanner)
+
+        unconfiguredStore.refreshStatusAndData(isBackgroundPoll = true)
+        assertEquals("Telegram sign-in is not set up on this phone.", unconfiguredStore.uiState.value.errorBanner)
+    }
 }

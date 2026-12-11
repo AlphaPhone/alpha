@@ -34,7 +34,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
@@ -55,6 +57,7 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     private var pendingDeleteUri: String? = null
     private var pendingConfirmLegacyDelete: PhotoItem? by mutableStateOf(null)
     private var mediaObserverRegistered = false
+    private var libraryLoadJob: Job? = null
 
     private val mediaObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
         override fun onChange(selfChange: Boolean) {
@@ -222,15 +225,23 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
         if (intent == null) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
             val segment = verified.parseTarget()?.firstSegment()?.lowercase(java.util.Locale.ROOT)
-            val needsLibraryLoad = (segment == "newest" || segment == "viewer" || segment == "item") &&
-                store.uiState.value.items.isEmpty() &&
+            val needsLibraryLoad = segment in setOf("newest", "viewer", "item", "photo", "album") &&
                 store.uiState.value.permissionState != PhotosPermissionState.DENIED
             if (needsLibraryLoad) {
                 lifecycleScope.launch {
                     store.setLoadingLibrary(true)
-                    val items = MediaStorePhotosRepository.loadLibrary(applicationContext)
-                    store.replaceItems(items)
-                    PhotosAgentOpenHandler.apply(store, verified)
+                    try {
+                        val items = MediaStorePhotosRepository.loadLibrary(applicationContext)
+                        store.replaceItems(items)
+                        PhotosAgentOpenHandler.apply(store, verified)
+                    } catch (e: CancellationException) {
+                        store.setLoadingLibrary(false)
+                        verified.reply(false, null, ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract.FAIL_NOT_READY)
+                        throw e
+                    } catch (_: Throwable) {
+                        store.setLoadingLibrary(false)
+                        PhotosAgentOpenHandler.apply(store, verified)
+                    }
                 }
             } else {
                 PhotosAgentOpenHandler.apply(store, verified)
@@ -346,10 +357,18 @@ class PhotosActivity : ScreenActionActivity<PhotosScreenFrame>() {
     }
 
     private fun refreshLibrary() {
-        lifecycleScope.launch {
+        libraryLoadJob?.cancel()
+        libraryLoadJob = lifecycleScope.launch {
             store.setLoadingLibrary(true)
-            val items = MediaStorePhotosRepository.loadLibrary(applicationContext)
-            store.replaceItems(items)
+            try {
+                val items = MediaStorePhotosRepository.loadLibrary(applicationContext)
+                store.replaceItems(items)
+            } catch (e: CancellationException) {
+                if (libraryLoadJob === coroutineContext[Job]) store.setLoadingLibrary(false)
+                throw e
+            } catch (_: Throwable) {
+                store.setLoadingLibrary(false)
+            }
         }
     }
 
