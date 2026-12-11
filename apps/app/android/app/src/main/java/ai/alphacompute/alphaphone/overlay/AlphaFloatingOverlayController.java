@@ -640,6 +640,8 @@ public final class AlphaFloatingOverlayController implements
     private FrameLayout sheetGrabberWrap;
     private View sheetGrabberBar;
     private View hideSheetControl;
+    private ImageButton sheetNewChatButton;
+    private ImageButton sheetHistoryButton;
     private ImageButton sheetExpandButton;
     private ImageButton sheetCollapseButton;
     private FrameLayout sheetHeaderMarkBadge;
@@ -3298,6 +3300,8 @@ public final class AlphaFloatingOverlayController implements
         sheetGrabberWrap = null;
         sheetGrabberBar = null;
         hideSheetControl = null;
+        sheetNewChatButton = null;
+        sheetHistoryButton = null;
         sheetExpandButton = null;
         sheetCollapseButton = null;
         sheetHeaderMarkBadge = null;
@@ -4146,7 +4150,7 @@ public final class AlphaFloatingOverlayController implements
         sheetGrabberWrap = grabberWrap;
         sheetGrabberBar = grabber;
         header.addView(grabberWrap, new FrameLayout.LayoutParams(
-            dp(88),
+            dp(64),
             dp(44),
             Gravity.CENTER
         ));
@@ -4154,6 +4158,36 @@ public final class AlphaFloatingOverlayController implements
         LinearLayout headerRight = new LinearLayout(hostContext);
         headerRight.setOrientation(LinearLayout.HORIZONTAL);
         headerRight.setGravity(Gravity.CENTER_VERTICAL);
+
+        ImageButton newChatBtn = createDockIconButton(
+            hostContext,
+            R.id.alpha_overlay_new_chat,
+            "New chat",
+            R.drawable.ic_alpha_lucide_square_pen,
+            36
+        );
+        newChatBtn.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
+        newChatBtn.setOnClickListener(view -> startNewChatFromOverlay());
+        headerRight.addView(newChatBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        sheetNewChatButton = newChatBtn;
+
+        ImageButton historyBtn = createDockIconButton(
+            hostContext,
+            R.id.alpha_overlay_history,
+            "Chat history",
+            R.drawable.ic_alpha_lucide_history,
+            36
+        );
+        historyBtn.setImageTintList(ColorStateList.valueOf(activePalette.secondary()));
+        historyBtn.setOnClickListener(view -> {
+            if (sheetHistoryPanel != null && sheetHistoryPanel.getVisibility() == View.VISIBLE) {
+                closeSheetHistoryPanel();
+            } else {
+                openSheetHistoryPanel();
+            }
+        });
+        headerRight.addView(historyBtn, new LinearLayout.LayoutParams(dp(36), dp(36)));
+        sheetHistoryButton = historyBtn;
 
         ImageButton expandBtn = createDockIconButton(
             hostContext,
@@ -4851,20 +4885,6 @@ public final class AlphaFloatingOverlayController implements
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         ));
-
-        LinearLayout chatsRow = new LinearLayout(ctx);
-        chatsRow.setOrientation(LinearLayout.HORIZONTAL);
-        chatsRow.setGravity(Gravity.CENTER_VERTICAL);
-        chatsRow.addView(createAttachTile(ctx, "New chat", "New chat", R.drawable.ic_alpha_lucide_plus,
-            this::startNewChatFromOverlay));
-        chatsRow.addView(createAttachTile(ctx, "Chat history", "History", R.drawable.ic_alpha_lucide_corner_up_left,
-            this::openSheetHistoryPanel));
-        LinearLayout.LayoutParams chatsRowLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        chatsRowLp.topMargin = dp(8);
-        sheet.addView(chatsRow, chatsRowLp);
 
         return sheet;
     }
@@ -8400,6 +8420,12 @@ public final class AlphaFloatingOverlayController implements
         }
         if (sheetHeaderMarkBadge != null) {
             sheetHeaderMarkBadge.setBackground(roundedRect(palette.alphaBlue(), palette.alphaBlue(), 0, dp(17)));
+        }
+        if (sheetNewChatButton != null) {
+            sheetNewChatButton.setImageTintList(ColorStateList.valueOf(palette.secondary()));
+        }
+        if (sheetHistoryButton != null) {
+            sheetHistoryButton.setImageTintList(ColorStateList.valueOf(palette.secondary()));
         }
         if (sheetExpandButton != null) {
             sheetExpandButton.setImageTintList(ColorStateList.valueOf(palette.secondary()));

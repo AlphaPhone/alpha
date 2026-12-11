@@ -2800,7 +2800,11 @@ public final class AlphaHeadlessViewOpenHandler {
                     callbackResult == null ? null : callbackResult::complete
                 )) {
                 recordLaunchedView(route.canonicalViewId());
-                executor.collapseOverlay();
+                if (shouldForceCollapseOverlayForView(route)) {
+                    executor.collapseOverlayForBrowserPage();
+                } else {
+                    executor.collapseOverlay();
+                }
                 if (!awaitCallback) {
                     return true;
                 }
@@ -2821,11 +2825,21 @@ public final class AlphaHeadlessViewOpenHandler {
             }
             if (!savedNote && executor.launchPackage(pkg)) {
                 recordLaunchedView(route.canonicalViewId());
-                executor.collapseOverlay();
+                if (shouldForceCollapseOverlayForView(route)) {
+                    executor.collapseOverlayForBrowserPage();
+                } else {
+                    executor.collapseOverlay();
+                }
                 return true;
             }
         }
         return false;
+    }
+
+    static boolean shouldForceCollapseOverlayForView(ViewTarget route) {
+        if (route == null) return false;
+        String appKey = route.appKey();
+        return "camera".equals(appKey) || "browser".equals(appKey);
     }
 
     static String buildLaunchUri(ViewTarget route, String noteId) {
