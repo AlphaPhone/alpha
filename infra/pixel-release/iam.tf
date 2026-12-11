@@ -50,7 +50,7 @@ locals {
   delivered_objects = "resource.name.startsWith('${local.object_path}/delivered/') && resource.name.endsWith('.apk')"
   staged_product    = "resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/physical-product.json')"
   ota_objects       = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
-  bridge_outputs = "resource.name.startsWith('${local.object_path}/private/pixel-bridges/') && (resource.name.endsWith('/incremental.zip') || resource.name.endsWith('/incremental.json') || resource.name.endsWith('/verification.json'))"
+  bridge_outputs    = "resource.name.startsWith('${local.object_path}/private/pixel-bridges/') && (resource.name.endsWith('/incremental.zip') || resource.name.endsWith('/incremental.json') || resource.name.endsWith('/verification.json'))"
   guest_read_objects = {
     qa-build = [local.delivered_objects]
     build    = [local.delivered_objects, local.guest_objects.build]
