@@ -238,6 +238,7 @@ class BinderResidentAgentClient(
             method = "GET",
             path = path,
             bodyJson = null,
+            expectsBinary = true,
         )
         val response = try {
             probe.forSession(session).request(frame, timeoutMs)

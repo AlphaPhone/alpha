@@ -1,17 +1,18 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.AlphaIpcContract
+import ai.alphacompute.ipc.IAlphaAgentBroker
+import ai.alphacompute.ipc.IAlphaRequestCallback
+import ai.alphacompute.ipc.PfdStreams
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
-import android.os.Binder
 import android.os.DeadObjectException
 import android.os.IBinder
-import android.os.Parcel
 import android.os.ParcelFileDescriptor
 import android.os.RemoteException
-import java.io.ByteArrayOutputStream
-import java.io.FileInputStream
+import java.io.IOException
 import java.nio.charset.StandardCharsets
 import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
@@ -30,8 +31,6 @@ object AlphaBinderContract {
     const val CORE_OVERLAY_SERVICE = "ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService"
     const val ACTION_CORE_ASK_ALPHA = "ai.alphacompute.alphaphone.action.ASK_ALPHA"
     const val ACTION_AGENT_BROKER = "ai.alphacompute.ipc.ACTION_AGENT_BROKER"
-    const val AGENT_BROKER_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaAgentBroker"
-    const val REQUEST_CALLBACK_DESCRIPTOR = "ai.alphacompute.ipc.IAlphaRequestCallback"
     const val ACTION_ASK_ALPHA = "ai.alphacompute.os.overlay.ASK_ALPHA"
     const val ACTION_TEXT_ASK = "ai.alphacompute.alphaphone.TEXT_ASK"
     const val ACTION_ADD_SCREENSHOT_TO_CHAT = "ai.alphacompute.action.ADD_SCREENSHOT_TO_CHAT"
@@ -50,21 +49,11 @@ object AlphaBinderContract {
     const val PATH_NOTIFICATIONS_STATUS = "/api/alpha/notifications/status"
     const val PATH_NOTES_ASK = "/api/notes/ask"
 
-    const val INLINE_BODY_LIMIT_BYTES = 65_536
-    const val MAX_PFD_BODY_BYTES = 16 * 1024 * 1024
+    const val INLINE_BODY_LIMIT_BYTES = AlphaIpcContract.INLINE_BODY_LIMIT_BYTES
+    const val MAX_PFD_BODY_BYTES = AlphaIpcContract.MAX_PFD_BODY_BYTES
     const val MAX_METADATA_BYTES = 64 * 1024
     const val DEFAULT_REQUEST_TIMEOUT_MS = 6_000L
     const val CHAT_REQUEST_TIMEOUT_MS = 30_000L
-
-    // Matches IAlphaAgentBroker.aidl method declaration order.
-    const val TRANSACTION_GET_STATUS_JSON = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val TRANSACTION_LIFECYCLE_COMMAND = IBinder.FIRST_CALL_TRANSACTION + 1
-    const val TRANSACTION_REQUEST = IBinder.FIRST_CALL_TRANSACTION + 2
-    const val TRANSACTION_ABORT = IBinder.FIRST_CALL_TRANSACTION + 4
-
-    // Matches IAlphaRequestCallback.aidl method declaration order.
-    const val CALLBACK_TRANSACTION_ON_RESPONSE = IBinder.FIRST_CALL_TRANSACTION + 0
-    const val CALLBACK_TRANSACTION_ON_ERROR = IBinder.FIRST_CALL_TRANSACTION + 1
 }
 
 enum class TransportMode {
@@ -135,8 +124,36 @@ data class BrokerRequestFrame(
     val path: String,
     val bodyJson: String? = null,
     val headersJson: String = "{}",
+    val expectsBinary: Boolean = false,
 ) {
     fun inlineBodyBytes(): ByteArray = bodyJson?.toByteArray(StandardCharsets.UTF_8) ?: ByteArray(0)
+}
+
+/** Consumes the callback's descriptor, retaining only the selected representation of its payload. */
+internal fun BrokerRequestFrame.decodeResponse(
+    responseId: String?,
+    status: Int,
+    inlineBody: ByteArray?,
+    bodyFd: ParcelFileDescriptor?,
+): BrokerResponseFrame? {
+    if (responseId != callId || status !in 100..599 || PfdStreams.shouldUsePfd(inlineBody) ||
+        (bodyFd != null && inlineBody != null)
+    ) {
+        PfdStreams.closeQuietly(bodyFd)
+        return null
+    }
+    val bytes = try {
+        PfdStreams.unpack(inlineBody, bodyFd, AlphaBinderContract.MAX_PFD_BODY_BYTES) ?: ByteArray(0)
+    } catch (_: IOException) {
+        return null
+    } catch (_: RuntimeException) {
+        return null
+    }
+    return if (expectsBinary && status in 200..299) {
+        BrokerResponseFrame(callId, status, bodyJson = "", bodyBytes = bytes)
+    } else {
+        BrokerResponseFrame(callId, status, bodyJson = String(bytes, StandardCharsets.UTF_8))
+    }
 }
 
 data class BrokerResponseFrame(
@@ -1137,161 +1154,71 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
         }
 
         val deferred = CompletableDeferred<BrokerResponseFrame?>()
-        val callbackStub = object : Binder() {
-            override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {
-                return when (code) {
-                    AlphaBinderContract.CALLBACK_TRANSACTION_ON_RESPONSE -> {
-                        data.enforceInterface(AlphaBinderContract.REQUEST_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val status = data.readInt()
-                        val inlineBytes = data.createByteArray()
-                        val pfd = if (data.readInt() != 0) {
-                            ParcelFileDescriptor.CREATOR.createFromParcel(data)
-                        } else {
-                            null
-                        }
-                        val bodyBytes = when {
-                            pfd != null -> readAndClosePfd(pfd)
-                            inlineBytes != null -> inlineBytes
-                            else -> ByteArray(0)
-                        }
-                        deferred.complete(
-                            BrokerResponseFrame(
-                                callId = callId,
-                                status = status,
-                                bodyJson = String(bodyBytes, StandardCharsets.UTF_8),
-                                bodyBytes = bodyBytes,
-                            ),
-                        )
-                        true
-                    }
-                    AlphaBinderContract.CALLBACK_TRANSACTION_ON_ERROR -> {
-                        data.enforceInterface(AlphaBinderContract.REQUEST_CALLBACK_DESCRIPTOR)
-                        val callId = data.readString().orEmpty()
-                        val failCode = data.readString().orEmpty()
-                        val message = data.readString().orEmpty()
-                        deferred.complete(
-                            BrokerResponseFrame(
-                                callId = callId,
-                                status = 500,
-                                bodyJson = "",
-                                errorCode = failCode,
-                                errorMessage = message,
-                            ),
-                        )
-                        true
-                    }
-                    else -> super.onTransact(code, data, reply, flags)
+        fun isCurrent() = session == null || (remoteBinder === binder && ownerSession.value === session)
+
+        val callback = object : IAlphaRequestCallback.Stub() {
+            override fun onResponse(
+                callId: String?,
+                status: Int,
+                inlineBody: ByteArray?,
+                bodyFd: ParcelFileDescriptor?,
+            ) {
+                if (!deferred.isActive || !isCurrent()) {
+                    PfdStreams.closeQuietly(bodyFd)
+                    deferred.complete(null)
+                    return
                 }
+                deferred.complete(frame.decodeResponse(callId, status, inlineBody, bodyFd))
+            }
+
+            override fun onError(callId: String?, failCode: String?, message: String?) {
+                deferred.complete(
+                    if (callId == frame.callId && isCurrent()) {
+                        BrokerResponseFrame(frame.callId, 500, "", failCode.orEmpty(), message.orEmpty())
+                    } else {
+                        null
+                    },
+                )
             }
         }
 
-        val dispatched = withContext(Dispatchers.IO) {
-            val data = Parcel.obtain()
-            val reply = Parcel.obtain()
-            var bodyPipeReadEnd: ParcelFileDescriptor? = null
-            try {
-                val payload = frame.inlineBodyBytes()
-                if (payload.size > AlphaBinderContract.MAX_PFD_BODY_BYTES) {
-                    return@withContext false
-                }
-                val usePfd = payload.size > AlphaBinderContract.INLINE_BODY_LIMIT_BYTES
-                data.writeInterfaceToken(AlphaBinderContract.AGENT_BROKER_DESCRIPTOR)
-                data.writeString(frame.callId)
-                data.writeString(frame.method)
-                data.writeString(frame.path)
-                if (usePfd) {
-                    val pipe = ParcelFileDescriptor.createPipe()
-                    bodyPipeReadEnd = pipe[0]
-                    val writeEnd = pipe[1]
-                    try {
-                        Thread(
-                            {
-                                runCatching {
-                                    ParcelFileDescriptor.AutoCloseOutputStream(writeEnd).use { out ->
-                                        out.write(payload)
-                                        out.flush()
-                                    }
-                                }
-                            },
-                            "AlphaNativeBinderPfdWriter",
-                        ).apply { isDaemon = true }.start()
-                    } catch (t: Throwable) {
-                        runCatching { writeEnd.close() }
-                        throw t
-                    }
-                    data.writeByteArray(null)
-                    data.writeInt(1)
-                    bodyPipeReadEnd.writeToParcel(data, 0)
-                } else {
-                    data.writeByteArray(if (payload.isEmpty()) null else payload)
-                    data.writeInt(0)
-                }
-                data.writeString(frame.headersJson)
-                data.writeStrongBinder(callbackStub)
-                if (session != null && (remoteBinder !== binder || ownerSession.value !== session)) {
-                    return@withContext false
-                }
-                val ok = binder.transact(AlphaBinderContract.TRANSACTION_REQUEST, data, reply, 0)
-                if (ok) reply.readException()
-                ok
-            } catch (_: DeadObjectException) {
-                recoverDeadBinder(binder)
-                false
-            } catch (_: RemoteException) {
-                false
-            } catch (_: SecurityException) {
-                false
-            } catch (_: RuntimeException) {
-                false
-            } catch (_: java.io.IOException) {
-                false
-            } finally {
-                runCatching { bodyPipeReadEnd?.close() }
-                data.recycle()
-                reply.recycle()
-            }
-        }
-
-        if (!dispatched) return null
-        return withTimeoutOrNull(timeoutMs) { deferred.await() }
-    }
-
-    private fun readAndClosePfd(pfd: ParcelFileDescriptor): ByteArray {
-        return pfd.use { descriptor ->
-            FileInputStream(descriptor.fileDescriptor).use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(8_192)
-                var total = 0
-                val limit = 2 * 1024 * 1024
-                while (total < limit) {
-                    val read = input.read(buf)
-                    if (read <= 0) break
-                    out.write(buf, 0, read)
-                    total += read
-                }
-                out.toByteArray()
-            }
-        }
-    }
-
-    private fun queryStatusJson(binder: IBinder): String? {
-        val data = Parcel.obtain()
-        val reply = Parcel.obtain()
         return try {
-            data.writeInterfaceToken(AlphaBinderContract.AGENT_BROKER_DESCRIPTOR)
-            val ok = binder.transact(AlphaBinderContract.TRANSACTION_GET_STATUS_JSON, data, reply, 0)
-            if (!ok) return null
-            reply.readException()
-            reply.readString()
+            val dispatched = withContext(Dispatchers.IO) {
+                if (!isCurrent()) return@withContext false
+                val broker = IAlphaAgentBroker.Stub.asInterface(binder) ?: return@withContext false
+                val bytes = frame.inlineBodyBytes().takeUnless { it.isEmpty() }
+                PfdStreams.pack(bytes, AlphaBinderContract.MAX_PFD_BODY_BYTES).use { payload ->
+                    if (!isCurrent()) return@withContext false
+                    broker.request(
+                        frame.callId, frame.method, frame.path, payload.inlineBody(),
+                        payload.bodyFd(), frame.headersJson, callback,
+                    )
+                    true
+                }
+            }
+            if (dispatched) withTimeoutOrNull(timeoutMs) { deferred.await() }?.takeIf { isCurrent() } else null
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: DeadObjectException) {
+            recoverDeadBinder(binder)
+            null
         } catch (_: RemoteException) {
             null
-        } catch (_: SecurityException) {
+        } catch (_: RuntimeException) {
+            null
+        } catch (_: IOException) {
             null
         } finally {
-            data.recycle()
-            reply.recycle()
+            deferred.cancel()
         }
+    }
+
+    private fun queryStatusJson(binder: IBinder): String? = try {
+        IAlphaAgentBroker.Stub.asInterface(binder)?.getStatusJson()
+    } catch (_: RemoteException) {
+        null
+    } catch (_: RuntimeException) {
+        null
     }
 }
 

@@ -1,0 +1,80 @@
+package ai.alphacompute.nativeapp.common.ipc
+
+import android.os.ParcelFileDescriptor
+import java.io.RandomAccessFile
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class BrokerPayloadTest {
+    @get:Rule val tmp = TemporaryFolder()
+    private val binary = BrokerRequestFrame("media", "GET", "/photo", expectsBinary = true)
+
+    private fun descriptor(size: Int): ParcelFileDescriptor {
+        val file = tmp.newFile()
+        RandomAccessFile(file, "rw").use {
+            it.setLength(size.toLong())
+            it.seek(size - 1L)
+            it.write(0xff)
+        }
+        return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    @Test
+    fun inlineBinaryIsTransferredOnceAndErrorsAndJsonRetainOnlyText() {
+        val bytes = ByteArray(AlphaBinderContract.INLINE_BODY_LIMIT_BYTES) { 0xff.toByte() }
+        val media = requireNotNull(binary.decodeResponse("media", 200, bytes, null))
+        assertSame(bytes, media.bodyBytes)
+        assertEquals("", media.bodyJson)
+        val json = """{"reason":"not found"}"""
+        val error = requireNotNull(binary.decodeResponse("media", 404, json.toByteArray(), null))
+        assertEquals(json, error.bodyJson)
+        assertNull(error.bodyBytes)
+        val text = binary.copy(expectsBinary = false)
+        val reply = requireNotNull(text.decodeResponse("media", 200, json.toByteArray(), null))
+        assertEquals(json, reply.bodyJson)
+        assertNull(reply.bodyBytes)
+        val empty = requireNotNull(binary.decodeResponse("media", 204, null, null))
+        assertEquals(0, empty.rawBodyBytes().size)
+    }
+
+    @Test
+    fun descriptorAcceptsTheEntireLimitAndRejectsOverrunsWithoutReturningAPrefix() {
+        val limit = AlphaBinderContract.MAX_PFD_BODY_BYTES
+        val input = descriptor(limit)
+        val fd = input.fileDescriptor
+        val result = requireNotNull(binary.decodeResponse("media", 200, null, input))
+        assertFalse(fd.valid())
+        assertEquals(limit, result.rawBodyBytes().size)
+        assertEquals(0xff.toByte(), result.rawBodyBytes().last())
+        assertEquals("", result.bodyJson)
+
+        val over = descriptor(limit + 1)
+        val overFd = over.fileDescriptor
+        assertNull(binary.decodeResponse("media", 200, null, over))
+        assertFalse(overFd.valid())
+    }
+
+    @Test
+    fun wrongCallStatusOversizeInlineAndAmbiguousPayloadsAreRejectedAndClosed() {
+        assertNull(binary.decodeResponse("other", 200, byteArrayOf(1), null))
+        assertNull(binary.decodeResponse("media", 0, byteArrayOf(1), null))
+        val tooLarge = ByteArray(AlphaBinderContract.INLINE_BODY_LIMIT_BYTES + 1)
+        assertNull(binary.decodeResponse("media", 200, tooLarge, null))
+        for ((id, body) in listOf("other" to null, "media" to byteArrayOf(4), "media" to ByteArray(0))) {
+            val input = descriptor(4)
+            val fd = input.fileDescriptor
+            assertNull(binary.decodeResponse(id, 200, body, input))
+            assertFalse(fd.valid())
+        }
+    }
+}
