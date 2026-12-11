@@ -690,8 +690,13 @@ OTA at or above 2 GiB holds OS publication before any public OS upload or
 manifest change. The handset's general limit for the archive described by an OS
 update manifest is 12 GiB.
 
-Open `alpha-v<version>` in GitHub Releases, or download its assets to an empty
-directory. Set `VERSION` to the launcher version printed by the release.
+For a new Pixel installation, use a release that passed fleet updater enrollment.
+The v1427, v1431, v1435, v1440, v1487, v1497, v1508, v1518 and v1532 factory
+images all ship with the OS updater disabled. Keep those versions for historical
+recovery. A launcher update on one of those phones can leave its OS version unchanged.
+
+Open the qualified `alpha-v<version>` release on GitHub, or download its assets to
+an empty directory. Set `VERSION` to the launcher version printed by the release.
 
 ```sh
 release_dir=$(mktemp -d)
