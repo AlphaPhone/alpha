@@ -214,6 +214,41 @@ describe("OS OTA cross-key channel guards (#2391)", () => {
     ).not.toThrow();
   });
 
+  it('requires the checked signing attempt and exact storage generation for a changed pilot offer (spec/release/os.md, "Story: Publish a signed OS update")', () => {
+    const work = mkdtempSync(join(tmpdir(), "alpha-pilot-delivery-"));
+    try {
+      const target = "a".repeat(64), digest = "b".repeat(64), commit = "c".repeat(40);
+      const bucket = "alpha-aosp-lab-20261024-private-apks", object = `signed/os-ota/${target}/${"d".repeat(32)}/ota.zip`;
+      const asset = "preserving-os-ota-delivery-42-2";
+      const manifest = join(work, "manifest.json");
+      writeFileSync(manifest, encodeJson({ buildFingerprint: TEST_KEYS_FP_NEXT, sizeBytes: 55, sha256: digest }));
+      const storage = { object, generation: "78", bytes: 55, bucket };
+      const repo = { id: 1396333361 };
+      writeFileSync(join(work, "gh"), ["#!/usr/bin/env python3", "import json,pathlib,sys", "root=pathlib.Path(__file__).parent",
+        "route=sys.argv[-1].split('repos/AlphaPhone/alpha/',1)[1]", "if route.endswith('/zip'): sys.stdout.buffer.write((root/'receipt.zip').read_bytes())",
+        "else: print(json.loads((root/'routes.json').read_text())[route])", ""].join("\n"), { mode: 0o755 });
+      const offer = (inputDefaultsTargetFilesSha256: string | undefined, generation: string) => {
+        writeFileSync(join(work, "private-storage-receipt.json"), encodeJson({ schema: "alpha-preserving-os-ota/v1", privateStorage: storage,
+          inputDefaultsTargetFilesSha256, outputObject: object, bytes: 55, sha256: digest, targetFingerprint: TEST_KEYS_FP_NEXT, wipeData: false, platformAPEXOrAVBKeysRotated: false }));
+        rmSync(join(work, "receipt.zip"), { force: true });
+        execFileSync("zip", ["-q", "receipt.zip", "private-storage-receipt.json"], { cwd: work });
+        const archive = readFileSync(join(work, "receipt.zip")), archiveSha = sha256Hex(archive);
+        writeFileSync(join(work, "routes.json"), encodeJson({
+          "actions/runs/42/attempts/2": JSON.stringify({ id: 42, run_attempt: 2, event: "workflow_dispatch", path: ".github/workflows/release-os-ota-signing.yml", head_branch: "main", head_sha: commit, status: "completed", conclusion: "success", repository: repo, head_repository: repo }),
+          "git/ref/heads/main": JSON.stringify({ object: { sha: commit } }),
+          "actions/runs/42/attempts/2/jobs?per_page=100": JSON.stringify({ total_count: 1, jobs: [{ id: 43, name: "sign", conclusion: "success", steps: [{ number: 8, name: "Run actions/upload-artifact@v5", status: "completed", conclusion: "success" }] }] }),
+          "actions/jobs/43/steps/8/logs": `2026-12-01T00:00:00Z Artifact ${asset}.zip successfully finalized. Artifact ID 44\n2026-12-01T00:00:00Z SHA256 digest of uploaded artifact zip is ${archiveSha}`,
+          "actions/artifacts/44": JSON.stringify({ id: 44, name: asset, expired: false, size_in_bytes: archive.length, digest: `sha256:${archiveSha}`, workflow_run: { id: 42, repository_id: repo.id, head_repository_id: repo.id, head_branch: "main", head_sha: commit } }),
+        }));
+        return () => execFileSync("python3", [join(REPO_ROOT, "scripts/ci/app_update_producer.py"), "verify-pilot-delivery", "42/2", manifest, object, generation],
+          { env: { ...process.env, PATH: `${work}:${process.env.PATH}` }, stdio: "pipe" });
+      };
+      expect(offer(target, "78")).not.toThrow();
+      expect(offer(undefined, "78")).toThrow(/requires a signed OTA/);
+      expect(offer(target, "79")).toThrow(/different stored object or generation/);
+    } finally { rmSync(work, { recursive: true, force: true }); }
+  });
+
   it("blocks cross-key publishOsRelease in both directions and allows same-key or dedicated-tag publication", async () => {
     const work = makeWorkDir();
     const keyFile = join(work, "test-ota.key");
