@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
+// spec/release/os.md, "A private bridge qualifies only the retained v1508 to public v1532 installation"; spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Keep the phone and messages on Alpha's phone"; spec/app/image/index.md, "Story: Let a handed-over phone update its launcher on its own"; spec/app/image/index.md, "Story: Update an Alpha Pixel by cable, and get back"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"; spec/release/os.md, "Story: Update an image by hand"; spec/release/os.md, "Story: Recover an image"; spec/release/os.md, "Story: Run the drills"; spec/release/os.md, "Enrolment is staged only with exactly the pinned profile, and staged disabled"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A drill's result is recorded by the release owner only once that drill has been run, and a failed drill takes back physical recovery and turns the updater off"
 // spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"
 import { execFileSync } from "node:child_process";
 import { createHash, createHmac } from "node:crypto";
@@ -1270,6 +1270,7 @@ function protectedPixelSigner(raw: typeof protectedSigning.Type, read: ReadRevie
   const receipt = Schema.decodeUnknownSync(Schema.Struct({
     schema: Schema.Literal("alpha-pixel-signing/v1"), ...attemptOwner.fields, commit: sha1, signerCommit: sha1, signerImageId: executionId,
     sdkCommit: sha1, buildAttempt: executionId, builderImageId: executionId, privateBridges: Schema.optionalKey(Schema.Array(Schema.Unknown)),
+    privateBridgeSelection: Schema.optionalKey(Schema.String), enrollment: Schema.optionalKey(Schema.Struct({ qualificationSha256: reviewDigest, receipt: objectRef })),
     record: objectRef, ota: objectRef, targetFiles: objectRef, image: objectRef,
   }))(read(raw.receipt.review));
   const ref = raw.receipt.stored;
@@ -1291,11 +1292,11 @@ function preservedDevice(reading: typeof preservingRead.Type, source: string, ta
 }
 
 function reviewedJournal(reference: ReviewFile, read: ReadReviewed, source: typeof sourceIdentity.Type, target: typeof sourceIdentity.Type,
-  record: string, ota: string, reading: typeof preservingRead.Type, phase: "Verified" | "RolledBack") {
+  record: string, ota: string, channel: string, reading: typeof preservingRead.Type, phase: "Verified" | "RolledBack") {
   const review = Schema.decodeUnknownSync(journalReview)(read(reference));
   const { binding, state, events } = review.journal;
   const { before, after } = reading;
-  requireHistorical(binding.serial === review.deviceSha256 && review.deviceSha256 === before.deviceSha256 &&
+  requireHistorical(binding.serial === review.deviceSha256 && review.deviceSha256 === before.deviceSha256 && binding.channel === channel &&
     binding.installedRecord === source.recordSha256 && binding.candidateRecord === record && binding.ota === ota &&
     state.phase === phase && state.start.installedBuild === source.fingerprint && state.start.candidateBuild === target.fingerprint &&
     state.start.originalSlot === before.boot.slot && events.some(event => event.phase === "Sideloading" &&
@@ -1341,6 +1342,7 @@ function reviewOtaJournal(argv: readonly string[]) {
 
 const fullPackage = Schema.Struct({ signer: protectedSigning, record: reviewFile });
 const knownSourceRecord = "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec";
+const originalDrillChannel = "f4b031fdf20f441ee6e953534bb4ea122da3911f69504088cf85fa422f9b1dc1";
 const knownPublicFull = "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2";
 
 function historicalQualification(purpose: "fleet" | "qualification", approval: {
@@ -1374,6 +1376,8 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
     delta.artifacts.ota.incrementalFrom?.sha256 === proof.source.signedTargetsSha256 && delta.payload.metadata["pre-build"] === proof.source.fingerprint &&
     proof.otaCertificateSha256 === Os.pinned.certificate && proof.avbPublicKeySha256 === Os.pinned.avb,
   "retained source, canonical target and transport records do not match");
+  requireHistorical(signer.privateBridgeSelection === "original-v1508-v1532" || signer.privateBridgeSelection === "field-and-original",
+    "the protected signer did not request the original historical pair");
   const entries = Schema.decodeUnknownSync(Schema.Array(Schema.Struct({
     sourceRecord: objectRef, sourceTargets: objectRef, sourceOta: objectRef, targetFilesSha256: reviewDigest,
     canonicalOtaSha256: reviewDigest, ota: objectRef, record: objectRef, verification: objectRef,
@@ -1399,7 +1403,7 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
     journal: reviewFile, device: preservingRead }))(drill("signed-update"));
   const device = signed.device.before.deviceSha256;
   preservedDevice(signed.device, proof.source.fingerprint, proof.target.fingerprint, device);
-  const applied = reviewedJournal(signed.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, signed.device, "Verified");
+  const applied = reviewedJournal(signed.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, originalDrillChannel, signed.device, "Verified");
   const interrupted = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("interrupted-update"), result: Schema.Literal("passed"),
     journal: reviewFile, returned: deviceRead }))(drill("interrupted-update"));
   requireHistorical(interrupted.journal.sha256 === signed.journal.sha256 && interrupted.returned.deviceSha256 === device &&
@@ -1410,7 +1414,7 @@ function historicalQualification(purpose: "fleet" | "qualification", approval: {
   "interruption was not observed and resumed on the retained installation");
   const rollback = Schema.decodeUnknownSync(Schema.Struct({ drill: Schema.Literal("compatible-rollback"), result: Schema.Literal("passed"),
     journal: reviewFile, returned: deviceRead }))(drill("compatible-rollback"));
-  const reverted = reviewedJournal(rollback.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, signed.device, "RolledBack");
+  const reverted = reviewedJournal(rollback.journal, read, proof.source, proof.target, proof.bridge.recordSha256, bridge.ota.sha256, originalDrillChannel, signed.device, "RolledBack");
   requireHistorical(rollback.returned.deviceSha256 === device && rollback.returned.markerSha256 === signed.device.before.markerSha256 &&
     rollback.returned.boot.fingerprint === proof.source.fingerprint && rollback.returned.boot.slot === signed.device.before.boot.slot &&
     reverted.events.some(e => e.phase === "RolledBack" && Schema.is(bootReading)(e.observed) && e.observed.fingerprint === proof.source.fingerprint &&
@@ -1469,11 +1473,12 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
     attestation.otaVendorBootSha256 === attestation.vendorBootSha256, "full cable source recovery is uncorrected");
   const common = { from: fullPackage, to: fullPackage, device: preservingRead };
   const cable = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("recovery-sideload-full"),
-    journal: reviewFile, recoveryAttestationSha256: reviewDigest }))(read(full.cable));
+    journal: reviewFile, channel: reviewFile, recoveryAttestationSha256: reviewDigest }))(read(full.cable));
   const automatic = Schema.decodeUnknownSync(Schema.Struct({ ...common, mechanism: Schema.Literal("android-scheduled-update-engine-full"),
-    systemJob: Schema.Struct({ component: Schema.Literal("ai.eliza.systemupdater/.SystemUpdateJob"), jobId: Schema.Literal(20851),
-      schedulerStartedAt: executionId, engineCompletedAt: executionId, archiveSha256: reviewDigest, updateEngineErrorCode: Schema.Literal(0),
-      enteredRecovery: Schema.Literal(false), manuallyRequested: Schema.Literal(false), journalPhase: Schema.Literal("REBOOT_READY") }),
+    enrollment: reviewFile, systemJob: Schema.Struct({ component: Schema.Literal("ai.eliza.systemupdater/.SystemUpdateJob"), jobId: Schema.Literal(20851),
+      schedulerStartedAt: executionId, engineCompletedAt: executionId, archiveSha256: reviewDigest, manifestUrl: Schema.String,
+      schedulerHistorySha256: reviewDigest, originTransferLogSha256: reviewDigest, engineStatusEvidenceSha256: reviewDigest,
+      enteredRecovery: Schema.Literal(false), manuallyRequested: Schema.Literal(false), engineStatus: Schema.Literal("UPDATED_NEED_REBOOT") }),
   }))(read(full.unattended));
   const packageIdentity = (value: typeof fullPackage.Type) => {
     const signer = protectedPixelSigner(value.signer, read);
@@ -1515,9 +1520,23 @@ function verifyHistoricalFullDrills(full: typeof historicalPacket.Type["fullDril
     [attestation.archives.signedTargetFiles,from.signer.targetFiles], [attestation.archives.ota,from.signer.ota]] as const).every(([a,b]) => objectMatches(a,b)) &&
     BigInt(to.build.dateUtc) > BigInt(from.build.dateUtc), "wrong corrected recovery source for cable-full observation");
   preservedDevice(cable.device, from.fingerprint, to.fingerprint, device);
-  reviewedJournal(cable.journal, read, from, to, to.recordSha256, to.otaSha256, cable.device, "Verified");
+  Schema.decodeUnknownSync(Schema.Struct({ product: Schema.Literal("alpha_stallion_phone"), device: Schema.Literal("stallion"),
+    otaCertificateSha256: Schema.Literal(Os.pinned.certificate), avbPublicKeySha256: Schema.Literal(Os.pinned.avb),
+    downgradeAllowed: Schema.Literal(false) }))(read(cable.channel));
+  reviewedJournal(cable.journal, read, from, to, to.recordSha256, to.otaSha256, cable.channel.sha256, cable.device, "Verified");
   const autoFrom = packageIdentity(automatic.from);
   const autoTo = packageIdentity(automatic.to);
+  const enrolled = autoFrom.signer.enrollment?.receipt;
+  const sourceReceipt = automatic.from.signer.receipt.stored;
+  const buildPrefix = sourceReceipt.object.split("/").slice(0, 3).join("/") +
+    (autoFrom.signer.buildAttempt === autoFrom.signer.attempt ? "" : "/" + autoFrom.signer.buildAttempt);
+  requireHistorical(enrolled && enrolled.bucket === sourceReceipt.bucket && enrolled.object === buildPrefix + "/build/enrollment.json" &&
+    automatic.enrollment.sha256 === enrolled.sha256, "scheduled updater source lacks its protected enrollment receipt");
+  const applied = Schema.decodeUnknownSync(Schema.Struct({ outcome: Schema.Literal("EnrollmentWritten"), product: Schema.Literal("alpha_stallion_phone"),
+    device: Schema.Literal("stallion"), productMakefileBefore: reviewDigest, manifestUrl: Schema.String, otaCertificateSha256: Schema.Literal(Os.pinned.certificate) }))(read(automatic.enrollment));
+  const manifestUrl = applied.manifestUrl === Os.pinned.manifest ? applied.manifestUrl : privateQualificationManifest(applied.manifestUrl);
+  requireHistorical(automatic.systemJob.manifestUrl === manifestUrl, "scheduled updater observed a different feed from the enrolled source");
+  objects.push(enrolled);
   preservedDevice(automatic.device, autoFrom.fingerprint, autoTo.fingerprint, device);
   requireHistorical(BigInt(autoTo.build.dateUtc) > BigInt(autoFrom.build.dateUtc) && automatic.systemJob.archiveSha256 === autoTo.otaSha256 &&
     BigInt(automatic.device.before.at) <= BigInt(automatic.systemJob.schedulerStartedAt) &&

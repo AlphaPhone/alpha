@@ -2140,7 +2140,7 @@ it('binds an owner decision to the applied build and preserves an existing signa
   }
 });
 
-it(`admits production enrollment and the separate disabled-device ledger for the spare (spec/release/os.md, "The updater is enabled only when every gate has passed"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release")`, async () => {
+it(`admits production enrollment and the separate disabled-device ledger for the spare (spec/release/os.md, "The updater is enabled only when every gate has passed"; spec/release/os.md, "A production release enrols its updater only after a qualification that enabled it with every gate and drill passed, kept a known-good release of the pinned product and keys that wipes nothing, and applied a newer published release"; spec/release/os.md, "A private Pixel qualification image requires every disabled-device drill and an applied published release"; spec/release/os.md, "A private bridge qualifies only the retained v1508 to public v1532 installation")`, async () => {
   const directory = scratch();
   mkdirSync(join(directory, "aosp/release-evidence"), { recursive: true });
   const evidenceFile = (name: string, contents: unknown) => {
@@ -2285,7 +2285,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const signed = { schema: "alpha-pixel-signing/v1", ...owner, commit: "b".repeat(40), signerCommit: "c".repeat(40), signerImageId: "33", sdkCommit: "d".repeat(40), builderImageId: "34",
     ota: sourceObject("ota.zip", target.otaSha256), record: sourceObject("release-record.json", target.recordSha256),
     targetFiles: sourceObject("signed-target-files.zip", target.signedTargetsSha256), image: sourceObject("fastboot-image.zip", digest("factory")),
-    privateBridges: [{ sourceRecord: sourceObject("record", source.recordSha256), sourceTargets: sourceObject("target", source.signedTargetsSha256),
+    privateBridgeSelection: "original-v1508-v1532", privateBridges: [{ sourceRecord: sourceObject("record", source.recordSha256), sourceTargets: sourceObject("target", source.signedTargetsSha256),
       sourceOta: sourceObject("ota", source.otaSha256), targetFilesSha256: target.signedTargetsSha256, canonicalOtaSha256: target.otaSha256,
       ota: immutable(prefix + "incremental.zip", incremental.otaSha256, 1100), record: immutable(prefix + "incremental.json", bridge.ref.sha256),
       verification: immutable(prefix + "verification.json", proof.sha256) }] };
@@ -2301,7 +2301,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const eventsOnSpare = [event(2000,"AwaitingSideload",pre.boot),event(3000,"Sideloading",{tag:"InSideload"}),
     event(3500,"AwaitingSideload",undefined,"operator interrupted sideload"),event(4500,"Sideloading",{tag:"InSideload"}),
     event(5000,"Transferred"),event(6000,"Verified",post.boot)];
-  const journal = { schema: 1, kind: "aosp-ota-update-journal", binding: { serial: hardware, channel: digest("channel"), installedRecord: source.recordSha256,
+  const journal = { schema: 1, kind: "aosp-ota-update-journal", binding: { serial: hardware, channel: "f4b031fdf20f441ee6e953534bb4ea122da3911f69504088cf85fa422f9b1dc1", installedRecord: source.recordSha256,
     candidateRecord: incremental.recordSha256, ota: incremental.otaSha256 }, state: { phase: "Verified", start: { originalSlot: "SlotA", installedBuild: source.fingerprint, candidateBuild: target.fingerprint } },
     events: eventsOnSpare };
   const journalFile = (name: string, j: typeof journal) => evidenceFile(name, { schema: "alpha-private-ota-journal-review/v1", deviceSha256: hardware, rawSha256: digest(name + "-raw"), journal: j });
@@ -2343,6 +2343,8 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     ledger: evidenceFile("historical-fleet-ledger", { taken: historicalEvents }), evidence: { ...Object.fromEntries(Object.keys(gates).map(gate => [gate, evidenceFile("history-gate-" + gate, {gate})])), ...physical, "signed-update": signedEvidence } });
   expect(() => reviewedPixelEnrollment(directory)).toThrow("separate full cable and unattended observations");
   const correctedSourceSha256 = "4446c2868409fa0f73834a9fe63cfd7d6a3308be61d3271de70fcdd231712625";
+  const written = evidenceFile("scheduled-enrollment",{outcome:"EnrollmentWritten",product,device,productMakefileBefore:approval.productMakefileSha256,manifestUrl,otaCertificateSha256:certificate});
+  const sdkChannel = evidenceFile("cable-channel",{product,device,otaCertificateSha256:certificate,avbPublicKeySha256:avb,downgradeAllowed:false});
   const complete = (runId: string, timestamp: string) => {
     const root = `pixel-builds/${runId}/1/`;
     const fp = fingerprint(Number(timestamp));
@@ -2350,7 +2352,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
       payload:{ sha256:digest("payload" + runId),metadata:{"ota-type":"AB","post-build":fp,"post-timestamp":timestamp} },
       artifacts:{ signedTargetFiles:{sizeBytes:1024,sha256:digest("targets"+runId)},
         ota:{type:"full",incrementalFrom:null,sizeBytes:100,sha256:digest("full"+runId)} } });
-    const receipt = { ...signed, run:runId, privateBridges:[], record:immutable(root+"sign/release-record.json",pkg.ref.sha256),
+    const receipt = { ...signed, run:runId, privateBridges:[], enrollment:{qualificationSha256:digest("qualification"+runId),receipt:immutable(root+"build/enrollment.json",written.sha256)}, record:immutable(root+"sign/release-record.json",pkg.ref.sha256),
       ota:immutable(`signed/os-ota/${pkg.data.artifacts.signedTargetFiles.sha256}/${digest(runId+":1").slice(0,32)}/ota.zip`,pkg.data.artifacts.ota.sha256),
       targetFiles:immutable(root+"sign/signed-target-files.zip",pkg.data.artifacts.signedTargetFiles.sha256),
       image:immutable(root+"sign/fastboot-image.zip",digest("factory"+runId)) };
@@ -2363,7 +2365,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const destination = (at: number) => observe(at,next.fingerprint,"SlotB");
   const fullBoot = { before:origin(10000),after:destination(16000) };
   const native = { ...journal, state:{phase:"Verified",start:{installedBuild:ci.fingerprint,candidateBuild:next.fingerprint,originalSlot:"SlotA"}},
-    binding:{ ...journal.binding, installedRecord:ci.recordSha256,candidateRecord:next.recordSha256,ota:next.otaSha256 },
+    binding:{ ...journal.binding, channel:sdkChannel.sha256, installedRecord:ci.recordSha256,candidateRecord:next.recordSha256,ota:next.otaSha256 },
     events:[event(11000,"AwaitingSideload",fullBoot.before.boot),event(12000,"Sideloading",{tag:"InSideload"}),event(13000,"Transferred"),event(15000,"Verified",fullBoot.after.boot)] };
   const f = corrected.receipt;
   const capture = <T extends {sha256:string;bytes:number}>(a:T) => ({ ...a, observedSha256:a.sha256,observedBytes:a.bytes });
@@ -2381,10 +2383,11 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     compilerObjects:{symbols:capture(compiler.recoveryEvidence.symbols),postinstallSource:capture(compiler.recoveryEvidence.postinstallSource)},
     archives:{ factory:capture(f.image),ota:capture(f.ota),signedTargetFiles:capture(f.targetFiles),compilerTargetFiles:capture(compiler.targetFiles)} });
   const cable = evidenceFile("cable-full",{ mechanism:"recovery-sideload-full",from:corrected.link,to:successor.link,device:fullBoot,
-    journal:journalFile("corrected-sideload",native),recoveryAttestationSha256:recovery.sha256 });
+    journal:journalFile("corrected-sideload",native),channel:sdkChannel,recoveryAttestationSha256:recovery.sha256 });
   const scheduled = { mechanism:"android-scheduled-update-engine-full",from:corrected.link,to:successor.link,device:{before:origin(20000),after:destination(30000)},
-    systemJob:{component:"ai.eliza.systemupdater/.SystemUpdateJob",jobId:20851,schedulerStartedAt:"22000",engineCompletedAt:"28000",
-      archiveSha256:next.otaSha256,updateEngineErrorCode:0,enteredRecovery:false,manuallyRequested:false,journalPhase:"REBOOT_READY"} };
+    enrollment:written,systemJob:{component:"ai.eliza.systemupdater/.SystemUpdateJob",jobId:20851,schedulerStartedAt:"22000",engineCompletedAt:"28000",
+      archiveSha256:next.otaSha256,manifestUrl,schedulerHistorySha256:digest("scheduler"),originTransferLogSha256:digest("transfer"),engineStatusEvidenceSha256:digest("engine"),
+      enteredRecovery:false,manuallyRequested:false,engineStatus:"UPDATED_NEED_REBOOT"} };
   const admit = (auto: typeof scheduled) => {
     const unattended = evidenceFile("daemon-full",auto);
     const historicalApply = evidenceFile("fleet-packet",{...packet,fullDrills:{correctedRecovery:recovery,cable,unattended,
@@ -2396,6 +2399,7 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   };
   expect(admit(scheduled).historical?.signers.map(s => s.run)).toEqual(["100","200","201"]);
   expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,manuallyRequested:true}})).toThrow();
+  expect(() => admit({...scheduled,enrollment:{...written,sha256:digest("unrelated enablement")}})).toThrow("protected enrollment receipt");
   expect(() => admit({...scheduled,systemJob:{...scheduled.systemJob,archiveSha256:incremental.otaSha256}})).toThrow("separate complete full update");
 });
 

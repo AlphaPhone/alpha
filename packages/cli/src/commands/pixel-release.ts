@@ -473,9 +473,9 @@ async function readGuest(root: string, run: Run, checkout: string, independentSi
   const historical = admitted.historical === undefined ? undefined : objectFrom(admitted.historical, "reviewed historical qualification");
   const inputs = historical?.objects;
   if (historical && (!Array.isArray(inputs) || inputs.length === 0 || inputs.length > 24)) throw new Error("Invalid private qualification evidence inventory");
-  const historicalObjects = Array.isArray(inputs) ? inputs.map(value => {
+  const historicalObjects = Array.isArray(inputs) ? inputs.map((value: unknown) => {
     const row = objectFrom(value, "private historical qualification object");
-    const object = stringFrom(row.object, /^(?:pixel-(?:builds|qualification)\/[1-9]\d*\/[1-9]\d*(?:\/[1-9]\d*)?\/(?:build\/receipt\.json|sign\/(?:receipt\.json|release-record\.json|ota\.zip))|signed\/os-ota\/[a-f0-9]{64}\/[a-f0-9]{32}\/ota\.zip|private\/pixel-bridges\/[a-f0-9]{64}\/[a-f0-9]{64}\/[a-f0-9]{32}\/(?:incremental\.zip|incremental\.json|verification\.json))$/, "qualification object path");
+    const object = stringFrom(row.object, /^(?:pixel-(?:builds|qualification)\/[1-9]\d*\/[1-9]\d*(?:\/[1-9]\d*)?\/(?:build\/(?:receipt|enrollment)\.json|sign\/(?:receipt\.json|release-record\.json|ota\.zip))|signed\/os-ota\/[a-f0-9]{64}\/[a-f0-9]{32}\/ota\.zip|private\/pixel-bridges\/[a-f0-9]{64}\/[a-f0-9]{64}\/[a-f0-9]{32}\/(?:incremental\.zip|incremental\.json|verification\.json))$/, "qualification object path");
     return artifact(row, object.startsWith("pixel-qualification/") ? qualificationBucket : releaseBucket, object);
   }) : undefined;
   return { ...base, purpose, enrollment: {
