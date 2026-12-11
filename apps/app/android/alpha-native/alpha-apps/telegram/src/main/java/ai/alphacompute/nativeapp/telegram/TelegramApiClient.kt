@@ -282,6 +282,9 @@ class TelegramApiClient(
             val trouble = authObj?.stringOrNull("trouble").orEmpty().ifBlank { "Fine" }
             val work = authObj?.stringOrNull("work").orEmpty().ifBlank { "Idle" }
             val qrExpiresAt = authObj?.longOrNull("qrExpiresAt") ?: 0L
+            val serverNowMs = json.longOrNull("now") ?: 0L
+            val floodUntil = authObj?.longOrNull("floodUntil") ?: 0L
+            val resendAt = authObj?.longOrNull("resendAt") ?: 0L
             val codeObj = json.objectOrNull("code")
             val codeHint = codeObj?.let {
                 TelegramCodeHint(
@@ -300,6 +303,9 @@ class TelegramApiClient(
                 passwordHint = json.nonBlankStringOrNull("passwordHint"),
                 qrUrl = json.nonBlankStringOrNull("qrUrl"),
                 qrExpiresAt = qrExpiresAt,
+                serverNowMs = serverNowMs,
+                floodUntil = floodUntil,
+                resendAt = resendAt,
             )
         }
 
