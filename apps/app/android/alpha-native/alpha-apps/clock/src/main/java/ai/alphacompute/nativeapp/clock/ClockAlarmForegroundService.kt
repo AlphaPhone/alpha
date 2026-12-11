@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.Uri
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
@@ -19,6 +20,7 @@ data class ClockAlarmAudioRequest(
     val subtitle: String,
     val ringtoneUri: String?,
     val vibrate: Boolean,
+    val occurrenceMs: Long = 0L,
 ) {
     fun toRingingAlert(): RingingAlert = RingingAlert(
         id = id,
@@ -27,6 +29,7 @@ data class ClockAlarmAudioRequest(
         subtitle = subtitle,
         ringtoneUri = ringtoneUri,
         vibrate = vibrate,
+        occurrenceMs = occurrenceMs,
     )
 }
 
@@ -65,10 +68,15 @@ object ClockAlarmNotificationFactory {
         AndroidClockAlertScheduler.ensureChannels(context)
         val id = request.id
         val kind = request.kind
-        val openIntent = Intent(context, ClockActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        fun alertIntent(target: Class<*>) = Intent(context, target).apply {
+            data = Uri.fromParts("alpha-clock", id, "${kind.name}-${request.occurrenceMs}")
             putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
             putExtra(ClockAlertContract.EXTRA_ALERT_KIND, kind.name)
+            putExtra(ClockAlertContract.EXTRA_OCCURRENCE, request.occurrenceMs)
+        }
+
+        val openIntent = alertIntent(ClockActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         val fullScreenPending = PendingIntent.getActivity(
             context,
@@ -76,10 +84,8 @@ object ClockAlarmNotificationFactory {
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val dismissIntent = Intent(context, ClockAlarmReceiver::class.java).apply {
+        val dismissIntent = alertIntent(ClockAlarmReceiver::class.java).apply {
             action = ClockAlertContract.ACTION_NOTIFICATION_DISMISS
-            putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
-            putExtra(ClockAlertContract.EXTRA_ALERT_KIND, kind.name)
         }
         val dismissPending = PendingIntent.getBroadcast(
             context,
@@ -102,9 +108,8 @@ object ClockAlarmNotificationFactory {
             )
 
         if (kind == RingingAlert.Kind.ALARM) {
-            val snoozeIntent = Intent(context, ClockAlarmReceiver::class.java).apply {
+            val snoozeIntent = alertIntent(ClockAlarmReceiver::class.java).apply {
                 action = ClockAlertContract.ACTION_NOTIFICATION_SNOOZE
-                putExtra(ClockAlertContract.EXTRA_ALERT_ID, id)
             }
             val snoozePending = PendingIntent.getBroadcast(
                 context,
@@ -165,6 +170,7 @@ class ClockAlarmForegroundService : Service() {
         val request = ClockAlarmAudioRequest(
             id = id,
             kind = kind,
+            occurrenceMs = intent?.getLongExtra(ClockAlertContract.EXTRA_OCCURRENCE, 0L) ?: 0L,
             title = intent?.getStringExtra(ClockAlertContract.EXTRA_ALERT_TITLE).orEmpty()
                 .ifBlank { if (kind == RingingAlert.Kind.TIMER) "Timer finished" else "Alarm" },
             subtitle = intent?.getStringExtra(EXTRA_ALERT_SUBTITLE).orEmpty(),
@@ -217,6 +223,7 @@ class ClockAlarmForegroundService : Service() {
                 action = ACTION_START_RINGING
                 putExtra(ClockAlertContract.EXTRA_ALERT_ID, request.id)
                 putExtra(ClockAlertContract.EXTRA_ALERT_KIND, request.kind.name)
+                putExtra(ClockAlertContract.EXTRA_OCCURRENCE, request.occurrenceMs)
                 putExtra(ClockAlertContract.EXTRA_ALERT_TITLE, request.title)
                 putExtra(EXTRA_ALERT_SUBTITLE, request.subtitle)
                 putExtra(EXTRA_RINGTONE_URI, request.ringtoneUri)

@@ -128,6 +128,7 @@ data class RingingAlert(
     val subtitle: String,
     val ringtoneUri: String?,
     val vibrate: Boolean,
+    val occurrenceMs: Long = 0L,
 ) {
     enum class Kind {
         ALARM,
@@ -161,6 +162,7 @@ data class ClockUiState(
                 return RingingAlert(
                     kind = RingingAlert.Kind.ALARM,
                     id = ringingAlarm.id,
+                    occurrenceMs = ringingAlarm.nextTriggerEpochMs,
                     title = ringingAlarm.label.ifBlank { "Alarm" },
                     subtitle = AlarmScheduleCalculator.formatAlarmTime(ringingAlarm.hour, ringingAlarm.minute),
                     ringtoneUri = ringingAlarm.ringtoneUri,
@@ -172,6 +174,7 @@ data class ClockUiState(
                 return RingingAlert(
                     kind = RingingAlert.Kind.TIMER,
                     id = ringingTimer.id,
+                    occurrenceMs = ringingTimer.endEpochMs,
                     title = ringingTimer.label.ifBlank { "Timer finished" },
                     subtitle = AlarmScheduleCalculator.formatTimerDuration(ringingTimer.durationMs),
                     ringtoneUri = null,
@@ -587,6 +590,8 @@ object ClockIntentParser {
     }
 }
 
+internal fun snoozeKey(id: String) = "clock_snooze:$id"
+
 interface ClockPersistence {
     fun loadAlarms(): List<AlarmRecord>
     fun upsertAlarm(alarm: AlarmRecord)
@@ -612,7 +617,10 @@ class InMemoryClockPersistence : ClockPersistence {
 
     override fun loadAlarms(): List<AlarmRecord> = alarms.values.toList()
     override fun upsertAlarm(alarm: AlarmRecord) { alarms[alarm.id] = alarm }
-    override fun deleteAlarm(alarmId: String) { alarms.remove(alarmId) }
+    override fun deleteAlarm(alarmId: String) {
+        alarms.remove(alarmId)
+        meta.remove(snoozeKey(alarmId))
+    }
 
     override fun loadTimers(): List<TimerRecord> = timers.values.toList()
     override fun upsertTimer(timer: TimerRecord) { timers[timer.id] = timer }
@@ -1158,6 +1166,7 @@ class ClockStore(
             isRinging = false,
             nextTriggerEpochMs = nextTrigger,
         )
+        persistence.putMeta(snoozeKey(snoozed.id), nextTrigger.toString())
         persistence.upsertAlarm(snoozed)
         if (target.isRinging) scheduler.cancelAlarm(snoozed.id)
         scheduler.scheduleAlarm(snoozed)

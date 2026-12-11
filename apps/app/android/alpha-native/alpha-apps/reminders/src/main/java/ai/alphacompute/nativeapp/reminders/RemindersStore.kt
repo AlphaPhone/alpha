@@ -317,7 +317,7 @@ class RemindersStore(
             updatedAtMs = now,
         )
         persistence.upsertItem(item)
-        scheduleAlarmForItem(item, now, zone)
+        alarmScheduler.sync(item, now, zone)
         refreshFromPersistence(notice = null)
         val remoteSnapshot = agentClient.createItem(item)
         if (remoteSnapshot != null) {
@@ -363,7 +363,7 @@ class RemindersStore(
             updatedAtMs = now,
         )
         persistence.upsertItem(updated)
-        scheduleAlarmForItem(updated, now, zone)
+        alarmScheduler.sync(updated, now, zone)
         refreshFromPersistence(notice = null)
         val remoteSnapshot = agentClient.updateItem(updated, expectedRevision = existing.revision)
         if (remoteSnapshot != null) {
@@ -377,27 +377,10 @@ class RemindersStore(
         val now = nowProvider()
         val zone = zoneProvider()
         if (!existing.completed) {
-            val nextDate = existing.dueDate?.let { ReminderTimeMath.advanceRecurrenceDate(it, existing.recurrence) }
-            val nextItem = if (nextDate != null) {
-                existing.copy(
-                    dueDate = nextDate,
-                    snoozedUntilMs = null,
-                    notifiedAtMs = null,
-                    revision = existing.revision + 1,
-                    updatedAtMs = now,
-                )
-            } else {
-                existing.copy(
-                    completed = true,
-                    completedAtMs = now,
-                    snoozedUntilMs = null,
-                    revision = existing.revision + 1,
-                    updatedAtMs = now,
-                )
-            }
+            val nextItem = ReminderAlarmContract.complete(existing, now)
             persistence.upsertItem(nextItem)
-            scheduleAlarmForItem(nextItem, now, zone)
-            val notice = if (nextDate != null) "Scheduled next occurrence for $nextDate" else null
+            alarmScheduler.sync(nextItem, now, zone)
+            val notice = if (!nextItem.completed) "Scheduled next occurrence for ${nextItem.dueDate}" else null
             refreshFromPersistence(notice = notice)
             val remote = agentClient.completeItem(itemId)
             if (remote != null) applyRemoteSnapshot(remote, emptyList())
@@ -405,11 +388,12 @@ class RemindersStore(
             val reopened = existing.copy(
                 completed = false,
                 completedAtMs = null,
+                notifiedAtMs = null,
                 revision = existing.revision + 1,
                 updatedAtMs = now,
             )
             persistence.upsertItem(reopened)
-            scheduleAlarmForItem(reopened, now, zone)
+            alarmScheduler.sync(reopened, now, zone)
             refreshFromPersistence(notice = null)
             val remote = agentClient.reopenItem(itemId)
             if (remote != null) applyRemoteSnapshot(remote, emptyList())
@@ -422,17 +406,10 @@ class RemindersStore(
         val clampedMinutes = minutes.coerceIn(1, 7 * 24 * 60)
         val now = nowProvider()
         val zone = zoneProvider()
-        val untilMs = now + clampedMinutes * 60_000L
-        val snoozed = existing.copy(
-            completed = false,
-            completedAtMs = null,
-            snoozedUntilMs = untilMs,
-            notifiedAtMs = null,
-            revision = existing.revision + 1,
-            updatedAtMs = now,
-        )
+        val snoozed = ReminderAlarmContract.snooze(existing, now, clampedMinutes)
+        val untilMs = requireNotNull(snoozed.snoozedUntilMs)
         persistence.upsertItem(snoozed)
-        scheduleAlarmForItem(snoozed, now, zone)
+        alarmScheduler.sync(snoozed, now, zone)
         refreshFromPersistence(notice = "Snoozed for ${formatSnoozeDuration(clampedMinutes)}")
         val remote = agentClient.snoozeItem(itemId, clampedMinutes, untilMs)
         if (remote != null) applyRemoteSnapshot(remote, emptyList())
@@ -448,6 +425,7 @@ class RemindersStore(
             updatedAtMs = now,
         )
         persistence.upsertItem(updated)
+        alarmScheduler.sync(updated, now, zoneProvider())
         refreshFromPersistence(notice = null)
         val remote = agentClient.updateItem(updated, expectedRevision = existing.revision)
         if (remote != null) applyRemoteSnapshot(remote, emptyList())
@@ -466,6 +444,7 @@ class RemindersStore(
             updatedAtMs = now,
         )
         persistence.upsertItem(updated)
+        alarmScheduler.sync(updated, now, zoneProvider())
         refreshFromPersistence(notice = null)
         val remote = agentClient.updateItem(updated, expectedRevision = existing.revision)
         if (remote != null) applyRemoteSnapshot(remote, emptyList())
@@ -487,7 +466,7 @@ class RemindersStore(
         val now = nowProvider()
         val zone = zoneProvider()
         persistence.upsertItem(deleted)
-        scheduleAlarmForItem(deleted, now, zone)
+        alarmScheduler.sync(deleted, now, zone)
         refreshFromPersistence(notice = null, recentlyDeleted = null)
         val remote = agentClient.restoreItem(deleted)
         if (remote != null) applyRemoteSnapshot(remote, emptyList())
@@ -618,6 +597,15 @@ class RemindersStore(
 
     fun reloadLocal() {
         refreshFromPersistence(notice = null)
+        retryDueAlerts()
+    }
+
+    fun retryDueAlerts() {
+        val now = nowProvider()
+        val zone = zoneProvider()
+        for (item in uiState.value.items) {
+            if (ReminderAlarmContract.canFire(item, now, zone)) alarmScheduler.schedule(item, now)
+        }
     }
 
     private fun applyRemoteSnapshot(
@@ -639,12 +627,18 @@ class RemindersStore(
                 if (local.updatedAtMs > snapshot.updatedAtMs && snapshot.version > 0) {
                     byId[local.id] = local
                 }
+            } else if (local.revision == remote.revision && local.notifiedAtMs != null &&
+                ReminderTimeMath.alertTriggerMs(local, zone) == ReminderTimeMath.alertTriggerMs(remote, zone)) {
+                byId[local.id] = remote.copy(notifiedAtMs = local.notifiedAtMs)
             } else if (local.revision > remote.revision && local.updatedAtMs > remote.updatedAtMs) {
                 byId[local.id] = local
             }
         }
         mergeTasksIntoMap(byId, scheduledTasks, deletedTaskIds, now, zone)
         val mergedItems = byId.values.toList()
+        for (local in localItems) {
+            if (local.id !in byId) alarmScheduler.cancel(local.id)
+        }
         persistence.replaceAllLists(mergedLists)
         persistence.replaceAllItems(mergedItems)
         alarmScheduler.syncAll(mergedItems, now, zone)
@@ -710,15 +704,6 @@ class RemindersStore(
                 createdAtMs = now,
                 updatedAtMs = now,
             )
-        }
-    }
-
-    private fun scheduleAlarmForItem(item: ReminderItem, now: Long, zone: ZoneId) {
-        val triggerAt = ReminderTimeMath.alertTriggerMs(item, zone)
-        if (triggerAt != null && triggerAt > now && !item.completed) {
-            alarmScheduler.schedule(item, triggerAt)
-        } else {
-            alarmScheduler.cancel(item.id)
         }
     }
 

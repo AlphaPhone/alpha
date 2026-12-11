@@ -11,10 +11,14 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -34,6 +38,10 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: RemindersUiState? = null
     private val screenFrames = RemindersScreenFrames()
+
+    private val notifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) store.retryDueAlerts()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -70,6 +78,21 @@ class RemindersActivity : ScreenActionActivity<RemindersScreenFrame>() {
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
                         contextPublisher.publish(contextSnapshot)
+                    }
+                }
+
+                val needsNotifications = uiState.items.any {
+                    it.notifiedAtMs == null && ReminderTimeMath.alertTriggerMs(it) != null
+                }
+                LaunchedEffect(isActivityResumed, needsNotifications) {
+                    if (Build.VERSION.SDK_INT >= 33 && isActivityResumed && needsNotifications &&
+                        checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        val prefs = getPreferences(MODE_PRIVATE)
+                        if (!prefs.getBoolean("notifications_requested", false)) {
+                            prefs.edit().putBoolean("notifications_requested", true).apply()
+                            notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+                        }
                     }
                 }
 

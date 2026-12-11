@@ -153,6 +153,7 @@ class ClockActivity : ScreenActionActivity<ClockUiState>() {
                             ClockAlarmAudioRequest(
                                 id = alert.id,
                                 kind = alert.kind,
+                                occurrenceMs = alert.occurrenceMs,
                                 title = alert.title,
                                 subtitle = alert.subtitle,
                                 ringtoneUri = alert.ringtoneUri,

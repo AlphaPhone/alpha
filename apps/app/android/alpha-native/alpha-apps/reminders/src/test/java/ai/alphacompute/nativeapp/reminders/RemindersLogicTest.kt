@@ -33,17 +33,6 @@ class RemindersLogicTest {
             scheduled.remove(itemId)
             cancelled += itemId
         }
-
-        override fun syncAll(items: List<ReminderItem>, nowMs: Long, zone: ZoneId) {
-            for (item in items) {
-                val triggerAt = ReminderTimeMath.alertTriggerMs(item, zone)
-                if (triggerAt != null && triggerAt > nowMs && !item.completed) {
-                    schedule(item, triggerAt)
-                } else {
-                    cancel(item.id)
-                }
-            }
-        }
     }
 
     private class FakeRemindersProbe(
@@ -173,6 +162,23 @@ class RemindersLogicTest {
         val updated = store.uiState.value.items.single { it.id == created.id }
         assertFalse(updated.completed)
         assertEquals("2026-12-14", updated.dueDate)
+        val due = requireNotNull(ReminderTimeMath.alertTriggerMs(updated, utcZone))
+        val scheduler = RecordingAlarmScheduler()
+        scheduler.sync(updated, due + 1, utcZone)
+        assertEquals(due + 1, scheduler.scheduled[updated.id])
+        assertFalse(ReminderAlarmContract.canFire(updated, due - 1, utcZone))
+        assertTrue(ReminderAlarmContract.canFire(updated, due, utcZone))
+        val ringing = updated.copy(notifiedAtMs = due)
+        assertFalse(ReminderAlarmContract.canFire(ringing, due + 1, utcZone))
+        assertTrue(ReminderAlarmContract.matchesBanner(ringing, ringing.revision, due))
+        assertFalse(ReminderAlarmContract.matchesBanner(ringing, ringing.revision, due - 1))
+        val rolled = ReminderAlarmContract.complete(ringing, due + 2)
+        assertEquals("2026-12-15", rolled.dueDate)
+        assertFalse(ReminderAlarmContract.matchesBanner(rolled, ringing.revision, due))
+        val snoozed = ReminderAlarmContract.snooze(ringing, due, 15)
+        assertFalse(ReminderAlarmContract.matchesBanner(snoozed, ringing.revision, due))
+        assertFalse(ReminderAlarmContract.canFire(snoozed, due + 1, utcZone))
+        assertTrue(ReminderAlarmContract.canFire(snoozed, due + 900_000L, utcZone))
     }
 
     @Test

@@ -193,6 +193,11 @@ class SqliteClockPersistence(private val dbHelper: AlphaClockDatabase) : ClockPe
                 "${ClockDbSchema.COL_ID} = ?",
                 arrayOf(alarmId),
             )
+            dbHelper.writableDatabase.delete(
+                ClockDbSchema.TABLE_SYNC_META,
+                "${ClockDbSchema.COL_META_KEY} = ?",
+                arrayOf(snoozeKey(alarmId)),
+            )
         }
     }
 
