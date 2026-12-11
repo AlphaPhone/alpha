@@ -7,6 +7,8 @@ import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -308,28 +310,78 @@ class WorkflowsLogicTest {
         assertTrue(probe.requests.any { it.method == "DELETE" && it.path == "/api/triggers/evening-wrap?expectedRevision=2" })
     }
 
+    // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
     @Test
-    fun screenActionsContextAndAgentOpenSupportTabsAndEditor() = runTest {
+    fun screenActionsContextAndAgentOpenSupportMountedPanelsAndLocalDrafts() = runTest {
         val probe = FakeWorkflowsProbe(isConnected = false) { null }
         val store = WorkflowsStore(WorkflowsAgentClient(probe), InMemoryWorkflowsCachePersistence())
         val assistant = Any()
-        val actions = ScreenActions<Any, WorkflowsScreenFrame>(store::workflowsScreenSurface)
         val frames = WorkflowsScreenFrames()
-        fun frame() = frames.capture(store.uiState.value)
+        val actions = ScreenActions<Any, WorkflowsScreenFrame> { store.workflowsScreenSurface(it, frames) }
+        val home = setOf("Filter workflows", "Add to Workflows")
+        val add = setOf("Back", "Automation", "Scheduled digest", "More options", "Alarm")
+        val editor = setOf("Close editor", "Name", "Instructions", "Save workflow")
+        var visible = home
+        fun frame() = frames.capture(store.uiState.value, visible)
+        fun offer() = requireNotNull(actions.offer(assistant, frame()))
+        fun act(label: String, input: ScreenInput = ScreenInput.Press) = async(start = CoroutineStart.UNDISPATCHED) {
+            val id = offer().targets.single { it.label == label }.id
+            actions.perform(assistant, frame(), id, input)
+        }
+        fun render(labels: Set<String>) {
+            visible = labels
+            frame()
+        }
 
-        val listOffer = requireNotNull(actions.offer(assistant, frame()))
-        val approvalsTab = listOffer.targets.single { it.label == "Tab Approvals" }
-        assertTrue(actions.perform(assistant, frame(), approvalsTab.id, ScreenInput.Press) == true)
-        assertEquals(WorkflowsTab.APPROVALS, store.uiState.value.activeTab)
-
-        val nextOffer = requireNotNull(actions.offer(assistant, frame()))
-        val newBtn = nextOffer.targets.single { it.label == "New scheduled workflow" }
-        assertTrue(actions.perform(assistant, frame(), newBtn.id, ScreenInput.Press) == true)
+        val list = offer()
+        assertEquals(home, list.targets.map { it.label }.toSet())
+        val stale = list.targets.single { it.label == "Add to Workflows" }.id
+        val filters = act("Filter workflows")
+        assertFalse(filters.isCompleted)
+        render(setOf("Close filters"))
+        assertEquals(true, filters.await())
+        assertEquals("Close filters", offer().targets.single().label)
+        assertEquals(false, actions.perform(assistant, frame(), stale, ScreenInput.Press))
+        val close = act("Close filters")
+        render(home)
+        assertEquals(true, close.await())
+        val open = act("Add to Workflows")
+        render(add)
+        assertEquals(true, open.await())
+        assertFalse(offer().targets.any { it.label == "Alarm" })
+        val create = act("Automation")
         assertNotNull(store.uiState.value.editorDraft)
-
+        assertFalse(create.isCompleted)
+        render(editor)
+        assertEquals(true, create.await())
+        assertEquals(setOf("Name", "Instructions", "Close editor"), offer().targets.map { it.label }.toSet())
+        val fill = act("Name", ScreenInput.Fill("Private routine"))
+        assertFalse(fill.isCompleted)
+        render(editor)
+        assertEquals(true, fill.await())
+        assertEquals("Private routine", store.uiState.value.editorDraft?.displayName)
+        val beforeEdit = offer()
+        val oldClose = beforeEdit.targets.single { it.label == "Close editor" }.id
+        val rename = act("Name", ScreenInput.Fill("Revised routine"))
+        render(editor)
+        assertEquals(true, rename.await())
+        assertEquals("Revised routine", store.uiState.value.editorDraft?.displayName)
+        assertEquals(false, actions.perform(assistant, frame(), oldClose, ScreenInput.Press))
+        val details = act("Instructions", ScreenInput.Fill("First line\nNext line"))
+        render(editor)
+        assertEquals(true, details.await())
+        assertEquals("First line\nNext line", store.uiState.value.editorDraft?.instructions)
+        assertEquals(setOf("Name", "Instructions", "Close editor"), offer().targets.map { it.label }.toSet())
+        assertTrue(probe.requests.isEmpty())
         val ctx = WorkflowsContextBuilder.fromState(store.uiState.value)
         assertEquals("workflows", ctx.view)
         assertEquals("workflows-editor", ctx.screen)
+        assertFalse(ctx.summary.contains("Revised routine"))
+        val discard = act("Close editor")
+        render(home)
+        assertEquals(true, discard.await())
+        assertNull(store.uiState.value.editorDraft)
+        assertTrue(probe.requests.isEmpty())
 
         var openedId: String? = null
         var replied = false

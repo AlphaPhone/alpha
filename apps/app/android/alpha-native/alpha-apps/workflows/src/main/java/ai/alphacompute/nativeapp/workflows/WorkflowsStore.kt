@@ -31,6 +31,15 @@ class WorkflowsStore(
         _uiState.update { it.copy(agentLive = live) }
     }
 
+    fun showPanel(panel: WorkflowsPanel) {
+        _uiState.update { it.copy(panel = panel) }
+    }
+
+    fun openDigestEditor() = openNewTriggerEditor(
+        initialName = "Daily digest",
+        initialInstructions = "Summarize my schedule and important messages.",
+    )
+
     fun selectTab(tab: WorkflowsTab) {
         _uiState.update { it.copy(activeTab = tab) }
     }
@@ -82,6 +91,7 @@ class WorkflowsStore(
         val existingLogs = _uiState.value.runLogs.filter { it.automationId == routineId }
         _uiState.update {
             it.copy(
+                panel = WorkflowsPanel.LIST,
                 selectedRoutineId = routineId,
                 selectedRoutineLogs = existingLogs,
                 isLoadingDetail = true,
@@ -131,6 +141,7 @@ class WorkflowsStore(
     fun closeRoutineDetail() {
         _uiState.update {
             it.copy(
+                panel = WorkflowsPanel.LIST,
                 selectedRoutineId = null,
                 selectedRoutineLogs = emptyList(),
                 isLoadingDetail = false,
@@ -246,6 +257,7 @@ class WorkflowsStore(
     fun openNewTriggerEditor(initialName: String = "", initialInstructions: String = "") {
         _uiState.update {
             it.copy(
+                panel = WorkflowsPanel.LIST,
                 editorDraft = ScheduledWorkflowDraft(
                     editingTriggerId = null,
                     displayName = initialName,
@@ -267,6 +279,7 @@ class WorkflowsStore(
         val parsed = WorkflowScheduleCodec.parseCronPreset(existing.cronExpression)
         _uiState.update {
             it.copy(
+                panel = WorkflowsPanel.LIST,
                 editorDraft = ScheduledWorkflowDraft(
                     editingTriggerId = existing.id,
                     editingRevision = existing.revision,
@@ -363,9 +376,7 @@ object WorkflowsContextBuilder {
                 route = if (draft.editingTriggerId == null) "/workflows/new" else "/workflows/edit/${draft.editingTriggerId}",
                 screen = "workflows-editor",
                 focusedEntityId = draft.editingTriggerId,
-                summary = AlphaContextContract.sanitizeSummary(
-                    "Editing scheduled workflow: ${draft.displayName.ifBlank { "Untitled" }}",
-                ),
+                summary = "Editing scheduled workflow",
             )
         }
         val selected = state.selectedRoutine

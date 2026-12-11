@@ -155,7 +155,8 @@ effect function handle(input: typeof CoreTurn.Type, port: ReturnType<typeof brid
   const outcome = try tryPromise(() => enrolled.execute.approve(proposal, {
     live: true, nonsensitive: true, exact: true, forceReview: !direct, requestEligible: direct, reviewed: !direct,
   }))
-  const draftKind = offer.view === "maps" ? "place name" : offer.view === "notes" ? "note" : "message"
+  const draftKind = offer.view === "maps" ? "place name" : offer.view === "notes" ? "note"
+    : offer.view === "workflows" ? "workflow" : offer.view === "inbox" ? "email" : "message"
   const appliedText = reviewedDraft && operation.type === "screen_fill" ? `Filled the ${draftKind} draft.` : "Done."
   const status = outcome.kind === "settled" && outcome.result.tag === "Applied" ? appliedText
     : outcome.kind === "settled" && outcome.result.tag === "Unknown" ? "Alpha could not confirm the screen action."

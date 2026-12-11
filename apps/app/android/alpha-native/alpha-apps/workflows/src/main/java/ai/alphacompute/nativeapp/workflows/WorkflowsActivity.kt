@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
+import ai.alphacompute.nativeapp.common.screen.ScreenPlacements
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
@@ -16,6 +17,7 @@ import android.os.Bundle
 import android.provider.AlarmClock
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -35,6 +37,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var displayedState: WorkflowsUiState? = null
     private val screenFrames = WorkflowsScreenFrames()
+    private val placements = ScreenPlacements(WorkflowLayer.LIST) { currentScreen() }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,33 +83,35 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
                     }
                 }
 
-                WorkflowsScreen(
-                    uiState = uiState,
-                    onSelectTab = store::selectTab,
-                    onSearchChange = store::updateSearch,
-                    onRefresh = { lifecycleScope.launch { store.refreshAll() } },
-                    onOpenRoutine = { id -> lifecycleScope.launch { store.openRoutineDetail(id) } },
-                    onCloseRoutine = store::closeRoutineDetail,
-                    onToggleRoutine = { id -> lifecycleScope.launch { store.toggleRoutineEnabled(id) } },
-                    onRunNow = { id -> lifecycleScope.launch { store.runRoutineNow(id) } },
-                    onStopExecution = { runId, wfId -> lifecycleScope.launch { store.stopExecution(runId, wfId) } },
-                    onDecideApproval = { id, approve -> lifecycleScope.launch { store.decideApproval(id, approve) } },
-                    onOpenNewTrigger = { store.openNewTriggerEditor() },
-                    onOpenDigestEditor = {
-                        store.openNewTriggerEditor(
-                            initialName = "Daily digest",
-                            initialInstructions = "Summarize my schedule and important messages.",
-                        )
-                    },
-                    onOpenClockAlarms = ::launchClockAlarms,
-                    onOpenPhoneReminders = ::launchPhoneReminders,
-                    onOpenEditTrigger = { id -> store.openEditTriggerEditor(id) },
-                    onDeleteTrigger = { id -> lifecycleScope.launch { store.deleteTrigger(id) } },
-                    onUpdateDraft = store::updateEditorDraft,
-                    onSaveDraft = { lifecycleScope.launch { store.saveEditorDraft() } },
-                    onCloseEditor = store::closeEditor,
-                    onClearNotice = store::clearStatusNotice,
-                )
+                CompositionLocalProvider(LocalWorkflowPlacements provides placements) {
+                    WorkflowsScreen(
+                        onPanel = store::showPanel,
+                        onSearchPlaced = { pill, mounted ->
+                            screenFrames.pills.placed(pill, mounted)
+                            currentScreen()
+                        },
+                        uiState = uiState,
+                        onSelectTab = store::selectTab,
+                        onSearchChange = store::updateSearch,
+                        onRefresh = { lifecycleScope.launch { store.refreshAll() } },
+                        onOpenRoutine = { id -> lifecycleScope.launch { store.openRoutineDetail(id) } },
+                        onCloseRoutine = store::closeRoutineDetail,
+                        onToggleRoutine = { id -> lifecycleScope.launch { store.toggleRoutineEnabled(id) } },
+                        onRunNow = { id -> lifecycleScope.launch { store.runRoutineNow(id) } },
+                        onStopExecution = { runId, wfId -> lifecycleScope.launch { store.stopExecution(runId, wfId) } },
+                        onDecideApproval = { id, approve -> lifecycleScope.launch { store.decideApproval(id, approve) } },
+                        onOpenNewTrigger = { store.openNewTriggerEditor() },
+                        onOpenDigestEditor = store::openDigestEditor,
+                        onOpenClockAlarms = ::launchClockAlarms,
+                        onOpenPhoneReminders = ::launchPhoneReminders,
+                        onOpenEditTrigger = { id -> store.openEditTriggerEditor(id) },
+                        onDeleteTrigger = { id -> lifecycleScope.launch { store.deleteTrigger(id) } },
+                        onUpdateDraft = store::updateEditorDraft,
+                        onSaveDraft = { lifecycleScope.launch { store.saveEditorDraft() } },
+                        onCloseEditor = store::closeEditor,
+                        onClearNotice = store::clearStatusNotice,
+                    )
+                }
 
                 SideEffect {
                     displayedState = uiState
@@ -118,6 +123,9 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        screenFrames.leave()
+        screenFrames.pills.foregroundChanged(isActivityResumed)
+        screenRendered(null)
         setIntent(intent)
         handleIncomingIntent(intent)
     }
@@ -131,11 +139,14 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        screenFrames.pills.foregroundChanged(true)
         lifecycleScope.launch { store.refreshAll() }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        screenFrames.leave()
+        screenRendered(null)
         contextPublisher.clear()
         super.onPause()
     }
@@ -153,11 +164,12 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
     }
 
     override fun currentScreen(): WorkflowsScreenFrame? {
-        val state = displayedState?.takeIf { it === store.uiState.value }
-        return screenFrames.capture(state).also(::screenRendered)
+        val state = displayedState?.takeIf { isActivityResumed && it === store.uiState.value }
+        val visible = state?.layer()?.let(placements::visible).orEmpty()
+        return screenFrames.capture(state, visible).also(::screenRendered)
     }
 
-    override fun describeScreen(state: WorkflowsScreenFrame) = store.workflowsScreenSurface(state)
+    override fun describeScreen(state: WorkflowsScreenFrame) = store.workflowsScreenSurface(state, screenFrames)
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return

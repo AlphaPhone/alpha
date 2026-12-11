@@ -540,6 +540,22 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(subject, nativeAction("inbox", "inbox-compose", "button", "Send")), 4));
     }
 
+    @Test public void offersRoutineFiltersAndReviewedDraftsWithoutSchedulingOrRunning() throws Exception {
+        var workflows = new ComponentName("ai.alphacompute.native.workflows", "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
+        var search = nativeAction("workflows", "workflows-filters", "field", "Search routines");
+        assertNotNull(AlphaNativeScreen.Offer.parse(workflows, List.of(search), 1));
+        var instructions = nativeAction("workflows", "workflows-editor", "field", "Instructions");
+        var draft = AlphaNativeScreen.Offer.parse(workflows, List.of(instructions), 2);
+        assertNotNull(draft);
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, draft));
+        assertEquals("destructive", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(instructions, search), 3));
+        for (String label : List.of("Save", "Schedule", "Run now")) {
+            assertNull(AlphaNativeScreen.Offer.parse(workflows, List.of(instructions,
+                nativeAction("workflows", "workflows-editor", "button", label)), 3));
+        }
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");

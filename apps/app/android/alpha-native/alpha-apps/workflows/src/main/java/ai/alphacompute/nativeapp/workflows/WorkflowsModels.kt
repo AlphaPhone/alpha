@@ -107,7 +107,12 @@ data class ScheduledWorkflowDraft(
     val enabled: Boolean = true,
 )
 
+enum class WorkflowsPanel {
+    LIST, FILTERS, ADD, MORE, ROUTINE_MENU,
+}
+
 data class WorkflowsUiState(
+    val panel: WorkflowsPanel = WorkflowsPanel.LIST,
     val activeTab: WorkflowsTab = WorkflowsTab.ROUTINES,
     val searchQuery: String = "",
     val routines: List<RoutineItem> = emptyList(),

@@ -184,6 +184,9 @@ final class AlphaNativeScreen {
         "Starred", "Sent", "Archive", "All Mail", "Clear unread filter", "Load older messages");
     private static final String INBOX_COMPOSE = "inbox-compose";
     private static final Control INBOX_CLOSE = new Control("button", "Close compose");
+    private static final ComponentName NATIVE_WORKFLOWS = new ComponentName("ai.alphacompute.native.workflows",
+        "ai.alphacompute.nativeapp.workflows.WorkflowsActivity");
+    private static final String WORKFLOWS_EDITOR = "workflows-editor";
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -421,6 +424,13 @@ final class AlphaNativeScreen {
             "inbox-message", withButtons(Set.of(), "Back", "Reply", "Reply all"),
             INBOX_COMPOSE, Set.of(INBOX_CLOSE, new Control("field", "To"), new Control("field", "Cc"),
                 new Control("field", "Subject"), new Control("field", "Write your message")))),
+        new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
+            "workflows-list", withButtons(Set.of(), "Filter workflows", "Add to Workflows"),
+            "workflows-filters", Set.of(CLEAR_SEARCH, new Control("field", "Search routines"), new Control("button", "Close filters")),
+            "workflows-add", withButtons(Set.of(), "Back", "Automation", "Scheduled digest", "More options", "Fewer options"),
+            "workflows-detail", Set.of(new Control("button", "Back")),
+            WORKFLOWS_EDITOR, Set.of(new Control("button", "Close editor"), new Control("field", "Name"),
+                new Control("field", "Instructions")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -520,6 +530,7 @@ final class AlphaNativeScreen {
         }
         if (NATIVE_SLACK.equals(app.activity())) return SLACK_MESSAGE.equals(control);
         if (NATIVE_INBOX.equals(app.activity())) return INBOX_COMPOSE.equals(layer);
+        if (NATIVE_WORKFLOWS.equals(app.activity())) return WORKFLOWS_EDITOR.equals(layer);
         if (NATIVE_TELEGRAM.equals(app.activity())) {
             return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
         }
@@ -707,6 +718,11 @@ final class AlphaNativeScreen {
                 case "inbox-menu" -> "Mail options";
                 case "inbox-message" -> "Email";
                 case INBOX_COMPOSE -> "Compose email";
+                case "workflows-list" -> "Workflows";
+                case "workflows-filters" -> "Workflow filters";
+                case "workflows-add" -> "Add to Workflows";
+                case "workflows-detail" -> "Workflow details";
+                case WORKFLOWS_EDITOR -> "New workflow";
                 case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";
@@ -901,6 +917,9 @@ final class AlphaNativeScreen {
                 if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer) && INBOX_CLOSE.equals(control)) {
                     return "Inbox\n\nClosing the composer can discard this unsent email.";
                 }
+                if ("workflows".equals(app) && WORKFLOWS_EDITOR.equals(layer)) {
+                    return "Workflows\n\nClosing the editor discards the unsaved workflow.";
+                }
                 if ("telegram".equals(app) && TELEGRAM_CONVERSATION.equals(layer) && TELEGRAM_BACK.equals(control)) {
                     return "Telegram\n\nGoing back can discard the current unsent message.";
                 }
@@ -943,6 +962,9 @@ final class AlphaNativeScreen {
             String text = value.isEmpty() ? "Clear the field." : value;
             if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer)) {
                 return text + "\n\nInbox\n\nThis replaces the field in the open draft. It won’t send the email.";
+            }
+            if ("workflows".equals(app) && WORKFLOWS_EDITOR.equals(layer)) {
+                return text + "\n\nWorkflows\n\nThis edits the new draft. It won’t save, schedule or run it.";
             }
             if ("notes".equals(app)) return text + "\n\nNotes\n\nThis edit can be saved automatically.";
             if ("maps".equals(app)) return text + "\n\nMaps\n\nThis replaces the place name draft on the open card.";

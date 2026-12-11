@@ -1,108 +1,123 @@
 package ai.alphacompute.nativeapp.workflows
 
+import ai.alphacompute.nativeapp.common.screen.DrawnSearchPill
 import ai.alphacompute.nativeapp.common.screen.ScreenControl
 import ai.alphacompute.nativeapp.common.screen.ScreenSurface
+import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 
 internal const val WORKFLOWS_SEARCH_LABEL = "Search routines"
 
+internal enum class WorkflowLayer(val id: String) {
+    LIST("workflows-list"),
+    ADD("workflows-add"),
+    FILTERS("workflows-filters"),
+    DETAIL("workflows-detail"),
+    EDITOR("workflows-editor"),
+}
+
+internal fun WorkflowsUiState.layer(): WorkflowLayer? = when {
+    panel == WorkflowsPanel.ROUTINE_MENU -> null
+    editorDraft != null -> if (editorDraft.editingTriggerId == null) WorkflowLayer.EDITOR else null
+    selectedRoutine != null -> WorkflowLayer.DETAIL
+    panel == WorkflowsPanel.FILTERS -> WorkflowLayer.FILTERS
+    panel == WorkflowsPanel.ADD || panel == WorkflowsPanel.MORE -> WorkflowLayer.ADD
+    else -> WorkflowLayer.LIST
+}
+
 class WorkflowsScreenFrame internal constructor(
     internal val state: WorkflowsUiState,
+    internal val layer: WorkflowLayer,
+    internal val visible: Set<String>,
+    internal val search: DrawnSearchPill<WorkflowsUiState>?,
 )
 
 internal class WorkflowsScreenFrames {
-    private var current: WorkflowsScreenFrame? = null
+    val pills = SearchPillFrames<WorkflowsUiState> { it.searchQuery }
+    private var visit = Any()
+    private val drawn = MutableStateFlow<WorkflowsScreenFrame?>(null)
 
-    fun capture(state: WorkflowsUiState?): WorkflowsScreenFrame? {
-        if (state == null) {
-            current = null
-        } else if (current?.state !== state) {
-            current = WorkflowsScreenFrame(state)
+    fun leave() {
+        visit = Any()
+        drawn.value = null
+        pills.foregroundChanged(false)
+    }
+
+    fun capture(state: WorkflowsUiState?, visible: Set<String>): WorkflowsScreenFrame? {
+        val layer = state?.layer()
+        val search = pills.capture(state?.takeIf { layer == WorkflowLayer.FILTERS })
+        val current = drawn.value
+        if (state == null || layer == null || (visible.isEmpty() && search == null)) {
+            drawn.value = null
+        } else if (current == null || current.state !== state || current.visible != visible || current.search !== search) {
+            drawn.value = WorkflowsScreenFrame(state, layer, visible, search)
         }
-        return current
+        return drawn.value
+    }
+
+    suspend fun confirm(frame: WorkflowsScreenFrame, store: WorkflowsStore, field: String?, change: () -> Unit): Boolean? {
+        if (drawn.value !== frame || store.uiState.value !== frame.state) return false
+        val origin = visit
+        change()
+        val expected = store.uiState.value
+        if (expected === frame.state) return false
+        val next = drawn.first { it != null && it !== frame }
+        return true.takeIf {
+            origin === visit && next != null && drawn.value === next && next.state === expected &&
+                store.uiState.value === expected && (field == null || field in next.visible)
+        }
     }
 }
 
-internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame): ScreenSurface {
+// spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review"
+internal fun WorkflowsStore.workflowsScreenSurface(frame: WorkflowsScreenFrame, frames: WorkflowsScreenFrames): ScreenSurface? {
     val state = frame.state
-    val draft = state.editorDraft
-    if (draft != null) {
-        val controls = listOf(
-            ScreenControl.Button("Cancel workflow editor") {
-                closeEditor()
-                uiState.value.editorDraft == null
-            },
-            ScreenControl.Field("Workflow name") { value ->
-                updateEditorDraft { it.copy(displayName = value) }
-                uiState.value.editorDraft?.displayName == value
-            },
-            ScreenControl.Field("Instructions", multiline = true) { value ->
-                updateEditorDraft { it.copy(instructions = value) }
-                uiState.value.editorDraft?.instructions == value
-            },
-            ScreenControl.Button("Save workflow") {
-                saveEditorDraft()
-            },
-        )
-        return ScreenSurface("workflows", "workflows-editor", controls)
+    val controls = mutableListOf<ScreenControl>()
+    fun button(label: String, press: () -> Unit) {
+        if (label in frame.visible) controls.add(ScreenControl.Button(label) {
+            frames.confirm(frame, this, null, press)
+        })
+    }
+    fun field(label: String, multiline: Boolean, update: (ScheduledWorkflowDraft, String) -> ScheduledWorkflowDraft) {
+        if (label in frame.visible) controls.add(ScreenControl.Field(label, multiline) { value ->
+            frames.confirm(frame, this, label) { updateEditorDraft { update(it, value) } }
+        })
     }
 
-    val selected = state.selectedRoutine
-    if (selected != null) {
-        val controls = buildList {
-            add(
-                ScreenControl.Button("Back to workflows") {
-                    closeRoutineDetail()
-                    uiState.value.selectedRoutineId == null
-                },
-            )
-            add(
-                ScreenControl.Button(if (selected.enabled) "Disable routine" else "Enable routine") {
-                    toggleRoutineEnabled(selected.id)
-                },
-            )
-            add(
-                ScreenControl.Button("Run now") {
-                    runRoutineNow(selected.id)
-                },
-            )
-            if (selected.kind == AutomationKind.TRIGGER) {
-                add(
-                    ScreenControl.Button("Edit schedule") {
-                        openEditTriggerEditor(selected.id)
-                    },
-                )
+    when (frame.layer) {
+        WorkflowLayer.LIST -> {
+            button("Filter workflows") { showPanel(WorkflowsPanel.FILTERS) }
+            button("Add to Workflows") { showPanel(WorkflowsPanel.ADD) }
+        }
+        WorkflowLayer.ADD -> {
+            button("Back") { showPanel(WorkflowsPanel.LIST) }
+            button("Automation") { openNewTriggerEditor() }
+            button("Scheduled digest", ::openDigestEditor)
+            if (state.panel == WorkflowsPanel.MORE) {
+                button("Fewer options") { showPanel(WorkflowsPanel.ADD) }
+            } else {
+                button("More options") { showPanel(WorkflowsPanel.MORE) }
             }
         }
-        return ScreenSurface("workflows", "workflows-detail", controls)
-    }
-
-    val controls = buildList {
-        add(
-            ScreenControl.Field(WORKFLOWS_SEARCH_LABEL) { value ->
-                updateSearch(value)
-                uiState.value.searchQuery == value
-            },
-        )
-        add(
-            ScreenControl.Button("New scheduled workflow") {
-                openNewTriggerEditor()
-                uiState.value.editorDraft != null
-            },
-        )
-        add(
-            ScreenControl.Button("Refresh workflows") {
-                refreshAll()
-                true
-            },
-        )
-        for (tab in WorkflowsTab.entries) {
-            add(
-                ScreenControl.Button("Tab ${tab.label}") {
-                    selectTab(tab)
-                    uiState.value.activeTab == tab
-                },
-            )
+        WorkflowLayer.DETAIL -> button("Back", ::closeRoutineDetail)
+        WorkflowLayer.FILTERS -> {
+            button("Close filters") { showPanel(WorkflowsPanel.LIST) }
+            frame.search?.let { search ->
+                fun replace(before: WorkflowsUiState, text: String): WorkflowsUiState? {
+                    if (uiState.value !== before) return null
+                    updateSearch(text)
+                    return uiState.value
+                }
+                controls.add(search.fillField(WORKFLOWS_SEARCH_LABEL, uiState, ::replace))
+                search.clearButton(uiState, ::replace)?.let(controls::add)
+            }
+        }
+        WorkflowLayer.EDITOR -> {
+            button("Close editor", ::closeEditor)
+            field("Name", false) { draft, value -> draft.copy(displayName = value) }
+            field("Instructions", true) { draft, value -> draft.copy(instructions = value) }
         }
     }
-    return ScreenSurface("workflows", "workflows-list", controls)
+    return ScreenSurface("workflows", frame.layer.id, controls).takeIf { controls.isNotEmpty() }
 }
