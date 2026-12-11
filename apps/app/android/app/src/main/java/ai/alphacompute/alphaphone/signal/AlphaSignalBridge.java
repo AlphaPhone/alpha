@@ -24,6 +24,8 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -79,10 +81,11 @@ public final class AlphaSignalBridge {
     }
 
     private static final Object SINGLETON_LOCK = new Object();
-    private static AlphaSignalBridge sharedInstance;
+    private static volatile AlphaSignalBridge sharedInstance;
 
     private final SignalClientEngine.SignalBackend backend;
-    private final SecureRandom secureRandom;
+    private final SecureRandom secureRandom = new SecureRandom();
+    private final BooleanSupplier current;
     private final Object lifecycleLock = new Object();
     private volatile boolean active;
     private volatile int listeningPort;
@@ -90,30 +93,41 @@ public final class AlphaSignalBridge {
     private ServerSocket listenerSocket;
     private ThreadPoolExecutor pool;
 
-    /** Returns the process-wide Signal bridge instance (initially stopped). */
-    public static AlphaSignalBridge shared(Context context) {
-        Objects.requireNonNull(context, "context");
+    /** A fresh listener and token per launch. A retired child must never reach a new owner's engine. */
+    public static boolean injectEnvironment(Context context, Map<String, String> env, String scope, BooleanSupplier current) {
+        return injectEnvironment(env, current, () -> SignalClientEngine.createProduction(context, scope));
+    }
+
+    static boolean injectEnvironment(Map<String, String> env, BooleanSupplier current,
+                                     Supplier<SignalClientEngine.SignalBackend> backend) {
+        env.remove(ENV_BRIDGE_URL);
+        env.remove(ENV_BRIDGE_TOKEN);
         synchronized (SINGLETON_LOCK) {
-            if (sharedInstance == null) {
-                sharedInstance = new AlphaSignalBridge(
-                    SignalClientEngine.createProduction(context.getApplicationContext()),
-                    new SecureRandom()
-                );
+            if (!current.getAsBoolean()) return false;
+            stopIfRunning();
+            try {
+                sharedInstance = new AlphaSignalBridge(backend.get(), current);
+                Session session = sharedInstance.startSession();
+                if (!current.getAsBoolean()) {
+                    stopIfRunning();
+                    return false;
+                }
+                env.put(ENV_BRIDGE_URL, session.baseUrl());
+                env.put(ENV_BRIDGE_TOKEN, session.bearerToken());
+                return true;
+            } catch (IOException | RuntimeException unavailable) {
+                stopIfRunning();
+                return false;
             }
-            return sharedInstance;
         }
     }
 
-    /** Starts the shared Signal bridge if needed and writes its URL and Bearer token into {@code env}. */
-    public static boolean injectEnvironment(Context context, Map<String, String> env) {
-        if (context == null || env == null) return false;
-        try {
-            Session session = shared(context).startSession();
-            env.put(ENV_BRIDGE_URL, session.baseUrl());
-            env.put(ENV_BRIDGE_TOKEN, session.bearerToken());
-            return true;
-        } catch (IOException | RuntimeException unavailable) {
-            return false;
+    /** A credential callback can arrive after a replacement launch. Only retire the stale instance. */
+    public static void retireIfStale() {
+        AlphaSignalBridge observed = sharedInstance;
+        if (observed == null || observed.current.getAsBoolean()) return;
+        synchronized (SINGLETON_LOCK) {
+            if (observed == sharedInstance) stopIfRunning();
         }
     }
 
@@ -131,12 +145,12 @@ public final class AlphaSignalBridge {
 
     /** Creates an isolated bridge over {@code backend} (default stopped; used by production and Robolectric tests). */
     public AlphaSignalBridge(SignalClientEngine.SignalBackend backend) {
-        this(backend, new SecureRandom());
+        this(backend, () -> true);
     }
 
-    AlphaSignalBridge(SignalClientEngine.SignalBackend backend, SecureRandom secureRandom) {
+    AlphaSignalBridge(SignalClientEngine.SignalBackend backend, BooleanSupplier current) {
         this.backend = Objects.requireNonNull(backend, "backend");
-        this.secureRandom = Objects.requireNonNull(secureRandom, "secureRandom");
+        this.current = Objects.requireNonNull(current, "current");
     }
 
     /** Starts listening on {@code 127.0.0.1} (ephemeral port) and returns an atomic {@link Session} snapshot. */
@@ -382,7 +396,13 @@ public final class AlphaSignalBridge {
         }
 
         Map<String, String> query = parseQueryParams(rawQuery);
-        return dispatch(method, rawPath, query, payload);
+        if (!active || !current.getAsBoolean()) return retired();
+        Reply result = dispatch(method, rawPath, query, payload);
+        return active && current.getAsBoolean() ? result : retired();
+    }
+
+    private static Reply retired() {
+        return Reply.fail(401, "Unauthorized", "SESSION_RETIRED", "Signal session retired");
     }
 
     private Reply dispatch(String method, String path, Map<String, String> query, byte[] body) {

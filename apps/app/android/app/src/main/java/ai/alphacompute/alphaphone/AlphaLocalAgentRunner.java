@@ -3,7 +3,6 @@ package ai.alphacompute.alphaphone;
 
 import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
-import ai.alphacompute.alphaphone.signal.AlphaSignalBridge;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
 import ai.eliza.os.agent.AgentCredentials;
@@ -455,7 +454,11 @@ public final class AlphaLocalAgentRunner {
       Files.deleteIfExists(socketPath);
 
       if (!Objects.equals(consent, AlphaAgentService.kept(appContext, owner))) consent = null;
-      String launchJson = buildLocalLaunchDocument(prepared.workflowWorker(), environment, consent, directLlm,
+      // The Signal module reads launch.environment. Mint on the serial worker, never in
+      // lastEnvironment, so crash recovery cannot inherit a retired launch's bearer.
+      var launchEnvironment = new LinkedHashMap<>(environment);
+      AlphaAgentService.injectSignal(appContext, launchEnvironment, owner, () -> status.epoch() == epoch && matchesOwner(owner));
+      String launchJson = buildLocalLaunchDocument(prepared.workflowWorker(), launchEnvironment, consent, directLlm,
         AlphaAgentCredentials.localAccount(appContext, owner));
       Path launchFile = writePrivateFile(directories.runtime(), LAUNCH_FILE_NAME, launchJson);
       Path logFile = directories.runtime().resolve(LOG_FILE_NAME);
@@ -490,10 +493,6 @@ public final class AlphaLocalAgentRunner {
           }
         }
       }
-      if (!procEnv.containsKey(AlphaSignalBridge.ENV_BRIDGE_URL)
-          || !procEnv.containsKey(AlphaSignalBridge.ENV_BRIDGE_TOKEN)) {
-        AlphaSignalBridge.injectEnvironment(appContext, procEnv);
-      }
       if (!procEnv.containsKey(AlphaContactsBridge.ENV_BRIDGE_URL)
           || !procEnv.containsKey(AlphaContactsBridge.ENV_BRIDGE_TOKEN)) {
         AlphaContactsBridge.injectEnvironment(appContext, procEnv);
@@ -501,6 +500,10 @@ public final class AlphaLocalAgentRunner {
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 
       if (status.epoch() != epoch) return;
+      if (!owner.equals(AlphaAgentCredentials.owner(appContext)) || !AlphaAgentService.isForegroundUser(appContext)) {
+        failLocked(epoch, "owner", "Resident owner changed before launch");
+        return;
+      }
       Process spawned = builder.start();
       try (OutputStream stdin = spawned.getOutputStream()) {
         byte[] frame = LaunchFrame.first(token, epoch, credential, null).encode();

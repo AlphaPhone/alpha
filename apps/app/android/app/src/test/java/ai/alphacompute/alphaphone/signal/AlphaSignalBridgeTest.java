@@ -6,6 +6,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import android.app.Application;
@@ -24,6 +25,8 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.crypto.Cipher;
 import javax.crypto.Mac;
 import javax.crypto.spec.IvParameterSpec;
@@ -227,25 +230,69 @@ public final class AlphaSignalBridgeTest {
         assertNotNull(providerReader.account());
         assertEquals(acct.password(), providerReader.account().password());
 
-        Path fallbackDir = tempDir.resolve("fallback-wipe");
-        Path fallbackStoreFile = fallbackDir.resolve("store.enc");
-        Path fallbackKeyFile = fallbackDir.resolve("store.key");
-        Files.createDirectories(fallbackDir);
-        Files.write(fallbackKeyFile, key32);
-        SignalEncryptedStore fallbackStore = new SignalEncryptedStore(
-            fallbackStoreFile,
-            fallbackKeyFile,
-            SignalEncryptedStore.aesGcmCipher(key32)
-        );
-        fallbackStore.saveAccount(acct);
-        assertTrue(Files.exists(fallbackStoreFile));
-        assertTrue(Files.exists(fallbackKeyFile));
-        fallbackStore.wipe();
-        assertFalse(Files.exists(fallbackStoreFile));
-        assertFalse(Files.exists(fallbackKeyFile));
-        fallbackStore.saveAccount(acct);
-        assertTrue(Files.exists(fallbackStoreFile));
-        assertTrue(Files.exists(fallbackKeyFile));
+        Path fileA = SignalEncryptedStore.storePath(app, "a".repeat(64));
+        Path fileB = SignalEncryptedStore.storePath(app, "b".repeat(64));
+        assertThrows(IllegalArgumentException.class, () -> SignalEncryptedStore.storePath(app, ".."));
+        Path legacy = fileA.getParent().getParent().resolve("store.enc");
+        SignalEncryptedStore.CipherEngine cipher = SignalEncryptedStore.aesGcmCipher(key32);
+        new SignalEncryptedStore(legacy, cipher).saveAccount(acct);
+        SignalEncryptedStore ownerA = new SignalEncryptedStore(fileA, cipher);
+        assertNull(ownerA.account());
+        ownerA.saveAccount(acct);
+        assertNull(new SignalEncryptedStore(fileB, cipher).account());
+        assertFalse(Files.exists(fileA.resolveSibling("store.key")));
+        assertThrows(IllegalStateException.class, () -> new SignalEncryptedStore(
+            fileA, SignalEncryptedStore.aesGcmCipher(new byte[32])));
+        var restored = new SignalEncryptedStore(fileA, cipher);
+        assertEquals(acct.password(), restored.account().password());
+        restored.wipe();
+        assertFalse(Files.exists(fileA));
+        assertTrue(Files.exists(legacy));
+        restored.saveAccount(acct);
+        assertTrue(Files.exists(fileA));
+        ownerA.retire();
+        assertThrows(IllegalStateException.class, ownerA::wipe);
+        assertThrows(IllegalStateException.class, () -> ownerA.saveAccount(acct));
+        assertEquals(acct.password(), new SignalEncryptedStore(fileA, cipher).account().password());
+    }
+
+    @Test
+    public void refusesToConfirmDisconnectWhenTheEncryptedFileCouldNotBeDeleted() throws Exception {
+        Path blocked = Files.createDirectories(tempDir.resolve("blocked.enc"));
+        Files.write(blocked.resolve("unrelated"), "leave alone".getBytes(StandardCharsets.UTF_8));
+        var blockedStore = new SignalEncryptedStore(blocked, SignalEncryptedStore.aesGcmCipher(new byte[32]));
+        bridge = new AlphaSignalBridge(new FakeSignalBackend(blockedStore));
+        var session = bridge.startSession();
+        String request = buildHttp("POST", "/disconnect", "127.0.0.1:" + session.port(),
+            "Bearer " + session.bearerToken(), null, "{\"wipe\":true}");
+        assertEquals(500, sendRaw(session.port(), request).status);
+        Files.delete(blocked.resolve("unrelated"));
+        assertEquals(200, sendRaw(session.port(), request).status);
+    }
+
+    @Test
+    public void rejectsRetiredOwnersBeforeDispatchAndWithholdsAnInFlightReply() throws Exception {
+        var current = new AtomicBoolean(true);
+        var env = new LinkedHashMap<String, String>();
+        assertTrue(AlphaSignalBridge.injectEnvironment(env, current::get, () -> fakeBackend));
+        current.set(false);
+        AlphaSignalBridge.retireIfStale();
+        assertTrue(fakeBackend.closed);
+        assertFalse(AlphaSignalBridge.injectEnvironment(env, current::get, () -> fakeBackend));
+        assertTrue(env.isEmpty());
+
+        var replacement = new FakeSignalBackend(store);
+        var checks = new AtomicInteger();
+        bridge = new AlphaSignalBridge(replacement, () -> checks.incrementAndGet() == 1);
+        var session = bridge.startSession();
+        String request = buildHttp("GET", "/status", "127.0.0.1:" + session.port(),
+            "Bearer " + session.bearerToken(), null, null);
+        var response = sendRaw(session.port(), request);
+        assertEquals(401, response.status);
+        assertEquals("SESSION_RETIRED", new JSONObject(response.body).getString("code"));
+        assertEquals(2, checks.get());
+        assertEquals(401, sendRaw(session.port(), request).status);
+        assertEquals(3, checks.get());
     }
 
     @Test
@@ -510,16 +557,14 @@ public final class AlphaSignalBridgeTest {
         assertEquals(0, store.chatCount());
 
         Map<String, String> env = new LinkedHashMap<>();
-        assertTrue(AlphaSignalBridge.injectEnvironment(app, env));
+        assertTrue(AlphaSignalBridge.injectEnvironment(env, () -> true, () -> new FakeSignalBackend(store)));
         String firstUrl = env.get(AlphaSignalBridge.ENV_BRIDGE_URL);
         String firstToken = env.get(AlphaSignalBridge.ENV_BRIDGE_TOKEN);
         assertTrue(firstUrl.startsWith("http://127.0.0.1:"));
         assertEquals(64, firstToken.length());
 
-        AlphaSignalBridge.stopIfRunning();
-
         Map<String, String> restartedEnv = new LinkedHashMap<>();
-        assertTrue(AlphaSignalBridge.injectEnvironment(app, restartedEnv));
+        assertTrue(AlphaSignalBridge.injectEnvironment(restartedEnv, () -> true, () -> new FakeSignalBackend(store)));
         String restartedUrl = restartedEnv.get(AlphaSignalBridge.ENV_BRIDGE_URL);
         String restartedToken = restartedEnv.get(AlphaSignalBridge.ENV_BRIDGE_TOKEN);
         assertTrue(restartedUrl.startsWith("http://127.0.0.1:"));

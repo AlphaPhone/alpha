@@ -54,6 +54,7 @@ public final class AlphaApplication extends Application {
   var lastOwner = new AtomicReference<>(widgets == null ? null : AlphaAgentCredentials.owner(this));
   CredentialReader.Listener observed = notice -> {
    boolean changed = notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice || notice instanceof Notice.Announce;
+   if (main && changed) ai.alphacompute.alphaphone.signal.AlphaSignalBridge.retireIfStale();
    if (widgets != null && changed) {
     var current = AlphaAgentCredentials.owner(this);
     var previous = lastOwner.getAndSet(current);

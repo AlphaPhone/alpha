@@ -56,7 +56,7 @@ import org.signal.libsignal.protocol.state.SignedPreKeyRecord;
  */
 public final class SignalEncryptedStore implements SignalProtocolStore {
     private static final String KEYSTORE_PROVIDER = "AndroidKeyStore";
-    private static final String KEY_ALIAS = "alpha_signal_store_v1";
+    private static final String KEY_ALIAS_PREFIX = "alpha_signal_store_v2_";
     private static final String CIPHER_TRANSFORMATION = "AES/GCM/NoPadding";
     private static final int GCM_IV_BYTES = 12;
     private static final int GCM_TAG_BITS = 128;
@@ -262,9 +262,9 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     }
 
     private final Path storeFile;
-    private final Path fallbackKeyFile;
     private final Object lock = new Object();
-    private volatile CipherEngine cipherEngine;
+    private final CipherEngine cipherEngine;
+    private boolean retired;
 
     private AccountState account;
     private final Map<String, String> remoteIdentities = new LinkedHashMap<>();
@@ -278,28 +278,24 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
     private final Map<String, List<MessageRecord>> messagesByChat = new LinkedHashMap<>();
     private final Map<String, AttachmentRecord> attachmentsById = new LinkedHashMap<>();
 
-    /** Opens or creates the Keystore-encrypted Signal store under {@code noBackupFilesDir/signal/store.enc}. */
-    public static SignalEncryptedStore open(Context context) {
-        Context appContext = Objects.requireNonNull(context, "context").getApplicationContext();
-        Path file = appContext.getNoBackupFilesDir().toPath().resolve("signal").resolve("store.enc");
-        CipherEngine keystoreCipher = tryCreateKeystoreCipherEngine();
-        if (keystoreCipher != null) {
-            return new SignalEncryptedStore(file, null, keystoreCipher);
+    /** An unscoped legacy store cannot prove its owner. Leave it untouched and require a new link. */
+    static Path storePath(Context context, String scope) {
+        if (scope == null || !scope.matches("[0-9a-f]{64}")) {
+            throw new IllegalArgumentException("Missing Signal owner");
         }
-        Path fallbackKey = file.getParent().resolve("store.key");
-        return new SignalEncryptedStore(file, fallbackKey, createFileBackedAesKey(fallbackKey));
+        return context.getNoBackupFilesDir().toPath().resolve("signal").resolve(scope).resolve("store.enc");
+    }
+
+    static SignalEncryptedStore open(Context context, String scope) {
+        Path file = storePath(context, scope);
+        return new SignalEncryptedStore(file, keystoreCipher(KEY_ALIAS_PREFIX + scope));
     }
 
     /** Opens an encrypted Signal store at {@code storeFile} using {@code cipherEngine}. */
     public SignalEncryptedStore(Path storeFile, CipherEngine cipherEngine) {
-        this(storeFile, null, cipherEngine);
-    }
-
-    SignalEncryptedStore(Path storeFile, Path fallbackKeyFile, CipherEngine cipherEngine) {
         this.storeFile = Objects.requireNonNull(storeFile, "storeFile");
-        this.fallbackKeyFile = fallbackKeyFile;
         this.cipherEngine = Objects.requireNonNull(cipherEngine, "cipherEngine");
-        loadFromDiskQuietly();
+        loadFromDisk();
     }
 
     /** Creates an AES-256-GCM cipher backed by a fixed 256-bit key with caller-supplied IV (software key path). */
@@ -320,15 +316,15 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return new AesGcmCipherEngine(key, new SecureRandom(), providerGeneratesIv);
     }
 
-    private static CipherEngine tryCreateKeystoreCipherEngine() {
+    private static CipherEngine keystoreCipher(String alias) {
         try {
             KeyStore ks = KeyStore.getInstance(KEYSTORE_PROVIDER);
             ks.load(null);
-            SecretKey key = (SecretKey) ks.getKey(KEY_ALIAS, null);
+            SecretKey key = (SecretKey) ks.getKey(alias, null);
             if (key == null) {
                 KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, KEYSTORE_PROVIDER);
                 KeyGenParameterSpec spec = new KeyGenParameterSpec.Builder(
-                    KEY_ALIAS,
+                    alias,
                     KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT
                 )
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
@@ -341,29 +337,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             }
             return new AesGcmCipherEngine(key, new SecureRandom(), true);
         } catch (GeneralSecurityException | IOException | RuntimeException keystoreUnavailable) {
-            return null;
-        }
-    }
-
-    private static CipherEngine createFileBackedAesKey(Path keyFile) {
-        try {
-            ensurePrivateDir(keyFile.getParent());
-            byte[] keyBytes;
-            if (Files.isRegularFile(keyFile)) {
-                keyBytes = Files.readAllBytes(keyFile);
-            } else {
-                keyBytes = new byte[32];
-                new SecureRandom().nextBytes(keyBytes);
-                writePrivateBytes(keyFile, keyBytes);
-            }
-            if (keyBytes.length != 32) {
-                keyBytes = new byte[32];
-                new SecureRandom().nextBytes(keyBytes);
-                writePrivateBytes(keyFile, keyBytes);
-            }
-            return aesGcmCipher(keyBytes);
-        } catch (IOException failed) {
-            throw new IllegalStateException("Unable to initialize Signal store cipher", failed);
+            throw new IllegalStateException("Signal owner key unavailable", keystoreUnavailable);
         }
     }
 
@@ -543,8 +517,8 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
         synchronized (lock) {
             try {
-                CipherEngine activeCipher = ensureCipherLocked();
-                byte[] encrypted = activeCipher.encrypt(plaintextBytes);
+                requireCurrent();
+                byte[] encrypted = cipherEngine.encrypt(plaintextBytes);
                 writePrivateBytes(attachmentBlobPath(safeId), encrypted);
             } catch (GeneralSecurityException | IOException failed) {
                 throw new IllegalStateException("Failed to persist encrypted Signal attachment blob", failed);
@@ -562,7 +536,7 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             try {
                 byte[] encrypted = Files.readAllBytes(blobPath);
                 if (encrypted.length == 0) return null;
-                return ensureCipherLocked().decrypt(encrypted);
+                return cipherEngine.decrypt(encrypted);
             } catch (GeneralSecurityException | IOException failed) {
                 return null;
             }
@@ -745,9 +719,21 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         }
     }
 
+    /** Old network callbacks must never overwrite a replacement engine's state. */
+    void retire() {
+        synchronized (lock) {
+            retired = true;
+        }
+    }
+
+    private void requireCurrent() {
+        if (retired) throw new IllegalStateException("Signal store retired");
+    }
+
     /** Permanently wipes all Signal credentials, protocol keys, sessions, chats, and encrypted store files. */
     public void wipe() {
         synchronized (lock) {
+            requireCurrent();
             account = null;
             remoteIdentities.clear();
             sessions.clear();
@@ -759,28 +745,17 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
             chats.clear();
             messagesByChat.clear();
             attachmentsById.clear();
-            Path blobsDir = attachmentsDir();
-            if (Files.isDirectory(blobsDir)) {
-                try (var stream = Files.walk(blobsDir)) {
-                    stream.sorted(Comparator.reverseOrder()).forEach(path -> {
-                        try {
-                            Files.deleteIfExists(path);
-                        } catch (IOException ignored) {
-                        }
-                    });
-                } catch (IOException ignored) {
-                }
-            }
             try {
                 Files.deleteIfExists(storeFile);
-            } catch (IOException ignored) {
-            }
-            if (fallbackKeyFile != null) {
-                try {
-                    Files.deleteIfExists(fallbackKeyFile);
-                } catch (IOException ignored) {
+                Path blobsDir = attachmentsDir();
+                if (Files.exists(blobsDir)) {
+                    try (var stream = Files.walk(blobsDir)) {
+                        var paths = stream.sorted(Comparator.reverseOrder()).iterator();
+                        while (paths.hasNext()) Files.deleteIfExists(paths.next());
+                    }
                 }
-                cipherEngine = null;
+            } catch (IOException failed) {
+                throw new IllegalStateException("Could not clear Signal state", failed);
             }
         }
     }
@@ -1088,12 +1063,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
         return address.getName() + "." + address.getDeviceId();
     }
 
-    private void loadFromDiskQuietly() {
+    private void loadFromDisk() {
         synchronized (lock) {
             if (!Files.isRegularFile(storeFile)) return;
             try {
                 byte[] encrypted = Files.readAllBytes(storeFile);
-                if (encrypted.length == 0) return;
                 byte[] plaintext = cipherEngine.decrypt(encrypted);
                 JSONObject root = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
                 readAccount(root.optJSONObject("account"));
@@ -1106,12 +1080,14 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 readStringMap(root.optJSONObject("senderKeys"), senderKeys);
                 readChats(root.optJSONArray("chats"));
                 readMessages(root.optJSONObject("messagesByChat"));
-            } catch (Exception ignored) {
+            } catch (Exception unreadable) {
+                throw new IllegalStateException("Cannot read encrypted Signal state", unreadable);
             }
         }
     }
 
     private void persistLocked() {
+        requireCurrent();
         try {
             JSONObject root = new JSONObject();
             if (account != null) {
@@ -1138,21 +1114,11 @@ public final class SignalEncryptedStore implements SignalProtocolStore {
                 msgRoot.put(entry.getKey(), arr);
             }
             root.put("messagesByChat", msgRoot);
-            CipherEngine activeCipher = ensureCipherLocked();
-            byte[] encrypted = activeCipher.encrypt(root.toString().getBytes(StandardCharsets.UTF_8));
+            byte[] encrypted = cipherEngine.encrypt(root.toString().getBytes(StandardCharsets.UTF_8));
             writePrivateBytes(storeFile, encrypted);
         } catch (JSONException | GeneralSecurityException | IOException failed) {
             throw new IllegalStateException("Failed to persist encrypted Signal store", failed);
         }
-    }
-
-    private CipherEngine ensureCipherLocked() {
-        if (cipherEngine != null) return cipherEngine;
-        if (fallbackKeyFile != null) {
-            cipherEngine = createFileBackedAesKey(fallbackKeyFile);
-            return cipherEngine;
-        }
-        throw new IllegalStateException("Signal store cipher is not available");
     }
 
     private void readAccount(JSONObject obj) {

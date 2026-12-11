@@ -119,8 +119,8 @@ public final class SignalClientEngine {
     }
 
     /** Creates the production {@code libsignal 0.109.1} backend persisted in Android Keystore AES-256-GCM. */
-    public static SignalBackend createProduction(Context context) {
-        return new LibSignalClientEngine(SignalEncryptedStore.open(context));
+    static SignalBackend createProduction(Context context, String scope) {
+        return new LibSignalClientEngine(SignalEncryptedStore.open(context, scope));
     }
 
     /**
@@ -258,7 +258,10 @@ public final class SignalClientEngine {
                         ack.send();
                     } catch (ChatServiceException ignored) {
                     }
-                    scheduler.execute(() -> completeProvisioningEnvelope(envelopeBytes, ephemeralKeyPair, resolvedName));
+                    synchronized (stateLock) {
+                        if (scheduler.isShutdown() || connection != provisioningConnection) return;
+                        scheduler.execute(() -> completeProvisioningEnvelope(connection, envelopeBytes, ephemeralKeyPair, resolvedName));
+                    }
                 }
 
                 @Override public void onConnectionInterrupted(ProvisioningConnection connection, ChatServiceException cause) {
@@ -283,6 +286,7 @@ public final class SignalClientEngine {
             try {
                 conn = net.connectProvisioning(listener).get(waitMs, TimeUnit.MILLISECONDS);
                 provisioningConnection = conn;
+                if (scheduler.isShutdown()) throw new IllegalStateException("Signal link retired");
                 conn.start();
                 String uuid = addressFuture.get(waitMs, TimeUnit.MILLISECONDS);
                 String uri = SignalProtoWire.buildProvisioningUri(uuid, ephemeralKeyPair.getPublicKey().serialize());
@@ -315,7 +319,8 @@ public final class SignalClientEngine {
             }
         }
 
-        private void completeProvisioningEnvelope(byte[] envelopeBytes, ECKeyPair ephemeralKeyPair, String deviceName) {
+        private void completeProvisioningEnvelope(ProvisioningConnection source, byte[] envelopeBytes, ECKeyPair ephemeralKeyPair, String deviceName) {
+            if (source != provisioningConnection || scheduler.isShutdown()) return;
             UnauthenticatedChatConnection unauth = null;
             try {
                 SignalProtoWire.ProvisionMessage prov = SignalProtoWire.decryptProvisionEnvelope(
@@ -408,6 +413,7 @@ public final class SignalClientEngine {
                     linkBody.toString().getBytes(StandardCharsets.UTF_8),
                     NETWORK_OP_TIMEOUT_MS
                 );
+                if (source != provisioningConnection || scheduler.isShutdown()) return;
                 ChatConnection.Response response = unauth.send(linkReq).get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 if (response.status() < 200 || response.status() >= 300) {
                     throw new IOException("Signal device link rejected with HTTP " + response.status());
@@ -432,8 +438,9 @@ public final class SignalClientEngine {
                     pniPair != null ? Base64.getEncoder().encodeToString(pniPair.serialize()) : null,
                     System.currentTimeMillis()
                 );
-                store.saveAccount(linkedAccount);
                 synchronized (stateLock) {
+                    if (source != provisioningConnection || scheduler.isShutdown()) return;
+                    store.saveAccount(linkedAccount);
                     state = "connected";
                     activeProvisioningUri = null;
                     activeDeviceName = deviceName;
@@ -443,8 +450,9 @@ public final class SignalClientEngine {
                 connectAuthenticatedChatQuietly();
                 uploadInitialOneTimePreKeysQuietly(aciPair);
             } catch (Exception failed) {
-                Log.w(TAG, "Signal provisioning completion failed", failed);
                 synchronized (stateLock) {
+                    if (source != provisioningConnection || scheduler.isShutdown()) return;
+                    Log.w(TAG, "Signal provisioning completion failed", failed);
                     state = "error";
                     activeProvisioningUri = null;
                     lastError = failed.getMessage() == null ? "Signal device link failed" : failed.getMessage();
@@ -487,7 +495,7 @@ public final class SignalClientEngine {
 
         private void connectAuthenticatedChatQuietly() {
             SignalEncryptedStore.AccountState acct = store.account();
-            if (acct == null || !acct.isLinked()) return;
+            if (acct == null || !acct.isLinked() || scheduler.isShutdown()) return;
             closeAuthConnectionQuietly();
             String username = acct.deviceId() > 1 ? acct.aci() + "." + acct.deviceId() : acct.aci();
             try {
@@ -502,6 +510,7 @@ public final class SignalClientEngine {
                             long serverDeliveryTimestamp,
                             ServerMessageAck ack
                         ) {
+                            if (scheduler.isShutdown() || connection != authConnection) return;
                             handleIncomingEnvelope(envelopeBytes, serverDeliveryTimestamp);
                             try {
                                 ack.send();
@@ -510,10 +519,11 @@ public final class SignalClientEngine {
                         }
 
                         @Override public void onQueueEmpty(ChatConnection connection) {
-                            store.touchLastSync(System.currentTimeMillis());
+                            if (!scheduler.isShutdown() && connection == authConnection) store.touchLastSync(System.currentTimeMillis());
                         }
 
                         @Override public void onConnectionInterrupted(ChatConnection connection, ChatServiceException cause) {
+                            if (scheduler.isShutdown() || connection != authConnection) return;
                             websocketConnected = false;
                             if (cause != null && cause.getMessage() != null) {
                                 lastError = cause.getMessage();
@@ -523,6 +533,10 @@ public final class SignalClientEngine {
                     }
                 ).get(NETWORK_OP_TIMEOUT_MS, TimeUnit.MILLISECONDS);
                 authConnection = conn;
+                if (scheduler.isShutdown()) {
+                    closeAuthConnectionQuietly();
+                    return;
+                }
                 conn.start();
                 websocketConnected = true;
                 reconnectAttempt = 0;
@@ -1153,15 +1167,13 @@ public final class SignalClientEngine {
             cancelReconnect();
             closeProvisioningQuietly();
             closeAuthConnectionQuietly();
-            if (wipe) {
-                store.wipe();
-            }
             synchronized (stateLock) {
                 state = "disconnected";
                 activeProvisioningUri = null;
                 activeDeviceName = null;
                 websocketConnected = false;
                 lastError = null;
+                if (wipe) store.wipe();
             }
             return new JSONObject()
                 .put("ok", true)
@@ -1170,10 +1182,13 @@ public final class SignalClientEngine {
         }
 
         @Override public void close() {
-            cancelReconnect();
+            synchronized (stateLock) {
+                scheduler.shutdownNow();
+                cancelReconnect();
+            }
+            store.retire();
             closeProvisioningQuietly();
             closeAuthConnectionQuietly();
-            scheduler.shutdownNow();
         }
 
         private void cancelReconnect() {
@@ -1190,7 +1205,8 @@ public final class SignalClientEngine {
             provisioningConnection = null;
             if (conn != null) {
                 try {
-                    conn.disconnect().get(3_000, TimeUnit.MILLISECONDS);
+                    var done = conn.disconnect();
+                    if (!scheduler.isShutdown()) done.get(3_000, TimeUnit.MILLISECONDS);
                 } catch (Exception ignored) {
                 }
             }
@@ -1202,7 +1218,8 @@ public final class SignalClientEngine {
             authConnection = null;
             if (conn != null) {
                 try {
-                    conn.disconnect().get(3_000, TimeUnit.MILLISECONDS);
+                    var done = conn.disconnect();
+                    if (!scheduler.isShutdown()) done.get(3_000, TimeUnit.MILLISECONDS);
                 } catch (Exception ignored) {
                 }
             }
