@@ -328,9 +328,13 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         await sleepMs(300);
         await launch(CLOCK);
         await waitFor(live, recording, "Core did not confirm microphone acquisition");
+        await waitFor(live, state => recording(state) && state.handoffConfirmed === "true",
+          "The previous recognizer did not confirm the handoff");
         await launch(NOTES);
         await sleepMs(300);
-        requireEvidence(recording(live()), "Microphone did not survive the second activity switch");
+        const active = live();
+        requireEvidence(recording(active) && active.handoffConfirmed === "true",
+          "Microphone did not survive the second activity switch");
       } finally {
         const state = live();
         if (state.voiceListening === "true") {
@@ -342,7 +346,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         }
       }
       requireEvidence(stopped, "Microphone ended before Stop");
-      return "Core confirmed recording after handoff over Clock and Notes, then confirmed release on Stop";
+      return "Core received the previous recognizer’s final result, recorded over Clock and Notes, and confirmed release on Stop";
     });
   }
   for (const stage of STEPS) {

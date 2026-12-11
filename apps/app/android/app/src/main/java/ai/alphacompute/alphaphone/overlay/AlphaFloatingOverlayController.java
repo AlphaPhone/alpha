@@ -1,5 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
+import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
 import ai.alphacompute.alphaphone.ipc.AlphaAgentBrokerService;
@@ -580,6 +582,7 @@ public final class AlphaFloatingOverlayController implements
     private PendingExpand pendingExpand;
     private final Runnable expirePendingExpand = this::clearPendingExpand;
     private Runnable pendingVoiceHandoff;
+    private ResultReceiver pendingFinalWords;
     private final Runnable expireVoiceHandoff = this::clearPendingVoiceHandoff;
 
     private FrameLayout pillRingFrame;
@@ -930,7 +933,8 @@ public final class AlphaFloatingOverlayController implements
                 + " screenOwned=" + (active && screen.ownedDirectActionApp)
                 + " accessibility=" + (AlphaAccessibilityService.live() != null)
                 + " residentServing=" + (ai.eliza.os.agent.AgentService.channel().policy().servingEpoch() > 0L));
-            out.println("recorderStarted=" + chatClient.recorderStarted() + " recorderReleased=" + chatClient.recorderReleased());
+            out.println("recorderStarted=" + chatClient.recorderStarted() + " recorderReleased=" + chatClient.recorderReleased()
+                + " handoffConfirmed=" + chatClient.handoffConfirmed());
             out.println("composerBusy=" + composerBusy() + " attachments=" + pendingAttachments.size()
                 + " attach=" + screenBounds(attachButton) + " capture=" + screenBounds(attachScreenshotTile)
                 + " captureEnabled=" + capturing + " remove=" + screenBounds(remove));
@@ -1628,24 +1632,34 @@ public final class AlphaFloatingOverlayController implements
      * turn joins {@code conversation}, and the words that app had heard so far open what the owner says next.
      */
     void continueVoiceFromHandoff(String source, String conversation, String heardBefore, boolean fresh, BooleanSupplier current) {
-        if (!BuildConfig.ALPHA_CORE_HEADLESS || isDeviceLocked()) return;
-        clearPendingVoiceHandoff();
+        continueVoiceFromHandoff(source, conversation, heardBefore, fresh, null, current, current);
+    }
+
+    void continueVoiceFromHandoff(String source, String conversation, String heardBefore, boolean fresh,
+        ResultReceiver finalWords, BooleanSupplier current, BooleanSupplier sameOwner) {
+        if (!BuildConfig.ALPHA_CORE_HEADLESS || isDeviceLocked() || pendingVoiceHandoff != null || chatClient.isVoiceActivityActive()) {
+            AlphaVoiceContinuation.decline(finalWords);
+            return;
+        }
         long generation = interactionGeneration.get();
         Runnable resume = () -> {
-            if (generation != interactionGeneration.get() || isDeviceLocked() || isSensitiveHidden()
-                || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext) || !current.getAsBoolean()) return;
             boolean named = conversation != null && !conversation.isBlank();
-            if (fresh && named) return;
-            if (fresh || (named && !conversation.equals(chatClient.activeConversationId()))) {
-                if (composerBusy()) return;
-                startNewChatFromOverlay();
+            boolean replace = fresh || (named && !conversation.equals(chatClient.activeConversationId()));
+            if (generation != interactionGeneration.get() || isDeviceLocked() || isSensitiveHidden()
+                || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext) || !current.getAsBoolean()
+                || (fresh && named) || (replace && composerBusy()) || chatClient.isVoiceActivityActive()) {
+                AlphaVoiceContinuation.decline(finalWords);
+                return;
             }
+            if (replace) startNewChatFromOverlay();
             if (rootView == null) ensureWindowAttached(true);
             if (rootView != null && mode != Mode.SHEET) setMode(Mode.VOICE_ACTIVE);
-            chatClient.continueHandedOffVoice(conversation, heardBefore, this::deliverAmbientVoice);
+            chatClient.continueHandedOffVoice(conversation, heardBefore, this::deliverAmbientVoice, finalWords,
+                () -> !isDeviceLocked() && !isSensitiveHidden() && sameOwner.getAsBoolean());
         };
         if ("alpha-overlay".equals(source) && NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage)) {
             pendingVoiceHandoff = resume;
+            pendingFinalWords = finalWords;
             mainHandler.postDelayed(expireVoiceHandoff, PENDING_EXPAND_TTL_MS);
         } else {
             resume.run();
@@ -1653,6 +1667,8 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void clearPendingVoiceHandoff() {
+        AlphaVoiceContinuation.decline(pendingFinalWords);
+        pendingFinalWords = null;
         pendingVoiceHandoff = null;
         mainHandler.removeCallbacks(expireVoiceHandoff);
     }
@@ -1665,6 +1681,7 @@ public final class AlphaFloatingOverlayController implements
         }
         if (systemUi || NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage) || foregroundPackage.isBlank()) return;
         Runnable resume = pendingVoiceHandoff;
+        pendingFinalWords = null;
         clearPendingVoiceHandoff();
         resume.run();
     }
@@ -3220,8 +3237,9 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void keepSpokenWords(String transcript) {
-        String typed = inputField.getText() == null ? "" : inputField.getText().toString().trim();
-        String kept = typed.isEmpty() ? transcript.trim() : typed + " " + transcript.trim();
+        String typed = inputField.getText() == null ? "" : inputField.getText().toString();
+        String separator = typed.isEmpty() || Character.isWhitespace(typed.charAt(typed.length() - 1)) ? "" : " ";
+        String kept = typed + separator + transcript.trim();
         inputField.setText(kept);
         inputField.setSelection(inputField.length());
         showVoiceNotice(pendingScreenReviewRequiresCoreVisit

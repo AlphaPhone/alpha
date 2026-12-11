@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
@@ -52,7 +53,11 @@ data class AssistantThread(
 data class AssistantVoiceInput(val mode: VoiceCaptureMode, val transcript: String = "")
 
 /** A voice session this app hands to Ask Alpha: the words heard so far, and whether its reply is still to be spoken here first. */
-data class AssistantVoiceHandoff(val heard: String, val replyPending: Boolean)
+data class AssistantVoiceHandoff(
+    val heard: String,
+    val replyPending: Boolean,
+    val finalWords: VoiceFinalizer.Ticket? = null,
+)
 
 data class AssistantUiState(
     val threads: List<AssistantThread> = emptyList(),
@@ -717,11 +722,16 @@ class AssistantStore(
         if (!replyPending && state.voiceMode != VoiceCaptureMode.LISTENING_SPEECH_API) return null
         handedOffReply = if (replyPending) onReplySpoken else null
         if (!replyPending) voiceAutoSubmitCallback = null
-        voiceBridge.endCapture()
         _uiState.update {
             it.copy(voiceInput = null, voicePhase = VoiceUiPhase.IDLE, voiceRmsLevel = 0f, isVoiceMicMuted = false)
         }
-        return AssistantVoiceHandoff(state.voiceInput?.transcript.orEmpty().trim(), replyPending)
+        val finalWords = if (replyPending) {
+            voiceBridge.endCapture()
+            null
+        } else {
+            voiceBridge.finishForHandoff()
+        }
+        return AssistantVoiceHandoff(state.voiceInput?.transcript.orEmpty().trim(), replyPending, finalWords)
     }
 
     /** The owner came back before a handed-off reply was spoken: it is still spoken here, and nothing is handed over. */

@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.assistant
 
+import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransportFactory
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
@@ -337,29 +338,36 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         if (handoff == null) {
             store.closeVoiceSheet()
         } else if (!handoff.replyPending) {
-            handOffVoice(handoff.heard)
+            handOffVoice(handoff.heard, handoff.finalWords)
         }
         contextPublisher.disconnect()
         super.onStop()
     }
 
-    private fun handOffVoice(heard: String) {
-        val session = owner ?: return
-        if (!isCurrentOwner() || !voiceBridge.hasMicPermission() ||
+    private fun handOffVoice(heard: String, finalWords: VoiceFinalizer.Ticket? = null) {
+        val session = owner
+        if (session == null || !isCurrentOwner() || !voiceBridge.hasMicPermission() ||
             !AlphaCrossAppIntents.isUnlocked(this) || !AlphaCrossAppIntents.hasTrustedCore(this)
-        ) return
+        ) {
+            finalWords?.close()
+            return
+        }
         val route = store.uiState.value.conversationRoute
         val handoff = buildVoiceHandoffIntent("native-assistant", (route as? ConversationRoute.Existing)?.id, heard)
             .putExtra("handoff_new_conversation", route is ConversationRoute.New)
             .putExtra("handoff_owner_scope", session.ownerScope)
             .putExtra("handoff_epoch", session.epoch)
             .putExtra("requested_elapsed_ms", SystemClock.elapsedRealtime())
-        runCatching { startForegroundService(handoff) }
+        finalWords?.attach(handoff)
+        runCatching { checkNotNull(startForegroundService(handoff)) }
             .recoverCatching { refused ->
                 Log.w(TAG, "Voice hand-off refused as a foreground start; asking the running overlay", refused)
-                startService(handoff)
+                checkNotNull(startService(handoff))
             }
-            .onFailure { Log.w(TAG, "Voice hand-off to Core failed", it) }
+            .onFailure {
+                finalWords?.close()
+                Log.w(TAG, "Voice hand-off to Core failed", it)
+            }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

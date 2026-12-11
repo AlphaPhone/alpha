@@ -22,6 +22,7 @@ import ai.alphacompute.os.overlay.model.HudLifecycleState
 import ai.alphacompute.os.overlay.model.HudSheetTab
 import ai.alphacompute.os.overlay.model.NotificationDigestEntry
 import ai.alphacompute.os.overlay.model.NotificationPrivacyState
+import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import ai.alphacompute.os.overlay.model.OwnerComposerVisit
 import ai.alphacompute.os.overlay.model.PhoneUseHudReducer
 import ai.alphacompute.os.overlay.model.PhoneUseHudState
@@ -1354,6 +1355,35 @@ class OverlayStateTest {
         val hydrated = AssistSheetReducer.withLoadedTurns(AssistSheetState.defaultState(), reloaded)
         assertEquals(2, hydrated.turns.size)
         assertEquals(23, hydrated.nextSnapId)
+    }
+
+    @Test
+    fun interimWordsAreSeparateAndFinalDictationCannotSubmitPendingOwnerContent() {
+        val visit = OwnerComposerVisit()
+        val spoken = "Let me check my calendar"
+        val draft = "  keep  my text\nexactly\t"
+        val initial = AssistSheetState(composerText = draft)
+        val active = AssistSheetReducer.setVoicePhase(initial, OverlayVoiceUiPhase.LISTENING, "Let me")
+        assertEquals(draft, active.composerText)
+        val cancelled = AssistSheetReducer.setVoicePhase(active, OverlayVoiceUiPhase.IDLE)
+        assertEquals(draft, cancelled.composerText)
+        assertEquals("", cancelled.voicePartialTranscript)
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(initial.copy(composerText = draft + spoken)),
+            visit.submitVoice(initial, spoken) { true })
+        val empty = AssistSheetState()
+        assertEquals(OwnerComposerVisit.Submission.Send, visit.submitVoice(empty, spoken) { true })
+        assertEquals(OwnerComposerVisit.Submission.KeepDraft(empty.copy(composerText = spoken)),
+            visit.submitVoice(empty, spoken) { false })
+        for (busy in listOf(
+            empty.copy(sharedAttachments = listOf("private")),
+            empty.copy(replyQuoteText = "private"),
+            empty.copy(editingTurnId = 12),
+            empty.copy(attachSheetOpen = true),
+            empty.copy(isSending = true),
+        )) {
+            assertEquals(OwnerComposerVisit.Submission.KeepDraft(busy.copy(composerText = spoken)),
+                visit.submitVoice(busy, spoken) { true })
+        }
     }
 
     @Test

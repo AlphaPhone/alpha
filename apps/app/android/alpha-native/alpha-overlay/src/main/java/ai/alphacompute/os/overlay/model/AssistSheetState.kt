@@ -137,6 +137,15 @@ internal class OwnerComposerVisit {
         editedText = null
     }
 
+    fun submitVoice(state: AssistSheetState, words: String, foreground: () -> Boolean): Submission {
+        retire()
+        if (words.isBlank()) return Submission.KeepDraft(state)
+        if (state.canSwitchChat && !state.attachSheetOpen && foreground()) return Submission.Send
+        val draft = state.composerText
+        val separator = if (draft.isEmpty() || draft.last().isWhitespace()) "" else " "
+        return Submission.KeepDraft(state.copy(composerText = draft + separator + words))
+    }
+
     fun submit(state: AssistSheetState, foreground: () -> Boolean): Submission {
         val request = state.composerText
         val editedHere = editedText == request

@@ -97,6 +97,7 @@ function lab(original: boolean, resident: boolean, brokenConsent = false, backPr
         "composerBusy=" + String(attachment || listening), "voiceListening=" + String(listening), "voiceSpeaking=false",
         "recorderStarted=" + String(listening && recorder !== "missing"),
         "recorderReleased=" + String(!listening && recorder !== "stuck"),
+        "handoffConfirmed=" + String(listening && recorder !== "unverified"),
         "seeScreen=" + String(consent), "screenReady=" + String(consent || brokenConsent), "screenCurrent=" + String(consent),
         "screenOwned=" + String(host === notes), "accessibility=true", "residentServing=" + String(resident),
         "turnInFlight=false", "attach=" + bounds(20), "capture=" + (tray ? bounds(30) : "none"),
@@ -201,6 +202,18 @@ test("a listening indicator cannot substitute for microphone acquisition or conf
     }));
     expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
   }
+});
+
+test("a fresh Core recorder cannot substitute for a missing final recognition callback", async () => {
+  const fixture = lab(false, true, false, 1, "unverified");
+  const result = await exercise(fixture);
+  expect(result.ok).toBe(false);
+  const { stages } = result.data as { stages: unknown[] };
+  expect(stages).toContainEqual(expect.objectContaining({
+    stage: "voice-cross-app", status: "failed", detail: "The previous recognizer did not confirm the handoff",
+  }));
+  expect(fixture.actions.slice(-2)).toEqual(["50", "60"]);
+  expect(fixture.restored()).toBe(true);
 });
 
 test("a spontaneous end between the second activity switch and Stop fails the deliberate Stop check", async () => {

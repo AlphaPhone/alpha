@@ -1,5 +1,6 @@
 package ai.alphacompute.os.overlay.voice
 
+import ai.alphacompute.nativeapp.common.ipc.VoiceFinalizer
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -165,13 +166,14 @@ object VoiceCaptureReducer {
 class OverlayVoiceController(
     context: Context,
     private val onStateChanged: (VoiceCaptureState) -> Unit,
-    private val onPartialTranscript: (String) -> Unit,
     private val onFinalTranscript: (String) -> Unit,
     private val onBargeIn: () -> Unit = {},
 ) {
     private val appContext: Context = context.applicationContext
     private val noiseFloorGuard = VoiceNoiseFloorGuard()
     private var recognizer: SpeechRecognizer? = null
+    private var finalizer: VoiceFinalizer? = null
+    private var outgoing: VoiceFinalizer.Ticket? = null
     private var currentState: VoiceCaptureState = VoiceCaptureState()
     @Volatile
     private var alphaSpeaking: Boolean = false
@@ -265,7 +267,9 @@ class OverlayVoiceController(
         try {
             val speech = SpeechRecognizer.createSpeechRecognizer(appContext)
             recognizer = speech
-            speech.setRecognitionListener(listenerFor(speech))
+            val capture = VoiceFinalizer(speech, listenerFor(speech))
+            finalizer = capture
+            speech.setRecognitionListener(capture)
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(
                     RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -284,7 +288,20 @@ class OverlayVoiceController(
         }
     }
 
+    fun finishForHandoff(): VoiceFinalizer.Ticket? {
+        val capture = finalizer ?: return null
+        finalizer = null
+        recognizer = null
+        noiseFloorGuard.reset()
+        currentState = VoiceCaptureReducer.onStopOrError(currentState)
+        onStateChanged(currentState)
+        return capture.detach().also { outgoing = it }
+    }
+
     private fun stopSystemRecognition() {
+        outgoing?.close()
+        outgoing = null
+        finalizer = null
         val active = recognizer ?: return
         recognizer = null
         runCatching { active.cancel() }
@@ -351,7 +368,6 @@ class OverlayVoiceController(
             if (partial.isNotEmpty()) {
                 currentState = VoiceCaptureReducer.onPartialTranscript(currentState, partial)
                 onStateChanged(currentState)
-                onPartialTranscript(partial)
             }
         }
 

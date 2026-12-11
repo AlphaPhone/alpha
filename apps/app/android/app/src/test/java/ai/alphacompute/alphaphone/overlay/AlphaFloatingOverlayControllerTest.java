@@ -71,7 +71,7 @@ public final class AlphaFloatingOverlayControllerTest {
             assertFalse(output.toString().contains("private"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("screenReady=true screenCurrent=true"));
             assertEquals(BuildConfig.DEBUG, output.toString().contains("composerBusy=true attachments=0"));
-            assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true"));
+            assertEquals(BuildConfig.DEBUG, output.toString().contains("recorderStarted=false recorderReleased=true handoffConfirmed=false"));
             setField(overlay, "foregroundPackage", "other.app");
             output.getBuffer().setLength(0);
             overlay.dumpState(writer);
@@ -771,10 +771,11 @@ public final class AlphaFloatingOverlayControllerTest {
                 assertEquals("", composer.getText().toString());
                 callInstanceMethod(overlay, "toggleCurrentVoice");
                 callInstanceMethod(overlay, "toggleCurrentVoice");
-                composer.setText("Typed draft");
+                String exactDraft = "  Typed  draft\n\t";
+                composer.setText(exactDraft);
                 recognized.get(3).accept(new JSONObject(Map.of("text", "Hide Ask Alpha")));
                 assertTrue(composer.isShown());
-                assertEquals("Typed draft Hide Ask Alpha", composer.getText().toString());
+                assertEquals(exactDraft + "Hide Ask Alpha", composer.getText().toString());
                 assertEquals(8, messages.getChildCount());
 
                 int nextCall = voiceCalls.size();

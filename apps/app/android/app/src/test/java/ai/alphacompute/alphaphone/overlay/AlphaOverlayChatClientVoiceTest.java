@@ -7,6 +7,7 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
 import ai.alphacompute.alphaphone.AlphaCloudSpeechPlugin;
 import ai.alphacompute.alphaphone.AlphaLocalSpeechPlugin;
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -1180,6 +1181,127 @@ public final class AlphaOverlayChatClientVoiceTest {
             } finally {
                 client.close();
             }
+        }
+    }
+
+    @org.robolectric.annotation.Implements(android.os.ResultReceiver.class)
+    public static final class FrameworkResultReceiver {}
+
+    private AlphaOverlayChatClient continuingClient(RecordingListener listener) {
+        return new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            switch (method) {
+                case "startRecording" -> resolve.accept(new JSONObject(java.util.Map.of(
+                    "recordingId", "second-part", "status", "recording")));
+                case "stopRecording", "discardRecording", "cancelRecording" -> resolve.accept(new JSONObject());
+                case "transcribeLocalRecording" -> resolve.accept(new JSONObject(java.util.Map.of("text", "my calendar")));
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        });
+    }
+
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void finalHandoffWordsReplaceThePartialOnceInEitherCompletionOrder() {
+        for (boolean before : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var releases = new AtomicInteger();
+            var prefix = new AlphaVoiceContinuation.Sender(releases::incrementAndGet);
+            try (var client = continuingClient(listener)) {
+                client.continueHandedOffVoice("", "Let me", listener.transcripts::add, prefix.transport(), () -> true);
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue(client.recorderStarted());
+                assertFalse(client.handoffConfirmed());
+                if (before) {
+                    prefix.complete("Let me check");
+                    ShadowLooper.shadowMainLooper().idle();
+                    assertTrue(client.handoffConfirmed());
+                }
+                assertTrue(client.finishAmbientRecording());
+                if (!before) {
+                    assertTrue(listener.transcripts.isEmpty());
+                    prefix.complete("Let me check");
+                }
+                prefix.complete("another result");
+                ShadowLooper.shadowMainLooper().idle();
+                assertEquals(List.of("Let me check my calendar"), listener.transcripts);
+                assertFalse(client.handoffConfirmed());
+                assertTrue(listener.drafts.isEmpty());
+                assertEquals(1, releases.get());
+                assertFalse(client.isVoiceActivityActive());
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void aMissingPrefixBecomesADraftAndRetiredOrMutedSessionsCannotReceiveWords() {
+        for (String outcome : List.of("timeout", "stop", "owner", "after-prefix", "mute", "overlap")) {
+            var listener = new RecordingListener();
+            var releases = new AtomicInteger();
+            var prefix = new AlphaVoiceContinuation.Sender(releases::incrementAndGet);
+            var current = new AtomicBoolean(true);
+            try (var client = continuingClient(listener)) {
+                client.continueHandedOffVoice("", "Let me", listener.transcripts::add, prefix.transport(), current::get);
+                ShadowLooper.shadowMainLooper().idle();
+                if ("mute".equals(outcome)) {
+                    client.pauseVoiceCapture();
+                    client.stopActiveVoiceSession();
+                } else if ("overlap".equals(outcome)) {
+                    var other = new AlphaVoiceContinuation.Sender(releases::incrementAndGet);
+                    client.continueHandedOffVoice("", "wrong", listener.transcripts::add, other.transport(), current::get);
+                    ShadowLooper.shadowMainLooper().idle();
+                    assertEquals(1, releases.get());
+                    client.stopActiveVoiceSession();
+                } else {
+                    if ("after-prefix".equals(outcome)) {
+                        prefix.complete("Let me check");
+                        ShadowLooper.shadowMainLooper().idle();
+                        current.set(false);
+                    }
+                    assertTrue(client.finishAmbientRecording());
+                    if ("stop".equals(outcome)) client.stopActiveVoiceSession();
+                    if ("owner".equals(outcome)) current.set(false);
+                    if ("timeout".equals(outcome)) ShadowLooper.shadowMainLooper().idleFor(Duration.ofSeconds(6));
+                }
+                prefix.complete("late");
+                ShadowLooper.shadowMainLooper().idle();
+                assertTrue(listener.transcripts.isEmpty());
+                assertEquals("timeout".equals(outcome) ? List.of("Let me my calendar") : List.of(), listener.drafts);
+                assertEquals("overlap".equals(outcome) ? 2 : 1, releases.get());
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(client.recorderReleased());
+            }
+        }
+    }
+
+    @Test
+    @Config(shadows = FrameworkResultReceiver.class)
+    public void earlyFinishWhileAwaitingPreviousRecorderDrainAndFinalWordsCannotRestart() {
+        var listener = new RecordingListener();
+        var starts = new AtomicInteger();
+        var drain = new AtomicReference<Consumer<JSONObject>>();
+        var prefix = new AlphaVoiceContinuation.Sender(() -> {});
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            switch (method) {
+                case "startRecording" -> starts.incrementAndGet();
+                case "cancelRecording" -> drain.set(resolve);
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        })) {
+            client.toggleAmbientVoiceInput(listener.transcripts::add);
+            client.stopActiveVoiceSession();
+            client.continueHandedOffVoice("", "", listener.transcripts::add, prefix.transport(), () -> true);
+            assertTrue(client.finishAmbientRecording());
+            drain.get().accept(new JSONObject());
+            prefix.complete("first words");
+            ShadowLooper.shadowMainLooper().idle();
+            assertEquals(1, starts.get());
+            assertEquals(List.of("first words"), listener.drafts);
+            assertTrue(listener.transcripts.isEmpty());
+            assertTrue(client.recorderReleased());
+            assertFalse(client.isVoiceActivityActive());
         }
     }
 

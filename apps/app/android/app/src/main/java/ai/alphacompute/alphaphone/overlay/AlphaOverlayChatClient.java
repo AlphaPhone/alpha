@@ -1,5 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
+import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCoreSpeechHost;
 import ai.alphacompute.alphaphone.AlphaHeadlessViewOpenHandler;
@@ -158,10 +160,17 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private enum VoiceScope { SHEET, AMBIENT }
 
+    private record VoiceCompletion(String status, String recognized) {}
+
     private static final class VoiceCapture {
         VoiceScope scope;
         Consumer<String> deliver;
-        final String heardBefore;
+        String heardBefore;
+        AlphaVoiceContinuation.Pending prefix;
+        VoiceCompletion pendingCompletion;
+        boolean unverifiedPrefix;
+        boolean finalWordsConfirmed;
+        BooleanSupplier handoffCurrent;
         String recordingId = "";
         String transcriptionId;
         boolean recording = true;
@@ -1349,10 +1358,36 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
      * listening with the words that app had already heard, unless a recording or its recognition is already going.
      */
     void continueHandedOffVoice(String conversation, String heardBefore, Consumer<String> deliver) {
-        if (closed.get()) return;
-        if (voiceCapture != null || voicePaused.get()) return;
+        continueHandedOffVoice(conversation, heardBefore, deliver, null, () -> true);
+    }
+
+    void continueHandedOffVoice(String conversation, String heardBefore, Consumer<String> deliver,
+        ResultReceiver finalWords, BooleanSupplier current) {
+        if (closed.get() || voiceCapture != null || voicePaused.get()) {
+            AlphaVoiceContinuation.decline(finalWords);
+            return;
+        }
         adoptConversation(conversation);
-        startVoiceCapture(new VoiceCapture(VoiceScope.AMBIENT, deliver, heardBefore));
+        VoiceCapture capture = new VoiceCapture(VoiceScope.AMBIENT, deliver, heardBefore);
+        capture.handoffCurrent = current;
+        if (finalWords != null) {
+            capture.prefix = new AlphaVoiceContinuation.Pending(finalWords, words -> {
+                if (!currentVoiceCapture(capture)) return;
+                capture.prefix = null;
+                if (!current.getAsBoolean()) {
+                    retireVoiceCapture();
+                    return;
+                }
+                if (words == null || words.isEmpty() && !capture.heardBefore.isEmpty()) {
+                    capture.unverifiedPrefix = true;
+                } else {
+                    capture.heardBefore = words;
+                    capture.finalWordsConfirmed = true;
+                }
+                if (capture.pendingCompletion != null) completeVoiceCapture(capture, capture.pendingCompletion);
+            });
+        }
+        startVoiceCapture(capture);
     }
 
     /** Sends the next turn to {@code conversation}, the one the owner was talking in elsewhere on the phone. */
@@ -1706,6 +1741,11 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             && capture.recordingId.equals(confirmedRecorder);
     }
 
+    boolean handoffConfirmed() {
+        VoiceCapture capture = voiceCapture;
+        return capture != null && capture.finalWordsConfirmed;
+    }
+
     boolean recorderReleased() {
         return drainingCapture == null && confirmedRecorder.isEmpty();
     }
@@ -1755,7 +1795,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if (!closed.compareAndSet(false, true)) return;
         voicePaused.set(false);
         setSpeakingState(false);
-        onVoiceThread(() -> voiceCapture = null);
+        onVoiceThread(() -> {
+            if (voiceCapture != null && voiceCapture.prefix != null) voiceCapture.prefix.close();
+            voiceCapture = null;
+        });
         cancelActiveTurn();
         synchronized (speechLock) {
             if (speechHost != null) {
@@ -3476,8 +3519,9 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         VoiceCapture capture = voiceCapture;
         voiceCapture = null;
         if (capture == null) return;
+        if (capture.prefix != null) capture.prefix.close();
         listener.onVoiceState(false, "");
-        if (drainingCapture != null) return;
+        if (drainingCapture != null || capture.pendingCompletion != null) return;
         if (capture.transcriptionId == null) {
             cancelRecorder(capture);
             return;
@@ -3517,7 +3561,13 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         drainingCapture = null;
         if (released) recordingReleased(capture.recordingId);
         VoiceCapture pending = voiceCapture;
-        if (pending == null || pending == capture || closed.get()) return;
+        if (pending == null || pending == capture || !pending.recording || closed.get()) return;
+        if (pending.handoffCurrent != null && !pending.handoffCurrent.getAsBoolean()) {
+            if (pending.prefix != null) pending.prefix.close();
+            voiceCapture = null;
+            listener.onVoiceState(false, "");
+            return;
+        }
         if (released) startVoiceCapture(pending);
         else finishVoiceCapture(pending, "Voice unavailable", null);
     }
@@ -3544,17 +3594,27 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     private void finishVoiceCapture(VoiceCapture capture, String status, JSONObject result) {
-        if (!currentVoiceCapture(capture)) return;
-        voiceCapture = null;
+        if (!currentVoiceCapture(capture) || capture.pendingCompletion != null) return;
         if (capture.transcriptionId != null) discardDraft(capture);
-        listener.onVoiceState(false, status);
         String heard = result == null ? "" : SpokenDomainNormalizer.normalize(result.optString("text", "").trim());
-        if (heard.isEmpty()) {
-            if (!capture.heardBefore.isEmpty()) listener.onVoiceDraft(capture.heardBefore);
+        VoiceCompletion completion = new VoiceCompletion(status, heard);
+        if (capture.prefix != null) {
+            capture.recording = false;
+            capture.pendingCompletion = completion;
+            listener.onVoiceState(false, "Transcribing...");
             return;
         }
-        String text = (capture.heardBefore + " " + heard).trim();
-        if (!text.isEmpty()) capture.deliver.accept(text);
+        completeVoiceCapture(capture, completion);
+    }
+
+    private void completeVoiceCapture(VoiceCapture capture, VoiceCompletion completion) {
+        voiceCapture = null;
+        listener.onVoiceState(false, completion.status());
+        if (capture.handoffCurrent != null && !capture.handoffCurrent.getAsBoolean()) return;
+        String text = (capture.heardBefore + " " + completion.recognized()).trim();
+        if (text.isEmpty()) return;
+        if (capture.unverifiedPrefix || completion.recognized().isEmpty()) listener.onVoiceDraft(text);
+        else capture.deliver.accept(text);
     }
 
     private void setSpeakingState(boolean active) {

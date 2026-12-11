@@ -1,5 +1,7 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.ipc.AlphaVoiceContinuation;
+import android.os.ResultReceiver;
 import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.BuildConfig;
 import ai.alphacompute.alphaphone.R;
@@ -186,16 +188,22 @@ public final class AlphaFloatingOverlayService extends Service {
         controller.attachFallbackService(this);
         if (intent != null && ACTION_HANDOFF_VOICE.equals(intent.getAction())) {
             AlphaAgentService.Session serving = AlphaAgentService.servingSession(this);
-            if (!acceptsVoiceHandoff(intent, serving, android.os.SystemClock.elapsedRealtime())) {
+            ResultReceiver finalWords = AlphaVoiceContinuation.source(intent);
+            if (!acceptsVoiceHandoff(intent, serving, android.os.SystemClock.elapsedRealtime())
+                || (intent.hasExtra(AlphaVoiceContinuation.EXTRA) && finalWords == null)) {
+                AlphaVoiceContinuation.decline(finalWords);
                 return START_STICKY;
             }
+            java.util.function.BooleanSupplier sameOwner = () -> activeInstance == this
+                && serving.equals(AlphaAgentService.servingSession(this));
             controller.continueVoiceFromHandoff(
                 intent.getStringExtra(EXTRA_HANDOFF_SOURCE),
                 intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION),
                 intent.getStringExtra(EXTRA_HANDOFF_HEARD),
                 intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false),
-                () -> activeInstance == this && freshRequest(intent, android.os.SystemClock.elapsedRealtime())
-                    && serving.equals(AlphaAgentService.servingSession(this))
+                finalWords,
+                () -> freshRequest(intent, android.os.SystemClock.elapsedRealtime()) && sameOwner.getAsBoolean(),
+                sameOwner
             );
         } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())
             && freshRequest(intent, android.os.SystemClock.elapsedRealtime())) {

@@ -6,6 +6,7 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import ai.eliza.voice.LocalMicrophoneLease;
 import java.io.IOException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.FutureTask;
@@ -27,6 +28,40 @@ public final class AlphaRecognitionServiceTest {
         live.cancel();
         assertFalse(live.startIfWanted(starts::incrementAndGet));
         assertEquals(1, starts.get());
+    }
+
+    @Test public void draftWaitsForPhysicalReleaseBeforeTakingTheMicFromTheNativeRecognizer() {
+        for (boolean recording : new boolean[] { false, true }) {
+            var slot = new LocalMicrophoneLease.Slot();
+            var session = new AlphaRecognitionService.CaptureSession(null);
+            var lease = session.reserveMicrophone(slot);
+            if (recording) assertTrue(lease.opened());
+            var admitted = new AtomicInteger();
+            assertTrue(slot.requestDraft(admitted::incrementAndGet, () -> { throw new AssertionError("Premature refusal"); }));
+            assertFalse(session.startIfWanted(() -> { throw new AssertionError("Reopened after handoff"); }));
+            assertFalse(lease.opened());
+            assertEquals(0, admitted.get());
+            AlphaRecognitionService.releaseMicrophone(lease, () -> assertEquals(0, admitted.get()));
+            assertEquals(1, admitted.get());
+            var draft = slot.reserve(LocalMicrophoneLease.User.DRAFT_RECORDER, false, null);
+            assertThrows(LocalMicrophoneLease.Refused.class, () -> session.reserveMicrophone(slot));
+            assertTrue(draft.release());
+        }
+    }
+
+    @Test public void anUnconfirmedHardwareReleaseRefusesDraftAndBlocksASecondRecorder() {
+        var slot = new LocalMicrophoneLease.Slot();
+        var session = new AlphaRecognitionService.CaptureSession(null);
+        var lease = session.reserveMicrophone(slot);
+        assertTrue(lease.opened());
+        var refused = new AtomicInteger();
+        assertTrue(slot.requestDraft(() -> { throw new AssertionError("Recorder is not released"); }, refused::incrementAndGet));
+        assertThrows(IllegalStateException.class, () -> AlphaRecognitionService.releaseMicrophone(lease, () -> {
+            throw new IllegalStateException("AudioRecord failed to close");
+        }));
+        assertEquals(1, refused.get());
+        assertEquals(LocalMicrophoneLease.Phase.UNCONFIRMED, slot.snapshot().phase);
+        assertThrows(LocalMicrophoneLease.Refused.class, () -> session.reserveMicrophone(slot));
     }
 
     @Test public void eachRecognizerReleasesItsModelHoldOnSuccessFailureOrPriorCancellation() throws Exception {

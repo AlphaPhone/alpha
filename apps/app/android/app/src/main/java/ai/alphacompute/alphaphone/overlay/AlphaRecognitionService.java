@@ -2,6 +2,7 @@ package ai.alphacompute.alphaphone.overlay;
 
 import ai.alphacompute.alphaphone.SpokenDomainNormalizer;
 import ai.eliza.voice.InferenceSession;
+import ai.eliza.voice.LocalMicrophoneLease;
 import ai.eliza.voice.VoiceAssets;
 import android.Manifest;
 import android.content.Intent;
@@ -127,16 +128,24 @@ public final class AlphaRecognitionService extends RecognitionService {
             session.error(SpeechRecognizer.ERROR_AUDIO);
             return null;
         }
-        var recorder = new AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            SAMPLE_RATE_HZ,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            Math.max(minBytes * 2, SAMPLE_RATE_HZ / 2)
-        );
+        LocalMicrophoneLease lease;
+        try {
+            lease = session.reserveMicrophone(LocalMicrophoneLease.PROCESS);
+        } catch (LocalMicrophoneLease.Refused busy) {
+            session.error(SpeechRecognizer.ERROR_RECOGNIZER_BUSY);
+            return null;
+        }
+        AudioRecord recorder = null;
         float[] samples = null;
         short[] chunk = null;
         try {
+            recorder = new AudioRecord(
+                MediaRecorder.AudioSource.VOICE_RECOGNITION,
+                SAMPLE_RATE_HZ,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT,
+                Math.max(minBytes * 2, SAMPLE_RATE_HZ / 2)
+            );
             if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                 session.error(SpeechRecognizer.ERROR_AUDIO);
                 return null;
@@ -146,6 +155,7 @@ public final class AlphaRecognitionService extends RecognitionService {
                 session.error(SpeechRecognizer.ERROR_AUDIO);
                 return null;
             }
+            if (!lease.opened()) return new float[0];
             if (session.cancelled) return null;
             deliverReadyForSpeech(session.listener);
             var noiseGate = new AlphaVoiceNoiseGate.PcmSpeechGate();
@@ -184,8 +194,19 @@ public final class AlphaRecognitionService extends RecognitionService {
         } finally {
             if (chunk != null) Arrays.fill(chunk, (short) 0);
             if (samples != null) Arrays.fill(samples, 0f);
-            recorder.release();
+            releaseMicrophone(lease, recorder == null ? () -> {} : recorder::release);
         }
+    }
+
+    static void releaseMicrophone(LocalMicrophoneLease lease, Runnable release) {
+        lease.cancel();
+        try {
+            release.run();
+        } catch (RuntimeException | Error unconfirmed) {
+            lease.releaseUnconfirmed();
+            throw unconfirmed;
+        }
+        lease.release();
     }
 
     static float recognizerDb(float rms) {
@@ -271,6 +292,10 @@ public final class AlphaRecognitionService extends RecognitionService {
 
         CaptureSession(Callback listener) {
             this.listener = listener;
+        }
+
+        LocalMicrophoneLease reserveMicrophone(LocalMicrophoneLease.Slot slot) {
+            return slot.reserve(LocalMicrophoneLease.User.LIVE_CAPTURE, false, this::requestStop);
         }
 
         synchronized boolean startIfWanted(Runnable start) {

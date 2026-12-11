@@ -188,16 +188,13 @@ class AlphaAssistSheetActivity : ComponentActivity() {
                 updated = AssistSheetReducer.setVoiceLevel(updated, voiceState.voiceLevel)
                 sheetState = updated
             },
-            onPartialTranscript = { partial ->
-                ownerComposer.retire()
-                sheetState = AssistSheetReducer.setVoicePhase(
-                    AssistSheetReducer.updateComposer(sheetState, partial),
-                    sheetState.voicePhase,
-                    partial,
-                )
-            },
-            onFinalTranscript = { finalTranscript ->
-                submitAndPersist(finalTranscript)
+            onFinalTranscript = { words ->
+                if (isCurrentOwner() && AlphaCrossAppIntents.isUnlocked(this)) {
+                    when (val submission = ownerComposer.submitVoice(sheetState, words, ::isLocalComposerForeground)) {
+                        OwnerComposerVisit.Submission.Send -> submitAndPersist(words)
+                        is OwnerComposerVisit.Submission.KeepDraft -> sheetState = submission.state
+                    }
+                }
             },
         )
 
@@ -436,9 +433,10 @@ class AlphaAssistSheetActivity : ComponentActivity() {
             isFinishing = isFinishing,
             isChangingConfigurations = isChangingConfigurations,
         )
-        voiceController.stop()
         if (shouldHandoffVoice && heard != null) {
             handoffVoiceToPersistentOverlay(heard)
+        } else {
+            voiceController.stop()
         }
         super.onStop()
     }
@@ -468,18 +466,26 @@ class AlphaAssistSheetActivity : ComponentActivity() {
     }
 
     private fun handoffVoiceToPersistentOverlay(heard: String) {
-        val session = owner ?: return
-        if (!isCurrentOwner() || !voiceController.hasRecordAudioPermission() ||
+        val session = owner
+        if (session == null || !isCurrentOwner() || !voiceController.hasRecordAudioPermission() ||
             !AlphaCrossAppIntents.hasTrustedCore(this)
-        ) return
+        ) {
+            voiceController.stop()
+            return
+        }
+        val finalWords = voiceController.finishForHandoff()
         val handoff = buildVoiceHandoffIntent("alpha-overlay", agentClient.conversationId, heard)
             .putExtra("handoff_owner_scope", session.ownerScope)
             .putExtra("handoff_epoch", session.epoch)
             .putExtra("handoff_new_conversation", historyForFreshConversation != null && agentClient.conversationId == null)
             .putExtra("requested_elapsed_ms", SystemClock.elapsedRealtime())
-        runCatching { startForegroundService(handoff) }
-            .recoverCatching { startService(handoff) }
-            .onFailure { android.util.Log.w("AlphaAssist", "Core could not continue voice") }
+        finalWords?.attach(handoff)
+        runCatching { checkNotNull(startForegroundService(handoff)) }
+            .recoverCatching { checkNotNull(startService(handoff)) }
+            .onFailure {
+                finalWords?.close()
+                android.util.Log.w("AlphaAssist", "Core could not continue voice")
+            }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
