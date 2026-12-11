@@ -50,14 +50,15 @@ locals {
   delivered_objects = "resource.name.startsWith('${local.object_path}/delivered/') && resource.name.endsWith('.apk')"
   staged_product    = "resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/physical-product.json')"
   ota_objects       = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
+  bridge_outputs = "resource.name.startsWith('${local.object_path}/private/pixel-bridges/') && (resource.name.endsWith('/incremental.zip') || resource.name.endsWith('/incremental.json') || resource.name.endsWith('/verification.json'))"
   guest_read_objects = {
     qa-build = [local.delivered_objects]
     build    = [local.delivered_objects, local.guest_objects.build]
-    sign     = [local.signer_outputs.production, local.ota_objects]
+    sign     = [local.signer_outputs.production, local.ota_objects, local.bridge_outputs]
   }
   guest_write_objects = {
     build = [local.guest_objects.build]
-    sign  = [local.guest_objects.sign, local.ota_objects]
+    sign  = [local.guest_objects.sign, local.ota_objects, local.bridge_outputs]
   }
 }
 
@@ -436,7 +437,7 @@ resource "google_storage_bucket_iam_member" "qa_read_objects" {
   condition {
     title       = "alpha_pixel_qa_read_objects"
     description = "Read named launcher APKs, staging records and signed Pixel hardware qualification artifacts."
-    expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", [local.delivered_objects, local.staged_product, local.guest_objects.sign, local.ota_objects])}))"
+    expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", [local.delivered_objects, local.staged_product, local.guest_objects.sign, local.ota_objects, local.bridge_outputs])}))"
   }
 }
 

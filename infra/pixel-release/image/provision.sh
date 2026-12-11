@@ -17,7 +17,7 @@ tools_sha=$(read_input alpha-tools-sha)
 for commit in "${commits[@]}"; do [[ "$commit" =~ ^[0-9a-f]{40}$ ]]; done
 [[ "$tools_sha" =~ ^[0-9a-f]{64}$ ]]
 apt-get update -q
-apt-get install -y bc bison build-essential ca-certificates curl file flex fontconfig git git-lfs jq \
+apt-get install -y python3-protobuf bc bison build-essential ca-certificates curl file flex fontconfig git git-lfs jq \
   lib32z1-dev libc6-dev-i386 libgl1-mesa-dev liblz4-tool libncurses-dev libssl-dev libx11-dev \
   libxml2-utils lzop openjdk-21-jdk-headless python3 rsync unzip x11proto-dev xsltproc zip zlib1g-dev zstd
 dpkg-query -W google-compute-engine-oslogin

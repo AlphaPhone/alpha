@@ -1,0 +1,70 @@
+{
+  "schema": "alpha-pixel-bridge-sources/v1",
+  "sources": [
+    {
+      "version": 1508,
+      "commit": "5aec0fd62e76f2f1261379908045968802351bc4",
+      "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48471311755.1:user/release-keys",
+      "timestamp": 1796900135,
+      "record": {
+        "bucket": "alpha-aosp-lab-20261024-private-apks",
+        "object": "pixel-builds/48471311755/1/sign/release-record.json",
+        "generation": "1796909289571630",
+        "bytes": 6731,
+        "sha256": "0194e29e493c6412122fc8354deeda27b4e424076065d725c36b51f8a8d335ec"
+      },
+      "targetFiles": {
+        "bucket": "alpha-aosp-lab-20261024-private-apks",
+        "object": "pixel-builds/48471311755/1/sign/signed-target-files.zip",
+        "generation": "1796909247210338",
+        "bytes": 4412964851,
+        "sha256": "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29"
+      },
+      "ota": {
+        "bucket": "alpha-aosp-lab-20261024-private-apks",
+        "object": "signed/os-ota/17f798ece730edfc4bb0bb3c7bce7e552531e25bb7cd842e7e6c4899fccc6166/58143cd48069ee8f674e538d677612f9/ota.zip",
+        "generation": "1796909320021070",
+        "bytes": 1600632873,
+        "sha256": "17f798ece730edfc4bb0bb3c7bce7e552531e25bb7cd842e7e6c4899fccc6166"
+      }
+    },
+    {
+      "version": 1532,
+      "commit": "ec4b6ef2ebd4099dd1add969220b5e7264d752f3",
+      "fingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48757063906.1:user/release-keys",
+      "timestamp": 1796985458,
+      "record": {
+        "bucket": "alpha-aosp-lab-20261024-private-apks",
+        "object": "pixel-builds/48757063906/1/sign/release-record.json",
+        "generation": "1796994257283398",
+        "bytes": 6731,
+        "sha256": "dea12da8a177c8b1826f217ae1bf2b865fb3d9f2ae66ab4bdd90238ce430a813"
+      },
+      "targetFiles": {
+        "bucket": "alpha-aosp-lab-20261024-private-apks",
+        "object": "pixel-builds/48757063906/1/sign/signed-target-files.zip",
+        "generation": "1796994222731886",
+        "bytes": 4413311943,
+        "sha256": "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c"
+      },
+      "ota": {
+        "bucket": "alpha-aosp-lab-20261024-private-apks",
+        "object": "signed/os-ota/5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2/78981dff60c3b5da0d0f3a185ddd95a4/ota.zip",
+        "generation": "1796994282225470",
+        "bytes": 1600835464,
+        "sha256": "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2"
+      }
+    }
+  ],
+  "retainedPair": {
+    "source": "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29",
+    "target": "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
+    "unsignedTarget": {
+      "bucket": "alpha-aosp-lab-20261024-private-apks",
+      "object": "pixel-builds/48757063906/1/build/target-files.zip",
+      "generation": "1796989466753038",
+      "bytes": 3915663063,
+      "sha256": "00aab78851f6dba56cb559e7f2fdec3850dd275f8b56b91f3d702be28a5ade9f"
+    }
+  }
+}

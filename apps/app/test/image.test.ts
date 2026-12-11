@@ -2297,6 +2297,19 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const request = { targetFiles: enrolled, targetFilesSha256: digestOf(readFileSync(enrolled)), out: join(directory, "signed") };
     const admittedRequest = pixelSigningRequest(write(directory, "request.json", request));
     expect(admittedRequest).toEqual({ ...request, apksigner: "/usr/local/bin/apksigner" });
+    const policy = JSON.parse(readFileSync(place("aosp/pixel10a-bridge-sources.json"), "utf8"));
+    const [old, current] = policy.sources.map((source: { targetFiles: { sha256: string } }) => source.targetFiles.sha256);
+    const pinned = pixelSigningRequest(write(directory, "known-bridge-request.json",
+      { ...request, bridgeSourceDigests: [old, current], packReviewedHistoricalPair: true }));
+    expect(pinned.additionalIncrementalSources).toEqual([old, current].map((sha256) => ({ file: join(directory, `previous-${sha256}.zip`), sha256 })));
+    expect(pinned.retainedIncremental?.source).toEqual(pinned.additionalIncrementalSources?.[0]);
+    expect(pinned.retainedIncremental?.signedTarget).toEqual(pinned.additionalIncrementalSources?.[1]);
+    for (const override of [
+      { bridgeSourceDigests: ["f".repeat(64)] }, { bridgeSourceDigests: [old, old] },
+      { additionalIncrementalSources: [{ file: "elsewhere", sha256: old }] },
+      { retainedIncremental: { source: old, signedTarget: current } }, { packReviewedHistoricalPair: "other" },
+    ]) expect(() => pixelSigningRequest(write(directory, "unreviewed-bridge.json", { ...request, ...override }))).toThrow();
+
     expect(() => pixelSigningRequest(write(directory, "override.json", { ...request, apksigner: join(directory, "apksigner") }))).toThrow(/executable or policy overrides/);
     expect(() => pixelSigningRequest(write(directory, "source-override.json", { ...request, apkSourceCertificateSha256: {} }))).toThrow(/executable or policy overrides/);
     await Effect.runPromise(admitPixelTargetFiles(admittedRequest.targetFiles));

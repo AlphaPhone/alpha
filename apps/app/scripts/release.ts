@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // spec/release/index.md, "Story: Build a candidate"; spec/release/index.md, "Story: Sign a release"; spec/release/index.md, "Story: Publish a release"; spec/release/index.md, "A build is a candidate only when its verification recorded it distributable: no test mocks, the production bundle audit passed, Alpha's one signer, the runtime packaged with its notices, an on-device voice slot, and for an image its platform certificate"; spec/release/index.md, "An APK is admitted to the channel only as Alpha's launcher, first signed by Alpha's one key, at the candidate's version, not debuggable, of at most 2 GiB, and with only the entries a release may hold"; spec/release/index.md, "Phones read the launcher channel from the stable release of Alpha's repository, AlphaPhone/alpha, known by its permanent id; APKs kept under the repository's earlier names stay valid"; spec/release/index.md, "The anonymous download must return the exact size and digest before anything else moves"; spec/release/index.md, "The manifest is moved only after the download was verified, with the APK still in the channel's final inventory, the channel unchanged since publishing began, and the version above the floor and the published version as they are then"; spec/release/pilot.md, "Story: Update a pilot phone by cable"; spec/release/index.md, "Story: Read back a phone that updated itself"; spec/release/index.md, "A candidate is built only from an eliza pin that the branch its lock names reaches, by a compare made for exactly that pin"; spec/release/index.md, "The protected keys are proven to be the enrolled ones: each of the 23 OS certificates, the two verified-boot keys and Alpha's app key pairs with its committed public identity, none is a test key, and no two are the same"; spec/release/os.md, "Story: Sign a preserving OS update"; spec/release/os.md, "Story: Publish a signed OS update"; spec/release/os.md, "Story: Recover an image"
+import reviewedBridgeSources from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
 import { admitPixelArchiveLayout, admittedPixelToolArguments } from "./pixel-archive.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { constants as cryptoConstants, createHash, createPrivateKey, randomBytes, sign as signBytes, verify as verifyBytes, X509Certificate } from "node:crypto";
@@ -2223,7 +2224,7 @@ function requirePixelSigningHost(scratch: string) {
 export function pixelSigningRequest(file: string) {
   const request: unknown = JSON.parse(readFileSync(file, "utf8"));
   if (request === null || typeof request !== "object" || Array.isArray(request)
-    || ["keysDir", "managed", "apksigner", "incrementalFrom", "descriptor", "product", "channel", "keyManifest", "apkSourceCertificateSha256"].some((field) => Object.hasOwn(request, field))
+    || ["keysDir", "managed", "apksigner", "incrementalFrom", "additionalIncrementalSources", "retainedIncremental", "descriptor", "product", "channel", "keyManifest", "apkSourceCertificateSha256"].some((field) => Object.hasOwn(request, field))
     || !("targetFiles" in request) || typeof request.targetFiles !== "string" || !("out" in request) || typeof request.out !== "string"
     || !("targetFilesSha256" in request) || typeof request.targetFilesSha256 !== "string" || !HEX.test(request.targetFilesSha256)) {
     throw new UsageError({ message: "supply a full Pixel signing request without signer, executable or policy overrides" });
@@ -2232,7 +2233,32 @@ export function pixelSigningRequest(file: string) {
   if (digestFile(targetFiles) !== request.targetFilesSha256) return refuse("the Pixel target-files differ from the admitted digest");
   const out = resolve(request.out);
   if (existsSync(out)) return refuse("the Pixel release output already exists");
-  return { ...request, targetFiles, out, apksigner: "/usr/local/bin/apksigner" };
+  const { bridgeSourceDigests, packReviewedHistoricalPair, ...base } = {
+    ...request,
+    bridgeSourceDigests: "bridgeSourceDigests" in request ? request.bridgeSourceDigests : undefined,
+    packReviewedHistoricalPair: "packReviewedHistoricalPair" in request ? request.packReviewedHistoricalPair : undefined,
+  };
+  const permitted = new Set(reviewedBridgeSources.sources.map((source) => source.targetFiles.sha256));
+  if (bridgeSourceDigests !== undefined && (!Array.isArray(bridgeSourceDigests) ||
+    bridgeSourceDigests.some((digest: unknown) => typeof digest !== "string" || !permitted.has(digest)) ||
+    new Set(bridgeSourceDigests).size !== bridgeSourceDigests.length)) {
+    return refuse("the bridge sources must be distinct reviewed production releases");
+  }
+  if (packReviewedHistoricalPair !== undefined && packReviewedHistoricalPair !== true) return refuse("only the reviewed historical bridge pair can be requested");
+  const sources: readonly string[] = bridgeSourceDigests ?? [];
+  const previous = (sha256: string, suffix: string) => ({ file: join(dirname(resolve(file)), `previous-${sha256}${suffix}`), sha256 });
+  const pair = reviewedBridgeSources.retainedPair;
+  const historicTarget = reviewedBridgeSources.sources.find((source) => source.targetFiles.sha256 === pair.target);
+  if (!historicTarget) return refuse("the historical target is missing from reviewed Pixel releases");
+  const retainedIncremental = {
+    source: previous(pair.source, ".zip"), signedTarget: previous(pair.target, ".zip"),
+    unsignedTarget: previous(pair.unsignedTarget.sha256, "-unsigned.zip"),
+    releaseRecord: { file: previous(pair.target, ".json").file, sha256: historicTarget.record.sha256 },
+  };
+  return { ...base, targetFiles, out, apksigner: "/usr/local/bin/apksigner",
+    ...(sources.length === 0 ? {} : { additionalIncrementalSources: sources.map((sha256) => previous(sha256, ".zip")) }),
+    ...(packReviewedHistoricalPair === true ? { retainedIncremental } : {}) };
+
 }
 
 /** Opens the signing packet after the production target has passed SDK and Alpha admission. */

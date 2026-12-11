@@ -13,7 +13,7 @@ for commit in "$PIXEL_SOURCE" "$GITHUB_SHA"; do
   test "$(git rev-parse --verify "$commit^{commit}")" = "$commit"
 done
 policy=(apps/app/aosp/pixel10a.json apps/app/aosp/pixel10a-release.json apps/app/aosp/pixel10a-ota-channel.json
-  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing)
+  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pixel10a-bridge-sources.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing)
 if [[ "$PIXEL_PURPOSE" == qualification ]]; then
   policy+=(apps/app/aosp/pixel10a-qualification.json)
   test "$PIXEL_SOURCE" = "$GITHUB_SHA"
@@ -23,6 +23,19 @@ else
 fi
 git diff --exit-code --name-only "$PIXEL_SOURCE" "$GITHUB_SHA" -- eliza.lock.json "${policy[@]}"
 git diff --exit-code --name-only "$PIXEL_SOURCE" "$TOOL_COMMIT" -- "${policy[@]}" ':(exclude)apps/app/aosp/signing/release-signer.json'
+if [[ "$PIXEL_PURPOSE" == release ]]; then
+  bridge_policy=apps/app/aosp/pixel10a-bridge-sources.json
+  jq -e '.schema == "alpha-pixel-bridge-sources/v1" and ([.sources[].version] | sort == [1508,1532])' "$bridge_policy" >/dev/null
+  compare_ancestor() {
+    [[ "$1" =~ ^[0-9a-f]{40}$ && "$2" =~ ^[0-9a-f]{40}$ ]]
+    gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2" --jq '.status' | grep -Exq 'ahead|identical'
+  }
+  old_commit=$(jq -er '.retainedPair.source as $hash | .sources[] | select(.version == 1508 and .targetFiles.sha256 == $hash) | .commit' "$bridge_policy")
+  new_commit=$(jq -er '.retainedPair.target as $hash | .sources[] | select(.version == 1532 and .targetFiles.sha256 == $hash) | .commit' "$bridge_policy")
+  test "$old_commit" != "$new_commit"
+  compare_ancestor "$old_commit" "$new_commit"
+  compare_ancestor "$new_commit" "$PIXEL_SOURCE"
+fi
 cert() { git show "$1:apps/app/aosp/signing/release-signer.json" | jq -er '.signerSha256 | select(test("^[0-9a-f]{64}$"))'; }
 test "$(cert "$PIXEL_SOURCE")" = "$(cert "$TOOL_COMMIT")"
 sdk=$(git show "$PIXEL_SOURCE:eliza.lock.json" | jq -er '.commit | select(test("^[0-9a-f]{40}$"))')
