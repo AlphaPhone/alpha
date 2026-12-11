@@ -68,7 +68,7 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
         verity: { hashAlgorithm: "sha256", salt: "abc0", fecRoots: 2 },
         postinstall: [name === "system", name === "system" ? "system/bin/otapreopt_script" : "", "ext4", true] as const,
       });
-      const source = { minor: 0, blockSize: 4096, timestamp: 100, securityPatch: "2026-06-05",
+      const source = { minor: 0, blockSize: 4096, timestamp: 100, securityPatch: "2026-06-05", properties: {},
         groups: digest("groups"), dynamic: ["system"], partitions: names.map(name => partition(name, sourceBytes)) };
       const target = { ...source, timestamp: 101, partitions: names.map(name => partition(name, targetBytes)) };
       type Manifest = Parameters<typeof verifyBridgePartitions>[2];
@@ -77,6 +77,9 @@ describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Sto
       const verify = (bridge: Manifest) => verifyBridgePartitions(source, target, bridge, directories, avb);
       expect((await verify(delta)).map(p => [p.name, p.prior.sha256, p.target.sha256])).toEqual(
         names.map(name => [name, digest(sourceBytes), digest(targetBytes)]));
+      for (const [key, value] of [["POWERWASH", "1"], ["SPL_DOWNGRADE", "1"], ["RUN_POST_INSTALL", "0"], ["SWITCH_SLOT_ON_REBOOT", "0"]]) {
+        await expect(verify({ ...delta, properties: { [key]: value } })).rejects.toThrow("Unsafe Pixel update_engine install properties");
+      }
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, sourceOperations: 0 })) })).rejects.toThrow("No verified operations");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, extents: {} })) })).rejects.toThrow("Missing verity");
       await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, source: image(targetBytes) })) })).rejects.toThrow("Incremental source differs");

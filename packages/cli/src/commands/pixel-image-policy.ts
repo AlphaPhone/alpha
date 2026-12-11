@@ -243,6 +243,7 @@ type BridgePartition = {
 type BridgeManifest = {
   readonly minor: number; readonly timestamp: number; readonly securityPatch: string;
   readonly blockSize: number; readonly dynamic: readonly string[]; readonly groups: string;
+  readonly properties: Readonly<Record<string, string>>;
   readonly partitions: readonly BridgePartition[];
 };
 
@@ -388,6 +389,11 @@ export async function verifyBridgePartitions(
   source: BridgeManifest, target: BridgeManifest, delta: BridgeManifest,
   directories: { readonly source: string; readonly target: string; readonly delta: string }, canonicalVbmeta: readonly string[],
 ) {
+  for (const { properties } of [source, target, delta]) {
+    assert((properties.POWERWASH ?? "0") === "0" && (properties.SPL_DOWNGRADE ?? "0") === "0" &&
+      (properties.SWITCH_SLOT_ON_REBOOT ?? "1") === "1" && (properties.RUN_POST_INSTALL ?? "1") === "1",
+    "Unsafe Pixel update_engine install properties");
+  }
   assert(source.minor === 0 && target.minor === 0 && delta.minor > 0, "Expected two full Pixel payloads and a source-bound delta");
   assert(source.timestamp < target.timestamp && target.timestamp === delta.timestamp && target.securityPatch >= source.securityPatch &&
     target.securityPatch === delta.securityPatch, "Pixel payload timestamps or security patches do not advance safely");
@@ -479,7 +485,8 @@ async function verifyPixelBridge(source: BridgeFile, target: BridgeFile, delta: 
       const env = { ...process.env, PATH: tools + path.delimiter + process.env.PATH, TMPDIR: scratch };
       execFileSync(path.join(tools, "check_ota_package_signature"), [cert, file.ota], { env, maxBuffer: policyLimit, timeout: 3600000 });
       const decoded = output("python3", ["-I", "-c", androidManifest, payload, properties.METADATA_SIZE, properties.METADATA_HASH]);
-      const manifest = JSON.parse(decoded.toString()) as BridgeManifest;
+      const signedManifest = JSON.parse(decoded.toString()) as Omit<BridgeManifest, "properties">;
+      const manifest = { ...signedManifest, properties };
       assert(/^[1-9][0-9]*$/.test(metadata["post-timestamp"]) && manifest.timestamp === Number(metadata["post-timestamp"]) &&
         manifest.securityPatch === build.securityPatch, "Pixel payload build differs from OTA metadata");
       const args = [`--payload=${payload}`, `--output_dir=${images}`, "--single_thread=true"];
