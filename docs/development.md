@@ -663,10 +663,12 @@ For a preserving hardware drill on an original v1508 or v1532 phone, use the
 protected `release-pixel.yml` dispatch with `purpose=release`. The default
 `legacy_ota=none` signs the full release without opening the legacy archives.
 `field` selects eligible reviewed source builds for the newly signed target.
-`original-v1508-v1532` selects the original published source and target pair.
-Choose `field-and-original` when the drill needs both. These selections retain
-three private files for each pair in the signer receipt and skip the automatic
-public promotion. Match the handset's full source fingerprint and the sideloaded
+`original-v1508-v1532` signs only the incremental between the two versioned
+original archives. Dispatch it on green main and leave the launcher publication
+and alternate OS source empty. Its `alpha-pixel-historical-signing/v1` receipt
+identifies the incremental ZIP, compatibility record and partition verification
+by generation and digest. `field-and-original` also packages the field updates
+for a new target. These private selections skip automatic public promotion. Match the handset's full source fingerprint and the sideloaded
 ZIP digest to that receipt before recording the result of the physical drill.
 
 Physical QA stays useful after the fact: a backed-up spare can take the
@@ -1172,17 +1174,6 @@ with an enabled signed baseline, a newer enabled signed target and a controlled 
 feed. Record the build identities, feed, actual engine decisions and boot outcome.
 The production workflow uses Alpha's public OS feed. Keep fleet enrollment pending
 while the private qualification setup or device evidence is outstanding.
-
-To qualify the historical v1508 to v1532 update on the spare, dispatch
-`release-pixel.yml` from a green main revision with
-`legacy_ota=original-v1508-v1532` and `purpose=release`. Leave the launcher
-publication and alternate OS source empty. The protected signer reads the
-versioned original archives from the reviewed bridge registry. Its
-`alpha-pixel-historical-signing/v1` receipt identifies the private incremental
-ZIP, compatibility record and partition verification by generation and digest.
-Use that receipt for the historical installation. Record the observed full
-sideload failure and the later corrected-recovery and unattended full updates
-separately.
 
 Once the owner has performed the four physical drills and verified the public production OTA,
 record the results and each of the [OS gates](../spec/release/os.md) with
