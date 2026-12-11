@@ -779,7 +779,37 @@ public final class AlphaOgOverlayDockTest {
             assertFalse(controller.isSensitiveHidden());
             assertTrue(controller.isRootVisible());
 
+            controller.onForegroundWindowChanged("ai.alphacompute.os.settings", "", false, false);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
             oobeCompleted[0] = true;
+            controller.attachFallbackService(app);
+            drainFrame();
+            assertFalse(controller.isSensitiveHidden());
+            assertTrue(controller.isRootVisible());
+
+            oobeCompleted[0] = false;
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertTrue(controller.isSensitiveHidden());
+            oobeCompleted[0] = true;
+            controller.expandFromAssist("launcher", "", false);
+            drainFrame();
+            assertTrue(controller.isSheetExpanded());
+            oobeCompleted[0] = false;
+            controller.attachFallbackService(app);
+            drainFrame();
+            assertFalse(controller.isSheetExpanded());
+            oobeCompleted[0] = true;
+
+            controller.onForegroundWindowChanged("com.example.private", "Secret", true, false);
+            drainFrame();
+            controller.attachFallbackService(app);
+            drainFrame();
+            assertTrue(controller.isSensitiveHidden());
+            assertFalse(controller.isRootVisible());
+
             controller.onForegroundWindowChanged("ai.alphacompute.os.settings", "", false, false);
             drainFrame();
             assertFalse(controller.isSensitiveHidden());

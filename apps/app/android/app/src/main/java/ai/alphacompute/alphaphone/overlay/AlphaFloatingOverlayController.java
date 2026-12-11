@@ -760,6 +760,7 @@ public final class AlphaFloatingOverlayController implements
     private volatile boolean seeScreenEnabled;
     private volatile boolean keyguardHidden;
     private volatile boolean sensitiveHidden;
+    private volatile boolean setupHidden;
     private boolean protectedForeground;
     private boolean systemOverlayHidden;
     private boolean envHideAnimating;
@@ -798,6 +799,11 @@ public final class AlphaFloatingOverlayController implements
     private int controlMaxOps;
     private boolean screenReceiverRegistered;
     private boolean themeObserverRegistered;
+    private final ContentObserver setupObserver = new ContentObserver(mainHandler) {
+        @Override public void onChange(boolean selfChange) {
+            if (fallbackServiceHost != null && accessibilityHost == null) refreshFallbackSurface();
+        }
+    };
     private final ContentObserver themeObserver = new ContentObserver(mainHandler) {
         @Override public void onChange(boolean selfChange) {
             refreshThemePalette();
@@ -858,19 +864,27 @@ public final class AlphaFloatingOverlayController implements
         if (!BuildConfig.ALPHA_CORE_HEADLESS || serviceContext == null) return;
         mainHandler.post(() -> {
             fallbackServiceHost = serviceContext;
-            if (isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity)) {
-                sensitiveHidden = true;
-            }
-            assistantForegroundHidden = isFullScreenAssistantSurface(foregroundPackage);
-            if (rootView == null
-                && !sensitiveHidden
-                && (!isAssistantSurfaceActive() || pendingExpand != null || controlActive || isVoiceSessionActive())) {
-                ensureWindowAttached(pendingExpand != null);
-            } else {
-                applyVisibilityState();
-            }
-            flushPendingExpandIfAttached();
+            refreshFallbackSurface();
         });
+    }
+
+    private void refreshFallbackSurface() {
+        setupHidden = isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity);
+        if (setupHidden) {
+            clearPendingVoiceHandoff();
+            clearPendingExpand();
+            stopVoiceForProtectedOrLockedState();
+            if (mode == Mode.SHEET) collapseSheet();
+        }
+        assistantForegroundHidden = isFullScreenAssistantSurface(foregroundPackage);
+        if (rootView == null
+            && !isSensitiveHidden()
+            && (!isAssistantSurfaceActive() || pendingExpand != null || controlActive || isVoiceSessionActive())) {
+            ensureWindowAttached(pendingExpand != null);
+        } else {
+            applyVisibilityState();
+        }
+        flushPendingExpandIfAttached();
     }
 
     /** Detaches {@link AlphaFloatingOverlayService} when the service stops. */
@@ -987,7 +1001,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private void startInPlaceDockVoice() {
-        if (isDeviceLocked() || sensitiveHidden) return;
+        if (isDeviceLocked() || isSensitiveHidden()) return;
         cancelPendingPlacementSettle();
         dockStowed = false;
         cancelDockAnchorTransition();
@@ -1126,7 +1140,9 @@ public final class AlphaFloatingOverlayController implements
     }
 
     private boolean canOpenAssist(AlphaVoiceInteractionSession.CoreAssistVisit visit) {
-        return !sensitiveHidden || (!protectedForeground && visit != null && NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage));
+        setupHidden = isCurrentSurfaceOnboarding(foregroundPackage, foregroundActivity);
+        return !setupHidden && (!sensitiveHidden
+            || (!protectedForeground && visit != null && NATIVE_OVERLAY_PACKAGE.equals(foregroundPackage)));
     }
 
     private void queuePendingExpand(PendingExpand request) {
@@ -1276,7 +1292,7 @@ public final class AlphaFloatingOverlayController implements
     }
 
     boolean isSensitiveHidden() {
-        return sensitiveHidden;
+        return setupHidden || sensitiveHidden;
     }
 
     boolean isSystemOverlayHidden() {
@@ -1613,7 +1629,7 @@ public final class AlphaFloatingOverlayController implements
         clearPendingVoiceHandoff();
         long generation = interactionGeneration.get();
         Runnable resume = () -> {
-            if (generation != interactionGeneration.get() || isDeviceLocked() || sensitiveHidden
+            if (generation != interactionGeneration.get() || isDeviceLocked() || isSensitiveHidden()
                 || !AlphaFloatingOverlayService.isForegroundPrimaryUser(appContext) || !current.getAsBoolean()) return;
             boolean named = conversation != null && !conversation.isBlank();
             if (fresh && named) return;
@@ -1686,8 +1702,8 @@ public final class AlphaFloatingOverlayController implements
         dismissReviewCards();
         hideSoftKeyboard();
         if (coreAssistVisit != null && coreAssistVisit.localAssistant()) sensitiveHidden = true;
-        if (sensitiveHidden || keyguardHidden) stopVoiceForProtectedOrLockedState();
-        boolean preserveVoice = !sensitiveHidden && !keyguardHidden && isVoiceSessionActive();
+        if (isSensitiveHidden() || keyguardHidden) stopVoiceForProtectedOrLockedState();
+        boolean preserveVoice = !isSensitiveHidden() && !keyguardHidden && isVoiceSessionActive();
         chatClient.onSheetCollapsed(preserveVoice);
         setMode(restingMode());
     }
@@ -1746,12 +1762,10 @@ public final class AlphaFloatingOverlayController implements
             String activeAct = !cleanCurrentAct.isEmpty()
                 ? cleanCurrentAct
                 : (activePkg.equals(foregroundPackage) ? foregroundActivity : "");
-            if (isCurrentSurfaceOnboarding(activePkg, activeAct)) {
-                sensitiveHidden = true;
-            }
+            setupHidden = isCurrentSurfaceOnboarding(activePkg, activeAct);
             assistantForegroundHidden = isFullScreenAssistantSurface(activePkg);
             if (rootView == null
-                && !sensitiveHidden
+                && !isSensitiveHidden()
                 && (!assistantForegroundHidden || pendingExpand != null || controlActive || isVoiceSessionActive())) {
                 ensureWindowAttached(pendingExpand != null);
             } else {
@@ -1768,10 +1782,9 @@ public final class AlphaFloatingOverlayController implements
             foregroundConfirmed = false;
             if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
                 detachWindow();
-                ensureWindowAttached();
-            } else {
-                applyVisibilityState();
             }
+            if (fallbackServiceHost != null) refreshFallbackSurface();
+            else applyVisibilityState();
         });
     }
 
@@ -1821,11 +1834,10 @@ public final class AlphaFloatingOverlayController implements
             chatClient.setForegroundAppMode(nextAppMode.wireName());
             boolean ownerSheet = mode == Mode.SHEET && coreAssistVisit != null
                 && coreAssistVisit.currentLocalAssistant(effectivePkg);
-            boolean shouldHide = protectedWindow
-                || isCurrentSurfaceOnboarding(effectivePkg, effectiveAct)
-                || (hiddenAmbient && !ownerSheet);
             protectedForeground = protectedWindow;
-            sensitiveHidden = shouldHide;
+            sensitiveHidden = protectedWindow || (hiddenAmbient && !ownerSheet);
+            setupHidden = isCurrentSurfaceOnboarding(effectivePkg, effectiveAct);
+            boolean shouldHide = isSensitiveHidden();
             assistantForegroundHidden = assistantHidden;
             if (recentsOrSysUi) {
                 cancelPendingPlacementSettle();
@@ -3160,7 +3172,7 @@ public final class AlphaFloatingOverlayController implements
     private void deliverAmbientVoice(String transcript, boolean draftOnly) {
         voiceTranscribing = false;
         voicePartialText = "";
-        if (sensitiveHidden || isDeviceLocked() || transcript == null || transcript.isBlank()) return;
+        if (isSensitiveHidden() || isDeviceLocked() || transcript == null || transcript.isBlank()) return;
         if (rootView == null) ensureWindowAttached(true);
         if (rootView == null || inputField == null) {
             expandFromAssist(transcript, PillAction.OPEN, null);
@@ -3236,7 +3248,7 @@ public final class AlphaFloatingOverlayController implements
 
     private boolean currentLeaseSource(Object presentation, AlphaOverlayChatClient.ScreenSnapshot source) {
         return presentation != null && presentation == sheetPresentation && source != null && source == capturedScreen
-            && source.canShare() && seeScreenEnabled && !keyguardHidden && !sensitiveHidden && !isDeviceLocked();
+            && source.canShare() && seeScreenEnabled && !keyguardHidden && !isSensitiveHidden() && !isDeviceLocked();
     }
 
     private void clearLeasePrompt() {
@@ -7096,7 +7108,7 @@ public final class AlphaFloatingOverlayController implements
         var sheet = visit.sheet();
         var assist = visit.assist();
         return mode == Mode.SHEET && !turnInFlight && !pendingScreenReviewRequiresCoreVisit && screenFocusYield == null
-            && pendingLease == null && !keyguardHidden && !sensitiveHidden && !isDeviceLocked()
+            && pendingLease == null && !keyguardHidden && !isSensitiveHidden() && !isDeviceLocked()
             && visit.presentation() != null && visit.presentation() == sheetPresentation
             && assist == coreAssistVisit && (assist == null || assist.open()) && sheet == sheetCard && composer == inputField
             && shownOnSheet(sheet) && composer.isEnabled()
@@ -7128,7 +7140,7 @@ public final class AlphaFloatingOverlayController implements
             || "What controls are on the Ask Alpha sheet".equalsIgnoreCase(request);
         if (!hide && !read) return false;
         if (mode != Mode.SHEET || pendingScreenReview != null || screenFocusYield != null || keyguardHidden
-            || sensitiveHidden || isDeviceLocked() || !shownOnSheet(inputField)) return true;
+            || isSensitiveHidden() || isDeviceLocked() || !shownOnSheet(inputField)) return true;
         if (hide) {
             if (shownOnSheet(hideSheetControl) && hideSheetControl.isEnabled()) {
                 inputField.setText("");
@@ -8591,7 +8603,7 @@ public final class AlphaFloatingOverlayController implements
     private boolean hidesAmbientPill(Mode candidate) {
         return shouldHideAmbientPillForSurface(
             isOverlayWindowReady() && !keyguardHidden,
-            sensitiveHidden,
+            isSensitiveHidden(),
             isAssistantSurfaceActive(),
             controlActive,
             isVoiceSessionActive(),
@@ -8601,7 +8613,7 @@ public final class AlphaFloatingOverlayController implements
 
     private boolean isWindowHiddenPassThrough() {
         return keyguardHidden
-            || sensitiveHidden
+            || isSensitiveHidden()
             || systemOverlayHidden
             || (isAssistantSurfaceActive() && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
             || (foregroundAppMode == AppMode.CAMERA && mode == Mode.PILL && !controlActive && !isVoiceSessionActive())
@@ -8617,7 +8629,7 @@ public final class AlphaFloatingOverlayController implements
     private void applyVisibilityState(boolean showKeyboard) {
         if (rootView == null) return;
         keyguardHidden = isDeviceLocked();
-        if (keyguardHidden || sensitiveHidden) clearLeasePrompt();
+        if (keyguardHidden || isSensitiveHidden()) clearLeasePrompt();
         if (keyguardHidden) {
             stopVoiceForProtectedOrLockedState();
             if (mode == Mode.SHEET) {
@@ -8888,6 +8900,7 @@ public final class AlphaFloatingOverlayController implements
         if (isOnboardingOrSetupSurface(packageName, activityName)) return true;
         String pkg = packageName == null ? "" : packageName.trim().toLowerCase(Locale.ROOT);
         String act = activityName == null ? "" : activityName.trim().toLowerCase(Locale.ROOT);
+        if (!foregroundConfirmed) return queryOobeIncomplete(appContext);
         if (pkg.isEmpty() || (NATIVE_SETTINGS_PACKAGE.equals(pkg) && !act.endsWith("alphasettingshubactivity"))) {
             return isOnboardingOrSetupSurface(packageName, activityName, false, queryOobeIncomplete(appContext));
         }
@@ -8943,6 +8956,7 @@ public final class AlphaFloatingOverlayController implements
         try {
             appContext.getContentResolver().registerContentObserver(ACTIVE_THEME_URI, false, themeObserver);
             themeObserverRegistered = true;
+            appContext.getContentResolver().registerContentObserver(OOBE_STATUS_URI, false, setupObserver);
         } catch (RuntimeException ignored) {
         }
     }
