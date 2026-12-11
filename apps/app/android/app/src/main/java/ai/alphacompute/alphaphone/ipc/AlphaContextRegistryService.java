@@ -34,7 +34,7 @@ public final class AlphaContextRegistryService extends Service {
         long expiresAt
     ) {
         boolean expired(long now) {
-            return now >= expiresAt;
+            return now < updatedAt || now >= expiresAt;
         }
 
         String toWireJson() {
@@ -133,7 +133,6 @@ public final class AlphaContextRegistryService extends Service {
                 now,
                 now + clampedLease
             );
-            String wire;
             boolean notifyOverlay;
             boolean stateChanged;
             synchronized (STATE_LOCK) {
@@ -143,6 +142,7 @@ public final class AlphaContextRegistryService extends Service {
                 stateChanged = previous == null
                     || !previous.packageName().equals(next.packageName())
                     || !previous.view().equals(next.view())
+                    || previous.sensitive() != next.sensitive()
                     || !previous.route().equals(next.route())
                     || !previous.snapshotJson().equals(next.snapshotJson());
                 currentContext = next;
@@ -151,12 +151,11 @@ public final class AlphaContextRegistryService extends Service {
                 foregroundRegisteredUpdatedAt = now;
                 boolean isAssistant = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(callingPkg);
                 notifyOverlay = wasAssistant != isAssistant;
-                wire = next.toWireJson();
             }
             if (stateChanged) {
                 notifyContextChangeWaiters();
             }
-            broadcastContext(wire);
+            broadcastContext();
             if (notifyOverlay) {
                 notifyForegroundAppBarChanged();
             }
@@ -184,7 +183,7 @@ public final class AlphaContextRegistryService extends Service {
             }
             if (changed) {
                 notifyContextChangeWaiters();
-                broadcastContext(null);
+                broadcastContext();
                 if (notifyOverlay) {
                     notifyForegroundAppBarChanged();
                 }
@@ -416,17 +415,25 @@ public final class AlphaContextRegistryService extends Service {
 
     /** Clears any context owned by {@code packageName} when that process exits or unbinds and notifies observers. */
     public static void clearForPackage(String packageName) {
-        if (packageName == null || packageName.isEmpty()) return;
+        if (packageName != null && !packageName.isEmpty()) clearMatching(packageName);
+    }
+
+    /** A screen snapshot or remembered foreground package belongs only to its publishing resident. */
+    public static void clearResident() {
+        clearMatching(null);
+    }
+
+    private static void clearMatching(String packageName) {
         boolean changed = false;
         boolean notifyOverlay = false;
         synchronized (STATE_LOCK) {
             ActiveContext existing = currentContext;
-            if (existing != null && packageName.equals(existing.packageName())) {
+            if (existing != null && (packageName == null || packageName.equals(existing.packageName()))) {
                 notifyOverlay = AlphaFloatingOverlayController.NATIVE_ASSISTANT_PACKAGE.equals(existing.packageName());
                 currentContext = null;
                 changed = true;
             }
-            if (packageName.equals(foregroundRegisteredPackage)) {
+            if (packageName == null || packageName.equals(foregroundRegisteredPackage)) {
                 foregroundRegisteredPackage = "";
                 foregroundRegisteredView = "";
                 foregroundRegisteredUpdatedAt = 0L;
@@ -436,7 +443,7 @@ public final class AlphaContextRegistryService extends Service {
             notifyContextChangeWaiters();
             AlphaContextRegistryService instance = liveInstance;
             if (instance != null) {
-                instance.broadcastContext(null);
+                instance.broadcastContext();
                 if (notifyOverlay) {
                     instance.notifyForegroundAppBarChanged();
                 }
@@ -486,7 +493,10 @@ public final class AlphaContextRegistryService extends Service {
         clearForPackage(packageName);
     }
 
-    private void broadcastContext(String activeJson) {
+    // Binder callers run concurrently. Serialize RemoteCallbackList broadcasts and take
+    // the latest snapshot here so a delayed publication cannot follow its own clear.
+    private synchronized void broadcastContext() {
+        String activeJson = currentActiveContextJson();
         int count = observers.beginBroadcast();
         try {
             for (int index = 0; index < count; index++) {

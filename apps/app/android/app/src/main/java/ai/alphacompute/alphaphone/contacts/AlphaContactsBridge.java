@@ -32,6 +32,7 @@ import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.json.JSONArray;
@@ -108,10 +109,11 @@ public final class AlphaContactsBridge {
     }
 
     private static final Object SINGLETON_LOCK = new Object();
-    private static AlphaContactsBridge sharedInstance;
+    private static volatile AlphaContactsBridge sharedInstance;
 
     private final ContactsBackend backend;
-    private final SecureRandom secureRandom;
+    private final SecureRandom secureRandom = new SecureRandom();
+    private final BooleanSupplier current;
     private final Object lifecycleLock = new Object();
     private volatile boolean active;
     private volatile int listeningPort;
@@ -119,30 +121,35 @@ public final class AlphaContactsBridge {
     private ServerSocket listenerSocket;
     private ThreadPoolExecutor pool;
 
-    /** Returns the process-wide Contacts bridge instance (initially stopped). */
-    public static AlphaContactsBridge shared(Context context) {
-        Objects.requireNonNull(context, "context");
+    /** One listener and bearer per resident launch, including recovery of the same owner. */
+    public static boolean injectEnvironment(Context context, Map<String, String> env, BooleanSupplier current) {
+        env.remove(ENV_BRIDGE_URL);
+        env.remove(ENV_BRIDGE_TOKEN);
         synchronized (SINGLETON_LOCK) {
-            if (sharedInstance == null) {
-                sharedInstance = new AlphaContactsBridge(
-                    new AndroidContactsBackend(context.getApplicationContext()),
-                    new SecureRandom()
-                );
+            if (!current.getAsBoolean()) return false;
+            stopIfRunning();
+            try {
+                sharedInstance = new AlphaContactsBridge(new AndroidContactsBackend(context.getApplicationContext()), current);
+                Session session = sharedInstance.startSession();
+                if (!current.getAsBoolean()) {
+                    stopIfRunning();
+                    return false;
+                }
+                env.put(ENV_BRIDGE_URL, session.baseUrl());
+                env.put(ENV_BRIDGE_TOKEN, session.bearerToken());
+                return true;
+            } catch (IOException | RuntimeException unavailable) {
+                stopIfRunning();
+                return false;
             }
-            return sharedInstance;
         }
     }
 
-    /** Starts the shared Contacts bridge if needed and writes its URL and Bearer token into {@code env}. */
-    public static boolean injectEnvironment(Context context, Map<String, String> env) {
-        if (context == null || env == null) return false;
-        try {
-            Session session = shared(context).startSession();
-            env.put(ENV_BRIDGE_URL, session.baseUrl());
-            env.put(ENV_BRIDGE_TOKEN, session.bearerToken());
-            return true;
-        } catch (IOException | RuntimeException unavailable) {
-            return false;
+    public static void retireIfStale() {
+        AlphaContactsBridge observed = sharedInstance;
+        if (observed == null || observed.current.getAsBoolean()) return;
+        synchronized (SINGLETON_LOCK) {
+            if (observed == sharedInstance) stopIfRunning();
         }
     }
 
@@ -160,12 +167,12 @@ public final class AlphaContactsBridge {
 
     /** Creates an isolated bridge over {@code backend} (default stopped). */
     public AlphaContactsBridge(ContactsBackend backend) {
-        this(backend, new SecureRandom());
+        this(backend, () -> true);
     }
 
-    AlphaContactsBridge(ContactsBackend backend, SecureRandom secureRandom) {
+    AlphaContactsBridge(ContactsBackend backend, BooleanSupplier current) {
         this.backend = Objects.requireNonNull(backend, "backend");
-        this.secureRandom = Objects.requireNonNull(secureRandom, "secureRandom");
+        this.current = Objects.requireNonNull(current, "current");
     }
 
     /** Starts listening on {@code 127.0.0.1} (ephemeral port) and returns an atomic {@link Session}. */
@@ -374,7 +381,13 @@ public final class AlphaContactsBridge {
             return Reply.fail(400, "Bad Request", "BAD_REQUEST", "Invalid request path");
         }
         Map<String, String> query = parseQueryParams(rawQuery);
-        return dispatch(rawPath, query);
+        if (!active || !current.getAsBoolean()) return retired();
+        Reply result = dispatch(rawPath, query);
+        return active && current.getAsBoolean() ? result : retired();
+    }
+
+    private static Reply retired() {
+        return Reply.fail(401, "Unauthorized", "SESSION_RETIRED", "Contacts session retired");
     }
 
     private Reply dispatch(String path, Map<String, String> query) {

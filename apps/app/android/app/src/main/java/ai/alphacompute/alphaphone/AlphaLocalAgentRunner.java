@@ -1,7 +1,6 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"
 package ai.alphacompute.alphaphone;
 
-import ai.alphacompute.alphaphone.contacts.AlphaContactsBridge;
 import ai.alphacompute.alphaphone.runtime.RuntimeUpdatePause;
 import ai.eliza.os.agent.AgentChannel;
 import ai.eliza.os.agent.AgentConfig;
@@ -454,10 +453,10 @@ public final class AlphaLocalAgentRunner {
       Files.deleteIfExists(socketPath);
 
       if (!Objects.equals(consent, AlphaAgentService.kept(appContext, owner))) consent = null;
-      // The Signal module reads launch.environment. Mint on the serial worker, never in
-      // lastEnvironment, so crash recovery cannot inherit a retired launch's bearer.
+      // Native providers read launch.environment. Mint on the serial worker, never in
+      // lastEnvironment, so crash recovery cannot inherit a retired launch's bearers.
       var launchEnvironment = new LinkedHashMap<>(environment);
-      AlphaAgentService.injectSignal(appContext, launchEnvironment, owner, () -> status.epoch() == epoch && matchesOwner(owner));
+      AlphaAgentService.injectResidentBridges(appContext, launchEnvironment, owner, () -> status.epoch() == epoch && matchesOwner(owner));
       String launchJson = buildLocalLaunchDocument(prepared.workflowWorker(), launchEnvironment, consent, directLlm,
         AlphaAgentCredentials.localAccount(appContext, owner));
       Path launchFile = writePrivateFile(directories.runtime(), LAUNCH_FILE_NAME, launchJson);
@@ -492,10 +491,6 @@ public final class AlphaLocalAgentRunner {
             procEnv.put(entry.getKey(), entry.getValue());
           }
         }
-      }
-      if (!procEnv.containsKey(AlphaContactsBridge.ENV_BRIDGE_URL)
-          || !procEnv.containsKey(AlphaContactsBridge.ENV_BRIDGE_TOKEN)) {
-        AlphaContactsBridge.injectEnvironment(appContext, procEnv);
       }
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 

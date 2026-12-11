@@ -3,7 +3,6 @@ package ai.alphacompute.alphaphone.contacts;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
-import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import android.Manifest;
@@ -24,6 +23,8 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
@@ -263,7 +264,7 @@ public final class AlphaContactsBridgeTest {
     @Test
     public void androidBackendFailsClosedWithoutReadContactsPermissionAndInjectsEnv() throws Exception {
         Map<String, String> env = new LinkedHashMap<>();
-        assertTrue(AlphaContactsBridge.injectEnvironment(app, env));
+        assertTrue(AlphaContactsBridge.injectEnvironment(app, env, () -> true));
         String url = env.get(AlphaContactsBridge.ENV_BRIDGE_URL);
         String token = env.get(AlphaContactsBridge.ENV_BRIDGE_TOKEN);
         assertNotNull(url);
@@ -281,9 +282,28 @@ public final class AlphaContactsBridgeTest {
         assertEquals(403, search.status());
         assertEquals("PERMISSION_DENIED", search.json().getString("code"));
 
-        AlphaContactsBridge.stopIfRunning();
-        assertNull(AlphaContactsBridge.shared(app).bearerToken());
-        assertFalse(AlphaContactsBridge.shared(app).isRunning());
+        var live = new AtomicBoolean(true);
+        assertTrue(AlphaContactsBridge.injectEnvironment(app, env, live::get));
+        assertFalse(token.equals(env.get(AlphaContactsBridge.ENV_BRIDGE_TOKEN)));
+        live.set(false);
+        AlphaContactsBridge.retireIfStale();
+        assertFalse(AlphaContactsBridge.injectEnvironment(app, env, live::get));
+        assertTrue(env.isEmpty());
+    }
+
+    @Test
+    public void retiredLaunchCannotReadOrReceiveContactResults() throws Exception {
+        var backend = new FakeContactsBackend();
+        var checks = new AtomicInteger();
+        bridge = new AlphaContactsBridge(backend, () -> checks.incrementAndGet() == 1);
+        var session = bridge.startSession();
+        var late = sendGet(session, "/search?q=Shaw");
+        assertEquals("Shaw", backend.lastQuery);
+        assertEquals(401, late.status());
+        assertEquals("SESSION_RETIRED", late.json().getString("code"));
+        assertFalse(late.json().has("contacts"));
+        assertEquals(401, sendGet(session, "/search?q=Other").status());
+        assertEquals("Shaw", backend.lastQuery);
     }
 
     @Test
@@ -294,7 +314,7 @@ public final class AlphaContactsBridgeTest {
         Shadows.shadowOf(app).grantPermissions(Manifest.permission.READ_CONTACTS);
 
         Map<String, String> env = new LinkedHashMap<>();
-        assertTrue(AlphaContactsBridge.injectEnvironment(app, env));
+        assertTrue(AlphaContactsBridge.injectEnvironment(app, env, () -> true));
         String url = env.get(AlphaContactsBridge.ENV_BRIDGE_URL);
         String token = env.get(AlphaContactsBridge.ENV_BRIDGE_TOKEN);
         assertNotNull(url);

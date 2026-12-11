@@ -388,19 +388,19 @@ public final class AlphaAgentService extends AgentService {
     var owner = AlphaAgentCredentials.cloudOwner(epoch);
     if (owner == null) throw new LaunchRefused("Resident owner unavailable");
     Context app = getApplicationContext();
-    injectSignal(app, variables, owner, () -> AgentService.status(app).optLong("epoch") == epoch);
-    AlphaContactsBridge.injectEnvironment(this, variables);
+    injectResidentBridges(app, variables, owner, () -> AgentService.status(app).optLong("epoch") == epoch);
     String speechName = ensureSpeechHost(this);
     if (speechName != null) {
       variables.put(SPEECH_SOCKET, speechName);
     }
   }
 
-  static void injectSignal(Context app, Map<String, String> variables, AlphaAgentCredentials.Owner owner,
-                           BooleanSupplier currentLaunch) {
-    AlphaSignalBridge.injectEnvironment(app, variables, owner.scope(), () ->
-      currentLaunch.getAsBoolean() && !owner.equals(stoppedOwner) && isForegroundUser(app)
-        && owner.equals(AlphaAgentCredentials.owner(app)));
+  static void injectResidentBridges(Context app, Map<String, String> variables, AlphaAgentCredentials.Owner owner,
+                                    BooleanSupplier currentLaunch) {
+    BooleanSupplier current = () -> currentLaunch.getAsBoolean() && !owner.equals(stoppedOwner) && isForegroundUser(app)
+      && owner.equals(AlphaAgentCredentials.owner(app));
+    AlphaSignalBridge.injectEnvironment(app, variables, owner.scope(), current);
+    AlphaContactsBridge.injectEnvironment(app, variables, current);
   }
 
   private static void launchLocalRunner(Context context, boolean restart) {
@@ -415,7 +415,6 @@ public final class AlphaAgentService extends AgentService {
     AlphaDirectConfigStore.VoiceConfig directVoice = AlphaDirectConfigStore.loadActiveVoice(appContext);
     Map<String, String> secretEnv = new LinkedHashMap<>();
     injectDirectVoiceEnvironment(directVoice, variables, secretEnv);
-    AlphaContactsBridge.injectEnvironment(appContext, variables);
     String launchMode = directLlm != null ? "own-key" : "local";
     variables.put(AI_MODE_ENV, launchMode);
     variables.put(LLM_MODE_ENV, launchMode);

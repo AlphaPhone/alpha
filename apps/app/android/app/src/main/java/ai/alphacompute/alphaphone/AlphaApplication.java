@@ -1,6 +1,8 @@
 // spec/agent/index.md, "Story: Run Alpha's agent on the phone"; spec/app/platform/index.md, "Story: Hear what my agent tells me on my phone"; spec/app/platform/adoption.md, "Background work the earlier Alpha queued under a worker this Alpha does not ship never runs: at every start the phone cancels that work, and only that"; spec/app/shell/index.md, "Phone and Messages exist only on an Alpha image, and Contacts only where that image admits it"
 package ai.alphacompute.alphaphone;
 
+import ai.alphacompute.alphaphone.ipc.AlphaContextRegistryService;
+import ai.alphacompute.alphaphone.linux.AlphaLinuxLoopbackBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaBootReceiver;
 import ai.alphacompute.alphaphone.overlay.AlphaControlRuntimeBridge;
 import ai.alphacompute.alphaphone.overlay.AlphaFloatingOverlayService;
@@ -54,11 +56,16 @@ public final class AlphaApplication extends Application {
   var lastOwner = new AtomicReference<>(widgets == null ? null : AlphaAgentCredentials.owner(this));
   CredentialReader.Listener observed = notice -> {
    boolean changed = notice instanceof Notice.SignedOutNotice || notice instanceof Notice.ExpiredNotice || notice instanceof Notice.Announce;
-   if (main && changed) ai.alphacompute.alphaphone.signal.AlphaSignalBridge.retireIfStale();
+   if (main && changed) {
+    ai.alphacompute.alphaphone.signal.AlphaSignalBridge.retireIfStale();
+    ai.alphacompute.alphaphone.contacts.AlphaContactsBridge.retireIfStale();
+   }
    if (widgets != null && changed) {
     var current = AlphaAgentCredentials.owner(this);
     var previous = lastOwner.getAndSet(current);
     if (current == null || !current.equals(previous)) {
+     AlphaLinuxLoopbackBridge.stopIfRunning();
+     AlphaContextRegistryService.clearResident();
      AlphaControlRuntimeBridge.reconcile(this);
      overlay.onResidentChanged();
      widgets.custodyChanged();
@@ -87,6 +94,7 @@ public final class AlphaApplication extends Application {
    actions.addAction(Intent.ACTION_TIME_CHANGED);
    actions.addAction(Intent.ACTION_USER_PRESENT);
    ContextCompat.registerReceiver(this, userTransitions(() -> {
+    AlphaContextRegistryService.clearResident();
     overlay.onResidentChanged();
     widgets.custodyChanged();
    }, refresh), actions, ContextCompat.RECEIVER_NOT_EXPORTED);
