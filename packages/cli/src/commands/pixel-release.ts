@@ -75,6 +75,7 @@ type BuildReceipt = {
   readonly launcherSha256: string;
   readonly sourceLockSha256: string;
   readonly targetFiles: StoredArtifact;
+  readonly inputDefaultsTargetFilesSha256?: string;
   readonly product: StoredArtifact;
   readonly mapping: PixelReleaseMapping;
   readonly mappingSha256: string;
@@ -490,6 +491,25 @@ export function verifyPixelLauncher(archive: string, expected: string, work: str
   return expected;
 }
 
+/** Binds the installed input defaults checked by launcher-check to the archive admitted for signing. */
+export async function verifyPixelInputPackages(archive: string, out: string) {
+  const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8", maxBuffer: 16 << 20 }).trimEnd().split("\n");
+  if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) {
+    throw new Error("The Pixel target files select a competing first-boot keyboard");
+  }
+  const keyboard = entries.filter(name => /^(?:SYSTEM|SYSTEM_EXT|PRODUCT)\/app\/LatinIME\/LatinIME\.apk$/.test(name));
+  if (keyboard.length !== 1) throw new Error("The Pixel target files require one packaged LatinIME");
+  const gesture = "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk";
+  const props = entries.includes("PRODUCT/etc/build.prop") ? "PRODUCT/etc/build.prop" : "PRODUCT/build.prop";
+  for (const member of [...keyboard, gesture, props]) {
+    if (!entries.includes(member)) throw new Error(`Missing compiled input default ${member}`);
+    const slash = member.indexOf("/");
+    const installed = path.join(out, member.slice(0, slash).toLowerCase(), member.slice(slash + 1));
+    const archived = capture("bash", ["-e", "-o", "pipefail", "-c", 'unzip -p "$1" "$2" | sha256sum', "input-defaults", archive, member], out).split(/\s+/)[0];
+    if (archived !== await digest(installed)) throw new Error(`Packaged input default differs from the inspected product: ${member}`);
+  }
+}
+
 /** Reads the compiled updater resources in the exact target-files archive. */
 async function verifyUpdaterEnrollment(archive: string, work: string, guest: Guest, run: Run) {
   if (guest.purpose === "qualification") {
@@ -625,10 +645,13 @@ async function build(
   const targets = (await readdir(dist)).filter((entry) => /^alpha_stallion_phone-target_files-.+\.zip$/.test(entry));
   if (targets.length !== 1 || targets[0] === undefined) throw new Error("Expected one Pixel production target-files archive");
   const targetFiles = path.join(dist, targets[0]);
+  const productOut = path.join(aospRoot, "out/target/product/stallion");
   runCommand("pnpm", ["--filter", "@repo/app", "aosp", "launcher-check", "--staged", staged, "--apk", effectiveApk, "--aosp-source", aospRoot,
-    "--out", path.join(aospRoot, "out/target/product/stallion"), "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
+    "--out", productOut, "--aapt2", path.join(aospRoot, "out/host/linux-x86/bin/aapt2")], guest.root);
   await verifyUpdaterEnrollment(targetFiles, work, guest, run);
   const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
+  await verifyPixelInputPackages(targetFiles, productOut);
+  const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
   const body: BuildReceipt = {
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildAttempt: run.jobAttempt,
@@ -636,7 +659,7 @@ async function build(
     buildNumber: number, sourceLockSha256: guest.sourceLockSha256, launcherSha256: effectiveLauncherSha256,
     ...(nativeStage === undefined ? {} : { nativeUi: true as const, suiteManifestSha256: nativeStage.suiteManifestSha256 }),
     mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
-    targetFiles: await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`),
+    targetFiles: storedTargets, inputDefaultsTargetFilesSha256: storedTargets.sha256,
     product: await upload(productFile, run.bucket, `${run.prefix}/build/physical-product.json`),
     ...(guest.enrollment === undefined ? {} : { enrollment: {
       qualificationSha256: guest.enrollment.qualificationSha256, receipt: await upload(applied, run.bucket, `${run.prefix}/build/enrollment.json`),

@@ -276,7 +276,8 @@ describe("pixel-native-suite", () => {
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)");
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)");
-    expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/heliboard/heliboard.mk)");
+    expect(suiteMk).not.toContain("heliboard.mk");
+    expect(existsSync(path.join(stagedDir, "alpha-next-suite/heliboard"))).toBe(false);
     expect(suiteMk).toContain("$(call inherit-product, $(alpha_next_suite_dir)/seedvault/seedvault.mk)");
     expect(suiteMk).not.toContain("overlay/config/config.xml");
     expect(existsSync(path.join(stagedDir, "alpha-next-suite/overlay-config/config.xml"))).toBe(false);

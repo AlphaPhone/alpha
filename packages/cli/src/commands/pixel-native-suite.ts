@@ -24,7 +24,6 @@ export const PIXEL_NATIVE_PLATFORM_MODULES = [
   "control-bridge",
   "sandboxed-play",
   "themes",
-  "heliboard",
   "seedvault",
 ] as const;
 
@@ -810,7 +809,6 @@ function writeSuiteMakefile(suiteOut: string, thinApps: readonly ThinSuiteApp[],
     "$(call inherit-product, $(alpha_next_suite_dir)/control-bridge/control-bridge.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/sandboxed-play/sandboxed-play.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/themes/themes.mk)",
-    "$(call inherit-product, $(alpha_next_suite_dir)/heliboard/heliboard.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/seedvault/seedvault.mk)",
     "$(call inherit-product, $(alpha_next_suite_dir)/native-suite/native-suite.mk)",
     "",
@@ -1112,7 +1110,7 @@ export function stagePixelNativeSuite(options: PixelNativeSuiteStageOptions): Pi
     throw new Error("Invalid signerSha256 in release-signer.json");
   }
   const signerSha256 = expectedSigner.toLowerCase();
-  const moduleProblems = (["control-bridge", "sandboxed-play", "heliboard", "seedvault"] as const)
+  const moduleProblems = (["control-bridge", "sandboxed-play", "seedvault"] as const)
     .flatMap((module) => checkPlatformModule(module, path.join(options.repoRoot, "apps/app/aosp", module), signerSha256).problems);
   if (moduleProblems.length > 0) throw new Error(`Refusing Pixel platform modules: ${moduleProblems.join("; ")}`);
   const { active: thinApps, skippedIds } = readThinSuiteApps(options.repoRoot);
