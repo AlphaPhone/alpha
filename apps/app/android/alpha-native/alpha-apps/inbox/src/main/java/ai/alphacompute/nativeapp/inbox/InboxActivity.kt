@@ -118,7 +118,6 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                     },
                     onOpenSettings = ::openAlphaSettings,
                     onOpenLink = ::openExternalLink,
-                    onOpenMailto = ::openMailtoLink,
                     onAskAlphaAboutMessage = { summary ->
                         val sender = MailTextUtils.senderDisplayName(summary.from)
                         AlphaCrossAppIntents.launchAskAlpha(
@@ -243,12 +242,6 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     private fun openExternalLink(url: String) {
         val safeUrl = InboxRichBodyParser.sanitizeLinkHref(url) ?: return
         val uri = runCatching { Uri.parse(safeUrl) }.getOrNull() ?: return
-        val scheme = uri.scheme?.lowercase() ?: return
-        if (scheme == "mailto") {
-            openMailtoLink(safeUrl)
-            return
-        }
-        if ((scheme != "https" && scheme != "http") || uri.host.isNullOrBlank()) return
         val nativeBrowser = Intent(Intent.ACTION_VIEW, uri).apply {
             setPackage(NATIVE_BROWSER_PACKAGE)
             addCategory(Intent.CATEGORY_BROWSABLE)
@@ -260,12 +253,6 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { startActivity(fallback) }
-    }
-
-    private fun openMailtoLink(url: String) {
-        MailtoIntentParser.parse(url)?.let { draft ->
-            store.openCompose(draft)
-        }
     }
 
     private fun openAlphaSettings() {

@@ -55,7 +55,8 @@ object InboxRichBodyParser {
         RegexOption.IGNORE_CASE,
     )
     private val hiddenStyleRegex = Regex("""(?i)\b(?:display\s*:\s*none|visibility\s*:\s*hidden)\b""")
-    private val tinyDimStyleRegex = Regex("""(?i)\b(?:width|height)\s*:\s*(?:0|1)(?:\.0+)?\s*(?:px)?(?:\s*;|\s*$)""")
+    private val tinyDimStyleRegex = Regex("""(?i)(?:^|;)\s*(?:width|height)\s*:\s*(?:0|1)(?:\.0+)?\s*(?:px)?(?:\s*;|\s*$)""")
+    private val linkTextHostRegex = Regex("""(?i)(?:[a-z][a-z0-9+.-]*://)?(?:[^\s/@]+@)?((?:[a-z0-9-]+\.)+[a-z]{2,})\b""")
     private val multiSpaceRegex = Regex("""[ \t\r\f]+""")
 
     private enum class BlockKind {
@@ -254,13 +255,19 @@ object InboxRichBodyParser {
         if (trimmed.isEmpty() || trimmed.length > 4_096) return null
         if (trimmed.any { it.isISOControl() }) return null
         val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
-        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
-        return when (scheme) {
-            "https", "http" -> if (!uri.host.isNullOrBlank()) trimmed else null
-            "mailto" -> if (!uri.schemeSpecificPart.isNullOrBlank()) trimmed else null
-            else -> null
-        }
+        val secure = "https".equals(uri.scheme, ignoreCase = true) &&
+            !uri.host.isNullOrBlank() &&
+            uri.rawUserInfo == null
+        return if (secure) trimmed else null
     }
+
+    fun linkTextNamesOtherDestination(linkText: String, href: String): Boolean {
+        val hrefHost = runCatching { URI(href).host }.getOrNull() ?: return false
+        val named = linkTextHostRegex.find(linkText)?.groupValues?.get(1) ?: return false
+        return comparableHost(named) != comparableHost(hrefHost)
+    }
+
+    private fun comparableHost(host: String): String = host.lowercase(Locale.ROOT).trimEnd('.').removePrefix("www.")
 
     private fun normalizeSpans(raw: List<MailInlineSpan>): List<MailInlineSpan> {
         if (raw.isEmpty()) return emptyList()

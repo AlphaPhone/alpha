@@ -17,6 +17,7 @@ import javax.net.ssl.HttpsURLConnection
 
 class InboxHtmlAndAvatarTest {
 
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
     fun richBodyParserPreservesDocumentOrderFormattingLinksAndStripsUnsafeTags() {
         val raw = """
@@ -82,6 +83,7 @@ class InboxHtmlAndAvatarTest {
         assertFalse(allText.contains("evilHead"))
     }
 
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
     fun richBodyParserExtractsInlineDataAndSafeHttpsImagesInFlowAndDropsTrackers() {
         val inlineBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB"
@@ -96,14 +98,16 @@ class InboxHtmlAndAvatarTest {
               <img src="http://insecure.example.com/a.jpg" alt="Insecure" />
               <img src="https://127.0.0.1/private.png" alt="Local" />
               <img src="https://192.168.1.5/lan.png" alt="Lan" />
+              <img src="https://cdn.example.com/hidden.gif" style="height:1px;" />
+              <img src="https://cdn.example.com/logo.png" alt="Logo" style="border-width:0; line-height:1; min-height:0; display:block" />
               <p>After image</p>
             </div>
         """.trimIndent()
 
         val parsed = requireNotNull(InboxRichBodyParser.parse(raw))
         assertEquals(1, parsed.inlineDataImageCount)
-        assertEquals(1, parsed.remoteImageCount)
-        assertEquals(5, parsed.blocks.size)
+        assertEquals(2, parsed.remoteImageCount)
+        assertEquals(6, parsed.blocks.size)
         assertTrue(parsed.blocks[0] is MailRichBlock.Paragraph)
         val dataImg = parsed.blocks[1] as MailRichBlock.InlineImage
         val dataSrc = dataImg.source as MailImageSource.DataUri
@@ -116,9 +120,12 @@ class InboxHtmlAndAvatarTest {
         val remoteSrc = remoteImg.source as MailImageSource.RemoteHttps
         assertEquals("https://cdn.example.com/hero.jpg?w=600", remoteSrc.url)
         assertEquals("Hero Banner", remoteImg.altText)
-        assertTrue(parsed.blocks[4] is MailRichBlock.Paragraph)
+        val styledImg = parsed.blocks[4] as MailRichBlock.InlineImage
+        assertEquals("https://cdn.example.com/logo.png", (styledImg.source as MailImageSource.RemoteHttps).url)
+        assertTrue(parsed.blocks[5] is MailRichBlock.Paragraph)
     }
 
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
     fun richBodyParserEnforcesSizeCapAndValidatesLinkSchemes() {
         assertNull(InboxRichBodyParser.parse(""))
@@ -130,19 +137,21 @@ class InboxHtmlAndAvatarTest {
             "https://example.com/path?a=1",
             InboxRichBodyParser.sanitizeLinkHref("https://example.com/path?a=1"),
         )
-        assertEquals(
-            "http://example.com",
-            InboxRichBodyParser.sanitizeLinkHref("http://example.com"),
-        )
-        assertEquals(
-            "mailto:team@example.com?subject=Hi",
-            InboxRichBodyParser.sanitizeLinkHref("mailto:team@example.com?subject=Hi"),
-        )
+        assertNull(InboxRichBodyParser.sanitizeLinkHref("http://example.com"))
+        assertNull(InboxRichBodyParser.sanitizeLinkHref("mailto:team@example.com?subject=Hi"))
+        assertNull(InboxRichBodyParser.sanitizeLinkHref("https://user:secret@example.com/"))
+        assertNull(InboxRichBodyParser.sanitizeLinkHref("https://bank.example@evil.example/"))
+        assertNull(InboxRichBodyParser.sanitizeLinkHref("https:///no-host"))
         assertNull(InboxRichBodyParser.sanitizeLinkHref("javascript:alert(1)"))
         assertNull(InboxRichBodyParser.sanitizeLinkHref("file:///etc/passwd"))
         assertNull(InboxRichBodyParser.sanitizeLinkHref("content://media/external/images/media/1"))
         assertNull(InboxRichBodyParser.sanitizeLinkHref("data:text/html,<script>x</script>"))
         assertNull(InboxRichBodyParser.sanitizeLinkHref("intent://scan/#Intent;end"))
+
+        assertTrue(InboxRichBodyParser.linkTextNamesOtherDestination("www.bank.example", "https://evil.example/login"))
+        assertTrue(InboxRichBodyParser.linkTextNamesOtherDestination("Sign in at https://bank.example", "https://evil.example/"))
+        assertFalse(InboxRichBodyParser.linkTextNamesOtherDestination("www.bank.example/login", "https://bank.example/login"))
+        assertFalse(InboxRichBodyParser.linkTextNamesOtherDestination("Read the release notes", "https://evil.example/"))
     }
 
     @Test
@@ -216,6 +225,7 @@ class InboxHtmlAndAvatarTest {
         assertEquals("<p>Paid</p>", wrappedThreadFallback.single().bodyHtml)
     }
 
+    // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
     fun remoteImageFetchRefusesPrivatePeersPrivateRedirectsAndSvg() {
         val opened = mutableListOf<String>()
@@ -236,8 +246,7 @@ class InboxHtmlAndAvatarTest {
         assertFalse(opened.any { it.contains("10.0.0.5") })
 
         val image = requireNotNull(fetcher.fetch("https://cdn.example.com/a.png"))
-        assertEquals("image/png", image.mimeType)
-        assertTrue(image.bytes.contentEquals(png))
+        assertTrue(image.contentEquals(png))
     }
 
     private class FakeImageConnection(

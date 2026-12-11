@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.MailOutline
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -97,7 +98,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.LinkAnnotation
-import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
@@ -139,7 +139,6 @@ internal fun InboxScreen(
     onConnectGoogle: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenLink: (String) -> Unit,
-    onOpenMailto: (String) -> Unit,
     onAskAlphaAboutMessage: (MailSummary) -> Unit,
     onClearNotice: () -> Unit,
 ) {
@@ -178,7 +177,6 @@ internal fun InboxScreen(
                 onMarkUnread = onMarkUnread,
                 onShowImages = onShowImages,
                 onOpenLink = onOpenLink,
-                onOpenMailto = onOpenMailto,
                 onRetryLoad = { uiState.selectedMessageId?.let(onOpenMessage) },
             )
         }
@@ -758,7 +756,6 @@ private fun InboxMessageViewer(
     onMarkUnread: (String) -> Unit,
     onShowImages: (String) -> Unit,
     onOpenLink: (String) -> Unit,
-    onOpenMailto: (String) -> Unit,
     onRetryLoad: () -> Unit,
 ) {
     val activeSummary = uiState.threadMessages.lastOrNull()?.summary
@@ -889,7 +886,6 @@ private fun InboxMessageViewer(
                         remoteImageLoader = remoteImageLoader,
                         onShowImages = { onShowImages(msg.summary.id) },
                         onOpenLink = onOpenLink,
-                        onOpenMailto = onOpenMailto,
                     )
                 }
                 if (uiState.threadMessages.isEmpty() && activeSummary != null) {
@@ -1034,7 +1030,6 @@ private fun MessageBodySection(
     remoteImageLoader: InboxRemoteImageLoader,
     onShowImages: () -> Unit,
     onOpenLink: (String) -> Unit,
-    onOpenMailto: (String) -> Unit,
 ) {
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val parsedRich = remember(msg.bodyHtml) {
@@ -1069,7 +1064,6 @@ private fun MessageBodySection(
                 remoteImageLoader = remoteImageLoader,
                 onShowImages = onShowImages,
                 onOpenLink = onOpenLink,
-                onOpenMailto = onOpenMailto,
             )
         } else {
             Text(
@@ -1181,19 +1175,20 @@ private fun RichEmailBlocksView(
     remoteImageLoader: InboxRemoteImageLoader,
     onShowImages: () -> Unit,
     onOpenLink: (String) -> Unit,
-    onOpenMailto: (String) -> Unit,
 ) {
     val linkColor = if (darkTheme) Color(0xFF8A93FF) else AlphaBrandBlue
     val codeBackground = if (darkTheme) Color(0xFF16161B) else Color(0xFFF1F1F5)
-    val linkListener = remember(onOpenLink, onOpenMailto) {
-        LinkInteractionListener { annotation ->
-            val url = (annotation as? LinkAnnotation.Url)?.url ?: return@LinkInteractionListener
-            if (url.startsWith("mailto:", ignoreCase = true)) {
-                onOpenMailto(url)
-            } else {
-                onOpenLink(url)
-            }
-        }
+    var reviewedLink by remember(blocks) { mutableStateOf<MailLinkReview?>(null) }
+    val onReviewLink = remember<(MailLinkReview) -> Unit> { { link -> reviewedLink = link } }
+    reviewedLink?.let { link ->
+        LinkReviewDialog(
+            link = link,
+            onOpen = {
+                reviewedLink = null
+                onOpenLink(link.url)
+            },
+            onDismiss = { reviewedLink = null },
+        )
     }
 
     Column(
@@ -1203,8 +1198,8 @@ private fun RichEmailBlocksView(
         blocks.forEach { block ->
             when (block) {
                 is MailRichBlock.Heading -> {
-                    val annotated = remember(block.spans, linkColor, codeBackground, linkListener) {
-                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, linkListener)
+                    val annotated = remember(block.spans, linkColor, codeBackground, onReviewLink) {
+                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, onReviewLink)
                     }
                     val style = when (block.level) {
                         1 -> MaterialTheme.typography.titleLarge
@@ -1219,8 +1214,8 @@ private fun RichEmailBlocksView(
                     )
                 }
                 is MailRichBlock.Paragraph -> {
-                    val annotated = remember(block.spans, linkColor, codeBackground, linkListener) {
-                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, linkListener)
+                    val annotated = remember(block.spans, linkColor, codeBackground, onReviewLink) {
+                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, onReviewLink)
                     }
                     Text(
                         text = annotated,
@@ -1230,8 +1225,8 @@ private fun RichEmailBlocksView(
                     )
                 }
                 is MailRichBlock.Bullet -> {
-                    val annotated = remember(block.spans, linkColor, codeBackground, linkListener) {
-                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, linkListener)
+                    val annotated = remember(block.spans, linkColor, codeBackground, onReviewLink) {
+                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, onReviewLink)
                     }
                     Row(
                         modifier = Modifier
@@ -1255,8 +1250,8 @@ private fun RichEmailBlocksView(
                     }
                 }
                 is MailRichBlock.Quote -> {
-                    val annotated = remember(block.spans, linkColor, codeBackground, linkListener) {
-                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, linkListener)
+                    val annotated = remember(block.spans, linkColor, codeBackground, onReviewLink) {
+                        buildRichAnnotatedString(block.spans, linkColor, codeBackground, onReviewLink)
                     }
                     Row(
                         modifier = Modifier
@@ -1299,13 +1294,42 @@ private fun RichEmailBlocksView(
     }
 }
 
+private data class MailLinkReview(val url: String, val textNamesOtherDestination: Boolean)
+
+@Composable
+private fun LinkReviewDialog(
+    link: MailLinkReview,
+    onOpen: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Open link?") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(link.url, style = MaterialTheme.typography.bodyMedium)
+                if (link.textNamesOtherDestination) {
+                    Text(
+                        "The link's text names a different destination.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onOpen) { Text("Open") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+    )
+}
+
 private fun buildRichAnnotatedString(
     spans: List<MailInlineSpan>,
     linkColor: Color,
     codeBackground: Color,
-    linkListener: LinkInteractionListener,
+    onReviewLink: (MailLinkReview) -> Unit,
 ): AnnotatedString = buildAnnotatedString {
-    for (span in spans) {
+    var openLinkUrl: String? = null
+    for ((index, span) in spans.withIndex()) {
         val style = SpanStyle(
             fontWeight = if (span.bold) FontWeight.SemiBold else null,
             fontStyle = if (span.italic) FontStyle.Italic else null,
@@ -1314,26 +1338,30 @@ private fun buildRichAnnotatedString(
             background = if (span.code) codeBackground else Color.Unspecified,
         )
         val linkUrl = span.linkUrl
-        if (linkUrl != null) {
-            val linkAnnotation = LinkAnnotation.Url(
-                url = linkUrl,
-                styles = TextLinkStyles(
-                    style = style.copy(
-                        color = linkColor,
-                        textDecoration = TextDecoration.Underline,
-                    ),
-                ),
-                linkInteractionListener = linkListener,
-            )
-            pushLink(linkAnnotation)
-            append(span.text)
+        if (openLinkUrl != null && openLinkUrl != linkUrl) {
             pop()
-        } else {
-            pushStyle(style)
-            append(span.text)
-            pop()
+            openLinkUrl = null
         }
+        if (linkUrl != null && openLinkUrl == null) {
+            val linkText = spans.drop(index).takeWhile { it.linkUrl == linkUrl }.joinToString("") { it.text }
+            val review = MailLinkReview(
+                url = linkUrl,
+                textNamesOtherDestination = InboxRichBodyParser.linkTextNamesOtherDestination(linkText, linkUrl),
+            )
+            pushLink(
+                LinkAnnotation.Clickable(
+                    tag = linkUrl,
+                    styles = TextLinkStyles(style = SpanStyle(color = linkColor, textDecoration = TextDecoration.Underline)),
+                    linkInteractionListener = { onReviewLink(review) },
+                ),
+            )
+            openLinkUrl = linkUrl
+        }
+        pushStyle(style)
+        append(span.text)
+        pop()
     }
+    if (openLinkUrl != null) pop()
 }
 
 @Composable

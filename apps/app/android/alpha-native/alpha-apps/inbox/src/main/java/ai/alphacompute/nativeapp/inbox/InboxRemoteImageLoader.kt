@@ -35,7 +35,7 @@ internal class InboxRemoteImageLoader(
         val started = generation.get()
         return withContext(Dispatchers.IO) {
             cache.get(url)?.let { return@withContext it }
-            val bytes = fetcher.fetch(url)?.bytes ?: return@withContext null
+            val bytes = fetcher.fetch(url) ?: return@withContext null
             val bitmap = decodeBoundedBitmap(bytes, MAX_DIMENSION_PX) ?: return@withContext null
             synchronized(cache) {
                 if (generation.get() != started) return@withContext null
@@ -44,9 +44,6 @@ internal class InboxRemoteImageLoader(
             bitmap
         }
     }
-
-    /** Fetches a remote image with every protection of [loadBitmap]; runs on the calling thread. */
-    fun fetchImage(url: String): RemoteImageBytes? = fetcher.fetch(url)
 
     suspend fun decodeBase64Bitmap(base64Payload: String): Bitmap? {
         if (base64Payload.isBlank() || base64Payload.length > MAX_INLINE_BYTES * 2) return null
@@ -96,13 +93,11 @@ internal class InboxRemoteImageLoader(
     }
 }
 
-internal class RemoteImageBytes(val mimeType: String, val bytes: ByteArray)
-
 /** Fetches one https image over a public peer only, re-checking each redirect, raster types only, at most 4 MiB, with no proxy. */
 internal class InboxRemoteImageFetcher(
     private val open: (URL) -> HttpsURLConnection = { url -> url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection },
 ) {
-    fun fetch(initialUrl: String): RemoteImageBytes? {
+    fun fetch(initialUrl: String): ByteArray? {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             if (!MailRemoteImageParser.isSafeHttpsImageUrl(currentUrl)) return null
@@ -129,8 +124,7 @@ internal class InboxRemoteImageFetcher(
                 if (!isAllowedRasterMime(contentType)) return null
                 val declaredLen = conn.contentLengthLong
                 if (declaredLen > MAX_IMAGE_BYTES) return null
-                val bytes = conn.inputStream.use { stream -> readBounded(stream, MAX_IMAGE_BYTES) } ?: return null
-                return RemoteImageBytes(mimeType = contentType, bytes = bytes)
+                return conn.inputStream.use { stream -> readBounded(stream, MAX_IMAGE_BYTES) }
             } catch (_: Exception) {
                 return null
             } finally {
