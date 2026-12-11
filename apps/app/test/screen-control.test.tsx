@@ -26,7 +26,7 @@ import wallet from "../src/wallet/index.tsx";
 import { closeAll, drawn, later, open, typeInto, underAct, until } from "./alpha.tsx";
 import { scene } from "./fakes/scene.ts";
 import { textReview } from "./fakes/text-review.ts";
-import { approveButtons, directProposal, reviewProposal, submitTyped } from "./review-support.tsx";
+import { approveButtons, discardQuestion, directProposal, reviewProposal, submitTyped } from "./review-support.tsx";
 
 underAct();
 
@@ -564,11 +564,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     const review = textReview(world.notes.owner, "review-keep", { type: "screen_press", label: "Keep" });
     world.telephony.textReview = review;
     const { alpha, runtime } = await askOver(world, "Settings", "Sheet");
-    let discarded = 0;
-    const host = document.createElement("div");
-    document.body.appendChild(host);
-    const question = createRoot(host);
-    act(() => { question.render(<InboxDiscardDialog open onDiscard={() => { discarded += 1; }} onKeep={() => undefined} />); });
+    const question = discardQuestion();
     const sent = (turn: number) => world.ask.metadata?.[turn] as TurnSent | undefined;
     const discardSent = (turn: number) => sent(turn)?.screen?.controls.find(({ label }) => label === "Discard");
     const turnDone = async (turn: number) => {
@@ -593,7 +589,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": the question's Discard is told as its answer.
     expect([sent(0)?.screen?.layer, discardSent(0)]).toEqual(["Discard this draft?", { role: "button", label: "Discard", consequence: "destructive", answers: true }]);
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": no card ever stands for an answer.
-    expect([approveButtons(), discarded, review.receipts]).toEqual([[], 0, []]);
+    expect([approveButtons(), question.discarded(), review.receipts]).toEqual([[], 0, []]);
 
     propose("press-discard", "Discard", true);
     world.ask.nextReplyChunks = ["Discarding the draft."];
@@ -604,7 +600,7 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
       expect(review.receipts).toEqual([expect.objectContaining({ outcome: "applied", operationId: "press-discard" })]);
     }, { timeout: 10_000 });
     await turnDone(1);
-    expect([discarded, approveButtons()]).toEqual([1, []]);
+    expect([question.discarded(), approveButtons()]).toEqual([1, []]);
 
     propose("review-keep", "Keep", false);
     world.ask.nextReplyChunks = ["Review Keep on your phone."];
@@ -617,10 +613,10 @@ describe("what Ask Alpha sees and presses under its own chat", () => {
     await submitTyped(alpha, runtime, "Yes");
     await turnDone(3);
     // spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant's own chat or a review card": while the Keep card waits for a yes, Discard is told only as consequential, and a press of it does not run at once.
-    expect([sent(3)?.pendingReviews?.length, discardSent(3), discarded, review.receipts.length]).toEqual([1, { role: "button", label: "Discard", consequence: "destructive" }, 1, 1]);
+    expect([sent(3)?.pendingReviews?.length, discardSent(3), question.discarded(), review.receipts.length]).toEqual([1, { role: "button", label: "Discard", consequence: "destructive" }, 1, 1]);
     // spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner's own tap and typing reach, and a consequential one only after its review or as the answer the owner's words chose to the question in front": the press goes back to a card of its own.
     await vi.waitFor(() => expect(document.body.textContent).toContain("Press “Discard”"));
-    act(() => { question.unmount(); });
+    question.unmount();
   });
 
   it('Wallet describes public navigation and withholds a transfer draft once the owner types (spec/app/assistant/context.md, "A turn describes the view in front by its labeled controls and visible text, never a sensitive or withheld view, a secret field, the assistant\'s own chat or a review card")', async () => {
