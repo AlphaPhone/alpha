@@ -32,12 +32,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalAccessibilityManager
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
@@ -114,7 +116,7 @@ object AlphaToastSanitizer {
         return if (collapsed.length <= AlphaToastTokens.MAX_MESSAGE_CHARS) {
             collapsed
         } else {
-            collapsed.take(AlphaToastTokens.MAX_MESSAGE_CHARS - 3).trimEnd() + "..."
+            collapsed.take(AlphaToastTokens.MAX_MESSAGE_CHARS - 3).trimEnd { it.isHighSurrogate() || it.isWhitespace() } + "..."
         }
     }
 }
@@ -144,7 +146,7 @@ class AlphaToastState {
         val id = nextId++
         current = AlphaToastSpec(
             message = clean,
-            undoLabel = undoLabel.ifBlank { "Undo" },
+            undoLabel = AlphaToastSanitizer.sanitize(undoLabel) ?: "Undo",
             onUndo = onUndo,
             key = id,
             autoDismissMs = autoDismissMs,
@@ -191,20 +193,35 @@ fun AlphaToastOverlay(
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val palette = AlphaToastColors.resolve(isDark)
 
-    var renderedMessage by remember { mutableStateOf<String?>(null) }
-    var renderedUndoLabel by remember { mutableStateOf("Undo") }
-    var renderedOnUndo by remember { mutableStateOf<(() -> Unit)?>(null) }
-
-    if (sanitized != null) {
-        renderedMessage = sanitized
-        renderedUndoLabel = undoLabel.ifBlank { "Undo" }
-        renderedOnUndo = onUndo
+    val accessibility = LocalAccessibilityManager.current
+    val duration = if (autoDismissMs > 0L) {
+        accessibility?.calculateRecommendedTimeoutMillis(
+            originalTimeoutMillis = autoDismissMs,
+            containsText = true,
+            containsControls = true,
+        ) ?: autoDismissMs
+    } else {
+        0L
     }
-
-    LaunchedEffect(sanitized, toastKey, autoDismissMs) {
-        if (sanitized != null && autoDismissMs > 0L) {
-            delay(autoDismissMs)
-            onDismiss()
+    val latestDismiss by rememberUpdatedState(onDismiss)
+    val latestUndo by rememberUpdatedState(onUndo)
+    val latestKey by rememberUpdatedState(toastKey)
+    val latestMessage by rememberUpdatedState(sanitized)
+    var consumed by remember(sanitized, toastKey) { mutableStateOf(false) }
+    var renderedMessage by remember { mutableStateOf<String?>(null) }
+    if (sanitized != null) renderedMessage = sanitized
+    val active = sanitized != null && !consumed
+    fun finish(undo: Boolean) {
+        if (consumed || sanitized == null || latestKey != toastKey || latestMessage != sanitized) return
+        consumed = true
+        val action = if (undo) latestUndo else null
+        latestDismiss()
+        action?.invoke()
+    }
+    LaunchedEffect(sanitized, toastKey, duration) {
+        if (active && duration > 0L) {
+            delay(duration)
+            finish(false)
         }
     }
 
@@ -221,7 +238,7 @@ fun AlphaToastOverlay(
         contentAlignment = Alignment.TopCenter,
     ) {
         AnimatedVisibility(
-            visible = sanitized != null,
+            visible = active,
             enter = fadeIn(animationSpec = tween(durationMillis = 150)) +
                 slideInVertically(
                     animationSpec = spring(
@@ -237,7 +254,7 @@ fun AlphaToastOverlay(
                 ),
         ) {
             val activeMessage = renderedMessage ?: return@AnimatedVisibility
-            val activeUndo = renderedOnUndo
+            val canUndo = active && onUndo != null
             val pillShape = RoundedCornerShape(AlphaToastTokens.CornerRadius)
 
             Row(
@@ -256,13 +273,15 @@ fun AlphaToastOverlay(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
                         role = Role.Button,
-                        onClick = onDismiss,
+                        enabled = active,
+                        onClickLabel = "Dismiss",
+                        onClick = { finish(false) },
                     )
                     .padding(
                         start = 18.dp,
-                        end = if (activeUndo != null) 5.dp else 18.dp,
-                        top = if (activeUndo != null) 4.dp else 10.dp,
-                        bottom = if (activeUndo != null) 4.dp else 10.dp,
+                        end = if (canUndo) 5.dp else 18.dp,
+                        top = if (canUndo) 4.dp else 10.dp,
+                        bottom = if (canUndo) 4.dp else 10.dp,
                     ),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -280,22 +299,19 @@ fun AlphaToastOverlay(
                         .padding(vertical = 4.dp),
                 )
 
-                if (activeUndo != null) {
+                if (canUndo) {
                     val undoShape = RoundedCornerShape(AlphaToastTokens.UndoCornerRadius)
                     Box(
                         modifier = Modifier
-                            .defaultMinSize(minWidth = 44.dp, minHeight = 40.dp)
+                            .defaultMinSize(minWidth = AlphaToastTokens.MinHeight, minHeight = AlphaToastTokens.MinHeight)
                             .clip(undoShape)
                             .background(palette.undoContainerColor)
-                            .clickable(role = Role.Button) {
-                                activeUndo()
-                                onDismiss()
-                            }
+                            .clickable(role = Role.Button) { finish(true) }
                             .padding(horizontal = 14.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = renderedUndoLabel,
+                            text = AlphaToastSanitizer.sanitize(undoLabel) ?: "Undo",
                             color = palette.contentColor,
                             fontSize = 14.sp,
                             lineHeight = 18.sp,

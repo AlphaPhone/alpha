@@ -1,21 +1,21 @@
 package ai.alphacompute.nativeui.theme
 
 import android.content.Context
+import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.net.Uri
-import android.os.Handler
-import android.os.Looper
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.core.net.toUri
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 
 /**
  * Shared read-only ContentProvider contract exposing the active [AlphaThemeMode]
@@ -31,12 +31,15 @@ object AlphaThemeContract {
     const val ACTIVE_THEME_URI_STRING: String = "content://$AUTHORITY/$PATH_ACTIVE"
 
     val ACTIVE_THEME_URI: Uri?
-        get() = runCatching { Uri.parse(ACTIVE_THEME_URI_STRING) }.getOrNull()
+        get() = runCatching { ACTIVE_THEME_URI_STRING.toUri() }.getOrNull()
 
     fun matchesActiveThemePath(rawPath: String?): Boolean {
         val normalized = rawPath?.trim()?.trim('/') ?: return false
         return normalized == PATH_ACTIVE
     }
+
+    internal fun acceptsProvider(providerPackage: String?, signature: Int): Boolean =
+        providerPackage == SETTINGS_PACKAGE && signature == PackageManager.SIGNATURE_MATCH
 
     fun parseThemeMode(
         rawId: String?,
@@ -79,6 +82,11 @@ object AlphaThemeSync {
 
     private fun queryThemeModeId(context: Context): String? {
         val uri = AlphaThemeContract.ACTIVE_THEME_URI ?: return null
+        val packages = context.packageManager
+        val provider = packages.resolveContentProvider(AlphaThemeContract.AUTHORITY, 0) ?: return null
+        if (!AlphaThemeContract.acceptsProvider(provider.packageName, packages.checkSignatures(context.packageName, provider.packageName))) {
+            return null
+        }
         val resolver = context.applicationContext?.contentResolver ?: context.contentResolver
         return resolver.query(
             uri,
@@ -89,73 +97,35 @@ object AlphaThemeSync {
         )?.use { cursor ->
             if (!cursor.moveToFirst()) return@use null
             val colIdx = cursor.getColumnIndex(AlphaThemeContract.COLUMN_THEME_MODE)
-                .takeIf { it >= 0 } ?: 0
+                .takeIf { it >= 0 } ?: return@use null
             cursor.getString(colIdx)
         }
     }
 }
 
-/**
- * Observes the active [AlphaThemeMode] exposed by `alpha-os-settings` via ContentObserver
- * and lifecycle resume refreshes, falling back to [fallback] when unset or unavailable.
- */
 @Composable
 fun rememberAlphaThemeMode(
     fallback: AlphaThemeMode = AlphaThemeMode.Default,
 ): AlphaThemeMode {
     if (LocalInspectionMode.current) return fallback
 
-    val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    var themeMode by remember(context, fallback) {
-        mutableStateOf(AlphaThemeSync.readActiveThemeMode(context, fallback))
-    }
-
-    DisposableEffect(context, lifecycleOwner, fallback) {
-        val appContext = context.applicationContext ?: context
-        val mainHandler = Handler(Looper.getMainLooper())
-        var disposed = false
-        val refresh = {
-            if (!disposed) {
-                themeMode = AlphaThemeSync.readActiveThemeMode(appContext, fallback)
-            }
-        }
-        val observer = object : ContentObserver(mainHandler) {
-            override fun onChange(selfChange: Boolean) {
-                refresh()
-            }
-
-            override fun onChange(selfChange: Boolean, uri: Uri?) {
-                refresh()
-            }
-        }
-        var observerRegistered = false
-        val uri = AlphaThemeContract.ACTIVE_THEME_URI
-        if (uri != null) {
-            observerRegistered = runCatching {
-                appContext.contentResolver.registerContentObserver(uri, false, observer)
-                true
-            }.getOrDefault(false)
-        }
-        val lifecycleObserver = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                refresh()
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(lifecycleObserver)
-        refresh()
-
-        onDispose {
-            disposed = true
-            mainHandler.removeCallbacksAndMessages(null)
-            lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
-            if (observerRegistered) {
-                runCatching {
-                    appContext.contentResolver.unregisterContentObserver(observer)
+    val context = LocalContext.current.applicationContext
+    val modes = remember(context, fallback) {
+        callbackFlow<Unit> {
+            val observer = object : ContentObserver(null) {
+                override fun onChange(selfChange: Boolean) {
+                    trySend(Unit)
                 }
             }
-        }
+            val uri = AlphaThemeContract.ACTIVE_THEME_URI
+            val registered = uri != null && runCatching {
+                context.contentResolver.registerContentObserver(uri, false, observer)
+            }.isSuccess
+            trySend(Unit)
+            awaitClose {
+                if (registered) runCatching { context.contentResolver.unregisterContentObserver(observer) }
+            }
+        }.conflate().map { AlphaThemeSync.readActiveThemeMode(context, fallback) }.flowOn(Dispatchers.IO)
     }
-
-    return themeMode
+    return modes.collectAsStateWithLifecycle(initialValue = fallback).value
 }

@@ -70,6 +70,16 @@ class AlphaToastOverlayTest {
     }
 
     @Test
+    fun truncatedNoticesPreserveCompleteCharactersAndActionsUseHumanLabels() {
+        val prefix = "a".repeat(AlphaToastTokens.MAX_MESSAGE_CHARS - 4)
+        assertEquals(prefix + "...", AlphaToastSanitizer.sanitize(prefix + "🙂 text"))
+        val state = AlphaToastState()
+        assertTrue(state.show("Deleted", undoLabel = "UNKNOWN_ERROR", onUndo = {}))
+        assertEquals("Undo", state.current?.undoLabel)
+        assertTrue(AlphaToastTokens.MinHeight.value >= 48f)
+    }
+
+    @Test
     fun toastStateTracksDistinctKeysSupportsUndoAndRejectsRawErrors() {
         val state = AlphaToastState()
         assertNull(state.current)
