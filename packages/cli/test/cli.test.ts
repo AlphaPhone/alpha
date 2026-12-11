@@ -8,7 +8,7 @@ import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
-import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
+import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
 import { bundleParts, openStable, stableRollout } from "../src/commands/pixel-bundle.ts";
 import type { PixelPublication } from "../src/commands/pixel-stable.ts";
 import { pixelReleaseMapping, pixelReleaseMappingSha256, pixelSigningSources } from "../src/commands/pixel-release-mapping.ts";
@@ -548,14 +548,16 @@ sys.exit(2)
       const { purpose, buildAttempt, signAttempt } = options;
       const buildNumber = "alpha." + run + ".1";
       const shared = { run, attempt: "1", commit: pixel, sdkCommit: sdk, buildNumber, purpose };
-      const build = { ...shared, ...(buildAttempt ? { buildAttempt } : {}), schema: "alpha-pixel-build/v1", launcherSha256: digest(apk), sourceLockSha256: inventory };
+      const targetFiles = stored(pixelObjectPrefix("release", run, "1", buildAttempt ?? "1") + "/build/target-files.zip", Buffer.from("unsigned target files " + run));
+      const build = { ...shared, ...(buildAttempt ? { buildAttempt } : {}), schema: "alpha-pixel-build/v1", launcherSha256: digest(apk), sourceLockSha256: inventory,
+        targetFiles, inputDefaultsTargetFilesSha256: targetFiles.sha256 };
       const fingerprint = "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/" + buildNumber + ":user/release-keys";
       const objectAttempt = signAttempt ?? "1";
       const prefix = pixelObjectPrefix("release", run, "1", objectAttempt) + "/sign/";
       const key = pixelOtaAttemptKey(run, "1", objectAttempt);
       const files = { targetFiles: stored(prefix + "signed-target-files.zip", Buffer.from("signed target files " + run)),
         image: stored(prefix + "fastboot-image.zip", Buffer.from("signed fastboot image " + run)),
-        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint }, macPermissions }))),
+        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint }, macPermissions, inputs: { unsignedTargetFilesSha256: targetFiles.sha256 } }))),
         avb: stored(prefix + "avb_pkmd.bin", avb), ota: stored("signed/os-ota/" + digest(ota) + "/" + key + "/ota.zip", ota) };
       const signed = { ...shared, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint,
         launcherSha256: digest(apk), ...files, finalImagePolicy: finalImagePolicy(files) };
@@ -842,7 +844,8 @@ sys.exit(2)
       const publication: PixelPublication = {
         pins: { run, attempt: "1", signAttempt: "1", launcher: source, source: pixel, sdk, inventory, avb: digest(avb), otaObject: otaStored.object, otaGeneration: "91" },
         delivery,
-        build: { schema: "alpha-pixel-build/v1", commit: pixel, sdkCommit: sdk, run, attempt: "1", buildNumber, sourceLockSha256: inventory, launcherSha256: digest(apk), targetFiles },
+        build: { schema: "alpha-pixel-build/v1", commit: pixel, sdkCommit: sdk, run, attempt: "1", buildNumber, sourceLockSha256: inventory, launcherSha256: digest(apk), targetFiles,
+          inputDefaultsTargetFilesSha256: targetFiles.sha256 },
         sign: {
           schema: "alpha-pixel-signing/v1", commit: pixel, sdkCommit: sdk, run, attempt: "1", buildNumber, fingerprint, launcherSha256: digest(apk),
           ...signedFiles, finalImagePolicy: finalImagePolicy(signedFiles),
@@ -987,6 +990,12 @@ sys.exit(2)
     try {
       const first = buildCandidate(1009, "77", 1796400001);
       const beforePolicyAdmission = readGithub();
+      for (const inputDefaultsTargetFilesSha256 of [undefined, "a".repeat(64)]) {
+        const incoming = { ...first.publication, build: { ...first.publication.build, inputDefaultsTargetFilesSha256 } };
+        await expect(stableRollout(dir, templateRoot, incoming, first.localOta, { otaAssetName: first.assetName, runAppTool }))
+          .rejects.toThrow(/input defaults evidence/);
+        expect(readGithub().writes).toEqual(beforePolicyAdmission.writes);
+      }
       const proof = first.publication.sign.finalImagePolicy;
       if (!proof || typeof proof !== "object") throw new Error("Incomplete Pixel signing fixture");
       for (const invalid of [undefined, { ...proof, schema: 2 }, { ...proof, policyCount: 3 }, { ...proof, macPermissionsSha256: "f".repeat(64) },
@@ -1135,6 +1144,30 @@ sys.exit(2)
       expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
       expect(build(lab, github)).toThrow("different download host list");
     } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
+  });
+
+  test('Pixel admits the inspected keyboard and gesture overlay for signing (spec/app/image/index.md, "Story: Stage Alpha into an image")', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-input-packages-"));
+    const files = ["SYSTEM/app/LatinIME/LatinIME.apk", "PRODUCT/overlay/NavigationBarModeGestural/NavigationBarModeGesturalOverlay.apk", "PRODUCT/etc/build.prop"];
+    const out = path.join(directory, "inspected");
+    const archive = path.join(directory, "targets.zip");
+    try {
+      for (const name of files) {
+        const member = path.join(directory, name);
+        const installed = path.join(out, name.replace(/^[A-Z_]+/, partition => partition.toLowerCase()));
+        for (const file of [member, installed]) {
+          fs.mkdirSync(path.dirname(file), { recursive: true });
+          fs.writeFileSync(file, name);
+        }
+      }
+      execFileSync("zip", ["-q", archive, ...files], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).resolves.toBeUndefined();
+      fs.writeFileSync(path.join(out, "system/app/LatinIME/LatinIME.apk"), "different keyboard");
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/differs from the inspected product/);
+      fs.writeFileSync(path.join(directory, "PRODUCT/HeliBoard.apk"), "competing first-boot keyboard");
+      execFileSync("zip", ["-q", archive, "PRODUCT/HeliBoard.apk"], { cwd: directory });
+      await expect(verifyPixelInputPackages(archive, out)).rejects.toThrow(/competing first-boot keyboard/);
+    } finally { fs.rmSync(directory, { recursive: true, force: true }); }
   });
 
   test('Pixel release maps the packaged APK and APEX keys (spec/app/image/index.md, "Story: Sign Alpha\'s releases with one key")', () => {
