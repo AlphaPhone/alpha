@@ -117,6 +117,8 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         }
                     },
                     onOpenSettings = ::openAlphaSettings,
+                    onOpenLink = ::openExternalLink,
+                    onOpenMailto = ::openMailtoLink,
                     onAskAlphaAboutMessage = { summary ->
                         val sender = MailTextUtils.senderDisplayName(summary.from)
                         AlphaCrossAppIntents.launchAskAlpha(
@@ -238,6 +240,34 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         runCatching { startActivity(viewIntent) }
     }
 
+    private fun openExternalLink(url: String) {
+        val safeUrl = InboxHtmlSanitizer.sanitizeLinkHref(url) ?: return
+        val uri = runCatching { Uri.parse(safeUrl) }.getOrNull() ?: return
+        val scheme = uri.scheme?.lowercase() ?: return
+        if (scheme == "mailto") {
+            openMailtoLink(safeUrl)
+            return
+        }
+        if ((scheme != "https" && scheme != "http") || uri.host.isNullOrBlank()) return
+        val nativeBrowser = Intent(Intent.ACTION_VIEW, uri).apply {
+            setPackage(NATIVE_BROWSER_PACKAGE)
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { startActivity(nativeBrowser) }.isSuccess) return
+        val fallback = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(fallback) }
+    }
+
+    private fun openMailtoLink(url: String) {
+        MailtoIntentParser.parse(url)?.let { draft ->
+            store.openCompose(draft)
+        }
+    }
+
     private fun openAlphaSettings() {
         val osSettingsIntent = Intent(ACTION_OS_SETTINGS_OPEN).apply {
             setPackage(OS_SETTINGS_PACKAGE)
@@ -257,6 +287,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     companion object {
         const val OS_SETTINGS_PACKAGE = "ai.alphacompute.os.settings"
+        const val NATIVE_BROWSER_PACKAGE = "ai.alphacompute.native.browser"
         const val ACTION_OS_SETTINGS_OPEN = "ai.alphacompute.os.settings.OPEN"
         const val EXTRA_OS_SETTINGS_ROUTE = "ai.alphacompute.os.settings.EXTRA_ROUTE"
         const val OS_SETTINGS_ROUTE_ACCOUNT = "account"
