@@ -1175,6 +1175,15 @@ class NativeSuitePlanTest(unittest.TestCase):
             "AlphaNotes missing exported showWhenLocked/turnScreenOn CREATE_NOTE/DEFAULT activity for ROLE_NOTES",
         )
 
+        for activity in notes_app.findall("activity"):
+            if activity.attrib.get(ANDROID_NS + "showWhenLocked") == "true":
+                self.assertEqual(
+                    {action.attrib[ANDROID_NS + "name"] for action in activity.findall("intent-filter/action")},
+                    {"android.intent.action.CREATE_NOTE"},
+                    "Only quick note creation may appear over the keyguard",
+                )
+                self.assertNotEqual(activity.attrib[ANDROID_NS + "name"].split(".")[-1], "NotesActivity")
+
         phone_manifest = ET.fromstring((NATIVE_GRADLE_ROOT / EXPECTED_MODULES["AlphaNativePhone"]["manifest_rel"]).read_text())
         phone_perms = {p.attrib.get(ANDROID_NS + "name") for p in phone_manifest.findall("uses-permission")}
         self.assertTrue(
