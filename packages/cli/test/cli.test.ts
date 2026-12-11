@@ -569,7 +569,7 @@ sys.exit(2)
       const key = pixelOtaAttemptKey(run, "1", objectAttempt);
       const files = { targetFiles: stored(prefix + "signed-target-files.zip", Buffer.from("signed target files " + run)),
         image: stored(prefix + "fastboot-image.zip", Buffer.from("signed fastboot image " + run)),
-        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint }, macPermissions, certificates: { releasekey: fleetCertificate }, inputs: { unsignedTargetFilesSha256: targetFiles.sha256 } }))),
+        record: stored(prefix + "release-record.json", Buffer.from(JSON.stringify({ build: { fingerprint }, macPermissions, certificates: { releasekey: fleetCertificate, platform: "4".repeat(64) }, inputs: { unsignedTargetFilesSha256: targetFiles.sha256 } }))),
         avb: stored(prefix + "avb_pkmd.bin", avb), ota: stored("signed/os-ota/" + digest(ota) + "/" + key + "/ota.zip", ota) };
       const signed = { ...shared, enrollment, ...(signAttempt ? { buildAttempt: buildAttempt ?? "1", signAttempt } : {}), schema: "alpha-pixel-signing/v1", fingerprint,
         launcherSha256: digest(apk), ...files, finalImagePolicy: finalImagePolicy(files) };
@@ -667,6 +667,13 @@ sys.exit(2)
       expect((await execute("--check")).message).toContain("Different Pixel production attempt");
       const { signed: retriedSigned, build: retriedBuild } = prepare("77", { buildAttempt: "2", signAttempt: "3" });
       expect((await execute("--check")).code).toBe(0);
+      const fieldPackage = { packageName: "ai.eliza.systemupdater", versionCode: 123456, signerSha256: "4".repeat(64),
+        targetFilesSha256: retriedSigned.targetFiles.sha256,
+        apk: stored("pixel-builds/77/1/3/sign/system-updater.apk", Buffer.from("field updater")) };
+      put("sign-receipt.json", { ...retriedSigned, systemUpdater: fieldPackage });
+      expect((await execute("--check")).code).toBe(0);
+      put("sign-receipt.json", { ...retriedSigned, systemUpdater: { ...fieldPackage, targetFilesSha256: "0".repeat(64) } });
+      expect((await execute("--check")).message).toContain("retained updater differs");
       put("sign-receipt.json", { ...retriedSigned, signAttempt: "2" });
       expect((await execute("--check")).message).toContain("Different Pixel production attempt");
       put("sign-receipt.json", { ...retriedSigned, buildAttempt: "1" });

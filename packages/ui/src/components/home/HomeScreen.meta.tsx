@@ -9,10 +9,11 @@ const onOpenTile = fn();
 const editing: Partial<HomeScreenProps> = { editing: true, tiles: unbadged, onOpenTile: undefined, onBeginEditing: undefined, onOpenDrawer: undefined };
 
 export const meta: ComponentMeta<HomeScreenProps> = {
-  args: { cards: homeCards, tiles: homeTiles, hidden: hiddenApps, onOpenTile, onOpenDrawer: undefined },
+  args: { cards: homeCards, tiles: homeTiles, hidden: hiddenApps, onOpenTile, onOpenDrawer: undefined, onEnableSystemUpdates: undefined },
   decorator: (story) => <div className="h-dvh">{story()}</div>,
   examples: {
     "Reading saved tiles": { tiles: undefined, cards: [], onBeginEditing: undefined },
+    "Qualified system updater": { onEnableSystemUpdates: fn() },
     "Held under an app": { held: true },
     Editing: editing,
     "Add to Home": { ...editing, adding: true, onShowHidden: undefined },
