@@ -3,6 +3,7 @@ package ai.alphacompute.nativeapp.signal
 import ai.alphacompute.nativeapp.chatkit.AlphaInkTokens
 import ai.alphacompute.nativeapp.chatkit.ChatClipboardHelper
 import ai.alphacompute.nativeapp.chatkit.ChatComposerBar
+import ai.alphacompute.nativeapp.chatkit.ChatListRow
 import ai.alphacompute.nativeapp.chatkit.ChatMessageBubble
 import ai.alphacompute.nativeapp.chatkit.ChatTimeFormatter
 import ai.alphacompute.nativeapp.chatkit.EmptyCenterMessage
@@ -11,16 +12,17 @@ import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
-import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoQuery
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -94,6 +96,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -116,7 +119,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -126,7 +128,7 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun SignalScreen(
     uiState: SignalUiState,
-    contactPhotoLoader: SignalContactPhotoLoader? = null,
+    contactPhotoLoader: AlphaContactPhotoLoader? = null,
     onRetryStatus: () -> Unit,
     onDeviceNameChange: (String) -> Unit,
     onStartLink: () -> Unit,
@@ -596,7 +598,7 @@ private fun SignalLinkOnboardingScreen(
 @Composable
 private fun SignalChatsListScreen(
     uiState: SignalUiState,
-    contactPhotoLoader: SignalContactPhotoLoader?,
+    contactPhotoLoader: AlphaContactPhotoLoader?,
     onFilterChange: (SignalChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
     onRunSearch: () -> Unit,
@@ -736,13 +738,14 @@ private fun SignalChatsListScreen(
                 items(uiState.searchResults, key = { "hit-${it.chatId}-${it.messageId}" }) { hit ->
                     val matchedChat = chatsById[hit.chatId]
                     val lookupNumber = if (matchedChat?.isGroup == true) null else matchedChat?.number
-                    SignalChatListRow(
+                    val avatarBitmap = rememberSignalContactPhoto(lookupNumber, contactPhotoLoader)
+                    ChatListRow(
                         title = hit.chatTitle,
-                        phoneNumber = lookupNumber,
                         preview = "${hit.senderName}: ${hit.text}",
                         timeLabel = ChatTimeFormatter.formatListTimestamp(hit.timestamp),
                         unreadCount = 0,
-                        contactPhotoLoader = contactPhotoLoader,
+                        avatarBitmap = avatarBitmap,
+                        isEncrypted = true,
                         onClick = { onOpenChat(hit.chatId) },
                     )
                 }
@@ -770,13 +773,17 @@ private fun SignalChatsListScreen(
             }
 
             items(visible, key = { it.id }) { chat ->
-                SignalChatListRow(
-                    title = chat.title,
+                val avatarBitmap = rememberSignalContactPhoto(
                     phoneNumber = if (chat.isGroup) null else chat.number,
+                    photoLoader = contactPhotoLoader,
+                )
+                ChatListRow(
+                    title = chat.title,
                     preview = chat.lastMessage.orEmpty(),
                     timeLabel = ChatTimeFormatter.formatListTimestamp(chat.lastMessageAt),
                     unreadCount = chat.unreadCount,
-                    contactPhotoLoader = contactPhotoLoader,
+                    avatarBitmap = avatarBitmap,
+                    isEncrypted = true,
                     onClick = { onOpenChat(chat.id) },
                 )
             }
@@ -785,141 +792,35 @@ private fun SignalChatsListScreen(
 }
 
 @Composable
-private fun SignalContactAvatar(
-    name: String,
+private fun rememberSignalContactPhoto(
     phoneNumber: String?,
-    size: Dp,
-    photoLoader: SignalContactPhotoLoader?,
-    modifier: Modifier = Modifier,
-) {
-    val lookupKey = remember(phoneNumber) { SignalContactPhotoPolicy.normalizeLookupPhone(phoneNumber) }
-    var photo by remember(lookupKey, photoLoader) {
-        mutableStateOf(if (lookupKey != null) photoLoader?.peek(lookupKey) else null)
+    photoLoader: AlphaContactPhotoLoader?,
+): ImageBitmap? {
+    val query = remember(phoneNumber) {
+        phoneNumber?.trim()?.takeIf { it.isNotEmpty() }?.let { ContactPhotoQuery(phoneNumber = it) }
     }
-    LaunchedEffect(lookupKey, photoLoader) {
-        if (lookupKey != null && photo == null) {
-            photo = photoLoader?.load(lookupKey)
-        }
-    }
-    val bitmap = photo
-    if (bitmap != null) {
-        Box(
-            modifier = modifier
-                .size(size)
-                .clip(CircleShape)
-                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f), CircleShape),
-            contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                bitmap = bitmap,
-                contentDescription = name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clip(CircleShape),
-            )
-        }
+    val epoch = if (photoLoader != null) {
+        photoLoader.cacheEpoch.collectAsState().value
     } else {
-        ContactMonogramAvatar(name = name, size = size, modifier = modifier)
+        0
     }
-}
-
-@Composable
-private fun SignalChatListRow(
-    title: String,
-    phoneNumber: String?,
-    preview: String,
-    timeLabel: String,
-    unreadCount: Int,
-    contactPhotoLoader: SignalContactPhotoLoader?,
-    onClick: () -> Unit,
-) {
-    val isUnread = unreadCount > 0
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SignalContactAvatar(
-                name = title,
-                phoneNumber = phoneNumber,
-                size = 44.dp,
-                photoLoader = contactPhotoLoader,
-            )
-            Spacer(modifier = Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Lock,
-                        contentDescription = "Encrypted",
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier
-                            .padding(end = 4.dp)
-                            .size(13.dp),
-                    )
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (timeLabel.isNotBlank()) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = timeLabel,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (isUnread) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                }
-                Spacer(modifier = Modifier.height(3.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = preview.ifBlank { "No messages yet" },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = if (isUnread) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontWeight = if (isUnread) FontWeight.Medium else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f),
-                    )
-                    if (unreadCount > 0) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = CircleShape,
-                            color = AlphaBrandBlue,
-                            contentColor = Color.White,
-                        ) {
-                            Text(
-                                text = if (unreadCount > 99) "99+" else unreadCount.toString(),
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-                            )
-                        }
-                    }
-                }
-            }
+    val cachedNow = remember(photoLoader, query, epoch) {
+        if (photoLoader != null && query != null) photoLoader.peek(query)?.asImageBitmap() else null
+    }
+    var loaded by remember(photoLoader, query) { mutableStateOf(cachedNow) }
+    LaunchedEffect(photoLoader, query, epoch) {
+        if (photoLoader == null || query == null) {
+            loaded = null
+            return@LaunchedEffect
         }
-        HorizontalDivider(
-            modifier = Modifier.padding(start = 72.dp, end = 16.dp),
-            thickness = 0.5.dp,
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-        )
+        if (cachedNow != null && loaded == null) {
+            loaded = cachedNow
+        }
+        val resolved = photoLoader.load(query)
+        if (photoLoader.cacheEpoch.value != epoch) return@LaunchedEffect
+        loaded = resolved?.asImageBitmap()
     }
+    return loaded
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -927,7 +828,7 @@ private fun SignalChatListRow(
 private fun SignalConversationScreen(
     chat: SignalChat,
     uiState: SignalUiState,
-    contactPhotoLoader: SignalContactPhotoLoader?,
+    contactPhotoLoader: AlphaContactPhotoLoader?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
@@ -985,7 +886,7 @@ private fun SignalConversationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            SignalContactAvatar(
+                            ContactPhotoAvatar(
                                 name = chat.title,
                                 phoneNumber = if (chat.isGroup) null else chat.number,
                                 size = 34.dp,

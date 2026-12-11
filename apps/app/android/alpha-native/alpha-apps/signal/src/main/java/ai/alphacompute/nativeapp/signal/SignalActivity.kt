@@ -8,6 +8,7 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -38,7 +39,7 @@ import kotlinx.coroutines.withContext
 class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var contactPhotoLoader: SignalContactPhotoLoader
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var store: SignalStore
     private val frameCache = SignalScreenFrameCache()
     private var renderedState: SignalUiState? = null
@@ -89,7 +90,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
 
         agentClient = BinderResidentAgentClient.create(applicationContext, "signal")
         contextPublisher = AlphaContextPublisher.create(applicationContext, "signal")
-        contactPhotoLoader = SignalContactPhotoLoader(applicationContext)
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         store = SignalStore(SignalApiClient(agentClient))
         pendingIntent = intent
         if (intent != null) {
@@ -225,6 +226,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        contactPhotoLoader.clearMisses()
         if (agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE) {
             lifecycleScope.launch { store.refreshStatusAndData() }
         }
@@ -243,7 +245,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
     }
 
     override fun onDestroy() {
-        contactPhotoLoader.clear()
+        contactPhotoLoader.clearAll()
         contextPublisher.close()
         super.onDestroy()
     }
