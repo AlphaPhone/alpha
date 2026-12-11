@@ -18,7 +18,9 @@ import {
   packageRetainedIncremental, readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
   type AppliedCandidateChallenge,
 } from "@elizaos/os";
+import { resolveAapt2Path, verifyImageUpdater, type ImageUpdaterProfile } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
+import pilotUpdater from "../aosp/pilot-system-update-enrollment.json" with { type: "json" };
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import type { verify } from "./android.ts";
 import * as Channel from "../gen/release.ts";
@@ -29,7 +31,7 @@ import {
 import * as Pilot from "../gen/release__pilot.ts";
 import * as Os from "../gen/release__os.ts";
 import {
-  type OsBuild, type OsManifest, type OsPlan, type OsSigned, maxOsBytes, maxOsRedirects, osBuildAdmitted,
+  type OsBuild, type OsManifest, type OsPlan, type OsSigned, maxOsBytes, maxOsRedirects, osImageAdmitted,
   osChannelHealthy, osChannelManifest, osChannelRepository, osChannelRepositoryId, osChannelTag, osEarlierRepositories,
   osManifestValid, osPlanAdmitted, osSignedKept,
 } from "../gen/release__os.ts";
@@ -1331,6 +1333,7 @@ const commands = {
     yield* attempt(() => requirePixelSigningHost(scratch));
     const request = yield* attempt(() => pixelSigningRequest(file));
     yield* admitPixelTargetFiles(request.targetFiles);
+    yield* attempt(() => execFileSync(process.execPath, [join(app, "scripts/aosp.ts"), "sign-input-check", "--target-files", request.targetFiles], { stdio: ["ignore", "ignore", "pipe"] }));
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* attempt(() => signPixelRelease(request, scratch));
   }),
@@ -2485,8 +2488,22 @@ export async function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin,
       && Number(product["ro.build.date.utc"] ?? product["ro.product.build.date.utc"]) === plan.buildTimestamp
       && (binding.otaPostTimestamp === undefined || system["ro.build.date.utc"] === String(binding.otaPostTimestamp)),
   };
-  return { build, postTime: binding?.otaPostTimestamp ?? plan.buildTimestamp };
+  const updaterOnReviewedChannel = names.some(name => name.endsWith("/ElizaSystemUpdater.apk")) && await checkPilotUpdater(zip);
+  return { build, updaterOnReviewedChannel, postTime: binding?.otaPostTimestamp ?? plan.buildTimestamp };
 }
+
+/** Reads the application's actual compiled updater before an installer receives signing keys. */
+export async function checkImageUpdater(archive: string, profile: ImageUpdaterProfile, aapt2 = resolveAapt2Path() ?? "aapt2") {
+  const work = mkdtempSync(join(tmpdir(), "alpha-updater-admission-"));
+  try {
+    await verifyImageUpdater({ archive: resolve(archive), work, profile, aapt: join(dirname(aapt2), "aapt") });
+    return true;
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
+
+/** Uses the channel and trust identity already enrolled on the preserving pilot phones. */
+export const checkPilotUpdater = (archive: string, aapt2?: string) => checkImageUpdater(archive,
+  { ...pilotUpdater, certificateSha256: pilotUpdater.otaCertificateSha256 }, aapt2);
 
 /** The OTA tools unpacked into `directory`, refused when an entry or a link would land outside it. */
 function unpackTools(zip: string, directory: string) {
@@ -2598,8 +2615,8 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   const inputs = digestFile(target) === osPlanOf(text, reviewed, pin).plan.targetFiles.sha256 && digestFile(tools) === pin.sha256;
   const { plan, facts, binding } = osPlanOf(text, reviewed, pin, inputs);
   if (!osPlanAdmitted(facts)) throw new ReleaseRefused({ message: `the OS signing plan is not admitted: ${JSON.stringify(facts)}` });
-  const { build, postTime } = await osBuildOf(target, plan, pin, binding);
-  if (!osBuildAdmitted(build)) throw new ReleaseRefused({ message: `the OS build is not one a preserving update may be signed from: ${JSON.stringify(build)}` });
+  const { build, updaterOnReviewedChannel, postTime } = await osBuildOf(target, plan, pin, binding);
+  if (!osImageAdmitted(build, updaterOnReviewedChannel)) throw new ReleaseRefused({ message: `the OS build is not one a preserving update may be signed from: ${JSON.stringify({ ...build, updaterOnReviewedChannel })}` });
   mkdirSync(work, { mode: 0o700 });
   const toolsAt = unpackTools(tools, join(work, "tools"));
   const output = join(work, "ota.zip");
@@ -2617,7 +2634,7 @@ export async function signOsUpdate({ plan: text, reviewed, target, tools, work, 
   const signed = osSignedOf(output, plan, postTime, expected, work);
   if (!osSignedKept(signed)) throw new ReleaseRefused({ message: `the signed OS update is not kept: ${JSON.stringify(signed)}` });
   const receipt = {
-    schema: "alpha-preserving-os-ota/v1", sourceCommit: plan.sourceCommit, targetFingerprint: plan.targetFingerprint, otaCertificateSha256: expected,
+    schema: "alpha-preserving-os-ota/v1", updaterTargetFilesSha256: plan.targetFiles.sha256, sourceCommit: plan.sourceCommit, targetFingerprint: plan.targetFingerprint, otaCertificateSha256: expected,
     sha256: digestFile(output), bytes: statSync(output).size, outputObject: plan.outputObject, platformAPEXOrAVBKeysRotated: false, wipeData: false,
     releaseQualified: false, deviceQualified: false,
   };

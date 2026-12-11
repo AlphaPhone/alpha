@@ -1,13 +1,13 @@
 import bridgePolicy from "../aosp/pixel10a-bridge-sources.json" with { type: "json" };
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { X509Certificate, createPrivateKey, createHash, createPublicKey } from "node:crypto";
-import { closeSync, constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync as readdir, realpathSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import * as NodeServices from "@effect/platform-node/NodeServices";
-import { verifyDeviceSource } from "@elizaos/os";
+import { enrollUpdater, verifyDeviceSource } from "@elizaos/os";
 import { Cause, Clock, Effect, Exit, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -344,6 +344,7 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     expect(await stageWith({ defaultPermissions: grants }))
       .toMatchObject({ ok: false, tag: "StageRefused", problems: [expect.stringContaining("privileged permissions")] });
     const admittedDescriptor = await stageWith({ defaultPermissions: grants, privilegedPermissions: alphaPrivileged });
+    expect(admittedDescriptor.said).toMatch(/Cuttlefish needs a qualified system update feed/);
     expect(admittedDescriptor.tag).not.toBe("StageRefused");
     expect(admittedDescriptor.tag).not.toBe("InvalidDescriptor");
     expect(admittedDescriptor.said).not.toContain("INSTALL_SELF_UPDATES");
@@ -494,6 +495,15 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       });
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
+    const pilot = JSON.parse(readFileSync(place("aosp/pilot-system-update-enrollment.json"), "utf8")) as { product: string; device: string; manifestUrl: string; hosts: string[]; otaCertificateSha256: string };
+    const pilotUpdater = (enabled: boolean) => resourceApk("product/priv-app/ElizaSystemUpdater/ElizaSystemUpdater.apk",
+      '<manifest package="ai.eliza.systemupdater"/>', {
+        "bool/os_update_enabled": String(enabled), os_update_product: pilot.product, os_update_device: pilot.device,
+        os_update_manifest: pilot.manifestUrl, os_update_ota_certificate: pilot.otaCertificateSha256,
+        os_update_owner_certificate: new X509Certificate(readFileSync(place("aosp/signing/public/releasekey.x509.pem"))).raw.toString("base64"),
+        "string-array/os_update_hosts": pilot.hosts.map(host => "<item>" + host + "</item>").join(""),
+      });
+    pilotUpdater(true);
     const pilotTargets = join(directory, "pilot-target-files.zip");
     const checkPilot = async () => {
       execFileSync("python3", ["-c", [
@@ -507,7 +517,11 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       ].join("\n"), out, pilotTargets]);
       return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
     };
-    expect(await checkPilot()).toMatchObject({ ok: true, value: { verified: true } });
+    const admittedPilot = await checkPilot();
+    expect(admittedPilot, admittedPilot.ok ? undefined : admittedPilot.said).toMatchObject({ ok: true, value: { verified: true } });
+    pilotUpdater(false);
+    expect(await checkPilot()).toMatchObject({ ok: false, said: expect.stringContaining("must be enabled") });
+    pilotUpdater(true);
     writeLatinIme("3", "#101010");
     expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
     writeLatinIme("4", "#101010");
@@ -2205,6 +2219,35 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   write(directory, "aosp/pixel10a-enrollment.json", { ...approval, manifest: versionedManifest });
   expect(reviewedPixelEnrollment(directory)).toMatchObject({ manifestFile: join(directory, versionedManifest.file), manifestUrl: Os.pinned.manifest });
   write(directory, "aosp/pixel10a-enrollment.json", approval);
+  const checkout = join(directory, "checkout");
+  const vendor = join(checkout, "vendor/alphaphone");
+  const guard = join(vendor, "brand/image-features/require-system-updater.mk");
+  mkdirSync(dirname(guard), { recursive: true });
+  copyFileSync(place("aosp/branding/require-system-updater.mk"), guard);
+  cpSync(dirname(place("@elizaos/os/aosp/system-updater/product.mk")), join(vendor, "system-updater"), { recursive: true });
+  const productFile = join(vendor, `${product}.mk`);
+  writeFileSync(productFile, "$(call inherit-product, vendor/alphaphone/system-updater/product.mk)\n");
+  const evaluateNativeProduct = () => spawnSync("make", ["-rRs", "-f", "-", "check-product"], {
+    cwd: checkout, encoding: "utf8", input: `include ${place("aosp/native-suite/native-suite.mk")}\ncheck-product: ; @:\n`,
+  });
+  expect(evaluateNativeProduct().stderr).toContain("Missing vendor/alphaphone/enrollment.json");
+  const receipt = join(vendor, "enrollment.json");
+  const publicCertificate = place("aosp/signing/public/releasekey.x509.pem");
+  const applied = await Effect.runPromise(enrollUpdater({
+    checkout, descriptor: place("aosp/pixel10a.json"),
+    channel: { manifestUrl: Os.pinned.manifest, hosts: reviewedPixelEnrollment(directory).hosts, product, device,
+      otaCertificateSha256: digestOf(new X509Certificate(readFileSync(publicCertificate)).raw) },
+    certificate: publicCertificate, productMakefileSha256: digestOf(readFileSync(productFile)), receipt, execute: true,
+  }).pipe(Effect.provide(NodeServices.layer)));
+  expect(applied.outcome).toBe("EnrollmentWritten");
+  expect(evaluateNativeProduct().status).toBe(0);
+  for (const input of Object.keys(applied.files)) {
+    const absolute = join(checkout, input);
+    const bytes = readFileSync(absolute);
+    rmSync(absolute);
+    expect(evaluateNativeProduct().stderr).toContain(`Missing ${input}`);
+    writeFileSync(absolute, bytes);
+  }
   expect(() => reviewedPixelQualification(directory)).toThrow("pixel10a-qualification.json");
   const privateLedger = evidenceFile("disabled-drills", { taken: events.filter((event) => event.type !== "pass" && event.type !== "enable") });
   const drillEvidence = Object.fromEntries(Object.keys(drills).map((drill) => [drill, evidenceFile(drill, { schema: 1, drill, result: "passed" })]));
@@ -2585,9 +2628,12 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
       "META/ab_partitions.txt": partitions, "META/apkcerts.txt": `${signers}\n`,
       "PRODUCT/etc/build.prop": `ro.build.fingerprint=${target.targetFingerprint}\nro.build.date.utc=${target.buildTimestamp}\n`, ...more,
     });
-    const read = async (zip: string) => (await osBuildOf(zip, plan, ours, ours.reviewedTargets[0])).build;
+    const read = async (zip: string) => {
+      const { build, updaterOnReviewedChannel } = await osBuildOf(zip, plan, ours, ours.reviewedTargets[0]);
+      return { ...build, updaterOnReviewedChannel };
+    };
     // spec/release/os.md, "The build keeps its own APK signers and verified-boot keys, replaces no data or trust-state partition, and brings no signing hook of its own"
-    expect(await read(build())).toEqual({ signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
+    expect(await read(build())).toEqual({ updaterOnReviewedChannel: false, signersKept: true, bootKeysKept: true, abUpdate: true, dataPartitions: false, hooks: false, identity: true });
     expect(await read(build({}, "system\nuserdata"))).toMatchObject({ dataPartitions: true });
     expect(await read(build({ "META/releasetools.py": "print()" }))).toMatchObject({ hooks: true });
     expect((await osBuildOf(build(), plan, { ...ours, avbKeyConfigurationSha256: digest("rotated") }, ours.reviewedTargets[0])).build.bootKeysKept).toBe(false);
@@ -2962,6 +3008,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     });
     const androidProducts = readFileSync(join(output, "AndroidProducts.mk"), "utf8");
     const productMk = readFileSync(join(output, "alpha_cf_x86_64_phone.mk"), "utf8");
+    for (const fragment of ["alpha_cf_x86_64_phone.mk", "alpha-suite.mk"]) {
+      const build = spawnSync("make", ["-f", join(output, fragment)], { cwd: directory, encoding: "utf8" });
+      expect([build.status, build.stderr]).toEqual([2, expect.stringContaining("Cuttlefish needs a qualified system update feed")]);
+    }
     const suiteMk = readFileSync(join(output, "alpha-suite.mk"), "utf8");
     const bp = readFileSync(join(output, "Android.bp"), "utf8");
     const configFs = readFileSync(join(output, "config.fs"), "utf8");
@@ -3225,6 +3275,10 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     expect(releaseSignerSha256).toMatch(/^[0-9a-f]{64}$/);
 
     const output = join(directory, "staged-native-cf");
+    const wrongPixelKeyboard = await run("suite", "stage", "--target", "pixel10a", "--output", output, "--apks-dir", apksDir,
+      "--aosp-source", source, "--with-native-ui", "--with-heliboard");
+    expect(wrongPixelKeyboard).toMatchObject({ ok: false, tag: "UsageError", said: expect.stringContaining("compact dark LatinIME") });
+    expect(existsSync(output)).toBe(false);
     const staged = await run(
       "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
       "--aosp-source", source, "--aapt", fakeAapt, "--apksigner", fakeApksigner,
