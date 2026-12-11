@@ -12,10 +12,10 @@ on:
         required: true
         type: string
       build_image_id:
-        required: true
+        required: false
         type: string
       host_image_id:
-        required: true
+        required: false
         type: string
       os_ci_run:
         required: false
