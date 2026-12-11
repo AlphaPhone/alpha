@@ -222,24 +222,27 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
     private fun importPkpassFromUri(uri: Uri) {
         lifecycleScope.launch {
             store.setImportingPass(true)
-            val bytes = try {
-                withContext(Dispatchers.IO) {
-                    contentResolver.openInputStream(uri)?.use { stream ->
-                        WalletPkpassParser.readBoundedBytes(stream, WalletPkpassParser.MAX_ARCHIVE_BYTES)
+            try {
+                val bytes = try {
+                    withContext(Dispatchers.IO) {
+                        contentResolver.openInputStream(uri)?.use { stream ->
+                            WalletPkpassParser.readBoundedBytes(stream, WalletPkpassParser.MAX_ARCHIVE_BYTES)
+                        }
                     }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    store.reportPassImportError("Could not read selected .pkpass file.")
+                    return@launch
                 }
-            } catch (e: CancellationException) {
+                if (bytes == null) {
+                    store.reportPassImportError("Pass file must be readable and under 2 MB.")
+                    return@launch
+                }
+                store.importPkpass(bytes)
+            } finally {
                 store.setImportingPass(false)
-                throw e
-            } catch (_: Exception) {
-                store.reportPassImportError("Could not read selected .pkpass file.")
-                return@launch
             }
-            if (bytes == null) {
-                store.reportPassImportError("Pass file must be readable and under 2 MB.")
-                return@launch
-            }
-            store.importPkpass(bytes)
         }
     }
 
@@ -256,15 +259,6 @@ class WalletActivity : ScreenActionActivity<WalletScreenFrame>() {
         }
         try {
             startActivity(alphaBrowserIntent)
-            store.reportBankLinkResult(opened = true)
-            return
-        } catch (_: ActivityNotFoundException) {
-        }
-        val fallbackIntent = Intent(Intent.ACTION_VIEW, Uri.parse(target.url)).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-        }
-        try {
-            startActivity(fallbackIntent)
             store.reportBankLinkResult(opened = true)
         } catch (_: ActivityNotFoundException) {
             store.reportBankLinkResult(opened = false)

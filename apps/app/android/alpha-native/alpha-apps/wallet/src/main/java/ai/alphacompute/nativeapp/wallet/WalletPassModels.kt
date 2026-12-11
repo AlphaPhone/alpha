@@ -24,8 +24,6 @@ enum class PassKind(
     LOYALTY_CARD("LoyaltyCard", "Loyalty card", "Loyalty"),
     MEMBERSHIP_CARD("MembershipCard", "Membership card", "Memberships"),
     TRANSIT_PASS("TransitPass", "Transit pass", "Transit"),
-    COUPON("Coupon", "Coupon", "Coupons"),
-    GENERIC("Generic", "Card", "Cards"),
     BANK_LINK("BankLink", "Bank quick-link", "Banks"),
     ;
 
@@ -36,8 +34,6 @@ enum class PassKind(
             EVENT_TICKET,
             MEMBERSHIP_CARD,
             TRANSIT_PASS,
-            COUPON,
-            GENERIC,
         )
 
         fun fromWire(raw: String?): PassKind? {
@@ -56,7 +52,6 @@ enum class PassBarcodeFormat(
     CODE128("Code128", "Code 128"),
     PDF417("Pdf417", "PDF417"),
     AZTEC("Aztec", "Aztec"),
-    EAN13("Ean13", "EAN-13"),
     ;
 
     companion object {
@@ -65,7 +60,6 @@ enum class PassBarcodeFormat(
             CODE128,
             PDF417,
             AZTEC,
-            EAN13,
             NONE,
         )
 

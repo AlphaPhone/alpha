@@ -205,10 +205,8 @@ object WalletPkpassParser {
         }
         val ticket = SimpleJsonParser.asObject(root["eventTicket"])
         if (ticket != null) return PassKind.EVENT_TICKET to ticket
-        val storeCard = SimpleJsonParser.asObject(root["storeCard"])
+        val storeCard = SimpleJsonParser.asObject(root["storeCard"]) ?: SimpleJsonParser.asObject(root["coupon"])
         if (storeCard != null) return PassKind.LOYALTY_CARD to storeCard
-        val coupon = SimpleJsonParser.asObject(root["coupon"])
-        if (coupon != null) return PassKind.COUPON to coupon
         val generic = SimpleJsonParser.asObject(root["generic"])
         return PassKind.MEMBERSHIP_CARD to generic
     }

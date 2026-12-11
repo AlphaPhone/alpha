@@ -44,7 +44,6 @@ object WalletPassBarcodes {
                 rowScale = PDF417_ROW_SCALE,
             )
             PassBarcodeFormat.CODE128 -> encodeCode128(value)
-            PassBarcodeFormat.EAN13 -> encodeEan13(value)
         }
     }
 
@@ -52,28 +51,6 @@ object WalletPassBarcodes {
         if (value.isEmpty() || value.length > 128) return null
         if (value.any { it.code < 32 || it.code > 126 }) return null
         return encodeLinear(value, BarcodeFormat.CODE_128)
-    }
-
-    fun encodeEan13(value: String): BarcodeVector? {
-        if (value.length != 12 && value.length != 13) return null
-        if (!value.all { it in '0'..'9' }) return null
-        val expectedCheck = computeEan13CheckDigit(value.substring(0, 12))
-        val full = if (value.length == 12) {
-            "$value$expectedCheck"
-        } else {
-            if ((value[12] - '0') != expectedCheck) return null
-            value
-        }
-        return encodeLinear(full, BarcodeFormat.EAN_13)
-    }
-
-    fun computeEan13CheckDigit(first12Digits: String): Int {
-        var sum = 0
-        for (i in 0 until 12) {
-            val d = first12Digits[i] - '0'
-            sum += if (i % 2 == 0) d else d * 3
-        }
-        return (10 - (sum % 10)) % 10
     }
 
     private fun encode2d(

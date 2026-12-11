@@ -664,10 +664,12 @@ class WalletStore(
     }
 
     fun selectPass(id: String) {
-        val pass = _uiState.value.passes.firstOrNull { it.id == id } ?: return
-        _uiState.update {
-            it.copy(
-                activeTab = WalletSectionTab.PASSES,
+        _uiState.update { state ->
+            if (state.activeTab != WalletSectionTab.PASSES || state.selectedPassId == id) {
+                return@update state
+            }
+            val pass = state.passes.firstOrNull { it.id == id } ?: return@update state
+            state.copy(
                 activeSheet = WalletSheet.PASS_DETAIL,
                 selectedPassId = pass.id,
                 passBrightnessBoosted = pass.hasBarcode,
@@ -752,7 +754,7 @@ class WalletStore(
             emptyList()
         }
         val effectiveFormat = if (cleanBarcode.isEmpty()) PassBarcodeFormat.NONE else draft.barcodeFormat
-        val effectiveKind = if (draft.kind == PassKind.BANK_LINK) PassKind.GENERIC else draft.kind
+        val effectiveKind = if (draft.kind == PassKind.BANK_LINK) PassKind.MEMBERSHIP_CARD else draft.kind
         val record = WalletPassRecord(
             id = "pass-${UUID.randomUUID()}",
             kind = effectiveKind,
@@ -805,32 +807,32 @@ class WalletStore(
 
     suspend fun importPkpass(bytes: ByteArray): PassSaveResult {
         _uiState.update { it.copy(isImportingPass = true, passErrorMessage = null) }
-        return when (val parsed = WalletPkpassParser.parse(bytes, id = "pkpass-${UUID.randomUUID()}", addedAtMs = nowMs())) {
-            is PkpassParseResult.Ok -> {
-                val res = persistNewPass(parsed.record, notice = "Imported .pkpass into Wallet.")
-                _uiState.update { it.copy(isImportingPass = false) }
-                res
-            }
-            is PkpassParseResult.PanRejected -> {
-                _uiState.update {
-                    it.copy(
-                        isImportingPass = false,
-                        passErrorMessage = parsed.message,
-                        passNoticeMessage = null,
-                    )
+        return try {
+            when (val parsed = WalletPkpassParser.parse(bytes, id = "pkpass-${UUID.randomUUID()}", addedAtMs = nowMs())) {
+                is PkpassParseResult.Ok -> {
+                    persistNewPass(parsed.record, notice = "Imported .pkpass into Wallet.")
                 }
-                PassSaveResult.Rejected(parsed.message, isPanRejection = true)
-            }
-            is PkpassParseResult.Invalid -> {
-                _uiState.update {
-                    it.copy(
-                        isImportingPass = false,
-                        passErrorMessage = parsed.message,
-                        passNoticeMessage = null,
-                    )
+                is PkpassParseResult.PanRejected -> {
+                    _uiState.update {
+                        it.copy(
+                            passErrorMessage = parsed.message,
+                            passNoticeMessage = null,
+                        )
+                    }
+                    PassSaveResult.Rejected(parsed.message, isPanRejection = true)
                 }
-                PassSaveResult.Rejected(parsed.message)
+                is PkpassParseResult.Invalid -> {
+                    _uiState.update {
+                        it.copy(
+                            passErrorMessage = parsed.message,
+                            passNoticeMessage = null,
+                        )
+                    }
+                    PassSaveResult.Rejected(parsed.message)
+                }
             }
+        } finally {
+            _uiState.update { it.copy(isImportingPass = false) }
         }
     }
 

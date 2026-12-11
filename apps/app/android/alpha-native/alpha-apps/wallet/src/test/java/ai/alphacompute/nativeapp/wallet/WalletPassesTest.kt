@@ -21,9 +21,11 @@ import java.util.EnumMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 import kotlin.math.ceil
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -288,15 +290,6 @@ class WalletPassesTest {
         val aztec = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.AZTEC, aztecPayload))
         assertTrue(aztec.isSquare)
         assertEquals(aztecPayload, decodeVectorRoundTrip(aztec, BarcodeFormat.AZTEC))
-
-        val eanCheck = WalletPassBarcodes.computeEan13CheckDigit("400638133393")
-        assertEquals(1, eanCheck)
-        val ean13Valid = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "4006381333931"))
-        assertEquals("4006381333931", decodeVectorRoundTrip(ean13Valid, BarcodeFormat.EAN_13))
-        val ean12Auto = requireNotNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "400638133393"))
-        assertEquals("4006381333931", decodeVectorRoundTrip(ean12Auto, BarcodeFormat.EAN_13))
-        assertNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "4006381333939"))
-        assertNull(WalletPassBarcodes.encode(PassBarcodeFormat.EAN13, "not-digits"))
         assertNull(WalletPassBarcodes.encode(PassBarcodeFormat.NONE, "anything"))
     }
 
@@ -475,14 +468,14 @@ class WalletPassesTest {
     @Test
     fun walletStoreKeepsStoredPassesWhenMutationsRaceTheFirstLoadAndEachOther() = runTest {
         val existing = listOf(
-            WalletPassRecord(id = "pass-a", kind = PassKind.GENERIC, title = "Library card", addedAtMs = 1L),
-            WalletPassRecord(id = "pass-b", kind = PassKind.GENERIC, title = "Gym", addedAtMs = 2L),
+            WalletPassRecord(id = "pass-a", kind = PassKind.MEMBERSHIP_CARD, title = "Library card", addedAtMs = 1L),
+            WalletPassRecord(id = "pass-b", kind = PassKind.MEMBERSHIP_CARD, title = "Gym", addedAtMs = 2L),
         )
         val repo = GatedWalletPassRepository(existing)
         val store = newStore(repo = repo)
 
         launch { store.loadPasses() }
-        val added = async { store.addManualPass(ManualPassDraft(kind = PassKind.GENERIC, title = "Museum")) }
+        val added = async { store.addManualPass(ManualPassDraft(kind = PassKind.MEMBERSHIP_CARD, title = "Museum")) }
         launch { store.togglePinPass("pass-a") }
         launch { store.deletePass("pass-b") }
         runCurrent()
@@ -593,5 +586,164 @@ class WalletPassesTest {
         secondStore.loadPasses()
         assertEquals(1, secondStore.uiState.value.passes.size)
         assertEquals(passId, secondStore.uiState.value.passes.single().id)
+    }
+
+    @Test
+    fun passKindAndBarcodeFormatMatchSpecEnumsAndMapLegacyPkpassStyles() {
+        assertEquals(
+            setOf("BoardingPass", "EventTicket", "LoyaltyCard", "MembershipCard", "TransitPass", "BankLink"),
+            PassKind.entries.map { it.wireName }.toSet(),
+        )
+        assertEquals(6, PassKind.entries.size)
+        assertEquals(
+            setOf(
+                PassKind.BOARDING_PASS,
+                PassKind.EVENT_TICKET,
+                PassKind.LOYALTY_CARD,
+                PassKind.MEMBERSHIP_CARD,
+                PassKind.TRANSIT_PASS,
+            ),
+            PassKind.manualKinds.toSet(),
+        )
+        assertNull(PassKind.fromWire("Coupon"))
+        assertNull(PassKind.fromWire("Generic"))
+
+        assertEquals(
+            setOf("NoBarcode", "Qr", "Pdf417", "Aztec", "Code128"),
+            PassBarcodeFormat.entries.map { it.wireName }.toSet(),
+        )
+        assertEquals(5, PassBarcodeFormat.entries.size)
+        assertEquals(PassBarcodeFormat.entries.toSet(), PassBarcodeFormat.selectableFormats.toSet())
+        assertNull(PassBarcodeFormat.fromWire("Ean13"))
+
+        val couponJson = """
+            {
+              "organizationName": "Roastery",
+              "description": "Free Espresso",
+              "coupon": {
+                "primaryFields": [{"key": "offer", "label": "Offer", "value": "100% Off"}]
+              }
+            }
+        """.trimIndent()
+        val couponParsed = WalletPkpassParser.parse(
+            buildZip(listOf("pass.json" to couponJson.toByteArray(StandardCharsets.UTF_8))),
+            id = "pk-coupon",
+            addedAtMs = 10L,
+        )
+        assertTrue(couponParsed is PkpassParseResult.Ok)
+        assertEquals(PassKind.LOYALTY_CARD, (couponParsed as PkpassParseResult.Ok).record.kind)
+
+        val genericJson = """
+            {
+              "organizationName": "City Library",
+              "description": "Member Card",
+              "generic": {}
+            }
+        """.trimIndent()
+        val genericParsed = WalletPkpassParser.parse(
+            buildZip(listOf("pass.json" to genericJson.toByteArray(StandardCharsets.UTF_8))),
+            id = "pk-generic",
+            addedAtMs = 11L,
+        )
+        assertTrue(genericParsed is PkpassParseResult.Ok)
+        assertEquals(PassKind.MEMBERSHIP_CARD, (genericParsed as PkpassParseResult.Ok).record.kind)
+
+        val legacyBarcode = WalletPassJsonCodec.decodePasses(
+            """[{"id":"old-1","kind":"LoyaltyCard","title":"Market","barcodeFormat":"Ean13","barcodeValue":"4006381333931"}]""",
+        )!!.single()
+        assertEquals(PassBarcodeFormat.NONE, legacyBarcode.barcodeFormat)
+        assertFalse(legacyBarcode.hasBarcode)
+    }
+
+    @Test
+    fun selectPassEnforcesPassesTabAndNonDuplicateSelectionGuards() = runTest {
+        val repo = InMemoryWalletPassRepository()
+        val store = newStore(repo = repo)
+
+        val saved = store.addManualPass(
+            ManualPassDraft(
+                kind = PassKind.EVENT_TICKET,
+                title = "Keynote Pass",
+                barcodeFormat = PassBarcodeFormat.QR,
+                barcodeValue = "KEYNOTE-01",
+            ),
+        )
+        assertTrue(saved is PassSaveResult.Saved)
+        val passId = (saved as PassSaveResult.Saved).pass.id
+
+        store.selectTab(WalletSectionTab.CRYPTO)
+        assertEquals(WalletSectionTab.CRYPTO, store.uiState.value.activeTab)
+
+        store.selectPass(passId)
+        assertEquals(WalletSectionTab.CRYPTO, store.uiState.value.activeTab)
+        assertNull(store.uiState.value.selectedPassId)
+        assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        assertFalse(store.uiState.value.passBrightnessBoosted)
+
+        store.selectTab(WalletSectionTab.PASSES)
+        store.selectPass(passId)
+        assertEquals(passId, store.uiState.value.selectedPassId)
+        assertEquals(WalletSheet.PASS_DETAIL, store.uiState.value.activeSheet)
+        assertTrue(store.uiState.value.passBrightnessBoosted)
+
+        store.togglePassBrightness()
+        store.markPassCodeCopied("KEYNOTE-01")
+        assertFalse(store.uiState.value.passBrightnessBoosted)
+        assertEquals("KEYNOTE-01", store.uiState.value.copiedPassCode)
+
+        store.selectPass(passId)
+        assertEquals(passId, store.uiState.value.selectedPassId)
+        assertEquals(WalletSheet.PASS_DETAIL, store.uiState.value.activeSheet)
+        assertFalse(store.uiState.value.passBrightnessBoosted)
+        assertEquals("KEYNOTE-01", store.uiState.value.copiedPassCode)
+
+        store.selectPass("non-existent-id")
+        assertEquals(passId, store.uiState.value.selectedPassId)
+        assertFalse(store.uiState.value.passBrightnessBoosted)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test
+    fun importPkpassResetsImportingFlagOnCancellationDuringPersist() = runTest {
+        val passJson = """
+            {
+              "organizationName": "Alpha Rail",
+              "description": "Commuter Pass",
+              "boardingPass": {
+                "transitType": "PKTransitTypeTrain"
+              },
+              "barcodes": [{"message": "RAIL-42", "format": "PKBarcodeFormatQR"}]
+            }
+        """.trimIndent()
+        val archive = buildZip(listOf("pass.json" to passJson.toByteArray(StandardCharsets.UTF_8)))
+
+        val gatedRepo = GatedWalletPassRepository(emptyList())
+        gatedRepo.loadGate.complete(Unit)
+        val store = newStore(repo = gatedRepo)
+
+        val importJob = launch { store.importPkpass(archive) }
+        runCurrent()
+        assertTrue(store.uiState.value.isImportingPass)
+
+        importJob.cancelAndJoin()
+        assertFalse(store.uiState.value.isImportingPass)
+        assertTrue(store.uiState.value.passes.isEmpty())
+
+        val throwingRepo = object : WalletPassRepository {
+            override suspend fun load(): List<WalletPassRecord> = emptyList()
+            override suspend fun save(passes: List<WalletPassRecord>) {
+                throw CancellationException("persist cancelled")
+            }
+        }
+        val throwingStore = newStore(repo = throwingRepo)
+        var caughtCancellation = false
+        try {
+            throwingStore.importPkpass(archive)
+        } catch (_: CancellationException) {
+            caughtCancellation = true
+        }
+        assertTrue(caughtCancellation)
+        assertFalse(throwingStore.uiState.value.isImportingPass)
+        assertTrue(throwingStore.uiState.value.passes.isEmpty())
     }
 }

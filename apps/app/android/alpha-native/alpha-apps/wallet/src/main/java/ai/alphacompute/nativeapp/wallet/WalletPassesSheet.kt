@@ -36,10 +36,8 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ConfirmationNumber
 import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.CreditCard
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Flight
-import androidx.compose.material.icons.rounded.LocalOffer
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.QrCode2
@@ -86,8 +84,6 @@ private fun passKindIcon(kind: PassKind): ImageVector = when (kind) {
     PassKind.LOYALTY_CARD -> Icons.Rounded.Badge
     PassKind.MEMBERSHIP_CARD -> Icons.Rounded.Badge
     PassKind.TRANSIT_PASS -> Icons.Rounded.Train
-    PassKind.COUPON -> Icons.Rounded.LocalOffer
-    PassKind.GENERIC -> Icons.Rounded.CreditCard
     PassKind.BANK_LINK -> Icons.Rounded.AccountBalance
 }
 
@@ -891,15 +887,7 @@ internal fun AddPassSheetContent(
                         value = barcodeValue,
                         onValueChange = { barcodeValue = it.take(WalletPassSecurity.MAX_BARCODE_LENGTH) },
                         label = { Text("Barcode or member code") },
-                        placeholder = {
-                            Text(
-                                if (barcodeFormat == PassBarcodeFormat.EAN13) {
-                                    "12 or 13 digits"
-                                } else {
-                                    "Member ID, ticket code, or boarding payload"
-                                },
-                            )
-                        },
+                        placeholder = { Text("Member ID, ticket code, or boarding payload") },
                         singleLine = true,
                         colors = fieldColors,
                         shape = RoundedCornerShape(14.dp),
