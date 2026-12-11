@@ -920,6 +920,37 @@ def release_artifact(run, artifact_id, name, members, expected_digest=None):
     return files, {"artifactId": meta["id"], "digest": digest, "run": run["id"], "attempt": run["run_attempt"]}
 
 
+def verify_pilot_delivery(coordinates, manifest, expected_object, expected_generation):
+    pieces = coordinates.split("/")
+    require(len(pieces) == 2 and all(positive_id(piece) for piece in pieces),
+            "A changed pilot offer requires its protected signing run/attempt")
+    run_id, attempt = pieces
+    run = gh_json(f"repos/{REPOSITORY}/actions/runs/{run_id}/attempts/{attempt}")
+    require(run["id"] == int(run_id) and run["run_attempt"] == int(attempt) and run["event"] == "workflow_dispatch"
+            and run["path"] == ".github/workflows/release-os-ota-signing.yml" and run["head_branch"] == "main"
+            and matches(COMMIT, run["head_sha"]) and run["status"] == "completed" and run["conclusion"] == "success"
+            and all(run[key]["id"] == REPOSITORY_ID for key in ("repository", "head_repository")),
+            "Expected a successful protected main pilot signing attempt")
+    release_ancestor(run["head_sha"], gh_json(f"repos/{REPOSITORY}/git/ref/heads/main")["object"]["sha"])
+    name = f"preserving-os-ota-delivery-{run_id}-{attempt}"
+    job = release_job(run, "sign", "success")
+    artifact_id, digest = published_artifact_record(job, "upload", name, upload_digest=True)
+    files, _ = release_artifact(run, artifact_id, name, ["private-storage-receipt.json"], digest)
+    receipt = decode(files["private-storage-receipt.json"])
+    target = receipt.get("inputDefaultsTargetFilesSha256")
+    storage = receipt["privateStorage"]
+    require(receipt["schema"] == "alpha-preserving-os-ota/v1" and matches(SHA, target)
+            and re.fullmatch(rf"signed/os-ota/{target}/[0-9a-f]{{32}}/ota\.zip", receipt["outputObject"])
+            and storage["object"] == receipt["outputObject"] and storage["bucket"] == PRIVATE_APK_BUCKET
+            and positive_id(storage["generation"]) and storage["bytes"] == receipt["bytes"] == manifest["sizeBytes"]
+            and receipt["sha256"] == manifest["sha256"] and receipt["targetFingerprint"] == manifest["buildFingerprint"]
+            and receipt["wipeData"] is False and receipt["platformAPEXOrAVBKeysRotated"] is False,
+            "Pilot publisher requires a signed OTA matching the checked keyboard and gesture target files")
+    if expected_object or expected_generation:
+        require(storage["object"] == expected_object and storage["generation"] == expected_generation,
+                "Pilot signing receipt names a different stored object or generation")
+
+
 def publication_inputs(run_id, attempt, directory):
     original = launcher_run(run_id, attempt, "workflow_dispatch", "failure")
     release_ancestor(original["head_sha"], os.environ["GITHUB_SHA"])
@@ -1033,6 +1064,15 @@ def launcher_command(argv):
         mirror_launcher(args.directory, source, args.run, args.attempt)
     else:
         fetch_launcher(args.directory, args.run, args.attempt, args.review)
+
+
+if __name__ == "__main__" and sys.argv[1:2] == ["verify-pilot-delivery"]:
+    try:
+        coordinates, manifest_file, expected_object, expected_generation = sys.argv[2:]
+        verify_pilot_delivery(coordinates, decode(Path(manifest_file).read_bytes()), expected_object, expected_generation)
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError) as error:
+        sys.exit(f"Pilot publication refused: {error}")
+    sys.exit(0)
 
 
 if __name__ == "__main__" and sys.argv[1:2] and sys.argv[1].startswith("launcher-"):

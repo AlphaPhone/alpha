@@ -434,6 +434,7 @@ const USAGE = [
   "pnpm aosp enroll --checkout DIR --certificate PEM --product-makefile-sha256 HEX --receipt NEW_FILE [--purpose qualification] [--execute]",
   "pnpm aosp enrollment-check",
   "pnpm aosp qualification-check",
+  "pnpm aosp pilot-input-check --target-files FILE [--aapt2 PATH]",
   "pnpm aosp publication-check --candidate SIGNED_RECORD [--prior PREVIOUS_SIGNED_RECORD]",
   "pnpm aosp os --ledger FILE stage | pass --gate GATE | enable | check --from RECORD|stock --to RECORD | start | interrupt | resume | finish | retain-known-good | fallback --to stock --image FILE | fallback --to known-good | drill --drill DRILL --passed|--failed",
   "pnpm aosp suite validate [--registry FILE] [--with-launcher3] [--with-control-bridge] [--with-sandboxed-play] [--with-themes] [--with-heliboard] [--with-seedvault] [--with-native-ui]",
@@ -2791,6 +2792,33 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
   }
 });
 
+const pilotInputCheck = (argv: readonly string[]) => Effect.gen(function* () {
+  const found = yield* attempt(() => flags(argv, { valued: ["target-files", "aapt2"] }));
+  const archive = found.values["target-files"];
+  if (!archive) return yield* new UsageError({ message: "pilot-input-check needs --target-files FILE" });
+  const work = yield* attempt(() => mkdtempSync(join(tmpdir(), "alpha-pilot-input-")));
+  return yield* Effect.ensuring(Effect.gen(function* () {
+    yield* attempt(() => {
+      const entries = execFileSync("unzip", ["-Z1", archive], { encoding: "utf8", maxBuffer: 32 << 20 }).trimEnd().split("\n");
+      if (entries.some(name => /\/(?:AlphaHeliBoardImeOverlay|HeliBoard)\.apk$/.test(name))) throw new Error("Pilot image contains a competing keyboard");
+      for (const name of entries) {
+        const member = /^(SYSTEM|VENDOR|ODM|OEM|PRODUCT|SYSTEM_EXT)\/(overlay\/(?:[\w.+-]+\/)*[\w.+-]+\.(?:apk|xml)|app\/LatinIME\/LatinIME\.apk|(?:etc\/)?build\.prop)$/.exec(name);
+        if (!member) continue;
+        if (name === "PRODUCT/overlay/partition_order.xml" || name.endsWith("/overlay/config/config.xml")) throw new Error("Pilot overlay activation order cannot be verified");
+        const [, partition = "", relative = ""] = member;
+        if (relative.split("/").some(part => part === "." || part === "..")) throw new Error("Invalid pilot archive path");
+        const dest = join(work, partition.toLowerCase(), relative);
+        mkdirSync(dirname(dest), { recursive: true });
+        writeFileSync(dest, execFileSync("unzip", ["-p", archive, name], { maxBuffer: 256 << 20 }), { flag: "wx" });
+      }
+      if (LATIN_IME_APKS.filter(file => existsSync(join(work, file))).length !== 1) throw new Error("Pilot image must have exactly one LatinIME");
+    });
+    const problems = yield* builtKeyboardAndNavigationProblems(work, found.values.aapt2 ?? "aapt2", true);
+    if (problems.length) return yield* new StageRefused({ problems, message: problems.join("; ") });
+    return { verified: true };
+  }), Effect.sync(() => rmSync(work, { recursive: true, force: true })));
+});
+
 const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   const found = yield* attempt(() => flags(argv, { valued: ["candidate", "prior"] }));
   const candidate = found.values.candidate;
@@ -2801,7 +2829,7 @@ const publicationCheck = (argv: readonly string[]) => Effect.gen(function* () {
   return { compatible: true };
 });
 
-const commands = { stage, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
+const commands = { stage, "pilot-input-check": pilotInputCheck, "publication-check": publicationCheck, "launcher-check": launcherCheck, "source-request": pixelSource, descriptor: productionDescriptor, ota, verify, sign, record, keys, enroll, "enrollment-check": enrollmentCheck, "qualification-check": qualificationCheck, os, suite } as const;
 
 /** One `pnpm aosp` command, as an effect over Node's services. */
 export const aosp = (argv: readonly string[]) => dispatch(commands, argv, (message) => new UsageError({ message }));

@@ -493,6 +493,23 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
       });
     writeProductProp("ro.boot.vendor.overlay.theme=com.android.internal.systemui.navbar.gestural\n");
     writeLatinIme("4", "#101010");
+    const pilotTargets = join(directory, "pilot-target-files.zip");
+    const checkPilot = async () => {
+      execFileSync("python3", ["-c", [
+        "from pathlib import Path",
+        "from zipfile import ZipFile",
+        "import sys",
+        "out, dest = map(Path, sys.argv[1:])",
+        "with ZipFile(dest, 'w') as archive:",
+        " for file in (out/'product').rglob('*'):",
+        "  if file.is_file(): archive.write(file, 'PRODUCT/' + file.relative_to(out/'product').as_posix())",
+      ].join("\n"), out, pilotTargets]);
+      return run("pilot-input-check", "--target-files", pilotTargets, "--aapt2", tools.aapt2);
+    };
+    expect(await checkPilot()).toMatchObject({ ok: true, value: { verified: true } });
+    writeLatinIme("3", "#101010");
+    expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
+    writeLatinIme("4", "#101010");
     const declares = (to: string, pkg: string, activities: string, appAttributes = "") =>
       resourceApk(to, `<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="${pkg}">${pkg === ALPHA ? launcherRequests.map((name) => `<uses-permission android:name="${name}" />`).join("") : ""}<application ${appAttributes}>${activities}</application></manifest>`, {});
     const filter = (action: string, categories: string[], priority = 0, data = "") =>
