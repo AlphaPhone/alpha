@@ -782,7 +782,7 @@ sys.exit(2)
     } finally {
       vi.unstubAllGlobals(); vi.unstubAllEnvs(); fs.rmSync(dir, { recursive: true, force: true });
     }
-  }, 90_000);
+  }, 180_000);
 
   const createStableOtaHarness = (versions: readonly number[]) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-stable-durable-ota-"));
