@@ -805,7 +805,7 @@ function bootPrototype(config = {}) {
 
   function findReply(text) {
     const screen = screenReply(text);
-    if (screen !== undefined) return screen;
+    if (screen !== undefined) return { text: screen, screen: true };
     for (const d of domains) {
       if (typeof d.reply === "function") {
         const res = d.reply(S, text, ctx);
@@ -903,6 +903,7 @@ function bootPrototype(config = {}) {
 
   function render() {
     const snap = captureFocusAndScroll();
+    const previousAnswers = root.querySelectorAll("[data-screen-reply]").length;
     const pack = THEME_PACKS.find((t) => t.id === S.themePack) || THEME_PACKS[0];
     document.documentElement.classList.toggle("dark", pack.dark);
     document.documentElement.dataset.theme = pack.dark ? "dark" : "light";
@@ -968,6 +969,12 @@ function bootPrototype(config = {}) {
     </div>`;
 
     restoreFocusAndScroll(snap);
+    const transcript = root.querySelector(".assistant-transcript");
+    const answers = transcript?.querySelectorAll("[data-screen-reply]");
+    if (answers?.length > previousAnswers) {
+      const answer = answers[answers.length - 1];
+      transcript.scrollTop += answer.getBoundingClientRect().top - transcript.getBoundingClientRect().top;
+    }
   }
 
   function runDomainAction(act, target, e) {

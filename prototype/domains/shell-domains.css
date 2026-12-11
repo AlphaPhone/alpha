@@ -1243,6 +1243,11 @@
   color: var(--foreground);
 }
 
+[data-screen-reply] .asst-bubble {
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
 .asst-bubble.selected {
   outline: 2px solid color-mix(in oklch, var(--alpha) 45%, transparent);
 }
