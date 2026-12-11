@@ -441,4 +441,43 @@ class ContactsLogicTest {
         assertNull(store.uiState.value.selectedContactId)
         assertNull(store.uiState.value.draft)
     }
+
+    @Test
+    fun assembleContactsPreservesPhotoAndThumbnailUrisAndNormalizesBlankUrisToNull() {
+        val assembled = ContactsProviderMappers.assembleContacts(
+            baseRows = listOf(
+                RawContactBaseRow(
+                    contactId = "42",
+                    lookupKey = "k-42",
+                    displayName = "Maya Lin",
+                    starred = true,
+                    photoUri = "content://com.android.contacts/contacts/42/photo",
+                    photoThumbnailUri = "content://com.android.contacts/contacts/42/thumb",
+                ),
+                RawContactBaseRow(
+                    contactId = "43",
+                    lookupKey = "k-43",
+                    displayName = "Sam Patel",
+                    starred = false,
+                    photoUri = "   ",
+                    photoThumbnailUri = "",
+                ),
+            ),
+            phoneRows = listOf(
+                RawContactPhoneRow("42", "+14155550142", PhoneKind.MOBILE.androidType),
+                RawContactPhoneRow("43", "+14155550188", PhoneKind.MOBILE.androidType),
+            ),
+            emailRows = emptyList(),
+        )
+        assertEquals(2, assembled.size)
+        val maya = assembled.first { it.displayName == "Maya Lin" }
+        assertEquals(42L, maya.numericContactId)
+        assertEquals("content://com.android.contacts/contacts/42/photo", maya.photoUri)
+        assertEquals("content://com.android.contacts/contacts/42/thumb", maya.photoThumbnailUri)
+
+        val sam = assembled.first { it.displayName == "Sam Patel" }
+        assertEquals(43L, sam.numericContactId)
+        assertNull(sam.photoUri)
+        assertNull(sam.photoThumbnailUri)
+    }
 }
