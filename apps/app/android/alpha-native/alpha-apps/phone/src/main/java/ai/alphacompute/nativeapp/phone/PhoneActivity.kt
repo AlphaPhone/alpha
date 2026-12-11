@@ -56,16 +56,25 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         store.refreshFromSystemProviders()
         handleIntent(intent)
 
+        lifecycleScope.launch {
+            TelecomCallBridge.liveCall.collect { call ->
+                val previous = store.uiState.value.activeCall
+                store.onTelecomChanged(call)
+                if (call != null && previous == null) {
+                    voicemailPlayer.stop()
+                    store.updateVoicemailPlayback(voicemailPlayer.pollState())
+                } else if (call == null && previous != null && isActivityResumed) {
+                    store.refreshFromSystemProviders()
+                }
+            }
+        }
+
         setContent {
             AlphaAppTheme {
                 val uiState = store.uiState.collectAsState().value
-                val liveTelecomCall = TelecomCallBridge.liveCall.collectAsState().value
-                val mergedState = if (liveTelecomCall != null) {
-                    uiState.copy(activeCall = liveTelecomCall)
-                } else {
-                    uiState
-                }
-                val contextSnapshot = remember(mergedState) { PhoneContextBuilder.fromState(mergedState) }
+                val shownCall = uiState.activeCall
+                fun matchesLiveCall() = shownCall != null && shownCall == TelecomCallBridge.liveCall.value
+                val contextSnapshot = remember(uiState) { PhoneContextBuilder.fromState(uiState) }
 
                 LaunchedEffect(isActivityResumed, contextSnapshot) {
                     if (isActivityResumed) {
@@ -83,7 +92,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                 }
 
                 PhoneScreen(
-                    uiState = mergedState,
+                    uiState = uiState,
                     onSelectTab = store::selectTab,
                     onSearchChange = store::updateSearch,
                     onSearchPillPlaced = { pill, visible ->
@@ -139,10 +148,10 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                         store.updateVoicemailPlayback(voicemailPlayer.pollState())
                         store.startCall(phoneNumber, displayName)
                     },
-                    onToggleMute = store::toggleMute,
-                    onToggleSpeaker = store::toggleSpeaker,
-                    onAnswerCall = store::answerCall,
-                    onEndCall = store::endCall,
+                    onToggleMute = { if (matchesLiveCall()) store.toggleMute() },
+                    onToggleSpeaker = { if (matchesLiveCall()) store.toggleSpeaker() },
+                    onAnswerCall = { if (matchesLiveCall()) store.answerCall() },
+                    onEndCall = { if (matchesLiveCall()) store.endCall() },
                     onRequestPermissions = {
                         permissionLauncher.launch(
                             arrayOf(

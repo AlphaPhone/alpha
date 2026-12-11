@@ -53,7 +53,7 @@ class PhoneVoicemailAndBlockingTest {
             isFavorite: Boolean,
         ): Boolean = false
 
-        override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome = CallPlaceOutcome.IN_APP_FALLBACK
+        override fun placeSystemCall(phoneNumber: String): CallPlaceOutcome = CallPlaceOutcome.FAILED
     }
 
     private fun createStore(

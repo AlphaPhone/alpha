@@ -2045,18 +2045,20 @@ private fun ActiveCallOverlay(
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val answerGreenBg = if (darkTheme) Color(0xFF6DD58C) else Color(0xFF146C2E)
     val answerGreenFg = if (darkTheme) Color(0xFF0A3818) else Color(0xFFFFFFFF)
-    var elapsedSeconds by remember(callState.phoneNumber, callState.isIncomingRinging) { mutableIntStateOf(0) }
-    LaunchedEffect(callState.phoneNumber, callState.isIncomingRinging) {
-        if (!callState.isIncomingRinging) {
+    val connectedAt = callState.connectedAtMs
+    var elapsedSeconds by remember(callState.token, connectedAt) { mutableIntStateOf(0) }
+    LaunchedEffect(callState.token, connectedAt) {
+        if (connectedAt != null) {
             while (true) {
+                elapsedSeconds = ((System.currentTimeMillis() - connectedAt).coerceAtLeast(0L) / 1000L).toInt()
                 delay(1000L)
-                elapsedSeconds += 1
             }
         }
     }
     val statusText = when {
         callState.isIncomingRinging -> "Incoming call"
-        elapsedSeconds == 0 -> "Calling..."
+        callState.isHeld -> "On hold"
+        connectedAt == null -> "Calling…"
         else -> {
             val mins = (elapsedSeconds / 60).toString().padStart(2, '0')
             val secs = (elapsedSeconds % 60).toString().padStart(2, '0')
@@ -2124,7 +2126,7 @@ private fun ActiveCallOverlay(
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-                    if (callState.isIncomingRinging) {
+                    if (callState.isIncomingRinging || callState.isHeld) {
                         FilledIconButton(
                             onClick = onAnswerCall,
                             colors = IconButtonDefaults.filledIconButtonColors(
@@ -2136,7 +2138,7 @@ private fun ActiveCallOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Call,
-                                contentDescription = "Answer call",
+                                contentDescription = if (callState.isHeld) "Resume call" else "Answer call",
                                 modifier = Modifier.size(28.dp),
                             )
                         }

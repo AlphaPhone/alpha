@@ -92,6 +92,9 @@ data class ActiveCallState(
     val isMuted: Boolean = false,
     val isSpeakerOn: Boolean = false,
     val isIncomingRinging: Boolean = false,
+    val token: Long = 0L,
+    val isHeld: Boolean = false,
+    val connectedAtMs: Long? = null,
 )
 
 enum class NewContactField(val label: String) {
@@ -360,7 +363,6 @@ class PhoneStore(
     )
     val uiState: StateFlow<PhoneUiState> = _uiState.asStateFlow()
 
-    private var nextId = 100
     private var nextContactVisit = 0L
 
     /**
@@ -372,7 +374,7 @@ class PhoneStore(
     fun refreshFromSystemProviders() {
         val perms = systemProvider.permissionsSnapshot()
         val sysContacts = if (perms.readContacts) systemProvider.readSystemContacts().orEmpty() else null
-        val activeContacts = sysContacts ?: _uiState.value.contacts
+        val activeContacts = sysContacts.orEmpty()
 
         val sysCallLogs = if (perms.readCallLog) systemProvider.readSystemCallLogs(activeContacts).orEmpty() else null
         val sysVoicemails = systemProvider.readSystemVoicemails(activeContacts)
@@ -382,11 +384,18 @@ class PhoneStore(
         _uiState.update { state ->
             state.copy(
                 permissions = perms,
-                contacts = sysContacts ?: state.contacts,
+                contacts = activeContacts,
+                contactDetail = state.contactDetail?.let { detail ->
+                    activeContacts.firstOrNull { it.id == detail.contact.id }?.let { detail.copy(contact = it) }
+                },
+                expandedRecentId = state.expandedRecentId?.takeIf { id -> sysCallLogs?.any { it.id == id } == true },
                 contactsSource = if (sysContacts != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
-                recents = sysCallLogs ?: state.recents,
+                recents = sysCallLogs.orEmpty(),
                 recentsSource = if (sysCallLogs != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
-                voicemails = sysVoicemails ?: state.voicemails,
+                voicemails = sysVoicemails.orEmpty(),
+                voicemailPlayback = state.voicemailPlayback.takeIf { play ->
+                    play.voicemailId == null || sysVoicemails?.any { it.id == play.voicemailId } == true
+                } ?: VoicemailPlaybackState(),
                 voicemailSource = if (sysVoicemails != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
                 blockedNumbers = blocked,
                 canUseSystemBlocking = canSystemBlock,
@@ -590,7 +599,10 @@ class PhoneStore(
     fun toggleFavorite(contactId: String) {
         val target = _uiState.value.contacts.firstOrNull { it.id == contactId } ?: return
         val nextStarred = !target.isFavorite
-        systemProvider.setContactStarred(contactId, nextStarred)
+        if (!systemProvider.setContactStarred(contactId, nextStarred)) {
+            _uiState.update { it.copy(phoneStatusMessage = "Could not update this favorite.") }
+            return
+        }
         _uiState.update { state ->
             val updated = state.contacts.map { contact ->
                 if (contact.id == contactId) contact.copy(isFavorite = nextStarred) else contact
@@ -619,92 +631,44 @@ class PhoneStore(
             return
         }
 
-        val entry = ContactEntry(
-            id = "c-${++nextId}",
-            name = cleanName,
-            phoneNumber = cleanNumber,
-            role = role.trim().takeIf { it.isNotEmpty() },
-            isFavorite = isFavorite,
-        )
-
-        _uiState.update { state ->
-            val newContacts = (state.contacts + entry).sortedBy { it.name.lowercase() }
-            val updatedRecents = state.recents.map { log ->
-                if (log.contactId == null && ContactsOrganizer.resolveContactByNumber(log.phoneNumber, listOf(entry)) != null) {
-                    log.copy(contactId = entry.id, displayName = entry.name)
-                } else {
-                    log
-                }
-            }
-            state.copy(
-                contacts = newContacts,
-                recents = updatedRecents,
-                newContactDraft = null,
-            )
-        }
+        _uiState.update { it.copy(phoneStatusMessage = "Could not save this contact. Check Contacts permission and try again.") }
     }
 
     fun startCall(phoneNumber: String, displayName: String? = null) {
         val trimmed = phoneNumber.trim()
-        if (trimmed.isEmpty()) return
-
-        val resolvedContact = ContactsOrganizer.resolveContactByNumber(trimmed, _uiState.value.contacts)
-        val formattedNumber = T9DialMatcher.formatDialNumber(trimmed)
-        val label = displayName ?: resolvedContact?.name ?: formattedNumber
-
-        val outcome = systemProvider.placeSystemCall(trimmed)
-        val newLog = CallLogEntry(
-            id = "log-${++nextId}",
-            contactId = resolvedContact?.id,
-            displayName = displayName ?: resolvedContact?.name,
-            phoneNumber = formattedNumber,
-            direction = CallDirection.OUTGOING,
-            groupLabel = "Today",
-            timeLabel = "Just now",
-            durationLabel = if (outcome == CallPlaceOutcome.TELECOM_PLACED) "Telecom" else "Dialing",
-        )
-
+        if (trimmed.isEmpty() || TelecomCallBridge.liveCall.value != null) return
+        val accepted = systemProvider.placeSystemCall(trimmed) == CallPlaceOutcome.TELECOM_PLACED
         _uiState.update { state ->
             state.copy(
-                recents = listOf(newLog) + state.recents,
-                activeCall = if (outcome == CallPlaceOutcome.TELECOM_PLACED) {
-                    null
-                } else {
-                    ActiveCallState(displayName = label, phoneNumber = formattedNumber)
+                phoneStatusMessage = when {
+                    accepted -> null
+                    !systemProvider.permissionsSnapshot().callPhone -> "Allow Phone permission to place calls."
+                    !displayName.isNullOrBlank() -> "Could not start the call to $displayName."
+                    else -> "Could not start the call."
                 },
-                contactDetail = null,
+                contactDetail = if (accepted) null else state.contactDetail,
             )
         }
     }
 
+    internal fun onTelecomChanged(call: ActiveCallState?) {
+        _uiState.update { it.copy(activeCall = call) }
+    }
+
     fun toggleMute() {
-        if (TelecomCallBridge.toggleMuted()) return
-        _uiState.update { state ->
-            val next = state.activeCall?.copy(isMuted = !state.activeCall.isMuted)
-            if (next != null) TelecomCallBridge.setMuted(next.isMuted)
-            state.copy(activeCall = next)
-        }
+        TelecomCallBridge.toggleMuted()
     }
 
     fun toggleSpeaker() {
-        if (TelecomCallBridge.toggleSpeaker()) return
-        _uiState.update { state ->
-            val next = state.activeCall?.copy(isSpeakerOn = !state.activeCall.isSpeakerOn)
-            if (next != null) TelecomCallBridge.setSpeaker(next.isSpeakerOn)
-            state.copy(activeCall = next)
-        }
+        TelecomCallBridge.toggleSpeaker()
     }
 
     fun answerCall() {
         TelecomCallBridge.answerActiveCall()
-        _uiState.update { state ->
-            state.copy(activeCall = state.activeCall?.copy(isIncomingRinging = false))
-        }
     }
 
     fun endCall() {
         TelecomCallBridge.endOrRejectActiveCall()
-        _uiState.update { it.copy(activeCall = null) }
     }
 
     suspend fun enrichRecentInsight(entryId: String) {
@@ -818,7 +782,10 @@ class PhoneStore(
     }
 
     fun markVoicemailRead(voicemailId: String) {
-        systemProvider.markVoicemailRead(voicemailId)
+        if (!systemProvider.markVoicemailRead(voicemailId)) {
+            _uiState.update { it.copy(phoneStatusMessage = "Could not mark this voicemail as read.") }
+            return
+        }
         _uiState.update { state ->
             state.copy(
                 voicemails = state.voicemails.map { vm ->
@@ -829,7 +796,10 @@ class PhoneStore(
     }
 
     fun deleteVoicemail(voicemailId: String) {
-        systemProvider.deleteSystemVoicemail(voicemailId)
+        if (!systemProvider.deleteSystemVoicemail(voicemailId)) {
+            _uiState.update { it.copy(phoneStatusMessage = "Could not delete this voicemail.") }
+            return
+        }
         _uiState.update { state ->
             val clearedPlayback = if (state.voicemailPlayback.voicemailId == voicemailId) {
                 VoicemailPlaybackState(speakerOn = state.voicemailPlayback.speakerOn)
