@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeapp.photos
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
-
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity
 import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity

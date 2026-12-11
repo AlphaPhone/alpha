@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeapp.camera
 
 import ai.alphacompute.nativeapp.common.ipc.AlphaIntentUriGrants
-
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.AlphaContextPublisher
 import ai.alphacompute.nativeapp.common.ipc.AlphaNativeAgentOpenActivity

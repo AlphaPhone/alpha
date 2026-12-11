@@ -1,7 +1,6 @@
 package ai.alphacompute.alphaphone.browser;
 
 import ai.alphacompute.alphaphone.AlphaIntentUriGrants;
-
 import ai.eliza.plugins.browsersurface.BrowserDownloadPolicy;
 import ai.eliza.plugins.browsersurface.BrowserWebOrigin;
 

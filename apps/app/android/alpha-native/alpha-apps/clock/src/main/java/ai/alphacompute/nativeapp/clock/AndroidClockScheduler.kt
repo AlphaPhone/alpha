@@ -33,6 +33,7 @@ object ClockAlertContract {
 
     const val CHANNEL_ALARM = "alpha_native_clock_alarm"
     const val CHANNEL_ALARM_VIBRATE = "alpha_native_clock_alarm_vibrate"
+    const val CHANNEL_ALARM_RINGING = "alpha_native_clock_alarm_ringing"
 }
 
 class AndroidClockAlertScheduler(context: Context) : ClockAlertScheduler {
@@ -197,6 +198,19 @@ class AndroidClockAlertScheduler(context: Context) : ClockAlertScheduler {
                     lockscreenVisibility = Notification.VISIBILITY_PUBLIC
                 }
                 nm.createNotificationChannel(channel)
+            }
+            if (nm.getNotificationChannel(ClockAlertContract.CHANNEL_ALARM_RINGING) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        ClockAlertContract.CHANNEL_ALARM_RINGING,
+                        "Ringing alarms and timers",
+                        NotificationManager.IMPORTANCE_HIGH,
+                    ).apply {
+                        setSound(null, null)
+                        enableVibration(false)
+                        lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+                    },
+                )
             }
         }
     }

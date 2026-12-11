@@ -11,14 +11,6 @@ enum class UriGrantMode {
     READ_WRITE,
 }
 
-data class ExplicitUriGrantPlan(
-    val flags: Int,
-    val clipUris: List<String>,
-) {
-    val isActive: Boolean
-        get() = flags != 0 && clipUris.isNotEmpty()
-}
-
 object AlphaIntentUriGrants {
     const val FLAG_READ: Int = Intent.FLAG_GRANT_READ_URI_PERMISSION
     const val FLAG_READ_WRITE: Int =
@@ -27,17 +19,6 @@ object AlphaIntentUriGrants {
     fun grantFlagsFor(mode: UriGrantMode): Int = when (mode) {
         UriGrantMode.READ -> FLAG_READ
         UriGrantMode.READ_WRITE -> FLAG_READ_WRITE
-    }
-
-    fun planFor(uris: List<String>, mode: UriGrantMode): ExplicitUriGrantPlan {
-        val cleaned = uris.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-        if (cleaned.isEmpty()) {
-            return ExplicitUriGrantPlan(flags = 0, clipUris = emptyList())
-        }
-        return ExplicitUriGrantPlan(
-            flags = grantFlagsFor(mode),
-            clipUris = cleaned,
-        )
     }
 
     fun attachReadUri(intent: Intent, uri: Uri, label: CharSequence = ""): Intent {

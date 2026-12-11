@@ -1,66 +1,76 @@
 package ai.alphacompute.nativeapp.common.ipc
 
 import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.core.content.IntentCompat
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertNull
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
 
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
 class AlphaIntentUriGrantsTest {
+    private val readWrite = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
 
-    @Test
-    fun grantFlagsMatchReadAndReadWriteModes() {
-        assertEquals(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION,
-            AlphaIntentUriGrants.grantFlagsFor(UriGrantMode.READ),
-        )
-        assertEquals(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            AlphaIntentUriGrants.grantFlagsFor(UriGrantMode.READ_WRITE),
-        )
+    private fun Intent.grantFlags(): Int = flags and readWrite
+
+    private fun Intent.clipUris(): List<Uri> {
+        val clip = clipData ?: return emptyList()
+        return (0 until clip.itemCount).map { clip.getItemAt(it).uri }
     }
 
     @Test
-    fun planForEmptyOrBlankUrisStaysInactive() {
-        val emptyPlan = AlphaIntentUriGrants.planFor(emptyList(), UriGrantMode.READ)
-        assertFalse(emptyPlan.isActive)
-        assertEquals(0, emptyPlan.flags)
-        assertTrue(emptyPlan.clipUris.isEmpty())
+    fun attachReadUrisGrantsReadOnEveryClipItemAndSkipsEmptyLists() {
+        val first = Uri.parse("content://media/external/images/media/1")
+        val second = Uri.parse("content://media/external/video/media/2")
+        val intent = Intent(Intent.ACTION_SEND_MULTIPLE)
 
-        val blankPlan = AlphaIntentUriGrants.planFor(listOf("", "   "), UriGrantMode.READ_WRITE)
-        assertFalse(blankPlan.isActive)
-        assertEquals(0, blankPlan.flags)
-        assertTrue(blankPlan.clipUris.isEmpty())
+        AlphaIntentUriGrants.attachReadUris(intent, emptyList())
+        assertEquals(0, intent.grantFlags())
+        assertNull(intent.clipData)
+
+        AlphaIntentUriGrants.attachReadUris(intent, listOf(first, second))
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, intent.grantFlags())
+        assertEquals(listOf(first, second), intent.clipUris())
     }
 
     @Test
-    fun planForDeduplicatesUrisAndPreservesExplicitClipOrder() {
-        val uris = listOf(
-            " content://media/external/images/media/10 ",
-            "content://media/external/images/media/20",
-            "content://media/external/images/media/10",
-            "",
-        )
-        val readPlan = AlphaIntentUriGrants.planFor(uris, UriGrantMode.READ)
-        assertTrue(readPlan.isActive)
-        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, readPlan.flags)
-        assertEquals(
-            listOf(
-                "content://media/external/images/media/10",
-                "content://media/external/images/media/20",
-            ),
-            readPlan.clipUris,
-        )
+    fun shareViewAndResultIntentsCarryAReadGrantForTheirUri() {
+        val uri = Uri.parse("content://ai.alphacompute.native.files.fileprovider/docs/report.pdf")
 
-        val capturePlan = AlphaIntentUriGrants.planFor(
-            listOf("content://ai.alphacompute.native.assistant.fileprovider/captures/photo.jpg"),
-            UriGrantMode.READ_WRITE,
-        )
-        assertTrue(capturePlan.isActive)
-        assertEquals(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
-            capturePlan.flags,
-        )
-        assertEquals(1, capturePlan.clipUris.size)
+        val share = AlphaIntentUriGrants.buildShareSingleIntent(uri, "application/pdf")
+        assertEquals(Intent.ACTION_SEND, share.action)
+        assertEquals(uri, IntentCompat.getParcelableExtra(share, Intent.EXTRA_STREAM, Uri::class.java))
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, share.grantFlags())
+        assertEquals(listOf(uri), share.clipUris())
+
+        val view = AlphaIntentUriGrants.buildViewUriIntent(uri, "", targetPackage = "ai.alphacompute.native.files")
+        assertEquals(Intent.ACTION_VIEW, view.action)
+        assertEquals("*/*", view.type)
+        assertEquals("ai.alphacompute.native.files", view.`package`)
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, view.grantFlags())
+        assertEquals(listOf(uri), view.clipUris())
+
+        val result = AlphaIntentUriGrants.buildResultUriIntent(uri)
+        assertEquals(uri, result.data)
+        assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION, result.grantFlags())
+        assertEquals(listOf(uri), result.clipUris())
+    }
+
+    @Test
+    fun takePictureGrantsReadWriteOnItsOutputUri() {
+        val output = Uri.parse("content://ai.alphacompute.native.assistant.fileprovider/captures/photo.jpg")
+
+        val intent = AlphaIntentUriGrants.ExplicitGrantTakePicture()
+            .createIntent(RuntimeEnvironment.getApplication(), output)
+
+        assertEquals(MediaStore.ACTION_IMAGE_CAPTURE, intent.action)
+        assertEquals(readWrite, intent.grantFlags())
+        assertEquals(listOf(output), intent.clipUris())
     }
 }
