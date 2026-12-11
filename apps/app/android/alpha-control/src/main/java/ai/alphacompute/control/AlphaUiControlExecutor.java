@@ -634,6 +634,7 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     return executeReadTree(op.optBoolean("includeNonInteractive", false), op.optInt("maxNodes", 120));
                 case "ui_capture_screen":
                     return executeCaptureScreen(
+                        observation, operationInterruptionVersion,
                         op.optInt("maxWidth", 720),
                         op.optInt("quality", 70),
                         op.optInt("displayId", sessionManager.currentSnapshot().displayId)
@@ -962,20 +963,34 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
         }
     }
 
-    private StepOutcome executeCaptureScreen(int maxWidth, int quality, int displayId) {
+    private boolean captureStillAllowed(
+        AlphaAccessibilityService service, AcknowledgedObservation observation, int version, boolean wholeDisplay
+    ) {
+        return service != null && service == AlphaAccessibilityService.live() && version == interruptionVersion.get()
+            && observation != null && observation == acknowledgedObservation && observation.hasActionTarget(service)
+            && service.canCaptureTarget(observation.packageName(), observation.primaryWindowId(), wholeDisplay);
+    }
+
+    private StepOutcome executeCaptureScreen(
+        AcknowledgedObservation observation, int version, int maxWidth, int quality, int displayId
+    ) {
         int targetDisplay = Math.max(Display.DEFAULT_DISPLAY, displayId);
         if (targetDisplay > Display.DEFAULT_DISPLAY && !isOwnedActiveVirtualDisplay(targetDisplay)) {
             return new StepOutcome("refused", "INVALID_DISPLAY_ID", null);
         }
-        if (targetDisplay == Display.DEFAULT_DISPLAY) {
-            AlphaAccessibilityService liveService = AlphaAccessibilityService.live();
-            if (liveService != null && liveService.isForegroundProtectedOrBlockedForCapture()) {
-                return new StepOutcome("refused", "SCREEN_PROTECTED", null);
-            }
+        boolean virtual = targetDisplay != Display.DEFAULT_DISPLAY;
+        boolean wholeDisplay = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+        AlphaAccessibilityService service = AlphaAccessibilityService.live();
+        if (!virtual && !captureStillAllowed(service, observation, version, wholeDisplay)) {
+            return new StepOutcome("refused", "SCREEN_PROTECTED", null);
         }
-        if (bridgeClient != null && bridgeClient.supportsCaptureDisplay()) {
+        if ((virtual || wholeDisplay) && bridgeClient != null && bridgeClient.supportsCaptureDisplay()) {
             byte[] jpeg = bridgeClient.captureDisplayBytes(targetDisplay, maxWidth, quality);
             if (jpeg != null && jpeg.length > 0) {
+                if (virtual ? !isOwnedActiveVirtualDisplay(targetDisplay) || version != interruptionVersion.get()
+                        : !captureStillAllowed(service, observation, version, true)) {
+                    return new StepOutcome("refused", "SCREEN_CHANGED", null);
+                }
                 int[] dims = decodeJpegDimensions(jpeg, maxWidth);
                 String b64 = Base64.encodeToString(jpeg, Base64.NO_WRAP);
                 int snapId = observationPusher.push(false, 120, new AlphaAccessibilityService.ScreenshotCapture(b64, dims[0], dims[1], null), null);
@@ -984,12 +999,11 @@ public final class AlphaUiControlExecutor implements AlphaAccessibilityService.C
                     : new StepOutcome("refused", "OBSERVE_FAILED", null);
             }
         }
-        if (targetDisplay > Display.DEFAULT_DISPLAY) {
-            return new StepOutcome("refused", "VIRTUAL_DISPLAY_CAPTURE_FAILED", null);
-        }
-        AlphaAccessibilityService service = AlphaAccessibilityService.live();
-        if (service == null) return new StepOutcome("refused", "SERVICE_DISCONNECTED", null);
+        if (virtual) return new StepOutcome("refused", "VIRTUAL_DISPLAY_CAPTURE_FAILED", null);
         AlphaAccessibilityService.ScreenshotCapture shot = service.captureTier1Screenshot(maxWidth, quality);
+        if (!captureStillAllowed(service, observation, version, wholeDisplay)) {
+            return new StepOutcome("refused", "SCREEN_CHANGED", null);
+        }
         if (shot.errorCode != null) return new StepOutcome("refused", shot.errorCode, null);
         int snapId = observationPusher.push(false, 120, shot, null);
         return snapId > 0 ? new StepOutcome("done", null, null, snapId) : new StepOutcome("refused", "OBSERVE_FAILED", null);

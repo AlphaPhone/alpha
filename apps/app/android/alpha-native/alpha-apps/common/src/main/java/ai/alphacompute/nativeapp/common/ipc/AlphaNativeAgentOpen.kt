@@ -1,11 +1,14 @@
 package ai.alphacompute.nativeapp.common.ipc
 
+import ai.alphacompute.ipc.AlphaIpcContract
 import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.Parcel
 import android.os.RemoteException
 import android.os.SystemClock
@@ -16,6 +19,11 @@ import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Shared contract for signature-protected `ai.alphacompute.action.AGENT_OPEN` deep links
@@ -154,6 +162,10 @@ class VerifiedAgentOpen(
     private val replySink: AgentOpenReplySink? = null,
 ) {
     private val replied = AtomicBoolean(false)
+    internal var admission: ResidentSession? = null
+
+    fun matchesSession(current: ResidentSession?): Boolean =
+        current != null && admission?.ownerScope == current.ownerScope && admission?.epoch == current.epoch
 
     fun parseTarget(): AgentOpenTarget? = AlphaAgentOpenRouter.parse(uri, payload)
 
@@ -169,20 +181,33 @@ class VerifiedAgentOpen(
 
 /**
  * Signature-permission-guarded entry trampoline for `ai.alphacompute.action.AGENT_OPEN`
- * shared by the four flagship pure-native Alpha apps. Verifies AlphaCore caller identity
+ * shared by pure-native Alpha apps. Verifies AlphaCore caller identity and resident session
  * fail-closed and forwards verified requests in-process via a single-use handoff token.
  */
 class AlphaNativeAgentOpenActivity : Activity() {
+    private val scope = MainScope()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        try {
-            handleIncoming(intent)
-        } finally {
+        if (savedInstanceState != null) {
             finish()
+            return
+        }
+        scope.launch {
+            try {
+                handleIncoming(intent)
+            } finally {
+                finish()
+            }
         }
     }
 
-    private fun handleIncoming(incoming: Intent?) {
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    private suspend fun handleIncoming(incoming: Intent?) {
         if (incoming == null || incoming.action != AlphaAgentOpenContract.ACTION_AGENT_OPEN) return
         val claimId = incoming.getStringExtra(AlphaAgentOpenContract.EXTRA_CLAIM_ID)
         val callbackSink = extractCallbackSink(incoming.extras)
@@ -207,30 +232,52 @@ class AlphaNativeAgentOpenActivity : Activity() {
             deliverReply(callbackSink, claimId, false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
             return
         }
-        val token = enqueueHandoff(
-            VerifiedAgentOpen(
-                uri = rawUri,
-                claimId = claimId,
-                ticket = incoming.getIntExtra(AlphaAgentOpenContract.EXTRA_TICKET, 0),
-                nonce = incoming.getStringExtra(AlphaAgentOpenContract.EXTRA_NONCE),
-                payload = payload,
-                replySink = callbackSink,
-            ),
+        val request = VerifiedAgentOpen(
+            uri = rawUri,
+            claimId = claimId,
+            ticket = incoming.getIntExtra(AlphaAgentOpenContract.EXTRA_TICKET, 0),
+            nonce = incoming.getStringExtra(AlphaAgentOpenContract.EXTRA_NONCE),
+            payload = payload,
+            replySink = callbackSink,
         )
-        launch.action = AlphaAgentOpenContract.ACTION_AGENT_OPEN
-        launch.putExtra(AlphaAgentOpenContract.EXTRA_INTERNAL_HANDOFF, token)
-        launch.addFlags(
-            Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_CLEAR_TOP,
-        )
-        val started = runCatching {
-            startActivity(launch)
-            true
-        }.getOrDefault(false)
-        if (!started) {
-            consumeHandoffToken(token)
-            deliverReply(callbackSink, claimId, false, null, AlphaAgentOpenContract.FAIL_BROKEN)
+        val owner = incoming.getStringExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE)
+        val epoch = incoming.getLongExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, 0)
+        val requestedAt = incoming.getLongExtra(AlphaIpcContract.EXTRA_REQUESTED_ELAPSED_MS, -1)
+        if (owner.isNullOrBlank() || epoch <= 0 || !fresh(requestedAt, SystemClock.elapsedRealtime())) {
+            request.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return
+        }
+        val probe = AndroidBinderBrokerProbe(applicationContext)
+        var transferred = false
+        try {
+            if (!probe.tryBind({}, {})) return
+            val session = withTimeoutOrNull(3_000L) { probe.ownerSession.first { it != null } }
+            if (session == null || session !== probe.ownerSession.value ||
+                !admit(session, owner, epoch, requestedAt, SystemClock.elapsedRealtime()) ||
+                isFinishing || isDestroyed
+            ) return
+            request.admission = session
+            val token = enqueueHandoff(request, probe = probe, requestedAt = requestedAt)
+            expireUnclaimed(token, requestedAt)
+            launch.action = AlphaAgentOpenContract.ACTION_AGENT_OPEN
+            launch.putExtra(AlphaAgentOpenContract.EXTRA_INTERNAL_HANDOFF, token)
+            launch.addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP,
+            )
+            try {
+                startActivity(launch)
+                transferred = true
+            } catch (_: RuntimeException) {
+                consumeHandoffToken(token)
+                request.reply(false, null, AlphaAgentOpenContract.FAIL_BROKEN)
+            }
+        } finally {
+            if (!transferred) {
+                probe.unbind()
+                request.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            }
         }
     }
 
@@ -253,26 +300,57 @@ class AlphaNativeAgentOpenActivity : Activity() {
         private data class PendingEntry(
             val verified: VerifiedAgentOpen,
             val createdAtMs: Long,
-        )
+            val probe: BinderBrokerProbe?,
+        ) {
+            fun reject() {
+                probe?.unbind()
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            }
+        }
 
         private val pendingHandoffs = ConcurrentHashMap<String, PendingEntry>()
 
+        internal fun admit(
+            session: ResidentSession?,
+            owner: String?,
+            epoch: Long,
+            requestedAt: Long,
+            nowMs: Long,
+        ): Boolean = session != null && session.ownerScope == owner && session.epoch == epoch &&
+            fresh(requestedAt, nowMs)
+
         @Synchronized
-        internal fun enqueueHandoff(verified: VerifiedAgentOpen, nowMs: Long = SystemClock.elapsedRealtime()): String {
+        internal fun enqueueHandoff(
+            verified: VerifiedAgentOpen,
+            nowMs: Long = SystemClock.elapsedRealtime(),
+            probe: BinderBrokerProbe? = null,
+            requestedAt: Long = nowMs,
+        ): String {
             evictStaleLocked(nowMs)
             val token = UUID.randomUUID().toString()
-            pendingHandoffs[token] = PendingEntry(verified, nowMs)
+            pendingHandoffs[token] = PendingEntry(verified, requestedAt, probe)
             return token
         }
 
         internal fun consumeHandoffToken(token: String?, nowMs: Long = SystemClock.elapsedRealtime()): VerifiedAgentOpen? {
             if (token.isNullOrEmpty()) return null
             val entry = pendingHandoffs.remove(token) ?: return null
-            if (!fresh(entry.createdAtMs, nowMs)) {
-                entry.verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            if (!fresh(entry.createdAtMs, nowMs) ||
+                (entry.probe != null && (entry.verified.admission == null ||
+                    entry.verified.admission !== entry.probe.ownerSession.value))
+            ) {
+                entry.reject()
                 return null
             }
+            entry.probe?.unbind()
             return entry.verified
+        }
+
+        private fun expireUnclaimed(token: String, requestedAt: Long) {
+            Handler(Looper.getMainLooper()).postDelayed(
+                { pendingHandoffs.remove(token)?.reject() },
+                (requestedAt + HANDOFF_TTL_MS - SystemClock.elapsedRealtime()).coerceAtLeast(0L),
+            )
         }
 
         private fun fresh(createdAtMs: Long, nowMs: Long): Boolean =
@@ -283,15 +361,22 @@ class AlphaNativeAgentOpenActivity : Activity() {
             while (iterator.hasNext()) {
                 val item = iterator.next()
                 if (!fresh(item.value.createdAtMs, nowMs) && pendingHandoffs.remove(item.key, item.value)) {
-                    item.value.verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    item.value.reject()
                 }
             }
             while (pendingHandoffs.size >= MAX_PENDING_HANDOFFS) {
                 val oldest = pendingHandoffs.entries.minByOrNull { it.value.createdAtMs } ?: break
                 if (pendingHandoffs.remove(oldest.key, oldest.value)) {
-                    oldest.value.verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    oldest.value.reject()
                 }
             }
+        }
+
+        fun consumeHandoff(intent: Intent?, current: ResidentSession?): VerifiedAgentOpen? {
+            val request = consumeHandoff(intent) ?: return null
+            if (request.matchesSession(current)) return request
+            request.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return null
         }
 
         fun consumeHandoff(intent: Intent?): VerifiedAgentOpen? {

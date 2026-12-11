@@ -27,6 +27,9 @@ public final class AlphaIpcContract {
 
     public static final String EXTRA_CLAIM_ID = "alpha.claimId";
     public static final String EXTRA_TICKET = "alpha.ticket";
+    public static final String EXTRA_OWNER_SCOPE = "alpha.ownerScope";
+    public static final String EXTRA_OWNER_EPOCH = "alpha.epoch";
+    public static final String EXTRA_REQUESTED_ELAPSED_MS = "alpha.requestedElapsedMs";
     public static final String EXTRA_NONCE = "alpha.nonce";
     public static final String EXTRA_PAYLOAD = "alpha.payload";
     public static final String EXTRA_CALLBACK = "alpha.callback";

@@ -279,6 +279,8 @@ public final class AlphaOgCoreSheetParityTest {
                 }
             }
             assertFalse(foundAskAlphaTitle);
+            assertFalse("An unavailable settings provider cannot grant access", controller.isSeeScreenEnabled());
+            controller.setSeeScreenEnabledForTest(true);
             assertTrue(controller.isSeeScreenEnabled());
 
             controller.setCapturedScreenForTest(new AlphaOverlayChatClient.ScreenSnapshot(

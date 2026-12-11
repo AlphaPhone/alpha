@@ -46,6 +46,7 @@ import android.content.pm.ResolveInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.SystemClock;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
 import android.provider.Settings;
@@ -196,6 +197,14 @@ public final class AlphaCorePluginDispatch {
         return sub::close;
     }
 
+    public static boolean scopeAgentOpen(Context context, Intent intent, AlphaAgentService.Session session) {
+        if (session == null || !session.equals(AlphaAgentService.servingSession(context))) return false;
+        intent.putExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE, session.ownerScope())
+            .putExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, session.epoch())
+            .putExtra(AlphaIpcContract.EXTRA_REQUESTED_ELAPSED_MS, SystemClock.elapsedRealtime());
+        return true;
+    }
+
     /** Launches an allowlisted sibling thin or pure-native Alpha app with verified AlphaCore signing certificate. */
     public static boolean launchSiblingApp(
         Context context,
@@ -219,6 +228,7 @@ public final class AlphaCorePluginDispatch {
             && extrasJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
             return false;
         }
+        AlphaAgentService.Session session = parsedUri == null ? null : AlphaAgentService.servingSession(context);
         PackageManager packages = context.getPackageManager();
         AlphaHeadlessViewOpenHandler.ViewTarget viewRoute =
             AlphaHeadlessViewOpenHandler.resolveViewRoute(targetPackageOrView);
@@ -234,6 +244,7 @@ public final class AlphaCorePluginDispatch {
                     agentOpen.putExtra(AlphaIpcContract.EXTRA_PAYLOAD, extrasJson);
                 }
                 if (packages == null || packages.resolveActivity(agentOpen, 0) != null) {
+                    if (!scopeAgentOpen(context, agentOpen, session)) return false;
                     intent = agentOpen;
                 }
             }

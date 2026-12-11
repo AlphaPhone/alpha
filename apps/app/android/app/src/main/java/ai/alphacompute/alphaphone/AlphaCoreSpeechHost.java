@@ -46,8 +46,13 @@ public final class AlphaCoreSpeechHost implements AutoCloseable {
         this.cloudSpeech = new HeadlessCloudSpeech(appContext, (event, data) -> sink.emit("ElizaCloudSpeech", event, data));
         this.localMethods = indexPluginMethods(AlphaLocalSpeechPlugin.class);
         this.cloudMethods = indexPluginMethods(AlphaCloudSpeechPlugin.class);
-        this.localSpeech.load();
-        this.cloudSpeech.load();
+        try {
+            this.localSpeech.load();
+            this.cloudSpeech.load();
+        } catch (RuntimeException unavailable) {
+            close();
+            throw unavailable;
+        }
     }
 
     /** Invokes a {@code AlphaVoiceCloud} or {@code ElizaCloudSpeech} method headlessly. */

@@ -1161,6 +1161,57 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void refusedVoiceTransitionsRetireCaptureAndKeepPartialWords() {
+        for (String refused : List.of("startRecording", "stopRecording", "transcribeLocalRecording")) {
+            RecordingListener listener = new RecordingListener();
+            AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                if (method.equals(refused)) return false;
+                if (method.equals("stopRecording")) resolve.accept(new JSONObject(java.util.Map.of("recordingId", "r")));
+                return true;
+            });
+            try {
+                client.continueHandedOffVoice("", "first part", listener.transcripts::add);
+                if (!refused.equals("startRecording")) assertTrue(client.finishAmbientRecording());
+                assertFalse(client.isVoiceActivityActive());
+                assertEquals(List.of("first part"), listener.drafts);
+                assertTrue(listener.transcripts.isEmpty());
+            } finally {
+                client.close();
+            }
+        }
+    }
+
+    @Test
+    public void pausedHandoffRestoresWordsExactlyOnceAndStopClearsThem() {
+        RecordingListener listener = new RecordingListener();
+        var starts = new AtomicInteger();
+        AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            if (method.equals("startRecording")) starts.incrementAndGet();
+            if (method.equals("stopRecording")) resolve.accept(new JSONObject(java.util.Map.of("recordingId", "r")));
+            if (method.equals("transcribeLocalRecording")) resolve.accept(new JSONObject(java.util.Map.of("text", "second")));
+            return true;
+        });
+        try {
+            client.continueHandedOffVoice("", "first", listener.transcripts::add);
+            client.pauseVoiceCapture();
+            client.resumeVoiceCapture();
+            client.resumeVoiceCapture();
+            assertEquals(2, starts.get());
+            assertTrue(client.finishAmbientRecording());
+            client.continueHandedOffVoice("", "stale", listener.transcripts::add);
+            client.pauseVoiceCapture();
+            client.stopActiveVoiceSession();
+            client.resumeVoiceCapture();
+            assertFalse(client.isVoiceActivityActive());
+            client.continueHandedOffVoice("", "", listener.transcripts::add);
+            assertTrue(client.finishAmbientRecording());
+            assertEquals(List.of("first second", "second"), listener.transcripts);
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
     public void failedHandoffRecognitionKeepsOnlyADraftAndDoesNotSendPartialSpeech() {
         RecordingListener listener = new RecordingListener();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, callId, options, resolve, reject) -> {
@@ -1975,6 +2026,10 @@ public final class AlphaOverlayChatClientVoiceTest {
             assertFalse(controller.isSheetExpanded());
             assertFalse(controller.isRootVisible());
             assertEquals(0, controller.currentWindowFlags());
+            controller.expandFromAssist("widget", "Check status", false);
+            drainOverlayFrame();
+            assertFalse(controller.isSheetExpanded());
+            assertFalse(controller.isRootVisible());
 
             controller.onForegroundWindowChanged("com.google.android.deskclock", "DeskClock", false, false);
             drainOverlayFrame();

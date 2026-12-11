@@ -193,7 +193,9 @@ public final class AlphaFloatingOverlayService extends Service {
                 intent.getStringExtra(EXTRA_HANDOFF_SOURCE),
                 intent.getStringExtra(EXTRA_HANDOFF_CONVERSATION),
                 intent.getStringExtra(EXTRA_HANDOFF_HEARD),
-                intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false)
+                intent.getBooleanExtra(EXTRA_HANDOFF_NEW_CONVERSATION, false),
+                () -> activeInstance == this && freshRequest(intent, android.os.SystemClock.elapsedRealtime())
+                    && serving.equals(AlphaAgentService.servingSession(this))
             );
         } else if (intent != null && ACTION_ASK_ALPHA.equals(intent.getAction())
             && freshRequest(intent, android.os.SystemClock.elapsedRealtime())) {

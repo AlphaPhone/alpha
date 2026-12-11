@@ -1,5 +1,6 @@
 package ai.alphacompute.alphaphone.overlay;
 
+import ai.alphacompute.alphaphone.AlphaAgentService;
 import ai.alphacompute.alphaphone.AlphaCorePluginDispatch;
 import ai.alphacompute.alphaphone.AlphaPageInsets;
 import ai.alphacompute.alphaphone.BuildConfig;
@@ -219,7 +220,10 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             AlphaFloatingOverlayController.AssistEntry entry = token == null ? null : controller.takeAssistEntry(token);
             var openingScreen = entry == null ? preparedExternalScreen : entry.openingScreen();
             preparedExternalScreen = null;
-            if (token != null && entry == null) return;
+            if (token != null && entry == null) {
+                if (coreAssistVisit == null && !controller.hasPendingAssistEntry()) hide();
+                return;
+            }
             if (isDeviceLocked() || !AlphaFloatingOverlayService.isForegroundPrimaryUser(getContext())) {
                 hide();
                 return;
@@ -654,10 +658,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
         if (payloadJson != null && payloadJson.getBytes(StandardCharsets.UTF_8).length > AlphaIpcContract.MAX_INTENT_PAYLOAD_BYTES) {
             return false;
         }
+        Context ctx = getContext();
+        AlphaAgentService.Session session = AlphaAgentService.servingSession(ctx);
+        if (session == null) return false;
         IAlphaActionCallback.Stub callback = null;
         if (claimId != null && !claimId.isEmpty()) {
             callback = new IAlphaActionCallback.Stub() {
                 @Override public void onResult(String id, boolean switched, String resultJson, String errorCode) {
+                    if (id != null && !claimId.equals(id)) return;
                     JSONObject receipt = new JSONObject();
                     try {
                         receipt.put("claimId", id == null ? claimId : id)
@@ -667,12 +675,14 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
                     } catch (JSONException ignored) {
                         return;
                     }
-                    AlphaOverlayHostPlugin.emitActionResult(receipt);
-                    webViewPool.emitActionResult(receipt);
+                    mainHandler.post(() -> {
+                        if (!session.equals(AlphaAgentService.servingSession(ctx))) return;
+                        AlphaOverlayHostPlugin.emitActionResult(receipt);
+                        webViewPool.emitActionResult(receipt);
+                    });
                 }
             };
         }
-        Context ctx = getContext();
         android.content.pm.PackageManager packages = ctx.getPackageManager();
         for (AlphaSuitePolicy.AppRule rule : candidates) {
             String pkg = rule.applicationId();
@@ -693,6 +703,7 @@ public final class AlphaVoiceInteractionSession extends VoiceInteractionSession 
             if (candidates.size() > 1 && packages != null && packages.resolveActivity(intent, 0) == null) {
                 continue;
             }
+            if (!AlphaCorePluginDispatch.scopeAgentOpen(ctx, intent, session)) return false;
             try {
                 Bundle options = null;
                 if (Build.VERSION.SDK_INT >= 34) {

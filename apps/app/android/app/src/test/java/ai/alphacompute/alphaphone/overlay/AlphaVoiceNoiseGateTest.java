@@ -155,6 +155,33 @@ public final class AlphaVoiceNoiseGateTest {
     }
 
     @Test
+    public void screenAttachmentRequiresTheSameClearWindowBeforeAndAfterCapture() throws JSONException {
+        var captured = new java.util.concurrent.atomic.AtomicInteger();
+        var window = new java.util.concurrent.atomic.AtomicInteger(8);
+        var source = new AlphaOverlayChatClient.ScreenSnapshot("sample.browser", "Browser", null, false, false, "", 1, 7);
+        var client = new AlphaOverlayChatClient(app, new RecordingListener(), null,
+            () -> new AlphaAccessibilityService.CapturedObservation(1, source.packageName, "", null,
+                AlphaControlPolicy.ScreenProtection.ScreenClear, 1, window.get(), List.of()),
+            () -> {
+                captured.incrementAndGet();
+                window.incrementAndGet();
+                return new byte[] { 1, 2, 3, 4 };
+            });
+        try {
+            assertFalse(client.canCaptureScreenshotNow(null, true, 0));
+            assertFalse(client.canCaptureScreenshotNow(source, false, 0));
+            assertTrue(client.canCaptureScreenshotNow(source, true, 0));
+            assertNull(client.existingTurnPayload("What's on screen?", source, true).optJSONArray("images"));
+            assertEquals(0, captured.get());
+            window.set(7);
+            assertNull(client.existingTurnPayload("What's on screen?", source, true).optJSONArray("images"));
+            assertEquals(1, captured.get());
+        } finally {
+            client.close();
+        }
+    }
+
+    @Test
     public void browserActiveContextEnrichesScreenSnapshotAndAttachesJpegOnWhatsOnScreen() throws JSONException {
         RecordingListener listener = new RecordingListener();
         byte[] fakeJpeg = new byte[] { (byte) 0xFF, (byte) 0xD8, (byte) 0xFF, (byte) 0xE0, 0x01, 0x02, 0x03, 0x04 };
@@ -184,7 +211,8 @@ public final class AlphaVoiceNoiseGateTest {
                 false,
                 false,
                 "App: Browser (ai.alphacompute.native.browser)",
-                0
+                0,
+                1
             );
             AlphaOverlayChatClient.ScreenSnapshot enriched = AlphaOverlayChatClient.applyActiveContext(base, browserContext);
             assertTrue(enriched.canShare());

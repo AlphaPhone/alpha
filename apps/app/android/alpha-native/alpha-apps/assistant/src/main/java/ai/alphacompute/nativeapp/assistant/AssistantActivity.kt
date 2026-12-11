@@ -49,6 +49,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     private var database: AlphaAssistantDatabase? = null
     private var owner by mutableStateOf<ResidentSession?>(null)
     private var requestingMic = false
+    private var pendingAgentOpen: Intent? = null
     private var screenOff: AutoCloseable? = null
     private lateinit var voiceBridge: AndroidSpeechVoiceBridge
     private lateinit var speechOutput: AndroidTextToSpeechOutput
@@ -176,6 +177,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         )
         lifecycleScope.launch { transport.ownerSession.collect(::switchOwner) }
         screenOff = AlphaCrossAppIntents.onScreenOff(this) {
+            discardAgentOpen()
             voiceEntry.retire()
             requestingMic = false
             store.retireVoice()
@@ -261,6 +263,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         if (owner === next) return
         val firstConnection = owner == null
         if (!firstConnection) {
+            discardAgentOpen()
             activeSendJob?.cancel()
             screenshotDecodeJob?.cancel()
             camera.finish(false)
@@ -277,6 +280,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
             keepDraft = firstConnection,
         )
         if (!picker.ownerChanged(next)) camera.finish(false)
+        takeAgentOpen()
         takeVoiceEntry()
     }
 
@@ -304,6 +308,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        takeAgentOpen()
     }
 
     override fun onPause() {
@@ -313,6 +318,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     override fun onStop() {
+        discardAgentOpen()
         voiceEntry.retire()
         screenshotDecodeJob?.cancel()
         screenshotDecodeJob = null
@@ -363,6 +369,7 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
     }
 
     override fun onDestroy() {
+        discardAgentOpen()
         screenOff?.close()
         if (isFinishing) camera.finish(false)
         activeSendJob?.cancel()
@@ -620,14 +627,31 @@ class AssistantActivity : ScreenActionActivity<AssistantNavigationFrame>() {
         }
     }
 
+    private fun discardAgentOpen() {
+        val pending = pendingAgentOpen ?: return
+        pendingAgentOpen = null
+        AlphaNativeAgentOpenActivity.consumeHandoff(pending, null)
+            ?.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+    }
+
+    private fun takeAgentOpen() {
+        val pending = pendingAgentOpen ?: return
+        if (!isActivityResumed || !isCurrentOwner()) return
+        pendingAgentOpen = null
+        val verified = AlphaNativeAgentOpenActivity.consumeHandoff(pending, owner) ?: return
+        if (!AlphaCrossAppIntents.isUnlocked(this) || screenshotDecodeJob?.isActive == true || !isCurrentOwner()) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+        } else {
+            AssistantAgentOpenHandler.apply(store, verified)
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
+        discardAgentOpen()
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
-            if (!AlphaCrossAppIntents.isUnlocked(this) || screenshotDecodeJob?.isActive == true) {
-                verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
-            } else {
-                AssistantAgentOpenHandler.apply(store, verified)
-            }
+        if (intent.action == AlphaAgentOpenContract.ACTION_AGENT_OPEN) {
+            pendingAgentOpen = intent
+            takeAgentOpen()
             return
         }
         if (!AlphaCrossAppIntents.isUnlocked(this)) return

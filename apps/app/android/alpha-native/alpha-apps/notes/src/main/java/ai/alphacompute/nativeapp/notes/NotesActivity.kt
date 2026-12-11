@@ -556,7 +556,7 @@ class NotesActivity : ScreenActionActivity<NotesScreenFrame>() {
                 val session = withTimeoutOrNull(NotesStore.COLD_OPEN_BROKER_WAIT_MS) {
                     transport.ownerSession.first { it != null }
                 }
-                if (session == null || session !== transport.ownerSession.value) {
+                if (session == null || session !== transport.ownerSession.value || !verified.matchesSession(session)) {
                     verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
                     return@launch
                 }

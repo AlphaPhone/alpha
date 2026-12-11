@@ -1250,17 +1250,51 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
-    /**
-     * Captures a Tier-1 screenshot honoring protection rules and the OS throttle: of the app's own window where Android
-     * allows it, so Ask Alpha's overlay is never in the picture, and of the whole display otherwise.
-     */
+    private record CaptureTarget(String owner, int id) {}
+
+    private CaptureTarget captureTarget(boolean wholeDisplay) {
+        List<AccessibilityWindowInfo> windows = getWindows();
+        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+        if (primary == null || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && primary.getDisplayId() != Display.DEFAULT_DISPLAY)) {
+            return null;
+        }
+        AccessibilityNodeInfo root = primary.getRoot();
+        if (root == null || root.getWindowId() != primary.getId() || isProtectedOrBlocked(windows, primary, root)) return null;
+        String owner = nodeText(root.getPackageName());
+        if (owner.isBlank() || isOverlayPackage(owner)) return null;
+        if (wholeDisplay) {
+            for (AccessibilityWindowInfo window : windows) {
+                if (window == null) return null;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window.getDisplayId() != Display.DEFAULT_DISPLAY) continue;
+                if (window.getId() != primary.getId() && !isSystemBar(window.getType(), window.getRoot())) return null;
+            }
+        }
+        return new CaptureTarget(owner, primary.getId());
+    }
+
+    private static boolean isSystemBar(int type, AccessibilityNodeInfo root) {
+        return type == AccessibilityWindowInfo.TYPE_SYSTEM && root != null
+            && SYSTEM_UI_PACKAGE.equals(nodeText(root.getPackageName()))
+            && ("com.android.systemui:id/status_bar".equals(root.getViewIdResourceName())
+                || "com.android.systemui:id/navigation_bar_view".equals(root.getViewIdResourceName()));
+    }
+
+    public boolean isSingleAppDisplayForCapture() {
+        return captureTarget(true) != null;
+    }
+
+    boolean canCaptureTarget(String owner, int id, boolean wholeDisplay) {
+        return new CaptureTarget(owner, id).equals(captureTarget(wholeDisplay));
+    }
+
+    /** Captures the foreground window, refusing any broader fallback on a window denial. */
     public ScreenshotCapture captureTier1Screenshot(int maxWidth, int jpegQuality) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_API_UNSUPPORTED");
         }
-        if (isForegroundProtectedOrBlockedForCapture()) {
-            return new ScreenshotCapture(null, 0, 0, "SCREEN_PROTECTED");
-        }
+        boolean wholeDisplay = Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE;
+        CaptureTarget target = captureTarget(wholeDisplay);
+        if (target == null) return new ScreenshotCapture(null, 0, 0, "SCREEN_PROTECTED");
         long now = SystemClock.elapsedRealtime();
         if (!AlphaControlPolicy.isScreenshotAllowed(lastScreenshotElapsedMs.get(), now, false)) {
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_THROTTLED");
@@ -1301,7 +1335,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                         soft = null;
                     }
                     ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    scaled.compress(Bitmap.CompressFormat.JPEG, Math.max(40, Math.min(85, jpegQuality)), out);
+                    if (!scaled.compress(Bitmap.CompressFormat.JPEG, Math.max(40, Math.min(85, jpegQuality)), out) || out.size() == 0) {
+                        future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_ENCODE_FAILED"));
+                        return;
+                    }
                     int width = scaled.getWidth();
                     int height = scaled.getHeight();
                     future.complete(new ScreenshotCapture(Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP), width, height, null));
@@ -1322,25 +1359,17 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 future.complete(new ScreenshotCapture(null, 0, 0, "SCREENSHOT_ERROR_" + errorCode));
             }
         };
-        AccessibilityWindowInfo appWindow = Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE
-            ? findPrimaryAppWindow(getWindows()) : null;
-        if (appWindow != null) {
-            takeScreenshotOfWindow(appWindow.getId(), SCREENSHOT_EXECUTOR, new TakeScreenshotCallback() {
-                @Override
-                public void onSuccess(ScreenshotResult result) {
-                    received.onSuccess(result);
-                }
-
-                @Override
-                public void onFailure(int errorCode) {
-                    takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
-                }
-            });
-        } else {
-            takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
-        }
         try {
-            return future.get(3, TimeUnit.SECONDS);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                takeScreenshotOfWindow(target.id(), SCREENSHOT_EXECUTOR, received);
+            } else {
+                takeScreenshot(Display.DEFAULT_DISPLAY, SCREENSHOT_EXECUTOR, received);
+            }
+            ScreenshotCapture shot = future.get(3, TimeUnit.SECONDS);
+            return shot.errorCode != null || target.equals(captureTarget(wholeDisplay))
+                ? shot : new ScreenshotCapture(null, 0, 0, "SCREEN_CHANGED");
+        } catch (SecurityException denied) {
+            return new ScreenshotCapture(null, 0, 0, "SCREEN_PROTECTED");
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             return new ScreenshotCapture(null, 0, 0, "SCREENSHOT_INTERRUPTED");

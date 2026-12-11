@@ -83,6 +83,54 @@ public final class AlphaFloatingOverlayControllerTest {
         }
     }
 
+    @Test public void splitVoiceTransferWaitsForNextWindowAndStopsAtDismissalOrOwnerChange() {
+        org.junit.Assume.assumeTrue(BuildConfig.ALPHA_CORE_HEADLESS);
+        var host = Robolectric.buildActivity(Activity.class).setup();
+        var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host.get()));
+        AlphaOverlayChatClient client = getField(overlay, "chatClient");
+        var calls = new ArrayList<String>();
+        client.setSpeechDispatchForTest((plugin, method, id, options, resolve, reject) -> calls.add(method));
+        var handler = shadowOf(Looper.getMainLooper());
+        Runnable enterSplit = () -> {
+            overlay.onForegroundWindowChanged(AlphaFloatingOverlayController.NATIVE_OVERLAY_PACKAGE, "Sheet", false, false);
+            handler.idle();
+            overlay.continueVoiceFromHandoff("alpha-overlay", "", "part", false, () -> true);
+        };
+        Runnable enterOther = () -> {
+            overlay.onForegroundWindowChanged("another.app", "Editor", false, false);
+            handler.idle();
+        };
+        try {
+            enterSplit.run();
+            assertTrue(calls.isEmpty());
+            enterOther.run();
+            enterOther.run();
+            assertEquals(List.of("startRecording"), calls);
+            client.stopActiveVoiceSession();
+            calls.clear();
+
+            enterSplit.run();
+            overlay.collapseToPill();
+            enterOther.run();
+            enterSplit.run();
+            overlay.onResidentChanged();
+            enterOther.run();
+            enterSplit.run();
+            overlay.onForegroundWindowChanged("protected", "Login", true, false);
+            enterOther.run();
+            enterSplit.run();
+            overlay.continueVoiceFromHandoff("alpha-overlay", "", "changed", false, () -> false);
+            enterOther.run();
+            enterSplit.run();
+            handler.idleFor(java.time.Duration.ofMillis(AlphaFloatingOverlayController.PENDING_EXPAND_TTL_MS));
+            enterOther.run();
+            assertTrue(calls.isEmpty());
+        } finally {
+            client.close();
+            host.pause().stop().destroy();
+        }
+    }
+
     @Test public void stagedTranscriptIsPlainDraftWithoutControlFlagsOrOpaqueMetadata() {
         var source = new Intent(AlphaIpcContract.ACTION_STAGE_ATTACHMENT)
             .putExtra(AlphaIpcContract.EXTRA_ATTACHMENT_KIND, "speech")
@@ -720,7 +768,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 shadowOf(Looper.getMainLooper()).idle();
                 String originalVoiceStatus = voiceStatus.getText().toString();
                 int originalVoiceCalls = voiceCalls.size();
-                overlay.continueVoiceFromHandoff("standalone-assistant", "", "");
+                overlay.continueVoiceFromHandoff("native-assistant", "", "", false, () -> true);
                 shadowOf(Looper.getMainLooper()).idle();
                 if (!BuildConfig.ALPHA_CORE_HEADLESS) {
                     assertEquals(originalVoiceStatus, voiceStatus.getText().toString());

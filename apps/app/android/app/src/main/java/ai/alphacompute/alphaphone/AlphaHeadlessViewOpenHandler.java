@@ -3046,6 +3046,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 PackageManager pm = appContext.getPackageManager();
                 if (pm == null || rawUri == null || rawUri.isBlank()) return false;
                 Uri uri = Uri.parse(rawUri);
+                AlphaAgentService.Session session = AlphaAgentService.servingSession(appContext);
                 Intent intent = new Intent(AlphaIpcContract.ACTION_AGENT_OPEN, uri)
                     .setPackage(packageName)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3056,7 +3057,11 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (onReceipt != null) {
                     IAlphaActionCallback.Stub callback = new IAlphaActionCallback.Stub() {
                         @Override public void onResult(String id, boolean switched, String resultJson, String errorCode) {
-                            onReceipt.accept(new ActionOpenReceipt(switched, resultJson, errorCode));
+                            if (session != null && session.equals(AlphaAgentService.servingSession(appContext))) {
+                                onReceipt.accept(new ActionOpenReceipt(switched, resultJson, errorCode));
+                            } else {
+                                onReceipt.accept(new ActionOpenReceipt(false, null, AlphaIpcContract.FAIL_NOT_READY));
+                            }
                         }
                     };
                     Bundle extras = new Bundle();
@@ -3069,6 +3074,7 @@ public final class AlphaHeadlessViewOpenHandler {
                 if (pm.resolveActivity(intent, 0) == null) {
                     return false;
                 }
+                if (!AlphaCorePluginDispatch.scopeAgentOpen(appContext, intent, session)) return false;
                 try {
                     Bundle options = Build.VERSION.SDK_INT >= 34
                         ? ActivityOptions.makeBasic().setShareIdentityEnabled(true).toBundle()
