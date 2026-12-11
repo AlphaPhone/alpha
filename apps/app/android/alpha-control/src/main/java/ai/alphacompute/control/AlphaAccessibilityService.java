@@ -29,7 +29,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -226,6 +225,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final String TAG_SERVICE = "AlphaAccessibilityService";
     private static final String TAG_POLICY = "AlphaControlPolicy";
     private static final String SELF_PACKAGE = "ai.alphacompute.alphaphone";
+    private static final String SHEET_PACKAGE = "ai.alphacompute.os.overlay";
     private static final String SYSTEM_UI_PACKAGE = "com.android.systemui";
     private static final long RETRY_OBSERVE_INTERVAL_MS = 400L;
     private static final long OVERLAY_ENV_POLL_INTERVAL_MS = 150L;
@@ -236,7 +236,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static final AtomicReference<AlphaAccessibilityService> LIVE = new AtomicReference<>();
     private static final AtomicReference<ControlListener> LISTENER = new AtomicReference<>();
     private static final AtomicReference<OverlayLifecycleListener> OVERLAY_LISTENER = new AtomicReference<>();
-    private static final Map<String, String> ASSIST_WEB_URIS = new ConcurrentHashMap<>();
+    record AssistWebUri(String packageName, String url, long receivedAt) {
+        String forObservation(String target, long now) {
+            return packageName.equals(target) && now >= receivedAt && now - receivedAt <= 5_000L ? url : null;
+        }
+    }
+    private static final AtomicReference<AssistWebUri> ASSIST_WEB_URI = new AtomicReference<>();
     private static final AtomicBoolean ACTUATION_IN_PROGRESS = new AtomicBoolean(false);
     private static final Executor SCREENSHOT_EXECUTOR = Executors.newSingleThreadExecutor((runnable) -> {
         Thread thread = new Thread(runnable, "alpha-control-screenshot");
@@ -388,21 +393,25 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             String act = securityOverlayPackage.equals(trackedPkg) ? trackedAct : "";
             return new ForegroundTarget(securityOverlayPackage, act);
         }
-        if (primaryWindowPackage != null && !primaryWindowPackage.isEmpty() && !SELF_PACKAGE.equals(primaryWindowPackage)) {
+        if (primaryWindowPackage != null && !primaryWindowPackage.isEmpty() && !isOverlayPackage(primaryWindowPackage)) {
             String act = primaryWindowPackage.equals(trackedPkg) ? trackedAct : "";
             return new ForegroundTarget(primaryWindowPackage, act);
         }
-        return new ForegroundTarget(trackedPkg, trackedAct);
+        return isOverlayPackage(trackedPkg) ? new ForegroundTarget("", "") : new ForegroundTarget(trackedPkg, trackedAct);
     }
 
     /** Record a canonical URL supplied by VoiceInteractionSession AssistContent.getWebUri(). */
     public static void updateAssistWebUri(String packageName, String webUri) {
-        if (packageName == null || packageName.isBlank()) return;
-        if (webUri == null || !AlphaControlPolicy.isValidHttpsUrl(webUri)) {
-            ASSIST_WEB_URIS.remove(packageName.trim());
+        if (packageName == null || packageName.isBlank() || isOverlayPackage(packageName)
+            || webUri == null || !AlphaControlPolicy.isValidHttpsUrl(webUri)) {
+            clearAssistWebUri();
             return;
         }
-        ASSIST_WEB_URIS.put(packageName.trim(), webUri.trim());
+        ASSIST_WEB_URI.set(new AssistWebUri(packageName.trim(), webUri.trim(), SystemClock.elapsedRealtime()));
+    }
+
+    public static void clearAssistWebUri() {
+        ASSIST_WEB_URI.set(null);
     }
 
     /** Mark whether an automated actuation step is currently executing so user touch triggers preemption. */
@@ -459,7 +468,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 overlayEnvHandler.postDelayed(overlayEnvTrailingCheck, OVERLAY_ENV_POLL_INTERVAL_MS);
             }
         }
-        if (rawEventPkg != null && SELF_PACKAGE.equals(rawEventPkg.toString())) {
+        if (rawEventPkg != null && isOverlayPackage(rawEventPkg.toString())) {
             return;
         }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
@@ -468,10 +477,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 scheduleSystemUiForegroundUpdate(event.getClassName() == null ? "" : event.getClassName().toString());
                 return;
             }
+            clearAssistWebUri();
             String previousPackage = activePackage;
             CharSequence pkg = rawEventPkg;
             CharSequence cls = event.getClassName();
-            if (pkg != null && pkg.length() > 0 && !SELF_PACKAGE.equals(pkg.toString())) {
+            if (pkg != null && pkg.length() > 0 && !isOverlayPackage(pkg.toString())) {
                 foregroundEventEpoch.incrementAndGet();
                 activePackage = pkg.toString();
             }
@@ -572,6 +582,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private void applyConfirmedSystemUiForeground(String cls, long capturedEpoch) {
         if (serviceDestroyed.get() || foregroundEventEpoch.get() != capturedEpoch) return;
         String previousPackage = activePackage;
+        clearAssistWebUri();
         activePackage = SYSTEM_UI_PACKAGE;
         activeActivity = resolveNextActivity(
             previousPackage,
@@ -639,7 +650,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     @Override
     public void onDestroy() {
         serviceDestroyed.set(true);
-        LIVE.compareAndSet(this, null);
+        if (LIVE.compareAndSet(this, null)) clearAssistWebUri();
         overlayEnvHandler.removeCallbacks(overlayEnvTrailingCheck);
         overlayEnvTrailingPending.set(false);
         pendingOverlayEnvForce.set(false);
@@ -760,9 +771,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         int limit = Math.max(1, Math.min(maxNodes, AlphaControlPolicy.MAX_OBSERVED_NODES));
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
         UserManager users = getSystemService(UserManager.class);
-        boolean keyguardLocked = keyguard != null && keyguard.isKeyguardLocked();
+        boolean keyguardLocked = keyguard == null || keyguard.isKeyguardLocked();
         boolean deviceLocked = keyguard != null && keyguard.isDeviceLocked();
-        boolean userUnlocked = users == null || users.isUserUnlocked();
+        boolean userUnlocked = users != null && users.isUserUnlocked();
 
         List<AccessibilityWindowInfo> windows = getWindows();
         int windowCount = windows == null ? 0 : windows.size();
@@ -801,6 +812,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
         String activity = pkg.equals(activePackage) ? activeActivity : "";
         boolean blocked = !pkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(pkg, activity);
+        if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear || blocked) clearAssistWebUri();
         if (captureTargetOnly) {
             if (protection != AlphaControlPolicy.ScreenProtection.ScreenClear || blocked) {
                 replaceNodeCache(localRevision.incrementAndGet(), null, Collections.emptyMap());
@@ -830,45 +842,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
         List<SerializedNode> serialized = new ArrayList<>();
         Map<String, CachedNode> nextCache = cacheForActuation ? new HashMap<>() : null;
-        String detectedUrl = ASSIST_WEB_URIS.get(pkg);
-
-        if (primaryAppWindow != null) {
-            AccessibilityNodeInfo root = primaryAppWindow.getRoot();
-            if (root != null && isAllowedRootPackage(root, pkg, activity)) {
-                String candidateUrl = collectNodes(root, primaryAppWindow.getId(), includeNonInteractive, limit, serialized, nextCache, pkg);
-                if (detectedUrl == null && candidateUrl != null) {
-                    detectedUrl = candidateUrl;
-                }
-            }
-        }
-        if (windows != null && !windows.isEmpty()) {
-            for (int w = 0; w < windows.size() && serialized.size() < limit; w++) {
-                AccessibilityWindowInfo window = windows.get(w);
-                if (window == primaryAppWindow || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
-                AccessibilityNodeInfo root = window.getRoot();
-                if (root == null || !isAllowedRootPackage(root, pkg, activity)) continue;
-                String candidateUrl = collectNodes(root, window.getId(), includeNonInteractive, limit, serialized, nextCache, pkg);
-                if (detectedUrl == null && candidateUrl != null) {
-                    detectedUrl = candidateUrl;
-                }
-            }
-        }
-        if (serialized.isEmpty() && activeWindowRoot != null && isAllowedRootPackage(activeWindowRoot, pkg, activity)) {
-            if (pkg.isEmpty() && activeWindowRoot.getPackageName() != null) {
-                pkg = activeWindowRoot.getPackageName().toString();
-            }
-            String candidateUrl = collectNodes(activeWindowRoot, 0, includeNonInteractive, limit, serialized, nextCache, pkg);
-            if (detectedUrl == null && candidateUrl != null) {
-                detectedUrl = candidateUrl;
-            }
-        }
-        if (serialized.isEmpty() && sourceRoot != null && isAllowedRootPackage(sourceRoot, pkg, activity)) {
-            if (pkg.isEmpty() && sourceRoot.getPackageName() != null) {
-                pkg = sourceRoot.getPackageName().toString();
-            }
-            String candidateUrl = collectNodes(sourceRoot, 0, includeNonInteractive, limit, serialized, nextCache, pkg);
-            if (detectedUrl == null && candidateUrl != null) {
-                detectedUrl = candidateUrl;
+        AssistWebUri assist = ASSIST_WEB_URI.getAndSet(null);
+        String detectedUrl = null;
+        if (primaryRoot != null && isAllowedRootPackage(primaryRoot, pkg, activity)) {
+            int windowId = primaryRoot.getWindowId();
+            if (primaryWindowId < 0 || primaryWindowId == windowId) {
+                if (assist != null) detectedUrl = assist.forObservation(pkg, SystemClock.elapsedRealtime());
+                String candidateUrl = collectNodes(primaryRoot, windowId, includeNonInteractive, limit, serialized, nextCache, pkg);
+                if (detectedUrl == null) detectedUrl = candidateUrl;
             }
         }
 
@@ -1379,9 +1360,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     ) {
         KeyguardManager keyguard = getSystemService(KeyguardManager.class);
         UserManager users = getSystemService(UserManager.class);
-        boolean keyguardLocked = keyguard != null && keyguard.isKeyguardLocked();
+        boolean keyguardLocked = keyguard == null || keyguard.isKeyguardLocked();
         boolean deviceLocked = keyguard != null && keyguard.isDeviceLocked();
-        boolean userUnlocked = users == null || users.isUserUnlocked();
+        boolean userUnlocked = users != null && users.isUserUnlocked();
         String pkg = activePackage;
         if (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot)) {
             pkg = primaryRoot.getPackageName().toString();
@@ -1492,7 +1473,9 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 return;
             }
             KeyguardManager keyguard = getSystemService(KeyguardManager.class);
-            boolean locked = keyguard != null && (keyguard.isKeyguardLocked() || keyguard.isDeviceLocked());
+            UserManager users = getSystemService(UserManager.class);
+            boolean locked = keyguard == null || keyguard.isKeyguardLocked() || keyguard.isDeviceLocked()
+                || users == null || !users.isUserUnlocked();
             List<AccessibilityWindowInfo> windows = getWindows();
             AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
             AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
@@ -1787,7 +1770,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 if (window == null || shouldSkipWindowRoot(window)) continue;
                 AccessibilityNodeInfo root = window.getRoot();
                 String wPkg = root != null && root.getPackageName() != null ? root.getPackageName().toString() : "";
-                if (SELF_PACKAGE.equals(wPkg)) continue;
+                if (isOverlayPackage(wPkg)) continue;
                 if (SYSTEM_UI_PACKAGE.equals(wPkg)) {
                     Rect bounds = new Rect();
                     window.getBoundsInScreen(bounds);
@@ -2006,6 +1989,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    static boolean isOverlayPackage(String pkg) {
+        return SELF_PACKAGE.equals(pkg) || SHEET_PACKAGE.equals(pkg);
+    }
+
     static boolean shouldSkipWindowRoot(int windowType, CharSequence windowTitle) {
         if (windowType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
             || windowType == AccessibilityWindowInfo.TYPE_INPUT_METHOD
@@ -2028,7 +2015,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     private static boolean isSelfNode(AccessibilityNodeInfo node) {
         if (node == null || node.getPackageName() == null) return false;
-        return SELF_PACKAGE.equals(node.getPackageName().toString());
+        return isOverlayPackage(node.getPackageName().toString());
     }
 
     private static boolean isSelfOverlayWindow(AccessibilityWindowInfo window) {
@@ -2152,10 +2139,12 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (root == null) return false;
         CharSequence rawPkg = root.getPackageName();
         String rootPkg = rawPkg == null ? "" : rawPkg.toString();
-        if (!rootPkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(rootPkg, rootPkg.equals(expectedPkg) ? activity : null)) {
-            return false;
-        }
-        return true;
+        return acceptsRoot(rootPkg, expectedPkg, activity);
+    }
+
+    static boolean acceptsRoot(String rootPkg, String expectedPkg, String activity) {
+        return rootPkg != null && !rootPkg.isBlank() && rootPkg.equals(expectedPkg) && !isOverlayPackage(rootPkg)
+            && !AlphaControlPolicy.isBlockedTarget(rootPkg, activity);
     }
 
     private boolean isSensitiveViewActive(List<AccessibilityWindowInfo> windows, AccessibilityNodeInfo primaryRoot) {
@@ -2256,7 +2245,8 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             AccessibilityNodeInfo current = stack.remove(stack.size() - 1);
             if (current == null) continue;
             visited++;
-            if (owner && (current.getWindowId() != windowId || !nodeBelongsTo(current, packageName) || isNodeSensitive(current))) continue;
+            if (current.getWindowId() != windowId || !nodeBelongsTo(current, packageName)) continue;
+            if (owner && isNodeSensitive(current)) continue;
             boolean editable = isEditableNode(current);
             boolean visible = current.isVisibleToUser();
             String resId = current.getViewIdResourceName();

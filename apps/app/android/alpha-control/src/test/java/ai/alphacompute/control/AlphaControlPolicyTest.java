@@ -705,6 +705,24 @@ public final class AlphaControlPolicyTest {
     }
 
     @Test
+    public void splitOverlayKeepsHostAndOnlyItsWindowCanContributeContent() {
+        String host = "org.mozilla.firefox";
+        String sheet = "ai.alphacompute.os.overlay";
+        var target = AlphaAccessibilityService.resolveLiveForegroundTarget(null, sheet, host, ".Browser");
+        check(host.equals(target.packageName) && ".Browser".equals(target.activityName), "split overlay preserves the host");
+        check(!AlphaAccessibilityService.acceptsRoot(sheet, sheet, ""), "never read the assistant as the host");
+        check(!AlphaAccessibilityService.acceptsRoot("org.example.mail", host, ""), "another app cannot supply browser nodes");
+        check(!AlphaAccessibilityService.acceptsRoot("", "", ""), "untargeted observations have no contents");
+        check(!AlphaAccessibilityService.acceptsRoot("com.android.settings", "com.android.settings", ""), "blocked target");
+        check(AlphaAccessibilityService.acceptsRoot(host, host, ".Browser"), "host content stays available");
+        var uri = new AlphaAccessibilityService.AssistWebUri(host, "https://example.org", 100);
+        check(uri.forObservation(host, 100) != null, "fresh assist URL");
+        check(uri.forObservation(host, 99) == null, "future timestamp");
+        check(uri.forObservation(host, 5101) == null, "expired assist URL");
+        check(uri.forObservation("org.example.mail", 101) == null, "wrong package");
+    }
+
+    @Test
     public void testExecutorHardeningGuards() throws Exception {
         check(
             "BLOCKED_PACKAGE".equals(
