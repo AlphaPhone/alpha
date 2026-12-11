@@ -972,6 +972,8 @@ class SlackStore(
                     kind = "direct",
                     name = person?.name?.ifBlank { channelId } ?: channelId,
                     title = person?.displayName?.ifBlank { channelId } ?: channelId,
+                    peer = person?.id,
+                    peerImage = person?.image,
                 )
                 _uiState.update {
                     it.copy(

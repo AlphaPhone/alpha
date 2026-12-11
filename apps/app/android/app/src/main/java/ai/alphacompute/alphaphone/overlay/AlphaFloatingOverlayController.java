@@ -763,6 +763,8 @@ public final class AlphaFloatingOverlayController implements
     private volatile boolean setupHidden;
     private boolean protectedForeground;
     private boolean systemOverlayHidden;
+    private boolean recentsSystemUiHidden;
+    private boolean envSystemOverlayHidden;
     private boolean envHideAnimating;
     private boolean externalImeVisible;
     private boolean bottomInteractiveControls;
@@ -1780,6 +1782,11 @@ public final class AlphaFloatingOverlayController implements
             clearPendingVoiceHandoff();
             accessibilityHost = null;
             foregroundConfirmed = false;
+            cancelPendingEnvRestore();
+            recentsSystemUiHidden = false;
+            envSystemOverlayHidden = false;
+            systemOverlayHidden = false;
+            externalImeVisible = false;
             if (activeWindowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
                 detachWindow();
             }
@@ -1843,10 +1850,12 @@ public final class AlphaFloatingOverlayController implements
                 cancelPendingPlacementSettle();
                 cancelDockAnchorTransition();
                 cancelPendingEnvRestore();
+                recentsSystemUiHidden = true;
                 systemOverlayHidden = true;
-            } else if (!effectivePkg.isEmpty() && systemOverlayHidden
+            } else if (!effectivePkg.isEmpty() && recentsSystemUiHidden
                 && (mode == Mode.SHEET || !AlphaDockLayoutPolicy.isHomeLauncherPackage(effectivePkg))) {
-                systemOverlayHidden = false;
+                recentsSystemUiHidden = false;
+                systemOverlayHidden = envSystemOverlayHidden;
             }
             if (shouldHide) {
                 cancelPendingPlacementSettle();
@@ -2098,6 +2107,10 @@ public final class AlphaFloatingOverlayController implements
                 cancelPendingPlacementSettle();
                 cancelDockAnchorTransition();
                 cancelPendingEnvRestore();
+                envSystemOverlayHidden = nextSystemOverlayHidden;
+                if (!nextSystemOverlayHidden) {
+                    recentsSystemUiHidden = false;
+                }
                 systemOverlayHidden = nextSystemOverlayHidden;
                 externalImeVisible = nextExternalImeVisible;
                 if (!currentlyHiddenByEnv) {
@@ -2108,6 +2121,8 @@ public final class AlphaFloatingOverlayController implements
             } else if (currentlyHiddenByEnv) {
                 scheduleEnvRestore(nextSystemOverlayHidden, nextExternalImeVisible);
             } else {
+                envSystemOverlayHidden = false;
+                recentsSystemUiHidden = false;
                 systemOverlayHidden = false;
                 externalImeVisible = false;
                 if (bottomChanged && mode != Mode.SHEET) {
@@ -2146,6 +2161,10 @@ public final class AlphaFloatingOverlayController implements
             pillRingFrame.setTranslationY(0f);
         }
         if (rootView != null && mode != Mode.SHEET && rootView.getVisibility() == View.VISIBLE) {
+            envSystemOverlayHidden = nextSystemOverlayHidden;
+            if (!nextSystemOverlayHidden) {
+                recentsSystemUiHidden = false;
+            }
             systemOverlayHidden = nextSystemOverlayHidden;
             externalImeVisible = nextExternalImeVisible;
             applyVisibilityState();
@@ -2153,6 +2172,10 @@ public final class AlphaFloatingOverlayController implements
         }
         Runnable applyRestore = () -> {
             pendingEnvRestoreTask = null;
+            envSystemOverlayHidden = nextSystemOverlayHidden;
+            if (!nextSystemOverlayHidden) {
+                recentsSystemUiHidden = false;
+            }
             systemOverlayHidden = nextSystemOverlayHidden;
             externalImeVisible = nextExternalImeVisible;
             boolean stillHidden = isWindowHiddenPassThrough();

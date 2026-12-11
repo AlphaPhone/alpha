@@ -145,9 +145,34 @@ data class BrokerResponseFrame(
     val bodyJson: String,
     val errorCode: String? = null,
     val errorMessage: String? = null,
+    val bodyBytes: ByteArray? = null,
 ) {
     val isSuccess: Boolean
         get() = errorCode == null && status in 200..299
+
+    fun rawBodyBytes(): ByteArray = bodyBytes ?: bodyJson.toByteArray(StandardCharsets.UTF_8)
+
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is BrokerResponseFrame) return false
+        return callId == other.callId &&
+            status == other.status &&
+            bodyJson == other.bodyJson &&
+            errorCode == other.errorCode &&
+            errorMessage == other.errorMessage &&
+            ((bodyBytes == null && other.bodyBytes == null) ||
+                (bodyBytes != null && other.bodyBytes != null && bodyBytes.contentEquals(other.bodyBytes)))
+    }
+
+    override fun hashCode(): Int {
+        var result = callId.hashCode()
+        result = 31 * result + status
+        result = 31 * result + bodyJson.hashCode()
+        result = 31 * result + (errorCode?.hashCode() ?: 0)
+        result = 31 * result + (errorMessage?.hashCode() ?: 0)
+        result = 31 * result + (bodyBytes?.contentHashCode() ?: 0)
+        return result
+    }
 }
 
 /**
@@ -1135,6 +1160,7 @@ class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe
                                 callId = callId,
                                 status = status,
                                 bodyJson = String(bodyBytes, StandardCharsets.UTF_8),
+                                bodyBytes = bodyBytes,
                             ),
                         )
                         true

@@ -67,6 +67,7 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
             agentClient.ownerSession.collect { session ->
                 if (activeSession === session) return@collect
                 renderedState = null
+                if (activeSession != null) pendingIntent = null
                 pendingImportVisit = null
                 contextPublisher.clear()
                 if (session != null) {
@@ -172,8 +173,15 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 }
             }
 
+            val avatarLoader = remember(store, uiState.activeAccountId, uiState.isConnected) {
+                SlackAvatarLoader.createBitmapLoader()
+            }
+            androidx.compose.runtime.DisposableEffect(avatarLoader) {
+                onDispose { avatarLoader.clear() }
+            }
             SlackScreen(
                 uiState = uiState,
+                avatarLoader = avatarLoader,
                 onRetry = { lifecycleScope.launch { store.refreshAll() } },
                 onConnectWorkspace = { lifecycleScope.launch { store.startWorkspaceConnect() } },
                 onCancelConnect = store::cancelWorkspaceConnect,
