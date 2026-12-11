@@ -1,0 +1,10 @@
+{
+  "schema": 1,
+  "product": "alpha_stallion_phone",
+  "device": "stallion",
+  "url": "https://github.com/AlphaPhone/alpha/releases/download/alpha-v1532/alpha-os-48757063906-1.zip",
+  "sha256": "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2",
+  "sizeBytes": 1600835464,
+  "buildFingerprint": "Alpha/alpha_stallion_phone/stallion:17/CP2A.260605.016/alpha.48757063906.1:user/release-keys",
+  "buildTimestamp": 1796985458
+}

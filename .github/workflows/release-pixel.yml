@@ -189,6 +189,13 @@ jobs:
             gh run download "$run" --repo "$GITHUB_REPOSITORY" -n "os-publish-ledger-$run-$attempt" -D "$RUNNER_TEMP/prior-os"
             jq -en --slurpfile approved "$manifest" --slurpfile published "$RUNNER_TEMP/prior-os/alpha-os-update.json" '$approved == $published'
           fi
+          while IFS=$'\t' read -r run signed controller; do
+            origin="repos/$GITHUB_REPOSITORY/actions/runs/$run/attempts/$signed"
+            gh api "$origin" | jq -e --arg sha "$controller" '.head_sha == $sha and .head_branch == "main" and
+              .head_repository.id == 1396333361 and .event == "workflow_dispatch" and .path == ".github/workflows/release-pixel.yml"'
+            gh api "repos/$GITHUB_REPOSITORY/compare/$controller...$GITHUB_SHA" | jq -e --arg sha "$controller" '.merge_base_commit.sha == $sha'
+            gh api --paginate --slurp "$origin/jobs?per_page=100" | jq -e '[.[].jobs[] | select(.name == "compute / sign / sign" and .conclusion == "success")] | length == 1'
+          done < <(jq -r '.historical.signers[]? | [.run,.signAttempt,.controllerCommit] | @tsv' "$RUNNER_TEMP/pixel-enrollment.json")
           timestamp=$(jq -er '.buildTimestamp | select(type == "number" and . > 0)' "$manifest")
           asset_tag=$(jq -er '.url | capture("^https://github\\.com/AlphaPhone/alpha/releases/download/(?<tag>os-stable|alpha-v[1-9][0-9]*|alpha-os-alpha\\.[1-9][0-9]*\\.[1-9][0-9]*)/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.zip$").tag' "$manifest")
           id=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$asset_tag" --jq '.id')
