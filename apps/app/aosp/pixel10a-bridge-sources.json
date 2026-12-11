@@ -26,7 +26,8 @@
         "generation": "1796909320021070",
         "bytes": 1600632873,
         "sha256": "17f798ece730edfc4bb0bb3c7bce7e552531e25bb7cd842e7e6c4899fccc6166"
-      }
+      },
+      "publishedBundleSha256": "3a9d3e3baca2e0287abeeb741d84a1fcab467b7f5b6868cfc9917a85ab0ac0a7"
     },
     {
       "version": 1532,
@@ -53,7 +54,8 @@
         "generation": "1796994282225470",
         "bytes": 1600835464,
         "sha256": "5dc1957565831ce6358bd0465d87bb9869ebf8fc063672d1e32351f0e7cd2bc2"
-      }
+      },
+      "publishedBundleSha256": "ea9b8494abf7f31f6b5eea59a280f7afc27228f9835360ad9c14790a9ae2f2a4"
     }
   ],
   "retainedPair": {

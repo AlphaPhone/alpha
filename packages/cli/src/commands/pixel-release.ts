@@ -754,6 +754,8 @@ async function previousPixelReleases(guest: Guest, built: BuildReceipt, unsigned
   for (const item of policy.sources) {
     const prior = objectFrom(item, "previous Pixel release");
     const sourceCommit = stringFrom(prior.commit, commitSha, "previous release commit");
+    const version = byteCount(prior.version, "previous public launcher version");
+    const publishedBundleSha256 = stringFrom(prior.publishedBundleSha256, sha256, "previous public release bundle");
     const fingerprint = stringFrom(prior.fingerprint, /^Alpha\/alpha_stallion_phone\/stallion:17\/[^/\s]+\/alpha\.[1-9][0-9]*\.[1-9][0-9]*:user\/release-keys$/, "previous Pixel fingerprint");
     const number = fingerprint.split("/")[4]?.split(":")[0];
     if (!number || known.has(number)) throw new Error("Duplicate or incomplete Pixel bridge source");
@@ -783,7 +785,7 @@ async function previousPixelReleases(guest: Guest, built: BuildReceipt, unsigned
     const otaFile = `${stem}-full.zip`;
     await download(targets, `${stem}.zip`);
     await download(ota, otaFile);
-    releases.push({ sourceCommit, fingerprint, timestamp, targets, record, ota, recordFile, otaFile });
+    releases.push({ version, sourceCommit, publishedBundleSha256, fingerprint, timestamp, targets, record, ota, recordFile, otaFile });
   }
   const pair = objectFrom(policy.retainedPair, "reviewed historical bridge pair");
   const from = releases.find((entry) => entry.targets.sha256 === pair.source);
@@ -911,7 +913,8 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
       deltaOta.sizeBytes !== (await stat(incremental)).size) throw new Error("SDK incremental OTA does not bind the reviewed source and canonical target");
     const prefix = `private/pixel-bridges/${source.targets.sha256}/${target.targets.sha256}/${attemptKey}`;
     privateBridges.push({
-      sourceCommit: source.sourceCommit, sourceFingerprint: source.fingerprint, sourceTargets: source.targets, sourceRecord: source.record, sourceOta: source.ota,
+      sourceVersion: source.version, sourceCommit: source.sourceCommit, sourceBundleSha256: source.publishedBundleSha256, sourceFingerprint: source.fingerprint,
+      sourceTargets: source.targets, sourceRecord: source.record, sourceOta: source.ota,
       targetCommit: target.commit, targetFingerprint: target.fingerprint, targetFiles: target.targets, targetRecord: target.record, targetOta: target.ota,
       ota: await upload(incremental, run.bucket, `${prefix}/incremental.zip`, digest),
       record: await upload(incrementalRecord, run.bucket, `${prefix}/incremental.json`),

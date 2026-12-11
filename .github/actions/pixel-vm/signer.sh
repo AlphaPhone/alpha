@@ -26,6 +26,18 @@ git diff --exit-code --name-only "$PIXEL_SOURCE" "$TOOL_COMMIT" -- "${policy[@]}
 if [[ "$PIXEL_PURPOSE" == release ]]; then
   bridge_policy=apps/app/aosp/pixel10a-bridge-sources.json
   jq -e '.schema == "alpha-pixel-bridge-sources/v1" and ([.sources[].version] | sort == [1508,1532])' "$bridge_policy" >/dev/null
+  while IFS= read -r published; do
+    version=$(jq -er '.version' <<< "$published")
+    bundle="$RUNNER_TEMP/bridge-publication-$version.json"
+    gh release download "alpha-v$version" --repo "$GITHUB_REPOSITORY" --pattern alpha-release-bundle.json --output "$bundle"
+    expected=$(jq -er '.publishedBundleSha256 | select(test("^[0-9a-f]{64}$"))' <<< "$published")
+    test "$(sha256sum "$bundle" | cut -d' ' -f1)" = "$expected"
+    jq -e --argjson pinned "$published" '
+      .version == $pinned.version and .pixel.source == $pinned.commit and .pixel.fingerprint == $pinned.fingerprint and
+      .signedRecord.sha256 == $pinned.record.sha256 and .signedRecord.bytes == $pinned.record.bytes and
+      .ota.sha256 == $pinned.ota.sha256 and .ota.bytes == $pinned.ota.bytes
+    ' "$bundle" >/dev/null
+  done < <(jq -ec '.sources[]' "$bridge_policy")
   compare_ancestor() {
     [[ "$1" =~ ^[0-9a-f]{40}$ && "$2" =~ ^[0-9a-f]{40}$ ]]
     gh api "repos/$GITHUB_REPOSITORY/compare/$1...$2" --jq '.status' | grep -Exq 'ahead|identical'
