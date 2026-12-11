@@ -19,6 +19,7 @@ import type { Mount } from "../src/areas.ts";
 import assistant from "../src/assistant/index.tsx";
 import { describeScreen, isScreenTargetProtected, seeScreen } from "../src/assistant/screen-dom.ts";
 import { screenAction, screenRunNow, screenShown, screenSpotNow, screenVisit } from "../src/assistant/screen-control.vibe";
+import { DeleteMessageDialog } from "../src/messages/DeleteMessageDialog.tsx";
 import { PhoneTabs } from "../src/phone/PhoneTabs.tsx";
 import { DeleteListDialog } from "../src/reminders/ListEditorDialog.tsx";
 import type { Alpha } from "../src/runtime/area.tsx";
@@ -365,6 +366,54 @@ describe("screen-dom and screen-control security hardening", () => {
       const okOnlySeen = seeScreen(document);
       if (okOnlySeen === undefined) throw new Error("expected OK-only asks ConfirmDialog");
       expect(describeScreen(okOnlySeen, "photos", 5).controls).toEqual([{ role: "button", label: "OK" }]);
+    } finally {
+      act(() => { root.unmount(); });
+      await runtime.dispose();
+    }
+  });
+
+  it('answers only the current Delete message question inside Messages (spec/app/assistant/context.md, "A screen press or fill reaches one control of the view in front through the handlers the owner\'s own tap and typing reach, and a consequential one only after its review or as the answer the owner\'s words chose to the question in front")', async () => {
+    const page = mountPage('<section aria-label="Conversation"><h1>Private recipient</h1><button>Delete</button></section>');
+    const container = page.querySelector("section");
+    if (!container) throw new Error("missing conversation");
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    const runtime = ManagedRuntime.make(Layer.merge(Conversation.machine({
+      ...Conversation.initial,
+      context: { ...Conversation.initial.context, showing: { tag: "App", view: "Messages" }, revision: 5, sensitive: false },
+    }), Shell.machine()));
+    const press = { type: "screen_press", label: "Delete" } as const;
+    const question = () => screenVisit(screenShown("messages", 5, false, true, false), "Yes, delete it");
+    let deleted = 0;
+    const show = () => {
+      act(() => {
+        root.render(<DeleteMessageDialog open container={container} onCancel={() => undefined} onDelete={() => { deleted += 1; }} onCloseAutoFocus={() => undefined} />);
+      });
+    };
+    try {
+      const background = question();
+      show();
+      const first = question();
+      expect(screenRunNow(press, false, background)).toBe("ControlNotRun");
+      expect(screenRunNow(press, false, first)).toBe("ControlAnswers");
+      expect(screenSpotNow(press, first)).toContain("Delete message?");
+      expect(seeScreen(document)?.text).not.toContain("Private recipient");
+      for (const attribute of ["data-screen-withheld", "data-secret"]) {
+        container.setAttribute(attribute, "");
+        expect(seeScreen(document)).toEqual({ controls: [], text: "" });
+        container.removeAttribute(attribute);
+      }
+      const review = document.createElement("div");
+      review.setAttribute("role", "dialog");
+      review.setAttribute("data-alpha-review", "");
+      document.body.appendChild(review);
+      expect(screenRunNow(press, false, first)).toBe("ControlNotRun");
+      review.remove();
+      act(() => { root.render(null); });
+      show();
+      const answer = (visit: typeof first) => runtime.runPromise(screenAction(press, () => Promise.resolve(true), false, visit));
+      expect(await answer(first)).toEqual({ kind: "refused", code: NOT_DISPATCHED });
+      expect(await answer(question())).toEqual({ kind: "applied" });
+      expect(deleted).toBe(1);
     } finally {
       act(() => { root.unmount(); });
       await runtime.dispose();
