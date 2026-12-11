@@ -94,9 +94,9 @@ object ClockDbSchema {
     }
 }
 
-class AlphaClockDatabase(context: Context) : SQLiteOpenHelper(
+class AlphaClockDatabase(context: Context, ownerScope: String? = null) : SQLiteOpenHelper(
     context.applicationContext,
-    ClockDbSchema.DB_NAME,
+    ai.alphacompute.nativeapp.common.ipc.alertDatabaseName(ClockDbSchema.DB_NAME, ownerScope),
     null,
     ClockDbSchema.DB_VERSION,
 ) {

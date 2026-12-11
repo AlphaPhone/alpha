@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.clock
 
+import ai.alphacompute.nativeapp.common.ipc.AlertAddress
+import ai.alphacompute.nativeapp.common.ipc.AndroidBinderBrokerProbe
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
@@ -12,6 +14,12 @@ import android.os.Build
 import android.os.IBinder
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 data class ClockAlarmAudioRequest(
     val id: String,
@@ -144,6 +152,8 @@ object ClockAlarmNotificationFactory {
 class ClockAlarmForegroundService : Service() {
     private lateinit var ringer: ClockRingerController
     private lateinit var coordinator: ClockAlarmPlaybackCoordinator
+    private val scope = MainScope()
+    private var ownerWatch: Job? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -156,6 +166,7 @@ class ClockAlarmForegroundService : Service() {
             val stopId = intent.getStringExtra(ClockAlertContract.EXTRA_ALERT_ID)
             val ringingId = activeAlertId
             if (stopId == null || ringingId == null || stopId == ringingId) {
+                ownerWatch?.cancel()
                 coordinator.stopAlert(null)
                 activeAlertId = null
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -194,11 +205,32 @@ class ClockAlarmForegroundService : Service() {
             return START_NOT_STICKY
         }
         activeAlertId = request.id
+        ownerWatch?.cancel()
         coordinator.onForegroundServicePromoted(request)
+        AlertAddress.parse(request.id)?.ownerScope?.let { owner ->
+            ownerWatch = scope.launch {
+                val probe = AndroidBinderBrokerProbe(applicationContext)
+                try {
+                    if (probe.tryBind({}, {})) {
+                        val first = withTimeoutOrNull(3_000L) { probe.alertSession.first { it != null } }
+                        if (first?.ownerScope == owner) probe.alertSession.first { it?.ownerScope != owner }
+                    }
+                    if (activeAlertId == request.id) {
+                        coordinator.stopAlert(request.id)
+                        activeAlertId = null
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    }
+                } finally {
+                    probe.unbind()
+                }
+            }
+        }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
+        scope.cancel()
         coordinator.stopAlert(null)
         ringer.release()
         activeAlertId = null

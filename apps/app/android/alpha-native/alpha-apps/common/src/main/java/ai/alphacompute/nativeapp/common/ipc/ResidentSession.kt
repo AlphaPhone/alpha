@@ -41,6 +41,8 @@ class ResidentSession private constructor(val ownerScope: String, val epoch: Lon
 class ResidentSessions {
     private val current = MutableStateFlow<ResidentSession?>(null)
     val session = current.asStateFlow()
+    private val alerts = MutableStateFlow<AlertSession?>(null)
+    val alertSession = alerts.asStateFlow()
     private var observer: Job? = null
     private var active: String? = null
     private var sequence = 0L
@@ -50,6 +52,7 @@ class ResidentSessions {
         active = null
         observer?.cancel()
         current.value = null
+        alerts.value = null
         sequence = 0L
         if (service == null) return
         val id = UUID.randomUUID().toString()
@@ -83,5 +86,6 @@ class ResidentSessions {
         if (id != active || index <= sequence) return
         sequence = index
         current.value = ResidentSession.read(status, current.value)
+        alerts.value = AlertSession.read(status, current.value)
     }
 }

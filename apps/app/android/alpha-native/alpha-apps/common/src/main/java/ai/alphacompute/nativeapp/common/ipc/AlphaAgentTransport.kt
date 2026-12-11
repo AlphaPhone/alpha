@@ -855,14 +855,18 @@ class ResilientAlphaAgentTransport(
  */
 class AndroidBinderBrokerProbe(private val context: Context) : BinderBrokerProbe {
     private var sessions: ResidentSessions? = null
-    override val ownerSession: StateFlow<ResidentSession?>
-        get() = synchronized(bindLock) {
-            val watch = sessions ?: ResidentSessions().also {
-                sessions = it
-                it.bind(remoteBinder)
-             }
-            watch.session
+
+    private fun watch(): ResidentSessions = synchronized(bindLock) {
+        sessions ?: ResidentSessions().also {
+            sessions = it
+            it.bind(remoteBinder)
         }
+    }
+
+    override val ownerSession: StateFlow<ResidentSession?>
+        get() = watch().session
+    val alertSession: StateFlow<AlertSession?>
+        get() = watch().alertSession
 
     private val bindLock = Any()
     private var connection: ServiceConnection? = null

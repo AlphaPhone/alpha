@@ -227,6 +227,8 @@ internal fun ClockScreen(
     onRemoveCity: (String) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
     onDismissStatusBanner: () -> Unit,
+    sourceSelector: @Composable () -> Unit = {},
+    privateRing: Boolean = false,
 ) {
     val palette = rememberOgClockPalette()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -259,7 +261,9 @@ internal fun ClockScreen(
 
     when {
         ringing != null -> RingingAlertScreen(
-            alert = ringing,
+            alert = if (privateRing) ringing.copy(
+                title = if (ringing.kind == RingingAlert.Kind.ALARM) "Alpha alarm" else "Alpha timer",
+            ) else ringing,
             palette = palette,
             onDismiss = onDismissRinging,
             onSnooze = onSnoozeRinging,
@@ -297,6 +301,7 @@ internal fun ClockScreen(
                 onOpenAddCity = onOpenAddCity,
                 onRemoveCity = onRemoveCity,
                 onOpenExactAlarmSettings = onOpenExactAlarmSettings,
+                sourceSelector = sourceSelector,
             )
 
             if (alarmDraft != null) {
@@ -357,6 +362,7 @@ private fun ClockMainShell(
     onOpenAddCity: () -> Unit,
     onRemoveCity: (String) -> Unit,
     onOpenExactAlarmSettings: () -> Unit,
+    sourceSelector: @Composable () -> Unit,
 ) {
     Scaffold(
         containerColor = palette.background,
@@ -384,6 +390,7 @@ private fun ClockMainShell(
                 .padding(innerPadding)
                 .statusBarsPadding(),
         ) {
+            sourceSelector()
             if (!uiState.canScheduleExactAlarms && uiState.selectedTab == ClockTab.ALARMS) {
                 Surface(
                     shape = RoundedCornerShape(16.dp),

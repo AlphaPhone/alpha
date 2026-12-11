@@ -1,5 +1,7 @@
 package ai.alphacompute.nativeapp.reminders
 
+import ai.alphacompute.nativeapp.common.ipc.AlertAddress
+import ai.alphacompute.nativeapp.common.ipc.dispatchAlert
 import android.Manifest
 import android.app.AlarmManager
 import android.app.NotificationChannel
@@ -77,12 +79,14 @@ object ReminderAlarmContract {
 
 class AndroidReminderAlarmScheduler(
     private val context: Context,
+    private val ownerScope: String? = null,
 ) : ReminderAlarmScheduler {
 
     override fun schedule(item: ReminderItem, triggerAtMs: Long) {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-        val pending = buildAlarmPendingIntent(context, item.id, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
-        clearNotification(context, item.id)
+        val id = AlertAddress(ownerScope, item.id).wireId
+        val pending = buildAlarmPendingIntent(context, id, PendingIntent.FLAG_UPDATE_CURRENT) ?: return
+        clearNotification(context, id)
         val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             alarmManager.canScheduleExactAlarms()
         } else {
@@ -108,11 +112,12 @@ class AndroidReminderAlarmScheduler(
     }
 
     override fun cancel(itemId: String) {
-        buildAlarmPendingIntent(context, itemId, PendingIntent.FLAG_NO_CREATE)?.let { pending ->
+        val id = AlertAddress(ownerScope, itemId).wireId
+        buildAlarmPendingIntent(context, id, PendingIntent.FLAG_NO_CREATE)?.let { pending ->
             context.getSystemService(AlarmManager::class.java)?.cancel(pending)
             pending.cancel()
         }
-        clearNotification(context, itemId)
+        clearNotification(context, id)
     }
 
     companion object {
@@ -152,10 +157,18 @@ class AndroidReminderAlarmScheduler(
 class ReminderAlarmReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action ?: return
-        val appContext = context.applicationContext
-        val database = AlphaRemindersDatabase(appContext)
+        val reschedule = action == Intent.ACTION_BOOT_COMPLETED || action == Intent.ACTION_TIME_CHANGED ||
+            action == Intent.ACTION_TIMEZONE_CHANGED || action == Intent.ACTION_MY_PACKAGE_REPLACED ||
+            action == AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
+        dispatchAlert(context, intent.getStringExtra(ReminderAlarmContract.EXTRA_REMINDER_ID), reschedule) { owner, id ->
+            handle(context.applicationContext, intent, action, owner, id)
+        }
+    }
+
+    private fun handle(appContext: Context, intent: Intent, action: String, owner: String?, itemId: String?) {
+        val database = AlphaRemindersDatabase(appContext, owner)
         val persistence = SqliteRemindersPersistence(database)
-        val scheduler = AndroidReminderAlarmScheduler(appContext)
+        val scheduler = AndroidReminderAlarmScheduler(appContext, owner)
         try {
             val now = System.currentTimeMillis()
             val zone = ZoneId.systemDefault()
@@ -167,12 +180,17 @@ class ReminderAlarmReceiver : BroadcastReceiver() {
                 AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED,
                 -> scheduler.syncAll(persistence.loadItems(), now, zone)
                 else -> {
-                    val id = intent.getStringExtra(ReminderAlarmContract.EXTRA_REMINDER_ID) ?: return
+                    val id = itemId ?: return
                     val saved = persistence.loadItems().firstOrNull { it.id == id } ?: return
                     if (action == ReminderAlarmContract.ACTION_ALARM_FIRE) {
                         if (!ReminderAlarmContract.canFire(saved, now, zone)) return
                         val ringing = saved.copy(notifiedAtMs = now)
-                        if (postDueNotification(appContext, ringing)) persistence.upsertItem(ringing)
+                        val notification = if (owner == null) ringing else ringing.copy(
+                            id = AlertAddress(owner, ringing.id).wireId,
+                            title = "Alpha reminder",
+                            notes = "Open Reminders to view",
+                        )
+                        if (postDueNotification(appContext, notification)) persistence.upsertItem(ringing)
                         return
                     }
                     val revision = intent.getIntExtra(ReminderAlarmContract.EXTRA_REVISION, -1)

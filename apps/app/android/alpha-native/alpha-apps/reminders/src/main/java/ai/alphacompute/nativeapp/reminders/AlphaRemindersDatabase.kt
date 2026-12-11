@@ -146,9 +146,9 @@ class InMemoryRemindersPersistence : RemindersPersistence {
     }
 }
 
-class AlphaRemindersDatabase(context: Context) : SQLiteOpenHelper(
+class AlphaRemindersDatabase(context: Context, ownerScope: String? = null) : SQLiteOpenHelper(
     context.applicationContext,
-    RemindersDbSchema.DB_NAME,
+    ai.alphacompute.nativeapp.common.ipc.alertDatabaseName(RemindersDbSchema.DB_NAME, ownerScope),
     null,
     RemindersDbSchema.DB_VERSION,
 ) {

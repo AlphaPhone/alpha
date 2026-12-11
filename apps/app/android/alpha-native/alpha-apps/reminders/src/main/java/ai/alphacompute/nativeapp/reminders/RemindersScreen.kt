@@ -293,6 +293,7 @@ fun RemindersScreen(
     onDeleteList: (String, ListDeleteMode) -> Unit,
     onClearCompleted: () -> Unit,
     onClearNotice: () -> Unit,
+    sourceSelector: @Composable () -> Unit = {},
 ) {
     val isDark = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
     val palette = remember(isDark) { ogRemindersPalette(isDark) }
@@ -402,6 +403,7 @@ fun RemindersScreen(
             .statusBarsPadding(),
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
+            if (!drilledIn && !searching) sourceSelector()
             val showDrilledHeader = drilledIn && !searching
             if (showDrilledHeader) {
                 RemindersTopHeader(
