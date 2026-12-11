@@ -1,7 +1,7 @@
 // spec/app/image/index.md, "Story: Stage Alpha into an image"; spec/app/image/index.md, "Story: Sign Alpha's releases with one key"; spec/release/os.md, "Story: Enrol the image's updater"
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, openAsBlob } from "node:fs";
+import { createWriteStream, existsSync, globSync, openAsBlob } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { link, mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -76,6 +76,7 @@ type BuildReceipt = {
   readonly sourceLockSha256: string;
   readonly targetFiles: StoredArtifact;
   readonly inputDefaultsTargetFilesSha256?: string;
+  readonly recoveryEvidence?: { readonly symbols: StoredArtifact; readonly postinstallSource: StoredArtifact };
   readonly product: StoredArtifact;
   readonly mapping: PixelReleaseMapping;
   readonly mappingSha256: string;
@@ -674,7 +675,17 @@ async function build(
   const mapping = pixelReleaseMapping(targetFiles, guest.signingSources);
   await verifyPixelInputPackages(targetFiles, productOut);
   const storedTargets = await upload(targetFiles, run.bucket, `${run.prefix}/build/target-files.zip`);
+  const installedSymbols = path.join(productOut, "symbols/recovery/root/system/bin/update_engine_sideload");
+  const moduleSymbols = existsSync(installedSymbols) ? [installedSymbols] : globSync(
+    path.join(aospRoot, "out/soong/.intermediates/system/update_engine/update_engine_sideload/android_recovery_arm64*/unstripped/update_engine_sideload"),
+  );
+  const symbols = moduleSymbols.length === 1 ? moduleSymbols[0] : undefined;
   const body: BuildReceipt = {
+    ...(symbols === undefined ? {} : { recoveryEvidence: {
+      symbols: await upload(symbols, run.bucket, `${run.prefix}/build/recovery/update_engine_sideload.symbols`),
+      postinstallSource: await upload(path.join(aospRoot, "system/update_engine/payload_consumer/postinstall_runner_action.cc"),
+        run.bucket, `${run.prefix}/build/recovery/postinstall_runner_action.cc`),
+    } }),
     schema: "alpha-pixel-build/v1", commit: run.commit, sdkCommit: guest.sdkCommit, run: run.run, attempt: run.attempt,
     buildAttempt: run.jobAttempt,
     ...qualificationBinding(guest),
