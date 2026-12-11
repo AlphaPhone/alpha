@@ -98,6 +98,7 @@ data class PhotosUiState(
     val isInfoSheetOpen: Boolean = false,
     val activeExif: PhotoExifMetadata? = null,
     val isLoadingExif: Boolean = false,
+    val infoRequest: Long = 0,
     val isLoadingLibrary: Boolean = false,
     val permissionState: PhotosPermissionState = PhotosPermissionState.DENIED,
     val permissionPermanentlyDenied: Boolean = false,
@@ -299,10 +300,19 @@ class PhotosStore(
     val uiState: StateFlow<PhotosUiState> = _uiState.asStateFlow()
 
     fun setPermissionState(state: PhotosPermissionState, permanentlyDenied: Boolean = false) {
-        _uiState.update {
-            it.copy(
+        _uiState.update { current ->
+            val reduced = state != PhotosPermissionState.FULL
+            val external = current.externalViewItem?.takeIf { it.uriString == current.activeViewerUri }
+            val clean = if (reduced) PhotosUiState(
+                selectedTab = current.selectedTab,
+                isPickMode = current.isPickMode,
+                activeViewerUri = external?.uriString,
+                externalViewItem = external,
+                infoRequest = current.infoRequest,
+            ) else current
+            clean.copy(
                 permissionState = state,
-                permissionPermanentlyDenied = if (state == PhotosPermissionState.DENIED) permanentlyDenied else false,
+                permissionPermanentlyDenied = state == PhotosPermissionState.DENIED && permanentlyDenied,
             )
         }
     }
@@ -313,6 +323,7 @@ class PhotosStore(
 
     fun replaceItems(items: List<PhotoItem>) {
         _uiState.update { state ->
+            if (state.permissionState == PhotosPermissionState.DENIED) return@update state
             val currentViewer = state.activeViewerUri
             val stillValid = currentViewer == null ||
                 state.externalViewItem?.uriString == currentViewer ||
@@ -321,6 +332,10 @@ class PhotosStore(
                 items = items.sortedByDescending { it.dateTakenMs },
                 isLoadingLibrary = false,
                 activeViewerUri = if (stillValid) currentViewer else null,
+                activeExif = if (stillValid) state.activeExif else null,
+                isInfoSheetOpen = stillValid && state.isInfoSheetOpen,
+                isLoadingExif = stillValid && state.isLoadingExif,
+                selectedAlbumId = state.selectedAlbumId?.takeIf { id -> items.any { it.bucketId == id } },
             )
         }
     }
@@ -355,9 +370,12 @@ class PhotosStore(
 
     fun openViewer(uriString: String) {
         _uiState.update {
+            if (it.items.none { item -> item.uriString == uriString }) return@update it
             it.copy(
+                externalViewItem = null,
                 activeViewerUri = uriString,
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
             )
         }
@@ -369,6 +387,7 @@ class PhotosStore(
                 externalViewItem = item,
                 activeViewerUri = item.uriString,
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
             )
         }
@@ -380,6 +399,7 @@ class PhotosStore(
                 activeViewerUri = null,
                 externalViewItem = null,
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
             )
         }
@@ -396,8 +416,10 @@ class PhotosStore(
         val nextItem = list[nextIdx]
         _uiState.update {
             it.copy(
+                externalViewItem = null,
                 activeViewerUri = nextItem.uriString,
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
             )
         }
@@ -417,14 +439,19 @@ class PhotosStore(
     fun setInfoSheetOpen(open: Boolean) {
         _uiState.update {
             it.copy(
-                isInfoSheetOpen = open,
-                isLoadingExif = if (open) true else false,
+                infoRequest = it.infoRequest + 1,
+                activeExif = null,
+                isInfoSheetOpen = open && it.activeViewerItem != null,
+                isLoadingExif = open && it.activeViewerItem != null,
             )
         }
     }
 
-    fun setLoadedExif(metadata: PhotoExifMetadata?) {
+    fun setLoadedExif(request: Long, uri: String, metadata: PhotoExifMetadata?) {
         _uiState.update {
+            if (!it.isLoadingExif || !it.isInfoSheetOpen || it.infoRequest != request || it.activeViewerUri != uri) {
+                return@update it
+            }
             it.copy(
                 activeExif = metadata,
                 isLoadingExif = false,
@@ -439,7 +466,7 @@ class PhotosStore(
             val remaining = state.items.filterNot { it.uriString == uriString }
             val nextViewerUri = when {
                 state.activeViewerUri != uriString -> state.activeViewerUri
-                currentList.size <= 1 -> null
+                deletedIdx < 0 || currentList.size <= 1 -> null
                 deletedIdx >= currentList.lastIndex -> currentList.getOrNull(deletedIdx - 1)?.uriString
                 else -> currentList.getOrNull(deletedIdx + 1)?.uriString
             }
@@ -448,6 +475,7 @@ class PhotosStore(
                 activeViewerUri = nextViewerUri,
                 externalViewItem = state.externalViewItem?.takeUnless { it.uriString == uriString },
                 isInfoSheetOpen = false,
+                isLoadingExif = false,
                 activeExif = null,
                 statusMessage = "Deleted from library",
             )

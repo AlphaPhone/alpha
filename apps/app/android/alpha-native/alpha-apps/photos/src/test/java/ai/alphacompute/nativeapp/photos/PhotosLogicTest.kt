@@ -13,6 +13,57 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PhotosLogicTest {
+    @Test
+    fun narrowingLibraryAccessDropsPrivateViewsAndPreservesSeparateOpenItem() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        store.openAlbum("camera")
+        store.openViewer(sampleItems.first().uriString)
+        store.setInfoSheetOpen(true)
+        store.setPermissionState(PhotosPermissionState.PARTIAL)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertNull(store.uiState.value.selectedAlbumId)
+        assertNull(store.uiState.value.activeViewerItem)
+        assertFalse(store.uiState.value.isLoadingExif)
+        store.replaceItems(sampleItems.take(1))
+        store.setPermissionState(PhotosPermissionState.PARTIAL)
+        assertTrue(store.uiState.value.items.isEmpty())
+        val explicit = sampleItems.first().copy(uriString = "content://sender/one")
+        store.openExternalViewItem(explicit)
+        store.setPermissionState(PhotosPermissionState.DENIED)
+        store.replaceItems(sampleItems)
+        assertTrue(store.uiState.value.items.isEmpty())
+        assertEquals(explicit, store.uiState.value.activeViewerItem)
+        store.closeViewer()
+        assertNull(store.uiState.value.externalViewItem)
+    }
+
+    @Test
+    fun metadataCanFinishOnlyTheOpenInfoSheet() {
+        val store = PhotosStore()
+        store.setPermissionState(PhotosPermissionState.FULL)
+        store.replaceItems(sampleItems)
+        val uri = sampleItems.first().uriString
+        store.openViewer(uri)
+        store.setInfoSheetOpen(true)
+        val old = store.uiState.value.infoRequest
+        store.stepViewer(1)
+        store.setInfoSheetOpen(true)
+        val metadata = PhotoExifMetadata(cameraMake = "test")
+        store.setLoadedExif(old, uri, metadata)
+        assertNull(store.uiState.value.activeExif)
+        store.openViewer(uri)
+        store.setInfoSheetOpen(true)
+        store.setLoadedExif(old, uri, metadata)
+        assertNull(store.uiState.value.activeExif)
+        store.setLoadedExif(store.uiState.value.infoRequest, uri, metadata)
+        assertEquals(metadata, store.uiState.value.activeExif)
+        store.replaceItems(emptyList())
+        assertFalse(store.uiState.value.isInfoSheetOpen)
+        assertNull(store.uiState.value.activeExif)
+    }
+
     private val sampleItems = listOf(
         PhotoItem(
             id = 1L,
