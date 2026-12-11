@@ -12,8 +12,10 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.provider.OpenableColumns
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -23,11 +25,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import java.io.ByteArrayOutputStream
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
@@ -38,6 +44,14 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     private var isActivityResumed by mutableStateOf(false)
     private var pendingIntent: Intent? = null
     private var pendingIntentVersion by mutableIntStateOf(0)
+
+    private val attachFileLauncher = registerForActivityResult(
+        ActivityResultContracts.GetContent(),
+    ) { uri ->
+        if (uri != null) {
+            importUploadFromUri(uri)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -118,10 +132,10 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                 }
 
                 BackHandler(enabled = uiState.activeChannelId != null) {
-                    if (uiState.activeThreadTs != null) {
-                        store.closeThread()
-                    } else {
-                        lifecycleScope.launch { store.closeConversation() }
+                    when {
+                        uiState.editingMessage != null -> store.cancelEditMessage()
+                        uiState.activeThreadTs != null -> store.closeThread()
+                        else -> lifecycleScope.launch { store.closeConversation() }
                     }
                 }
 
@@ -145,6 +159,14 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
                     onComposerChange = store::updateComposer,
                     onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
                     onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                    onPickFile = ::launchFilePicker,
+                    onClearPendingUpload = store::clearPendingUpload,
+                    onMessageActionTargetChange = store::setMessageActionTarget,
+                    onBeginEditMessage = store::beginEditMessage,
+                    onCancelEditMessage = store::cancelEditMessage,
+                    onRequestDeleteMessage = store::requestDeleteMessage,
+                    onDismissDeleteMessage = store::dismissDeleteMessage,
+                    onConfirmDeleteMessage = { lifecycleScope.launch { store.confirmDeleteMessage() } },
                     onToggleMute = { lifecycleScope.launch { store.toggleMuteActiveConversation() } },
                     onToggleReaction = { ts, name, mine ->
                         lifecycleScope.launch { store.toggleReaction(ts, name, mine) }
@@ -216,7 +238,71 @@ class SlackActivity : ScreenActionActivity<SlackScreenFrame>() {
     }
 
     override fun describeScreen(state: SlackScreenFrame) = store.slackScreenSurface(state) { matches ->
-        renderedState.first { it == null || (it === store.uiState.value && matches(it)) } != null
+        val drawn = renderedState.first { it == null || !it.canOfferScreen() || (it === store.uiState.value && matches(it)) }
+        true.takeIf { drawn != null && drawn === store.uiState.value && matches(drawn) }
+    }
+
+    private fun launchFilePicker() {
+        try {
+            attachFileLauncher.launch("*/*")
+        } catch (_: Exception) {
+            store.reportError("File picker is unavailable on this device.")
+        }
+    }
+
+    private fun importUploadFromUri(uri: Uri) {
+        lifecycleScope.launch {
+            val outcome: Pair<SlackPendingUpload?, String?> = try {
+                withContext(Dispatchers.IO) {
+                    readBoundedUploadFromUri(uri)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: Exception) {
+                null to (err.message ?: "Could not read selected file.")
+            }
+            val (upload, errMsg) = outcome
+            if (upload != null) {
+                store.stageUpload(upload)
+            } else {
+                store.reportError(errMsg ?: "Could not read selected file.")
+            }
+        }
+    }
+
+    private fun readBoundedUploadFromUri(uri: Uri): Pair<SlackPendingUpload?, String?> {
+        val rawName = resolveDisplayName(uri)
+        val rawMime = contentResolver.getType(uri)
+        val limit = SlackUploadPolicy.MAX_UPLOAD_BYTES
+        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(8_192)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                if (total > limit) {
+                    return null to "Attachments must be 4 MB or smaller."
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        } ?: return null to "Unable to open selected file."
+        return SlackUploadPolicy.validate(bytes, rawName, rawMime)
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? = try {
+        contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } else null
+            } else {
+                null
+            }
+        }
+    } catch (_: Exception) {
+        null
     }
 
     private fun launchExternalOAuthBrowser(url: String) {

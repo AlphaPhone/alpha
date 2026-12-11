@@ -541,6 +541,20 @@ public final class AlphaFloatingOverlayControllerTest {
         var inbox = new ComponentName("ai.alphacompute.native.inbox", "ai.alphacompute.nativeapp.inbox.InboxActivity");
         assertNotNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-list", "button", "Archive")), 1));
         assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", "button", "Archive")), 2));
+        for (String layer : List.of("inbox-list", "inbox-search")) {
+            assertNotNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", layer, "button", "Drafts"),
+                nativeAction("inbox", layer, "button", "Trash")), 2));
+        }
+        assertNotNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", "button", "Forward")), 2));
+        assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", "button", "Trash")), 2));
+        for (String layer : List.of("inbox-list", "inbox-search", "inbox-message")) {
+            String label = layer.equals("inbox-message") ? "Restore to Inbox" : "Undo";
+            var change = AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", layer, "button", label)), 2);
+            assertNotNull(change);
+            JSONObject review = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, change));
+            assertEquals("outward", review.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(inbox, List.of(nativeAction("inbox", "inbox-message", "button", "Undo")), 2));
         var subject = nativeAction("inbox", "inbox-compose", "field", "Subject");
         subject.getExtras().putString("value", "internal subject");
         var draft = AlphaNativeScreen.Offer.parse(inbox, List.of(subject, nativeAction("inbox", "inbox-compose", "button", "Close compose")), 3);

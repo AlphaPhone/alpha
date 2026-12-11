@@ -31,6 +31,7 @@ object AlphaCloudBrokerContract {
     const val CALLBACK_ON_ERROR = IBinder.FIRST_CALL_TRANSACTION + 1
 
     const val DEFAULT_TIMEOUT_MS = 12_000L
+    const val ATTACHMENT_TIMEOUT_MS = 25_000L
     const val INLINE_LIMIT_BYTES = AlphaBinderContract.INLINE_BODY_LIMIT_BYTES
 
     const val PATH_GOOGLE_STATUS = "/api/v1/eliza/google/status"
@@ -39,6 +40,9 @@ object AlphaCloudBrokerContract {
     const val PATH_GMAIL_SEARCH = "/api/v1/eliza/google/gmail/search"
     const val PATH_GMAIL_READ = "/api/v1/eliza/google/gmail/read"
     const val PATH_GMAIL_THREAD = "/api/v1/eliza/google/gmail/inbox-v1/thread"
+    const val PATH_GMAIL_ATTACHMENT = "/api/v1/eliza/google/gmail/inbox-v1/attachment"
+    const val PATH_GMAIL_DRAFTS = "/api/v1/eliza/google/gmail/inbox-v1/drafts"
+    const val PATH_GMAIL_DRAFT = "/api/v1/eliza/google/gmail/inbox-v1/draft"
     const val PATH_GMAIL_OPERATIONS = "/api/v1/eliza/google/gmail/inbox-v1/operations"
 
     fun dispatchOperationPath(requestId: String): String {
@@ -405,11 +409,88 @@ class InboxCloudClient(
         return CloudCallResult.Ok(listOf(message))
     }
 
+    suspend fun fetchAttachment(
+        grantId: String,
+        messageId: String,
+        partId: String,
+        historyId: String?,
+    ): CloudCallResult<DownloadedAttachment> {
+        if (!probe.isConnected) return CloudCallResult.Offline("Offline")
+        val params = LinkedHashMap<String, String>().apply {
+            put("grantId", grantId)
+            put("messageId", messageId)
+            put("partId", partId)
+            if (!historyId.isNullOrBlank()) put("historyId", historyId)
+        }
+        val resp = probe.cloudRequest(
+            frame = CloudRequestFrame(
+                callId = nextId("gm-att"),
+                method = "GET",
+                path = AlphaCloudBrokerContract.PATH_GMAIL_ATTACHMENT,
+                queryParams = params,
+            ),
+            timeoutMs = AlphaCloudBrokerContract.ATTACHMENT_TIMEOUT_MS,
+        ) ?: return CloudCallResult.Offline("Offline")
+        if (resp.isReauthError) return CloudCallResult.ReauthRequired
+        if (!resp.isSuccess) return CloudCallResult.Failed(resp.errorMessage ?: "Attachment download failed (${resp.status})")
+        val attachment = InboxJsonCodec.parseDownloadedAttachment(resp.bodyJson)
+            ?: return CloudCallResult.Failed("Malformed attachment response")
+        return CloudCallResult.Ok(attachment)
+    }
+
+    suspend fun fetchDrafts(
+        grantId: String,
+        pageToken: String? = null,
+    ): CloudCallResult<MailSearchPage> {
+        if (!probe.isConnected) return CloudCallResult.Offline("Offline")
+        val params = LinkedHashMap<String, String>().apply {
+            put("grantId", grantId)
+            if (!pageToken.isNullOrBlank()) put("pageToken", pageToken)
+        }
+        val resp = probe.cloudRequest(
+            CloudRequestFrame(
+                callId = nextId("gm-dfts"),
+                method = "GET",
+                path = AlphaCloudBrokerContract.PATH_GMAIL_DRAFTS,
+                queryParams = params,
+            ),
+        ) ?: return CloudCallResult.Offline("Offline")
+        if (resp.isReauthError) return CloudCallResult.ReauthRequired
+        if (!resp.isSuccess) return CloudCallResult.Failed(resp.errorMessage ?: "Drafts load failed (${resp.status})")
+        val page = InboxJsonCodec.parseDraftsPage(resp.bodyJson)
+            ?: return CloudCallResult.Failed("Malformed drafts response")
+        return CloudCallResult.Ok(page)
+    }
+
+    suspend fun fetchDraft(
+        grantId: String,
+        draftId: String,
+    ): CloudCallResult<GmailDraftDetail> {
+        if (!probe.isConnected) return CloudCallResult.Offline("Offline")
+        val resp = probe.cloudRequest(
+            CloudRequestFrame(
+                callId = nextId("gm-dft"),
+                method = "GET",
+                path = AlphaCloudBrokerContract.PATH_GMAIL_DRAFT,
+                queryParams = mapOf(
+                    "grantId" to grantId,
+                    "draftId" to draftId,
+                ),
+            ),
+        ) ?: return CloudCallResult.Offline("Offline")
+        if (resp.isReauthError) return CloudCallResult.ReauthRequired
+        if (!resp.isSuccess) return CloudCallResult.Failed(resp.errorMessage ?: "Could not open draft (${resp.status})")
+        val detail = InboxJsonCodec.parseDraftDetail(resp.bodyJson)
+            ?: return CloudCallResult.Failed("Malformed draft response")
+        return CloudCallResult.Ok(detail)
+    }
+
     suspend fun relabelMessage(
         grantId: String,
         kind: String,
         messageId: String,
         expectedHistoryId: String,
+        stillCurrent: () -> Boolean = { true },
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = nextId("op-$kind")
@@ -425,8 +506,11 @@ class InboxCloudClient(
         if (!prepResp.isSuccess) return CloudCallResult.Failed("Prepare failed (${prepResp.status})")
         val prepared = InboxJsonCodec.parseOperationReceipt(prepResp.bodyJson)
             ?: return CloudCallResult.Failed("Invalid prepare receipt")
+        if (prepared.requestId != requestId || prepared.kind != kind || !stillCurrent()) {
+            return CloudCallResult.Failed("Mail operation changed")
+        }
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
-        if (prepared.state != "prepared") return CloudCallResult.Failed("Operation ${prepared.state}")
+        if (prepared.state != "prepared" || prepared.reviewDigest.isBlank()) return CloudCallResult.Failed("Operation ${prepared.state}")
 
         val dispResp = probe.cloudRequest(
             CloudRequestFrame(
@@ -446,7 +530,7 @@ class InboxCloudClient(
         if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
         if (!dispResp.isSuccess) return CloudCallResult.Failed("Dispatch failed (${dispResp.status})")
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
-        return if (ended?.state == "succeeded") {
+        return if (ended?.state == "succeeded" && ended.requestId == requestId && ended.kind == kind) {
             CloudCallResult.Ok(true)
         } else {
             CloudCallResult.Failed("Operation ${ended?.state ?: "unconfirmed"}")
@@ -462,10 +546,24 @@ class InboxCloudClient(
         subject: String,
         bodyText: String,
         replyMessageId: String?,
+        draftId: String? = null,
+        expectedDigest: String? = null,
+        forwardAttachments: ForwardAttachments? = null,
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = nextId("op-send")
-        val proposalJson = InboxJsonCodec.encodeSendProposal(mode, to, cc, bcc, subject, bodyText, replyMessageId)
+        val proposalJson = InboxJsonCodec.encodeSendProposal(
+            mode = mode,
+            to = to,
+            cc = cc,
+            bcc = bcc,
+            subject = subject,
+            bodyText = bodyText,
+            replyMessageId = replyMessageId,
+            draftId = draftId,
+            expectedDigest = expectedDigest,
+            forwardAttachments = forwardAttachments,
+        )
         val prepResp = probe.cloudRequest(
             CloudRequestFrame(
                 callId = nextId("gm-sprep"),
@@ -480,6 +578,10 @@ class InboxCloudClient(
             ?: return CloudCallResult.Failed("Invalid send prepare receipt")
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
         if (prepared.state != "prepared") return CloudCallResult.Failed("Send ${prepared.state}")
+        val carried = forwardAttachments?.attachments.orEmpty()
+        if (carried.isNotEmpty() && InboxJsonCodec.parseForwardedAttachmentsReview(prepResp.bodyJson) != carried) {
+            return CloudCallResult.Failed("Forwarded attachments changed; open the message and forward it again")
+        }
 
         val dispResp = probe.cloudRequest(
             CloudRequestFrame(

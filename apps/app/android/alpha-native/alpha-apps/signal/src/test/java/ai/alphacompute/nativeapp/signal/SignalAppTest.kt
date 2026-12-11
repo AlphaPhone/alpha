@@ -341,6 +341,27 @@ class SignalAppTest {
         val searchField = offer().targets.single { it.label == SIGNAL_CHAT_SEARCH_FIELD }
         assertEquals(true, actions.perform(assistant, frame(), searchField.id, ScreenInput.Fill("studio")))
         assertEquals(1, store.uiState.value.inChatSearchResults.size)
+        val outgoing = store.uiState.value.messages.first { it.isOutbound }
+        val staleDraft = requireNotNull(actions.offer(assistant, frame())).targets
+            .single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
+        fun assertPrivate() {
+            assertNull(actions.offer(assistant, frame()))
+            assertTrue(SignalContextBuilder.fromState(store.uiState.value).sensitive)
+        }
+        store.setActionTarget(outgoing)
+        assertEquals(false, actions.perform(assistant, frame(), staleDraft.id, ScreenInput.Fill("Stale")))
+        assertPrivate()
+        store.setActionTarget(null)
+        store.requestDeleteMessage(outgoing)
+        assertPrivate()
+        store.dismissDeleteMessage()
+        store.startReply(outgoing)
+        assertPrivate()
+        store.cancelReply()
+        store.startEdit(outgoing)
+        assertPrivate()
+        assertEquals(outgoing.text, store.uiState.value.composerText)
+        store.cancelEdit()
         autoDraw = false
         fun fillDraft(value: String) = async(start = CoroutineStart.UNDISPATCHED) {
             val draftField = offer().targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }

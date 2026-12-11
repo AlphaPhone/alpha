@@ -40,6 +40,8 @@ internal class SignalScreenFrameCache {
 
 internal fun SignalUiState.canOfferScreen(): Boolean =
     isLinked && !notOffered && !unreachable && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
+        actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
+        editingMessage == null && replyingToMessage == null &&
         (activeChatId == null || (!loadingMessages && loadedHistoryChatId == activeChatId &&
             !SignalStore.isSensitiveThread(activeChatId, messages)))
 
@@ -80,7 +82,7 @@ internal fun SignalStore.signalScreenSurface(frame: SignalScreenFrame, frames: S
                 if (!state.sendingMessage && !state.draftingReply) {
                     add(ScreenControl.Field(composerLabel, multiline = true) { value ->
                         updateComposer(value)
-                        inChat { it.composerText == value && it.pendingAttachments == state.pendingAttachments }
+                        inChat { !it.sendingMessage && !it.draftingReply && it.composerText == value && it.pendingAttachments == state.pendingAttachments }
                     })
                 }
             },

@@ -11,8 +11,10 @@ import java.util.Locale
 enum class MailFolder(val label: String, val gmailQuery: String) {
     INBOX("Inbox", "in:inbox"),
     STARRED("Starred", "is:starred"),
+    DRAFTS("Drafts", "in:drafts"),
     SENT("Sent", "in:sent"),
     ARCHIVE("Archive", "in:all -in:inbox -in:spam -in:trash -in:sent -in:drafts"),
+    TRASH("Trash", "in:trash"),
     ALL("All Mail", "in:all"),
 }
 
@@ -49,6 +51,28 @@ data class MailAttachment(
     val sizeBytes: Long,
 )
 
+data class DownloadedAttachment(
+    val partId: String,
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    val dataBase64: String,
+)
+
+data class GmailDraftDetail(
+    val draftId: String,
+    val messageId: String?,
+    val providerDigest: String?,
+    val mode: ComposeMode,
+    val to: List<String>,
+    val cc: List<String>,
+    val bcc: List<String>,
+    val subject: String,
+    val bodyText: String,
+    val replyMessageId: String?,
+    val threaded: Boolean,
+)
+
 data class MailRemoteImage(
     val url: String,
     val altText: String = "",
@@ -68,6 +92,7 @@ data class MailSummary(
     val isStarred: Boolean,
     val hasAttachments: Boolean = false,
     val historyId: String? = null,
+    val draftId: String? = null,
 )
 
 data class MailFullMessage(
@@ -81,6 +106,7 @@ enum class ComposeMode(val wire: String, val title: String) {
     COMPOSE("compose", "New message"),
     REPLY("reply", "Reply"),
     REPLY_ALL("reply-all", "Reply all"),
+    FORWARD("forward", "Forward"),
 }
 
 data class ComposeDraft(
@@ -92,6 +118,25 @@ data class ComposeDraft(
     val bodyText: String = "",
     val replyMessageId: String? = null,
     val replySenderDisplay: String? = null,
+    val draftId: String? = null,
+    val expectedDigest: String? = null,
+    val forwardAttachments: ForwardAttachments? = null,
+)
+
+data class ForwardAttachments(
+    val messageId: String,
+    val historyId: String,
+    val attachments: List<MailAttachment>,
+)
+
+data class PendingUndoAction(
+    val id: Long,
+    val accountId: String,
+    val message: MailSummary,
+    val sourceFolder: MailFolder,
+    val originalIndex: Int,
+    val undoKind: String,
+    val notice: String,
 )
 
 enum class InboxConnectionStatus {
@@ -121,6 +166,8 @@ data class InboxUiState(
     val composeDraft: ComposeDraft? = null,
     val isSending: Boolean = false,
     val statusNotice: String? = null,
+    val pendingUndo: PendingUndoAction? = null,
+    val downloadingAttachmentKey: String? = null,
     val pendingAuthUrl: String? = null,
     val lastSyncedAtMs: Long? = null,
     val loadRemoteImages: Boolean = false,
@@ -274,6 +321,23 @@ object MailTextUtils {
         bytes >= 1_048_576L -> "%.1f MB".format(Locale.US, bytes / 1_048_576.0)
         bytes >= 1_024L -> "${bytes / 1_024L} KB"
         else -> "$bytes B"
+    }
+
+    fun formatForwardedBody(message: MailSummary, bodyText: String): String {
+        val headerLines = buildList {
+            add("---------- Forwarded message ----------")
+            add("From: ${decodeHtmlEntities(message.from)}")
+            val formattedDate = formatFullTimestamp(message.receivedAt).trim()
+            if (formattedDate.isNotEmpty()) add("Date: $formattedDate")
+            add("Subject: ${decodeHtmlEntities(message.subject)}")
+            if (message.to.isNotEmpty()) add("To: ${message.to.joinToString(", ")}")
+        }.joinToString("\n")
+        val cleanedBody = bodyText.trim()
+        return if (cleanedBody.isEmpty()) {
+            "\n\n$headerLines"
+        } else {
+            "\n\n$headerLines\n\n$cleanedBody"
+        }
     }
 }
 

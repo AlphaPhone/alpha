@@ -181,7 +181,7 @@ final class AlphaNativeScreen {
     private static final ComponentName NATIVE_INBOX = new ComponentName("ai.alphacompute.native.inbox",
         "ai.alphacompute.nativeapp.inbox.InboxActivity");
     private static final Set<Control> INBOX_LIST = withButtons(Set.of(), "New email", "More mail options", "Inbox",
-        "Starred", "Sent", "Archive", "All Mail", "Clear unread filter", "Load older messages");
+        "Starred", "Sent", "Archive", "All Mail", "Drafts", "Trash", "Undo", "Clear unread filter", "Load older messages");
     private static final String INBOX_COMPOSE = "inbox-compose";
     private static final Control INBOX_CLOSE = new Control("button", "Close compose");
     private static final ComponentName NATIVE_WORKFLOWS = new ComponentName("ai.alphacompute.native.workflows",
@@ -421,7 +421,7 @@ final class AlphaNativeScreen {
             "inbox-list", withButtons(INBOX_LIST, "Search mail"),
             "inbox-search", withButtons(withField(INBOX_LIST, "Search mail"), "Clear search", "Close search", "Search"),
             "inbox-menu", withButtons(Set.of(), "Refresh mail", "Unread only", "Show all mail"),
-            "inbox-message", withButtons(Set.of(), "Back", "Reply", "Reply all"),
+            "inbox-message", withButtons(Set.of(), "Back", "Reply", "Reply all", "Forward", "Restore to Inbox"),
             INBOX_COMPOSE, Set.of(INBOX_CLOSE, new Control("field", "To"), new Control("field", "Cc"),
                 new Control("field", "Subject"), new Control("field", "Write your message")))),
         new App(NATIVE_WORKFLOWS, "Workflows", Map.of(
@@ -529,7 +529,9 @@ final class AlphaNativeScreen {
                 || ("photos-viewer".equals(layer) && Set.of("Previous photo", "Next photo", "Play", "Unmute").contains(control.label()));
         }
         if (NATIVE_SLACK.equals(app.activity())) return SLACK_MESSAGE.equals(control);
-        if (NATIVE_INBOX.equals(app.activity())) return INBOX_COMPOSE.equals(layer);
+        if (NATIVE_INBOX.equals(app.activity())) {
+            return INBOX_COMPOSE.equals(layer) || "Restore to Inbox".equals(control.label()) || "Undo".equals(control.label());
+        }
         if (NATIVE_WORKFLOWS.equals(app.activity())) return WORKFLOWS_EDITOR.equals(layer);
         if (NATIVE_TELEGRAM.equals(app.activity())) {
             return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
@@ -786,6 +788,7 @@ final class AlphaNativeScreen {
             String owner = app.activity().getPackageName();
             if (requiresNativeReview(app, layer, control)) {
                 return NATIVE_CAMERA.equals(app.activity()) || NATIVE_PHOTOS.equals(app.activity())
+                    || (NATIVE_INBOX.equals(app.activity()) && !INBOX_COMPOSE.equals(layer))
                     || (NATIVE_FILES.equals(app.activity()) && "Scan document".equals(control.label()))
                     ? "outward" : "destructive";
             }
@@ -913,6 +916,12 @@ final class AlphaNativeScreen {
                 }
                 if ("photos".equals(app) && layer.startsWith("photos-")) {
                     return "Photos\n\nThis can play the selected video with sound.";
+                }
+                if ("inbox".equals(app) && "Restore to Inbox".equals(control.label())) {
+                    return "Inbox\n\nThis moves the open email back to the inbox in this account.";
+                }
+                if ("inbox".equals(app) && "Undo".equals(control.label())) {
+                    return "Inbox\n\nThis reverses the mail change shown in the current Undo notice.";
                 }
                 if ("inbox".equals(app) && INBOX_COMPOSE.equals(layer) && INBOX_CLOSE.equals(control)) {
                     return "Inbox\n\nClosing the composer can discard this unsent email.";

@@ -27,12 +27,20 @@ internal class TelegramScreenFrameCache {
         }.also { presented = it }
 }
 
+internal fun TelegramUiState.canOfferScreen(): Boolean =
+    isSignedIn && !notOffered && !unreachable && !authBusy && !signOutConfirmOpen && pendingProposal == null &&
+        actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
+        editingMessage == null && replyingToMessage == null && pendingMedia == null && !sendingMedia &&
+        (activeChatId == null || activeChat?.let {
+            !loadingMessages && loadedChatId == it.chat && !TelegramStore.isChatSensitive(it, messages)
+        } == true)
+
 internal fun TelegramStore.telegramScreenSurface(
     frame: TelegramScreenFrame,
     confirm: suspend ((TelegramUiState) -> Boolean) -> Boolean?,
 ): ScreenSurface? {
     val state = frame.state
-    if (!state.isSignedIn || state.notOffered || state.authBusy || state.signOutConfirmOpen || state.pendingProposal != null) return null
+    if (!state.canOfferScreen()) return null
     if (state.newChatDialogOpen) {
         return ScreenSurface("telegram", "telegram-new-chat", listOf(
             ScreenControl.Field(TELEGRAM_USERNAME_LABEL) { value ->
@@ -47,7 +55,6 @@ internal fun TelegramStore.telegramScreenSurface(
     }
     val active = state.activeChat
     if (active != null) {
-        if (state.loadingMessages || state.loadedChatId != active.chat || TelegramStore.isChatSensitive(active, state.messages)) return null
         return ScreenSurface(
             view = "telegram",
             layer = "telegram-conversation",
@@ -73,7 +80,11 @@ internal fun TelegramStore.telegramScreenSurface(
                     add(
                         ScreenControl.Field(TELEGRAM_MESSAGE_FIELD_LABEL, multiline = true) { value ->
                             updateComposer(value)
-                            confirm { it.activeChatId == active.chat && it.composerText == value }
+                            confirm {
+                                it.canOfferScreen() && !it.newChatDialogOpen && it.openedFromChat === state.openedFromChat &&
+                                    it.activeChat?.canPost == true && !it.sendingMessage && !it.draftingReply &&
+                                    it.activeChatId == active.chat && it.composerText == value
+                            }
                         },
                     )
                 }

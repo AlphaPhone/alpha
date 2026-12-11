@@ -27,6 +27,9 @@ internal class SlackScreenFrameCache {
 
 internal fun SlackUiState.canOfferScreen(): Boolean {
     if (isOAuthInProgress || signOutConfirmOpen || signingOut || unreachable || draftBusy) return false
+    if (messageActionTarget != null || editingMessage != null || pendingDeleteMessage != null ||
+        mutatingMessageTs != null || uploadingFile || pendingUpload != null || sendingMessage || draftingReply
+    ) return false
     val channel = activeConversation ?: return activeChannelId == null && openDrafts.isEmpty()
     return historyLoaded && !loadingMessages && !SlackStore.isSensitiveThread(channel.id, messages) &&
         (activeThreadTs == null || (repliesLoaded && !SlackStore.isSensitiveThread(channel.id, threadReplies)))
@@ -59,7 +62,6 @@ internal fun SlackStore.slackScreenSurface(
     val conversation = state.activeConversation
     if (conversation != null) {
         val thread = state.activeThreadTs
-        if (state.sendingMessage || state.draftingReply) return null
         val controls = buildList {
             if (state.composerText.isEmpty()) {
                 add(ScreenControl.Button(if (thread != null) SLACK_BACK_CHANNEL_LABEL else SLACK_BACK_LABEL) {

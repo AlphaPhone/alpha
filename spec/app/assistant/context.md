@@ -948,11 +948,16 @@ Receive button only. It withholds account details, balances and transfers.
 In a connected Slack workspace, the agent can search, use filters,
 refresh and find a person. A loaded channel or thread can offer a
 reviewed unsent draft. Changing the account, chat or thread invalidates
-the previous controls. Inbox can search and filter, open a new email
-or a reply and review edits to To, Cc, Subject and the message body.
+the previous controls. Inbox can search, filter and navigate folders,
+including Drafts and Trash. Forward and Reply open local drafts. The
+owner reviews edits to To, Cc, Subject and the message body in a draft.
+Restore to Inbox requires review of a change to the same open message.
+Undo requires review while the same notice is visible on the list.
+If the notice disappears or changes, that approval expires. Moving a
+message to Trash and sending it stay with the owner.
 Workflows can search routines, open the add menu and review Name and
-Instructions edits on a new draft. Sending mail or chat, saving a workflow
-and scheduling it remain with the owner. An interrupted review is
+Instructions edits on a new draft. Sending chat messages, saving a
+workflow and scheduling it remain with the owner. An interrupted review is
 unavailable. Only a decision on the same visible card counts.
 
 In AlphaCore's floating Ask Alpha sheet, the Android Assistant gesture or

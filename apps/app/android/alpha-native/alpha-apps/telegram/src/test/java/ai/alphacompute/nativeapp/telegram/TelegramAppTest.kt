@@ -366,6 +366,27 @@ class TelegramAppTest {
         assertEquals("On my way", store.uiState.value.composerText)
         act(TELEGRAM_CHAT_SEARCH_LABEL)
         act(TELEGRAM_CHAT_QUERY_LABEL, ScreenInput.Fill("Dinner"))
+        val outgoing = store.uiState.value.messages.first { it.out }
+        val staleDraft = requireNotNull(actions.offer(assistant, frameCache.frame(store.uiState.value))).targets
+            .single { it.label == TELEGRAM_MESSAGE_FIELD_LABEL }
+        fun assertPrivate() {
+            assertNull(actions.offer(assistant, frameCache.frame(store.uiState.value)))
+            assertTrue(TelegramContextBuilder.fromState(store.uiState.value).sensitive)
+        }
+        store.setActionTarget(outgoing)
+        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), staleDraft.id, ScreenInput.Fill("Stale")))
+        assertPrivate()
+        store.setActionTarget(null)
+        store.requestDeleteMessage(outgoing)
+        assertPrivate()
+        store.dismissDeleteMessage()
+        store.startReply(outgoing)
+        assertPrivate()
+        store.cancelReply()
+        store.startEdit(outgoing)
+        assertPrivate()
+        assertEquals(outgoing.text, store.uiState.value.composerText)
+        store.cancelEdit()
         act(TELEGRAM_MESSAGE_FIELD_LABEL, ScreenInput.Fill("Keep it unsent"))
         assertEquals("Keep it unsent", store.uiState.value.composerText)
         act(TELEGRAM_BACK_LABEL)

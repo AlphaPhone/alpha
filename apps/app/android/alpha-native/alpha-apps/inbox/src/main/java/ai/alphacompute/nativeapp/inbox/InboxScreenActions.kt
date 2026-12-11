@@ -19,7 +19,9 @@ internal const val INBOX_BODY = "Write your message"
 
 internal enum class InboxGroup { MAIN, MENU, REVIEW }
 
-internal class InboxVisit
+internal class InboxVisit {
+    var active = true
+}
 
 class InboxScreenFrame internal constructor(
     internal val state: InboxUiState,
@@ -91,6 +93,25 @@ internal fun InboxStore.inboxScreenSurface(
             }
             val message = state.activeSummary
             if (message != null && !state.isLoadingThread) {
+                if (state.selectedMessageId == message.id && !message.historyId.isNullOrBlank() &&
+                    (state.folder == MailFolder.TRASH || state.folder == MailFolder.ARCHIVE || "TRASH" in message.labels)
+                ) {
+                    button("Restore to Inbox") {
+                        if (uiState.value !== state || !frame.visit.active) return@button false
+                        if (!restoreMessage(message.id) { frame.visit.active }) return@button null
+                        confirm(uiState.value) {
+                            INBOX_OPTIONS in it.visible && it.state.selectedMessageId == null &&
+                                it.state.activeAccountId == state.activeAccountId && it.state.folder == state.folder
+                        }
+                    }
+                }
+                button("Forward") {
+                    openForward(message)
+                    confirm(uiState.value) {
+                        INBOX_CLOSE_COMPOSE in it.visible && it.state.composeDraft?.mode == ComposeMode.FORWARD &&
+                            it.state.selectedMessageId == state.selectedMessageId
+                    }
+                }
                 for (all in listOf(false, true)) {
                     button(if (all) "Reply all" else "Reply") {
                         openReply(message, replyAll = all)
@@ -149,6 +170,20 @@ internal fun InboxStore.inboxScreenSurface(
                 drawn { it.menuOpen }
             }
             if (!state.isLoadingList) {
+                val pending = state.pendingUndo
+                if (pending != null && pending.accountId == state.activeAccountId && pending.notice == state.statusNotice &&
+                    pending.sourceFolder == state.folder && pending.undoKind in setOf("unarchive", "untrash")
+                ) {
+                    button("Undo") {
+                        if (uiState.value !== state || !frame.visit.active) return@button false
+                        if (!undoLastAction { frame.visit.active }) return@button null
+                        confirm(uiState.value) {
+                            INBOX_OPTIONS in it.visible && it.state.pendingUndo == null &&
+                                it.state.activeAccountId == pending.accountId && it.state.folder == pending.sourceFolder &&
+                                it.state.messages.any { item -> item.id == pending.message.id }
+                        }
+                    }
+                }
                 if (state.unreadOnly) {
                     button(INBOX_CLEAR_UNREAD) {
                         toggleUnreadOnly()

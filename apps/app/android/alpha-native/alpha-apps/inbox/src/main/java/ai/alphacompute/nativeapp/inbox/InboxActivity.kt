@@ -65,6 +65,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         store = InboxStore(
             cloudClient = InboxCloudClient(cloudProbe),
             cache = SqliteInboxCachePersistence(cacheDb),
+            attachmentSink = MediaStoreAttachmentSink(applicationContext),
         )
         handleIncomingIntent(intent)
 
@@ -123,9 +124,16 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         onToggleStar = { id -> lifecycleScope.launch { store.toggleStar(id) } },
                         onArchive = { id -> lifecycleScope.launch { store.archiveMessage(id) } },
                         onTrash = { id -> lifecycleScope.launch { store.trashMessage(id) } },
+                        onRestore = { id -> lifecycleScope.launch { store.restoreMessage(id) } },
+                        onUndoAction = { lifecycleScope.launch { store.undoLastAction() } },
+                        onClearPendingUndo = store::clearPendingUndo,
+                        onDownloadAttachment = { msgId, att ->
+                            lifecycleScope.launch { store.downloadAttachment(msgId, att) }
+                        },
                         onMarkUnread = { id -> lifecycleScope.launch { store.markReadState(id, unread = true) } },
                         onOpenCompose = { store.openCompose() },
                         onOpenReply = { summary, all -> store.openReply(summary, replyAll = all) },
+                        onOpenForward = { summary -> store.openForward(summary) },
                         onUpdateDraft = store::updateComposeDraft,
                         onSendDraft = { lifecycleScope.launch { store.sendCurrentDraft() } },
                         onCloseCompose = store::closeCompose,
@@ -219,6 +227,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     override fun onAppBarForegroundChanged(topResumed: Boolean) {
         if (topResumed && visit.value == null) visit.value = InboxVisit()
         if (!topResumed && visit.value != null) {
+            visit.value?.active = false
             visit.value = null
             store.invalidateListRead()
         }
@@ -235,6 +244,8 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
         val frame = if (state == null || active == null) null else {
             val group = if (state.menuOpen) InboxGroup.MENU else InboxGroup.MAIN
             val visible = placements.visible(group).toMutableSet()
+            val pending = state.pendingUndo
+            if (pending != null && visible.remove("Undo-${pending.id}")) visible.add("Undo")
             if (search != null && INBOX_CLOSE_SEARCH in visible) {
                 visible.add(INBOX_SEARCH_LABEL)
                 if (search.clearVisible) visible.add(CLEAR_SEARCH_LABEL)

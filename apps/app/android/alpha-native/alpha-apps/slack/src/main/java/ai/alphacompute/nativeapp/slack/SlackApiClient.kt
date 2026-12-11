@@ -7,6 +7,7 @@ import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftTurn
 import ai.alphacompute.nativeapp.chatkit.ResidentAgentClient
 import ai.alphacompute.nativeapp.chatkit.UrlQueryCodec
+import java.util.Base64
 
 sealed interface SlackApiResult<out T> {
     data class Ok<T>(val value: T) : SlackApiResult<T>
@@ -188,6 +189,77 @@ class SlackApiClient(
         }
     }
 
+    suspend fun editMessage(
+        accountId: String,
+        channelId: String,
+        ts: String,
+        text: String,
+    ): SlackApiResult<Unit> {
+        val encAcc = UrlQueryCodec.encodeComponent(accountId)
+        val body = JsonWriter.obj {
+            put("channel", channelId)
+            put("ts", ts)
+            put("text", text)
+        }
+        return when (val res = agent.post("$ROOT/accounts/$encAcc/messages/edit", body)) {
+            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
+            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun deleteMessage(
+        accountId: String,
+        channelId: String,
+        ts: String,
+    ): SlackApiResult<Unit> {
+        val encAcc = UrlQueryCodec.encodeComponent(accountId)
+        val body = JsonWriter.obj {
+            put("channel", channelId)
+            put("ts", ts)
+        }
+        return when (val res = agent.post("$ROOT/accounts/$encAcc/messages/delete", body)) {
+            is AgentHttpResult.Success -> SlackApiResult.Ok(Unit)
+            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
+        }
+    }
+
+    suspend fun uploadFile(
+        accountId: String,
+        channelId: String,
+        upload: SlackPendingUpload,
+        comment: String? = null,
+        threadTs: String? = null,
+    ): SlackApiResult<SlackUploadedFile> {
+        val encAcc = UrlQueryCodec.encodeComponent(accountId)
+        val encCh = UrlQueryCodec.encodeComponent(channelId)
+        val body = JsonWriter.obj {
+            put("base64", Base64.getEncoder().encodeToString(upload.bytes))
+            put("fileName", upload.fileName)
+            put("mimeType", upload.mimeType)
+            comment?.trim()?.takeIf { it.isNotEmpty() }?.let { put("comment", it) }
+            threadTs?.trim()?.takeIf { it.isNotEmpty() }?.let { put("threadTs", it) }
+        }
+        return when (val res = agent.post("$ROOT/accounts/$encAcc/channels/$encCh/files", body, UPLOAD_TIMEOUT_MS)) {
+            is AgentHttpResult.Success -> {
+                val json = res.json
+                SlackApiResult.Ok(
+                    SlackUploadedFile(
+                        fileId = json?.nonBlankStringOrNull("fileId") ?: "",
+                        fileName = json?.nonBlankStringOrNull("fileName") ?: upload.fileName,
+                        mimeType = json?.nonBlankStringOrNull("mimeType") ?: upload.mimeType,
+                        size = json?.intOrNull("size") ?: upload.sizeBytes,
+                        channelId = json?.nonBlankStringOrNull("channelId") ?: channelId,
+                        threadTs = json?.nonBlankStringOrNull("threadTs") ?: threadTs,
+                    ),
+                )
+            }
+            is AgentHttpResult.HttpError -> SlackApiResult.Error(res.message, res.code)
+            is AgentHttpResult.Unreachable -> SlackApiResult.Unreachable(res.reason)
+        }
+    }
+
     suspend fun toggleReaction(
         accountId: String,
         channelId: String,
@@ -320,6 +392,7 @@ class SlackApiClient(
     companion object {
         const val ROOT = "/api/slack"
         const val OAUTH_TIMEOUT_MS = 20_000L
+        const val UPLOAD_TIMEOUT_MS = 30_000L
 
         internal fun parseAccount(json: JsonObject): SlackAccount? {
             val accountId = json.nonBlankStringOrNull("accountId") ?: return null
@@ -359,6 +432,17 @@ class SlackApiClient(
                     mine = item.boolOrNull("mine") ?: false,
                 )
             }.orEmpty()
+            val files = json.arrayOrNull("files")?.objects()?.mapNotNull { item ->
+                val id = item.nonBlankStringOrNull("id") ?: return@mapNotNull null
+                val name = item.stringOrNull("name").orEmpty().ifBlank { item.stringOrNull("title").orEmpty() }
+                SlackFile(
+                    id = id,
+                    name = name.ifBlank { "File" },
+                    title = item.nonBlankStringOrNull("title"),
+                    mimeType = item.nonBlankStringOrNull("mimeType"),
+                    size = (item.intOrNull("size") ?: 0).coerceAtLeast(0),
+                )
+            }.orEmpty()
             return SlackMessage(
                 ts = ts,
                 user = json.stringOrNull("user").orEmpty(),
@@ -368,6 +452,7 @@ class SlackApiClient(
                 replyCount = (json.intOrNull("replyCount") ?: 0).coerceAtLeast(0),
                 latestReply = json.nonBlankStringOrNull("latestReply"),
                 reactions = reactions,
+                files = files,
                 edited = json.boolOrNull("edited") ?: false,
                 own = json.boolOrNull("own") ?: false,
             )
