@@ -208,6 +208,31 @@ describe("Build the pack only from the pinned eliza", () => {
 })
 
 describe("Run Alpha's agent on the phone", () => {
+  it.live("keeps own-key native scope bound to the device or the signed-in owner", () => scoped(effect {
+    const run = try acquireRelease(promise(() => startRun()), (started) => promise(() => started.stop()))
+    for (const signedIn of [false, true]) {
+      try scoped(effect {
+        const state = try Effect.try(() => run.place(signedIn ? "owner-key" : "device-key"))
+        const launch = try promise(() => launchFor(run.cloud, run.key, state, {
+          model: { backend: "own-key", ownKeyBaseUrl: run.cloud.api, ownKeySmall: "small", ownKeyLarge: "large" },
+          environment: { ALPHA_AI_MODE: "own-key", ALPHA_LLM_MODE: "own-key", ALPHA_VOICE_MODE: "cloud" },
+          ...(!signedIn ? { account: undefined } : {}),
+        }))
+        const agent = try acquireRelease(
+          Effect.try(() => startPhoneAgent(launch, state, run.cloud, run.key)),
+          (running) => promise(() => running.stop()),
+        )
+        try promise(() => ready(agent))
+        const scope = try promise(() => call(agent, "GET", "/api/alpha-runtime/scope"))
+        const speech = try promise(() => call(agent, "GET", "/api/alpha-speech/scope"))
+        try Effect.try(() => expect([scope.status, speech.status]).toEqual([200, 503]))
+        const identity = try Schema.decodeUnknownEffect(Schema.fromJsonString(ResidentScope))(scope.body)
+        try Effect.try(() => expect([identity.userId, identity.organizationId]).toEqual(signedIn
+          ? [run.key.accountId, run.key.organizationId] : ["local", "device"]))
+      })
+    }
+  }), 240_000)
+
   // spec/agent/index.md, "The page reaches exactly the routes its platform services call, and nothing else"
   // spec/agent/index.md, "The agent keeps its memory across restarts, without embeddings"
   // spec/agent/index.md, "The agent swaps the owner's secrets and personal details out of what it sends the cloud"

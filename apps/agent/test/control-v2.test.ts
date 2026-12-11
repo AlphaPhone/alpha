@@ -19,6 +19,7 @@ async function callControlRoute(
   method: "GET" | "POST",
   path: string,
   body?: unknown,
+  signal = new AbortController().signal,
 ) {
   const route = routes.find((candidate) => candidate.method === method && candidate.path === path);
   if (route === undefined) throw new Error(`missing route ${method} ${path}`);
@@ -27,7 +28,7 @@ async function callControlRoute(
     query: new Map(),
     headers: new Map(),
     body,
-    signal: new AbortController().signal,
+    signal,
   });
   if (Symbol.asyncIterator in result) throw new Error(`unexpected streaming route ${method} ${path}`);
   return result;
@@ -287,6 +288,10 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       data: { status: "refused", code: "PROFILE_WRITE_DENIED", result: { failedKeys: ["dnd_mode", "notification_silence"] } },
     });
 
+    const summary = await callControlRoute(routes, "GET", "/api/alpha/control/state");
+    expect(summary.body).toMatchObject({ recentReceipts: [{ outcome: "done" }, { outcome: "refused" }] });
+    expect(JSON.stringify(summary.body)).not.toContain("dnd_mode");
+
     const appliedCall = action.handler(fakeRuntime, emptyMessage("apply focus"), emptyState, {
       parameters: { op: { type: "profile_apply", profileId: "focus", settings: { dnd_mode: "priority" } } },
     });
@@ -382,6 +387,83 @@ describe("Native app control v2 (spec/app/control/index.md, \"Story: Control a t
       takeover: "TakeoverNone",
       needsReconcile: false,
     });
+  });
+
+  it("retires a virtual operation on a privilege downgrade and clears all screen data when accessibility disconnects", async () => {
+    const { coordinator, routes, clock } = await startLeasedFirefoxSession(30_000);
+    const screen = {
+      tier: "TierAccessibility", packageName: FIREFOX, nodes: [autoplaySwitch("Private page")],
+      webUri: "https://example.org/private", screenshotBase64: "private-image",
+    };
+    await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      packageName: FIREFOX, maxOps: 3, durationMs: 30_000, mode: "ModeVirtualDisplay", displayId: 7,
+    });
+    expect(coordinator.dispatch({ type: "ui_click", snapshotId: 1, expectedPackage: FIREFOX, displayId: 7, x: 120, y: 80 }, clock.now).ok).toBe(true);
+    expect(await callControlRoute(routes, "POST", "/api/alpha-control/observe", screen)).toMatchObject({
+      body: { pendingOp: null, lease: { status: "LeaseRevoked", displayId: 0 } },
+    });
+    expect((await callControlRoute(routes, "GET", "/api/alpha-control/next")).body).toEqual({ op: null });
+    expect(coordinator.readState().foreground.nodes).toHaveLength(1);
+    const shown = await callControlRoute(routes, "GET", "/api/alpha/control/state");
+    expect(shown.body).toMatchObject({ foreground: { nodes: [], webUri: null, screenshotBase64: null, packageName: FIREFOX } });
+    expect(JSON.stringify(shown.body)).not.toContain("Private page");
+    const disconnect = await callControlRoute(routes, "POST", "/api/alpha-control/interrupt", { reason: "service_disabled" });
+    expect(disconnect.body).toMatchObject({ tier: "TierNone", foreground: { nodes: [], webUri: null, screenshotBase64: null } });
+    expect(coordinator.readState().foreground.nodes).toHaveLength(0);
+    expect((await callControlRoute(routes, "POST", "/api/alpha/control/lease", {
+      packageName: FIREFOX, maxOps: 1, durationMs: 1_000,
+    })).status).toBe(409);
+  });
+
+  it("refuses late native completion even when no client polled for expiry", async () => {
+    for (const via of ["readback", "receipt"]) {
+      const { coordinator, routes, clock } = await startLeasedFirefoxSession(10_000);
+      expect(coordinator.dispatch({ type: "ui_scroll", snapshotId: 1, expectedPackage: FIREFOX, direction: "down" }, clock.now).ok).toBe(true);
+      clock.now += 60_000;
+      if (via === "readback") {
+        const observed = await callControlRoute(routes, "POST", "/api/alpha-control/observe", {
+          tier: "TierPrivileged", packageName: FIREFOX, readbackOpId: 1,
+        });
+        expect(observed.body).toMatchObject({ pendingOp: null, lease: { status: "LeaseRevoked" } });
+      } else {
+        const late = await callControlRoute(routes, "POST", "/api/alpha-control/receipt", {
+          opId: 1, outcome: "done", postSnapshotId: 2,
+        });
+        expect(late.status).toBe(409);
+      }
+      expect(coordinator.readState()).toMatchObject({
+        pending: null, lease: { status: "LeaseRevoked" }, recentReceipts: [{ outcome: "preempted", refusalCode: "lease_expired" }],
+      });
+    }
+  });
+
+  it("withdraws only the canceled named press and requires a new observation before retry", async () => {
+    const { coordinator, routes, clock } = await startLeasedFirefoxSession(10_000);
+    const snapshotId = observeFirefox(coordinator, [autoplaySwitch("Autoplay")], clock.now);
+    const target = { kind: "press", label: "Autoplay", packageName: FIREFOX, snapshotId };
+    const path = "/api/alpha-control/named";
+    expect((await callControlRoute(routes, "POST", path, { ...target, phase: "probe" })).body).toMatchObject({ status: "ready" });
+    const canceled = new AbortController();
+    const answer = callControlRoute(routes, "POST", path, {
+      ...target, phase: "act", leaseId: 1, nodeId: "autoplay_toggle",
+    }, canceled.signal);
+    expect(coordinator.readState().pending?.opId).toBe(1);
+    canceled.abort();
+    expect(coordinator.readState()).toMatchObject({ pending: null, needsReconcile: true });
+    expect((await answer).body).toMatchObject({ status: "refused" });
+    expect((await callControlRoute(routes, "GET", "/api/alpha-control/next")).body).toEqual({ op: null });
+    expect((await callControlRoute(routes, "POST", path, { ...target, phase: "probe" })).body)
+      .toMatchObject({ code: "RECONCILIATION_REQUIRED" });
+    observeFirefox(coordinator, [autoplaySwitch("Autoplay")], clock.now + 1);
+    expect(coordinator.readState().needsReconcile).toBe(false);
+    clock.now += 59_998;
+    const retry = { ...target, snapshotId: snapshotId + 1 };
+    await callControlRoute(routes, "POST", path, { ...retry, phase: "probe" });
+    const timedOut = await callControlRoute(routes, "POST", path, {
+      ...retry, phase: "act", leaseId: 1, nodeId: "autoplay_toggle",
+    });
+    expect(timedOut.body).toEqual({ status: "refused", code: "NAMED_PRESS_UNCONFIRMED" });
+    expect(coordinator.readState()).toMatchObject({ pending: null, needsReconcile: true });
   });
 
   it("blocks expanded security packages and matches restricted activity substrings case-insensitively", () => {

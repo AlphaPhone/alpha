@@ -2502,11 +2502,12 @@ describe("Local LLM UDS prompt compaction and maxTokens budgeting", () => {
     const sock = path.join(dir, "local-llm.sock");
     const uds = net.createServer((conn) => {
       conn.setEncoding("utf8");
-      conn.once("data", () => {
+      conn.once("data", (line: string) => {
+        const { id } = JSON.parse(line) as { id: string };
         conn.write(
-          `${JSON.stringify({ event: "delta", text: "first" })}\n`
-          + `${JSON.stringify({ event: "delta", text: "second" })}\n`
-          + `${JSON.stringify({ event: "done", text: "firstsecond" })}\n`,
+          `${JSON.stringify({ id, event: "delta", text: "first" })}\n`
+          + `${JSON.stringify({ id, event: "delta", text: "second" })}\n`
+          + `${JSON.stringify({ id, event: "done", text: "firstsecond" })}\n`,
         );
       });
     });
