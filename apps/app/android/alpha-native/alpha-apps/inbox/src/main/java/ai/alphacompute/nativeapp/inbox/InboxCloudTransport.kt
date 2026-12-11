@@ -544,6 +544,7 @@ class InboxCloudClient(
         replyMessageId: String?,
         draftId: String? = null,
         expectedDigest: String? = null,
+        forwardAttachments: ForwardAttachments? = null,
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = nextId("op-send")
@@ -557,6 +558,7 @@ class InboxCloudClient(
             replyMessageId = replyMessageId,
             draftId = draftId,
             expectedDigest = expectedDigest,
+            forwardAttachments = forwardAttachments,
         )
         val prepResp = probe.cloudRequest(
             CloudRequestFrame(

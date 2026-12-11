@@ -244,6 +244,8 @@ class InboxWave2ParityTest {
 
     @Test
     fun draftsFolderLoadsFromDraftsEndpointOpensIntoComposeAndSendsWithDraftMetadata() = runTest {
+        var draftReachable = false
+        var draftThreaded = true
         val probe = ScriptedCloudProbe { frame ->
             prepareOrDispatchResponse(frame)?.let { return@ScriptedCloudProbe it }
             when {
@@ -273,7 +275,7 @@ class InboxWave2ParityTest {
                         """.trimIndent(),
                     )
                 frame.method == "GET" && frame.path == AlphaCloudBrokerContract.PATH_GMAIL_DRAFT ->
-                    CloudResponseFrame(
+                    if (!draftReachable) null else CloudResponseFrame(
                         frame.callId,
                         200,
                         """
@@ -289,7 +291,7 @@ class InboxWave2ParityTest {
                                 "subject": "Quarterly plan",
                                 "bodyText": "Sharing the Q1 outline in full.",
                                 "plainText": true,
-                                "threaded": false,
+                                "threaded": $draftThreaded,
                                 "attachmentCount": 0
                               }
                             }
@@ -309,6 +311,15 @@ class InboxWave2ParityTest {
         assertEquals("dm-42", draftRow.id)
         assertTrue(probe.requests.any { it.path == AlphaCloudBrokerContract.PATH_GMAIL_DRAFTS && it.queryParams["grantId"] == "grant-1" })
 
+        assertFalse(store.openMessage("dm-42"))
+        assertNull(store.uiState.value.composeDraft)
+        assertEquals(1, store.uiState.value.messages.size)
+
+        draftReachable = true
+        assertFalse(store.openMessage("dm-42"))
+        assertNull(store.uiState.value.composeDraft)
+
+        draftThreaded = false
         assertTrue(store.openMessage("dm-42"))
         val draft = store.uiState.value.composeDraft
         assertNotNull(draft)
@@ -467,7 +478,8 @@ class InboxWave2ParityTest {
                                     "isUnread": false,
                                     "metadata": {"historyId": "410"}
                                   },
-                                  "bodyText": "Shipping next Friday with full parity."
+                                  "bodyText": "Shipping next Friday with full parity.",
+                                  "attachments": [{"partId": "2", "name": "timeline.pdf", "mimeType": "application/pdf", "size": 2048}]
                                 }
                               ]
                             }
@@ -502,6 +514,11 @@ class InboxWave2ParityTest {
         }
         assertTrue(sendReq.bodyJson.orEmpty().contains(""""mode":"forward""""))
         assertFalse(sendReq.bodyJson.orEmpty().contains(""""replyMessageId""""))
+        assertTrue(
+            sendReq.bodyJson.orEmpty().contains(
+                """"forwardAttachments":{"messageId":"m-fwd","historyId":"410","partIds":["2"]}""",
+            ),
+        )
     }
 
     @Test

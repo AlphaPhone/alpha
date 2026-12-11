@@ -121,7 +121,8 @@ class AlphaInboxCacheDatabase(context: Context) : SQLiteOpenHelper(
         if (oldVersion < 2) {
             try {
                 db.execSQL("ALTER TABLE ${InboxCacheSchema.TABLE_MESSAGES} ADD COLUMN draft_id TEXT")
-            } catch (_: SQLiteException) {
+            } catch (e: SQLiteException) {
+                if (e.message?.contains("duplicate column", ignoreCase = true) != true) throw e
             }
         }
         onCreate(db)

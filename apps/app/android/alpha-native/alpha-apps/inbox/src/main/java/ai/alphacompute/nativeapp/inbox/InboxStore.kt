@@ -282,7 +282,7 @@ class InboxStore(
 
         val draftId = summary.draftId
         if (!draftId.isNullOrBlank()) {
-            return openDraftSummary(account, summary, draftId)
+            return openDraftSummary(account, draftId)
         }
 
         val cachedBody = cache.loadMessageBody(account.connectionId, messageId)
@@ -368,7 +368,6 @@ class InboxStore(
 
     private suspend fun openDraftSummary(
         account: GoogleMailAccount,
-        summary: MailSummary,
         draftId: String,
     ): Boolean {
         _uiState.update { it.copy(isOperating = true) }
@@ -376,6 +375,12 @@ class InboxStore(
             when (val res = cloudClient.fetchDraft(account.connectionId, draftId)) {
                 is CloudCallResult.Ok -> {
                     val detail = res.value
+                    if (detail.threaded || detail.providerDigest == null) {
+                        _uiState.update {
+                            it.copy(isOperating = false, statusNotice = "This draft can only be edited in Gmail")
+                        }
+                        return false
+                    }
                     _uiState.update {
                         it.copy(
                             isOperating = false,
@@ -395,21 +400,14 @@ class InboxStore(
                     true
                 }
                 is CloudCallResult.Offline -> {
-                    val fallbackSubject = if (summary.subject == "(No subject)") "" else summary.subject
                     _uiState.update {
                         it.copy(
                             connectionStatus = InboxConnectionStatus.OFFLINE_CACHE,
                             isOperating = false,
-                            composeDraft = ComposeDraft(
-                                mode = ComposeMode.COMPOSE,
-                                toText = summary.to.joinToString(", "),
-                                subject = fallbackSubject,
-                                bodyText = summary.snippet,
-                                draftId = draftId,
-                            ),
+                            statusNotice = "Drafts can be edited once you're back online",
                         )
                     }
-                    true
+                    false
                 }
                 else -> {
                     _uiState.update { it.copy(isOperating = false) }
@@ -785,9 +783,17 @@ class InboxStore(
     }
 
     fun openForward(message: MailSummary, bodyText: String? = null) {
+        val original = _uiState.value.threadMessages.firstOrNull { it.summary.id == message.id }
         val resolvedBody = bodyText?.takeIf { it.isNotBlank() }
-            ?: _uiState.value.threadMessages.firstOrNull { it.summary.id == message.id }?.bodyText
+            ?: original?.bodyText
             ?: message.snippet
+        val historyId = message.historyId ?: original?.summary?.historyId
+        val partIds = original?.attachments.orEmpty().map { it.partId }.filter { it.isNotBlank() }
+        val carried = if (historyId != null && partIds.isNotEmpty()) {
+            ForwardAttachments(messageId = message.id, historyId = historyId, partIds = partIds)
+        } else {
+            null
+        }
         val forwardSubject = if (message.subject.startsWith("Fwd:", ignoreCase = true)) {
             message.subject
         } else {
@@ -803,6 +809,7 @@ class InboxStore(
                     bodyText = MailTextUtils.formatForwardedBody(message, resolvedBody),
                     replyMessageId = null,
                     replySenderDisplay = MailTextUtils.senderDisplayName(message.from),
+                    forwardAttachments = carried,
                 ),
             )
         }
@@ -846,6 +853,7 @@ class InboxStore(
             replyMessageId = draft.replyMessageId,
             draftId = draft.draftId,
             expectedDigest = draft.expectedDigest,
+            forwardAttachments = draft.forwardAttachments,
         )
         return when (res) {
             is CloudCallResult.Ok -> {

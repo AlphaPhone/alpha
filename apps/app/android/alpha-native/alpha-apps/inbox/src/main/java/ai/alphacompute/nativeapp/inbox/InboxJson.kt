@@ -278,6 +278,7 @@ object InboxJsonCodec {
             subject = content.str("subject").orEmpty(),
             bodyText = content.str("bodyText") ?: content.str("text") ?: "",
             replyMessageId = content.str("replyMessageId")?.takeIf { it.isNotBlank() },
+            threaded = content.bool("threaded") == true,
         )
     }
 
@@ -341,6 +342,7 @@ object InboxJsonCodec {
         replyMessageId: String?,
         draftId: String? = null,
         expectedDigest: String? = null,
+        forwardAttachments: ForwardAttachments? = null,
     ): String = buildString {
         append("""{"kind":"send","mode":"${mode.wire}"""")
         append(""","to":[${encodeStringArray(to)}]""")
@@ -354,6 +356,11 @@ object InboxJsonCodec {
         if (!draftId.isNullOrBlank() && !expectedDigest.isNullOrBlank()) {
             append(""","draftId":"${BinderJsonCodec.escape(draftId)}"""")
             append(""","expectedDigest":"${BinderJsonCodec.escape(expectedDigest)}"""")
+        }
+        if (forwardAttachments != null) {
+            append(""","forwardAttachments":{"messageId":"${BinderJsonCodec.escape(forwardAttachments.messageId)}"""")
+            append(""","historyId":"${BinderJsonCodec.escape(forwardAttachments.historyId)}"""")
+            append(""","partIds":[${encodeStringArray(forwardAttachments.partIds)}]}""")
         }
         append('}')
     }

@@ -70,6 +70,7 @@ data class GmailDraftDetail(
     val subject: String,
     val bodyText: String,
     val replyMessageId: String?,
+    val threaded: Boolean,
 )
 
 data class MailRemoteImage(
@@ -119,6 +120,13 @@ data class ComposeDraft(
     val replySenderDisplay: String? = null,
     val draftId: String? = null,
     val expectedDigest: String? = null,
+    val forwardAttachments: ForwardAttachments? = null,
+)
+
+data class ForwardAttachments(
+    val messageId: String,
+    val historyId: String,
+    val partIds: List<String>,
 )
 
 data class PendingUndoAction(
