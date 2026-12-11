@@ -12,6 +12,7 @@ import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -117,7 +118,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
                         }
                     },
                     onOpenSettings = ::openAlphaSettings,
-                    onOpenLink = ::openSafeHttpsUrl,
+                    onOpenLink = ::openMailLink,
                     onAskAlphaAboutMessage = { summary ->
                         val sender = MailTextUtils.senderDisplayName(summary.from)
                         AlphaCrossAppIntents.launchAskAlpha(
@@ -230,14 +231,24 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
     }
 
     private fun openSafeHttpsUrl(url: String) {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return
+        if (!"https".equals(uri.scheme, ignoreCase = true) || uri.host.isNullOrBlank()) return
+        runCatching { startActivity(browsableViewIntent(uri)) }
+    }
+
+    private fun openMailLink(url: String) {
         val safeUrl = InboxRichBodyParser.sanitizeLinkHref(url) ?: return
         val uri = runCatching { Uri.parse(safeUrl) }.getOrNull() ?: return
-        val nativeBrowser = Intent(Intent.ACTION_VIEW, uri).apply {
-            setPackage(NATIVE_BROWSER_PACKAGE)
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        try {
+            startActivity(browsableViewIntent(uri).setPackage(NATIVE_BROWSER_PACKAGE))
+        } catch (_: ActivityNotFoundException) {
+            runCatching { startActivity(browsableViewIntent(uri)) }
         }
-        runCatching { startActivity(nativeBrowser) }
+    }
+
+    private fun browsableViewIntent(uri: Uri) = Intent(Intent.ACTION_VIEW, uri).apply {
+        addCategory(Intent.CATEGORY_BROWSABLE)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
 
     private fun openAlphaSettings() {

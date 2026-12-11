@@ -86,6 +86,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -110,6 +111,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 private val INBOX_DOCK_CLEARANCE = 96.dp
 
@@ -1023,6 +1026,12 @@ private fun MessageLoadingPreviewSection(
     }
 }
 
+private sealed interface MessageBodyRendering {
+    data object Parsing : MessageBodyRendering
+    data class Rich(val email: ParsedRichEmail) : MessageBodyRendering
+    data class Plain(val remoteImages: List<MailRemoteImage>) : MessageBodyRendering
+}
+
 @Composable
 private fun MessageBodySection(
     msg: MailFullMessage,
@@ -1032,12 +1041,14 @@ private fun MessageBodySection(
     onOpenLink: (String) -> Unit,
 ) {
     val darkTheme = LocalAlphaDarkTheme.current ?: isSystemInDarkTheme()
-    val parsedRich = remember(msg.bodyHtml) {
-        InboxRichBodyParser.parse(msg.bodyHtml)
+    val rendering by produceState<MessageBodyRendering>(MessageBodyRendering.Parsing, msg.bodyHtml) {
+        value = withContext(Dispatchers.Default) {
+            InboxRichBodyParser.parse(msg.bodyHtml)?.let(MessageBodyRendering::Rich)
+                ?: MessageBodyRendering.Plain(MailRemoteImageParser.extractRemoteImages(msg.bodyHtml))
+        }
     }
-    val fallbackRemoteImages = remember(msg.bodyHtml, parsedRich) {
-        if (parsedRich == null) MailRemoteImageParser.extractRemoteImages(msg.bodyHtml) else emptyList()
-    }
+    val parsedRich = (rendering as? MessageBodyRendering.Rich)?.email
+    val fallbackRemoteImages = (rendering as? MessageBodyRendering.Plain)?.remoteImages.orEmpty()
 
     Column(
         modifier = Modifier.fillMaxWidth(),
