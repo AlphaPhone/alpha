@@ -2449,19 +2449,6 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         }
         String baseText = applyQuoteAndForkContext(prompt, quotedText, forkContext);
         String text = baseText;
-        if (shareScreen) {
-            String context = screen.summary == null ? "" : screen.summary;
-            if (isBrowserAppPackage(screen.packageName) && screen.browserPage != null
-                && screen.browserPage.text() != null && !screen.browserPage.text().isBlank()) {
-                String excerpt = truncate(screen.browserPage.text(), 1200);
-                if (!context.contains(excerpt)) {
-                    context += (context.isEmpty() ? "" : "\n") + "Page text: " + excerpt;
-                }
-            }
-            if (!vision.isEmpty()) context += (context.isEmpty() ? "" : "\n") + "Visual description: " + vision;
-            if (!context.isEmpty()) text = "[Screen context]\n" + context + "\n[/Screen context]\n\n" + baseText;
-        }
-        JSONObject payload = new JSONObject().put("text", text);
         JSONObject metadata = new JSONObject();
         if (shareScreen) {
             JSONObject meta = new JSONObject()
@@ -2471,7 +2458,25 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             if (screen.webUri != null && !screen.webUri.isBlank()) meta.put("webUri", screen.webUri);
             metadata.put("overlayContext", meta);
             attachBrowserPageMetadata(metadata, screen);
+
+            String context = screen.summary == null ? "" : screen.summary;
+            boolean includeInlinePageText = !metadata.has("browserPage")
+                || readingScreen
+                || shouldAttachScreenVisual(prompt, screen);
+            if (includeInlinePageText
+                && isBrowserAppPackage(screen.packageName)
+                && screen.browserPage != null
+                && screen.browserPage.text() != null
+                && !screen.browserPage.text().isBlank()) {
+                String excerpt = truncate(screen.browserPage.text(), 1200);
+                if (!context.contains(excerpt)) {
+                    context += (context.isEmpty() ? "" : "\n") + "Page text: " + excerpt;
+                }
+            }
+            if (!vision.isEmpty()) context += (context.isEmpty() ? "" : "\n") + "Visual description: " + vision;
+            if (!context.isEmpty()) text = "[Screen context]\n" + context + "\n[/Screen context]\n\n" + baseText;
         }
+        JSONObject payload = new JSONObject().put("text", text);
         if (quotedText != null && !quotedText.isBlank()) {
             metadata.put("quote", truncate(quotedText.trim(), 500));
         }
