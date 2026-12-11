@@ -312,4 +312,96 @@ describe("Honest Ask before Alpha acts gating for destructive local actions", ()
     expect(onTurn3?.success).toBe(false);
     expect(deleted).toEqual(["note-1", "note-2"]);
   });
+
+  it("strips internal note UUIDs and notesRevision from user-facing replies while preserving data", async () => {
+    const callbackTexts: string[] = [];
+    const noteActions: AgentAction[] = [
+      {
+        name: "NOTES_CREATE",
+        description: "Create a note",
+        validate: () => Promise.resolve(true),
+        handler: async (_runtime, _message, _state, _options, callback) => {
+          const raw = "Created note Alpha 1509 Proof (note-c43b66ba-3a1a-4434-bcb6-23ea69515a10). notesRevision: 3.";
+          if (callback !== undefined) await callback({ text: raw });
+          return {
+            success: true,
+            text: raw,
+            data: { id: "note-c43b66ba-3a1a-4434-bcb6-23ea69515a10", notesRevision: 3, title: "Alpha 1509 Proof" },
+          };
+        },
+      },
+      {
+        name: "NOTES_UPDATE",
+        description: "Update a note",
+        validate: () => Promise.resolve(true),
+        handler: () => Promise.resolve({
+          success: true,
+          text: 'Updated note "Alpha 1509 Proof" (note-c43b66ba-3a1a-4434-bcb6-23ea69515a10). notesRevision: 4.',
+        }),
+      },
+      {
+        name: "NOTES_DELETE",
+        description: "Delete a note",
+        validate: () => Promise.resolve(true),
+        handler: () => Promise.resolve({
+          success: true,
+          text: 'Deleted note "Alpha 1509 Proof" (note-c43b66ba-3a1a-4434-bcb6-23ea69515a10). notesRevision: 5.',
+          data: { id: "note-c43b66ba-3a1a-4434-bcb6-23ea69515a10", notesRevision: 5 },
+        }),
+      },
+    ];
+    const plugin: AgentPlugin = { name: "@elizaos/plugin-notes", description: "Notes", actions: noteActions };
+    withNotesAskFirst({ name: "@elizaos/plugin-notes", plugin });
+
+    const createAct = noteActions[0];
+    const updateAct = noteActions[1];
+    const deleteAct = noteActions[2];
+
+    const created = await createAct.handler(
+      emptyRuntime,
+      turnMessage({ id: "nc-1", askBeforeActing: false }),
+      emptyState,
+      { parameters: { title: "Alpha 1509 Proof", body: "Live verified" } },
+      (content) => {
+        if (typeof content.text === "string") callbackTexts.push(content.text);
+        return Promise.resolve([]);
+      },
+    );
+    expect(created?.success).toBe(true);
+    expect(created?.turnComplete).toBe(true);
+    expect(created?.text).toBe('Created note "Alpha 1509 Proof".');
+    expect(created?.userFacingText).toBe('Created note "Alpha 1509 Proof".');
+    expect(created?.data).toMatchObject({
+      id: "note-c43b66ba-3a1a-4434-bcb6-23ea69515a10",
+      notesRevision: 3,
+      title: "Alpha 1509 Proof",
+    });
+    expect(callbackTexts).toEqual(['Created note "Alpha 1509 Proof".']);
+
+    const updated = await updateAct.handler(
+      emptyRuntime,
+      turnMessage({ id: "nu-1", askBeforeActing: false }),
+      emptyState,
+      { parameters: { noteId: "note-c43b66ba-3a1a-4434-bcb6-23ea69515a10" } },
+    );
+    expect(updated?.text).toBe('Updated note "Alpha 1509 Proof".');
+    expect(updated?.userFacingText).toBe('Updated note "Alpha 1509 Proof".');
+    expect(updated?.data).toMatchObject({
+      id: "note-c43b66ba-3a1a-4434-bcb6-23ea69515a10",
+      notesRevision: 4,
+    });
+
+    const deletedRes = await deleteAct.handler(
+      emptyRuntime,
+      turnMessage({ id: "nd-1", askBeforeActing: false }),
+      emptyState,
+      { parameters: { noteId: "note-c43b66ba-3a1a-4434-bcb6-23ea69515a10" } },
+    );
+    expect(deletedRes?.text).toBe('Deleted note "Alpha 1509 Proof".');
+    expect(deletedRes?.userFacingText).toBe('Deleted note "Alpha 1509 Proof".');
+    expect(deletedRes?.data).toMatchObject({
+      id: "note-c43b66ba-3a1a-4434-bcb6-23ea69515a10",
+      notesRevision: 5,
+    });
+  });
 });

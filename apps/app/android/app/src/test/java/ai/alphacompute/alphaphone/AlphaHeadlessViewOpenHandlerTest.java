@@ -208,6 +208,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
         List<String> full = AlphaHeadlessViewOpenHandler.computeAvailableUiViews(policy, pkg -> true);
         assertTrue(full.size() <= 64);
         assertTrue(full.contains("home"));
+        assertTrue(full.contains("back"));
         assertTrue(full.contains("slack"));
         assertTrue(full.contains("timers"));
         assertTrue(full.contains("alarms"));
@@ -226,10 +227,10 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             policy,
             Set.of("ai.alphacompute.native.slack", "ai.alphacompute.native.clock")::contains
         );
-        assertEquals(List.of("home", "slack", "clock", "world", "alarms", "timers", "stopwatch"), subset);
+        assertEquals(List.of("home", "back", "slack", "clock", "world", "alarms", "timers", "stopwatch"), subset);
 
         List<String> empty = AlphaHeadlessViewOpenHandler.computeAvailableUiViews(policy, pkg -> false);
-        assertEquals(List.of("home"), empty);
+        assertEquals(List.of("home", "back"), empty);
     }
 
     @Test public void enrichesTurnPayloadAndBrokerBodiesWithoutClobberingExistingMetadata() throws Exception {
@@ -802,7 +803,7 @@ public final class AlphaHeadlessViewOpenHandlerTest {
             policy,
             Set.of("ai.alphacompute.native.assistant")::contains
         );
-        assertEquals(List.of("home", "assistant", "chats"), onlyAssistant);
+        assertEquals(List.of("home", "back", "assistant", "chats"), onlyAssistant);
 
         assertEquals("alpha://assistant/", AlphaHeadlessViewOpenHandler.resolveViewRoute("chats").buildAlphaUri());
         assertEquals("assistant", AlphaHeadlessViewOpenHandler.resolveAppKeyForView("chats"));
