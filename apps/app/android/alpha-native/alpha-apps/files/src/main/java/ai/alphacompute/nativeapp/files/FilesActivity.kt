@@ -47,6 +47,7 @@ import kotlinx.coroutines.launch
 
 class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
     private lateinit var contextPublisher: AlphaContextPublisher
+    private lateinit var thumbnailLoader: FilesThumbnailLoader
     private val store = FilesStore()
 
     private val visit = MutableStateFlow<FilesVisit?>(null)
@@ -150,6 +151,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         contextPublisher = AlphaContextPublisher.create(applicationContext, "files")
+        thumbnailLoader = FilesThumbnailLoader(applicationContext)
         store.setRootPath(AndroidFilesRepository.externalRootPath())
         syncPermissions()
         handleIncomingIntent(intent)
@@ -192,6 +194,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
                     FilesScreen(
                         uiState = uiState,
                         previewBitmap = bitmap,
+                        thumbnailLoader = thumbnailLoader,
                         onSelectSection = handlers.selectSection,
                         onOpenAllFiles = handlers.openAll,
                         onNavigateBreadcrumb = { path ->
@@ -277,6 +280,7 @@ class FilesActivity : ScreenActionActivity<FilesScreenFrame>() {
 
     override fun onDestroy() {
         previewBitmap = null
+        thumbnailLoader.clear()
         contextPublisher.close()
         super.onDestroy()
     }

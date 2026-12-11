@@ -47,11 +47,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Directions
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.DirectionsTransit
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.MyLocation
 import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.Phone
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.Remove
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Star
@@ -66,6 +69,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
@@ -132,6 +136,9 @@ internal fun MapsScreen(
     onClearDirections: () -> Unit,
     onCloseSheet: () -> Unit,
     onShareSelectedPlace: () -> Unit,
+    onCallPhone: (String) -> Unit = {},
+    onCopyPhone: (String) -> Unit = {},
+    onOpenWebsite: (String) -> Unit = {},
     onDismissStatus: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -329,6 +336,9 @@ internal fun MapsScreen(
                     onClearDirections = onClearDirections,
                     onCloseSheet = onCloseSheet,
                     onShareSelectedPlace = onShareSelectedPlace,
+                    onCallPhone = onCallPhone,
+                    onCopyPhone = onCopyPhone,
+                    onOpenWebsite = onOpenWebsite,
                 )
             }
         }
@@ -904,6 +914,9 @@ private fun MapsBottomSheetContainer(
     onClearDirections: () -> Unit,
     onCloseSheet: () -> Unit,
     onShareSelectedPlace: () -> Unit,
+    onCallPhone: (String) -> Unit,
+    onCopyPhone: (String) -> Unit,
+    onOpenWebsite: (String) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -949,6 +962,9 @@ private fun MapsBottomSheetContainer(
                             }
                         },
                         onShare = onShareSelectedPlace,
+                        onCallPhone = onCallPhone,
+                        onCopyPhone = onCopyPhone,
+                        onOpenWebsite = onOpenWebsite,
                         onClose = onCloseSheet,
                     )
                 }
@@ -1144,9 +1160,18 @@ private fun PlaceDetailSheet(
     onDirections: () -> Unit,
     onToggleSave: () -> Unit,
     onShare: () -> Unit,
+    onCallPhone: (String) -> Unit,
+    onCopyPhone: (String) -> Unit,
+    onOpenWebsite: (String) -> Unit,
     onClose: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val hours = remember(place.openingHours) { MapsPlaceContactUtils.formatOpeningHours(place.openingHours) }
+    val dialablePhone = remember(place.phone) { MapsPlaceContactUtils.sanitizeDialablePhone(place.phone) }
+    val displayPhone = remember(place.phone) { place.phone?.trim()?.takeIf { it.isNotEmpty() } }
+    val safeWebsite = remember(place.website) { MapsPlaceContactUtils.sanitizeWebsiteUrl(place.website) }
+    val websiteHost = remember(safeWebsite) { safeWebsite?.let(MapsPlaceContactUtils::formatWebsiteHost) }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -1175,6 +1200,35 @@ private fun PlaceDetailSheet(
             val close = MapsPlacement.Button.CLOSE_PLACE
             IconButton(onClick = onClose, modifier = Modifier.size(32.dp).trackMapsPlacement(placements, close)) {
                 Icon(Icons.Rounded.Close, contentDescription = close.label, tint = colors.onSurfaceVariant)
+            }
+        }
+
+        if (hours != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Schedule,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "Hours",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.onSurface,
+                )
+                Text(
+                    text = hours,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = colors.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
             }
         }
 
@@ -1207,6 +1261,82 @@ private fun PlaceDetailSheet(
             }
             IconButton(onClick = onShare) {
                 Icon(Icons.Rounded.Share, contentDescription = "Share place", tint = colors.onSurface)
+            }
+            if (safeWebsite != null) {
+                IconButton(onClick = { onOpenWebsite(safeWebsite) }) {
+                    Icon(Icons.Rounded.Language, contentDescription = "Open website", tint = colors.onSurface)
+                }
+            }
+        }
+
+        if ((displayPhone != null && dialablePhone != null) || safeWebsite != null) {
+            HorizontalDivider(thickness = 0.5.dp, color = colors.outlineVariant)
+        }
+
+        if (displayPhone != null && dialablePhone != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Phone,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = displayPhone,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { onCallPhone(dialablePhone) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Call", fontWeight = FontWeight.SemiBold)
+                }
+                TextButton(
+                    onClick = { onCopyPhone(displayPhone) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Copy", fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+
+        if (safeWebsite != null && websiteHost != null) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { onOpenWebsite(safeWebsite) }
+                    .padding(vertical = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Language,
+                    contentDescription = null,
+                    tint = colors.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+                Text(
+                    text = websiteHost,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = { onOpenWebsite(safeWebsite) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                ) {
+                    Text("Website", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }

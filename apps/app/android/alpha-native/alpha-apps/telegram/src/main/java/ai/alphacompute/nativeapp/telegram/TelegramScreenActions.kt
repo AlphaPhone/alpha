@@ -29,7 +29,9 @@ internal class TelegramScreenFrameCache {
 
 internal fun TelegramUiState.canOfferScreen(): Boolean =
     isSignedIn && !notOffered && !unreachable && !authBusy && !signOutConfirmOpen && pendingProposal == null &&
-        actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
+        !photoViewerOpen && actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
+        profileTargetChat == null && !editProfileOpen && !savingProfile && !pinningMessage &&
+        forwardingMessage == null && forwardingToChatId == null &&
         editingMessage == null && replyingToMessage == null && pendingMedia == null && !sendingMedia &&
         (activeChatId == null || activeChat?.let {
             !loadingMessages && loadedChatId == it.chat && !TelegramStore.isChatSensitive(it, messages)

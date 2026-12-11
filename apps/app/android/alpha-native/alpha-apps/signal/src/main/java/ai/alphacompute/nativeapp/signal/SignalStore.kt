@@ -38,6 +38,7 @@ data class SignalUiState(
     val inChatSearchResults: List<SignalSearchResult> = emptyList(),
     val composerText: String = "",
     val actionTarget: SignalMessage? = null,
+    val photoViewerOpen: Boolean = false,
     val replyingToMessage: SignalMessage? = null,
     val editingMessage: SignalMessage? = null,
     val pendingDeleteMessage: SignalMessage? = null,
@@ -501,6 +502,10 @@ class SignalStore(
 
     fun updateComposer(text: String) {
         _uiState.update { it.copy(composerText = text, errorBanner = null) }
+    }
+
+    fun setPhotoViewerOpen(open: Boolean) {
+        _uiState.update { it.copy(photoViewerOpen = open) }
     }
 
     fun setActionTarget(message: SignalMessage?) {

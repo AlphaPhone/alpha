@@ -9,7 +9,11 @@ import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -151,6 +155,9 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
                     onClearDirections = store::clearDirections,
                     onCloseSheet = { store.setActiveSheet(MapsSheet.NONE) },
                     onShareSelectedPlace = { shareSelectedPlace() },
+                    onCallPhone = ::dialPlacePhone,
+                    onCopyPhone = ::copyPlacePhone,
+                    onOpenWebsite = ::openPlaceWebsite,
                     onDismissStatus = store::dismissStatusMessage,
                 )
             }
@@ -290,7 +297,41 @@ class MapsActivity : ScreenActionActivity<MapsScreenFrame>() {
             putExtra(Intent.EXTRA_SUBJECT, place.name)
             putExtra(Intent.EXTRA_TEXT, body)
         }
-        runCatching { startActivity(Intent.createChooser(shareIntent, "Share location")) }
+        try {
+            startActivity(Intent.createChooser(shareIntent, "Share location"))
+        } catch (_: ActivityNotFoundException) {
+            store.showStatusMessage("No app available to share location.")
+        }
+    }
+
+    private fun dialPlacePhone(rawPhone: String) {
+        val dialable = MapsPlaceContactUtils.sanitizeDialablePhone(rawPhone) ?: return
+        val dialIntent = Intent(Intent.ACTION_DIAL, Uri.parse("tel:$dialable"))
+        try {
+            startActivity(dialIntent)
+        } catch (_: ActivityNotFoundException) {
+            store.showStatusMessage("No phone app available.")
+        }
+    }
+
+    private fun copyPlacePhone(phone: String) {
+        val cleaned = phone.trim()
+        if (cleaned.isEmpty()) return
+        val clipboard = getSystemService(ClipboardManager::class.java) ?: return
+        clipboard.setPrimaryClip(ClipData.newPlainText("Phone number", cleaned))
+        store.showStatusMessage("Copied phone number.")
+    }
+
+    private fun openPlaceWebsite(rawWebsite: String) {
+        val safeUrl = MapsPlaceContactUtils.sanitizeWebsiteUrl(rawWebsite) ?: return
+        val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        try {
+            startActivity(viewIntent)
+        } catch (_: ActivityNotFoundException) {
+            store.showStatusMessage("No browser available to open website.")
+        }
     }
 
     private fun handleIncomingIntent(intent: Intent?) {

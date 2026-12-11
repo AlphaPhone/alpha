@@ -12,9 +12,11 @@ import ai.alphacompute.nativeapp.chatkit.PendingProposalCard
 import ai.alphacompute.nativeapp.chatkit.QrProvisioningCard
 import ai.alphacompute.nativeapp.chatkit.StatusInfoBanner
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
-import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoQuery
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
@@ -23,6 +25,8 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -91,15 +95,25 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -107,10 +121,15 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 internal fun SignalScreen(
     uiState: SignalUiState,
+    contactPhotoLoader: AlphaContactPhotoLoader? = null,
     onRetryStatus: () -> Unit,
     onDeviceNameChange: (String) -> Unit,
     onStartLink: () -> Unit,
@@ -126,6 +145,7 @@ internal fun SignalScreen(
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
     onActionTarget: (SignalMessage?) -> Unit = {},
+    onPhotoViewerChange: (Boolean) -> Unit,
     onStartReply: (SignalMessage) -> Unit = {},
     onCancelReply: () -> Unit = {},
     onStartEdit: (SignalMessage) -> Unit = {},
@@ -186,11 +206,13 @@ internal fun SignalScreen(
             SignalConversationScreen(
                 chat = uiState.activeChat!!,
                 uiState = uiState,
+                contactPhotoLoader = contactPhotoLoader,
                 onBack = onCloseChat,
                 onComposerChange = onComposerChange,
                 onSendMessage = onSendMessage,
                 onRequestAiDraft = onRequestAiDraft,
                 onActionTarget = onActionTarget,
+                onPhotoViewerChange = onPhotoViewerChange,
                 onStartReply = onStartReply,
                 onCancelReply = onCancelReply,
                 onStartEdit = onStartEdit,
@@ -213,6 +235,7 @@ internal fun SignalScreen(
         else -> {
             SignalChatsListScreen(
                 uiState = uiState,
+                contactPhotoLoader = contactPhotoLoader,
                 onFilterChange = onFilterChange,
                 onSearchChange = onSearchChange,
                 onRunSearch = onRunSearch,
@@ -580,6 +603,7 @@ private fun SignalLinkOnboardingScreen(
 @Composable
 private fun SignalChatsListScreen(
     uiState: SignalUiState,
+    contactPhotoLoader: AlphaContactPhotoLoader?,
     onFilterChange: (SignalChatFilter) -> Unit,
     onSearchChange: (String) -> Unit,
     onRunSearch: () -> Unit,
@@ -591,6 +615,7 @@ private fun SignalChatsListScreen(
     onDismissBanner: () -> Unit,
 ) {
     val status = uiState.status
+    val chatsById = remember(uiState.chats) { uiState.chats.associateBy { it.id } }
     val subtitle = buildString {
         append(status?.number ?: status?.deviceName ?: "Linked device")
         if (status?.websocketConnected == true) append(" | Live E2EE")
@@ -716,11 +741,15 @@ private fun SignalChatsListScreen(
                     )
                 }
                 items(uiState.searchResults, key = { "hit-${it.chatId}-${it.messageId}" }) { hit ->
+                    val matchedChat = chatsById[hit.chatId]
+                    val lookupNumber = if (matchedChat?.isGroup == true) null else matchedChat?.number
+                    val avatarBitmap = rememberSignalContactPhoto(lookupNumber, contactPhotoLoader)
                     ChatListRow(
                         title = hit.chatTitle,
                         preview = "${hit.senderName}: ${hit.text}",
                         timeLabel = ChatTimeFormatter.formatListTimestamp(hit.timestamp),
                         unreadCount = 0,
+                        avatarBitmap = avatarBitmap,
                         isEncrypted = true,
                         onClick = { onOpenChat(hit.chatId) },
                     )
@@ -749,11 +778,16 @@ private fun SignalChatsListScreen(
             }
 
             items(visible, key = { it.id }) { chat ->
+                val avatarBitmap = rememberSignalContactPhoto(
+                    phoneNumber = if (chat.isGroup) null else chat.number,
+                    photoLoader = contactPhotoLoader,
+                )
                 ChatListRow(
                     title = chat.title,
                     preview = chat.lastMessage.orEmpty(),
                     timeLabel = ChatTimeFormatter.formatListTimestamp(chat.lastMessageAt),
                     unreadCount = chat.unreadCount,
+                    avatarBitmap = avatarBitmap,
                     isEncrypted = true,
                     onClick = { onOpenChat(chat.id) },
                 )
@@ -762,16 +796,50 @@ private fun SignalChatsListScreen(
     }
 }
 
+@Composable
+private fun rememberSignalContactPhoto(
+    phoneNumber: String?,
+    photoLoader: AlphaContactPhotoLoader?,
+): ImageBitmap? {
+    val query = remember(phoneNumber) {
+        phoneNumber?.trim()?.takeIf { it.isNotEmpty() }?.let { ContactPhotoQuery(phoneNumber = it) }
+    }
+    val epoch = if (photoLoader != null) {
+        photoLoader.cacheEpoch.collectAsState().value
+    } else {
+        0
+    }
+    val cachedNow = remember(photoLoader, query, epoch) {
+        if (photoLoader != null && query != null) photoLoader.peek(query)?.asImageBitmap() else null
+    }
+    var loaded by remember(photoLoader, query) { mutableStateOf(cachedNow) }
+    LaunchedEffect(photoLoader, query, epoch) {
+        if (photoLoader == null || query == null) {
+            loaded = null
+            return@LaunchedEffect
+        }
+        if (cachedNow != null && loaded == null) {
+            loaded = cachedNow
+        }
+        val resolved = photoLoader.load(query)
+        if (photoLoader.cacheEpoch.value != epoch) return@LaunchedEffect
+        loaded = resolved?.asImageBitmap()
+    }
+    return loaded
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun SignalConversationScreen(
     chat: SignalChat,
     uiState: SignalUiState,
+    contactPhotoLoader: AlphaContactPhotoLoader?,
     onBack: () -> Unit,
     onComposerChange: (String) -> Unit,
     onSendMessage: () -> Unit,
     onRequestAiDraft: () -> Unit,
     onActionTarget: (SignalMessage?) -> Unit,
+    onPhotoViewerChange: (Boolean) -> Unit,
     onStartReply: (SignalMessage) -> Unit,
     onCancelReply: () -> Unit,
     onStartEdit: (SignalMessage) -> Unit,
@@ -791,6 +859,7 @@ private fun SignalConversationScreen(
     onDismissBanner: () -> Unit,
 ) {
     val context = LocalContext.current
+    var previewPhoto by remember(chat.id, uiState.status?.aci) { mutableStateOf<Pair<SignalAttachment, ByteArray>?>(null) }
     val listState = rememberLazyListState()
     LaunchedEffect(uiState.messages.size) {
         if (uiState.messages.isNotEmpty()) {
@@ -823,7 +892,12 @@ private fun SignalConversationScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            ContactMonogramAvatar(name = chat.title, size = 34.dp)
+                            ContactPhotoAvatar(
+                                name = chat.title,
+                                phoneNumber = if (chat.isGroup) null else chat.number,
+                                size = 34.dp,
+                                photoLoader = contactPhotoLoader,
+                            )
                             Column {
                                 Text(
                                     text = chat.title,
@@ -1113,6 +1187,10 @@ private fun SignalConversationScreen(
                                     loadingIds = uiState.loadingAttachmentIds,
                                     errors = uiState.attachmentErrors,
                                     onLoadAttachment = onLoadAttachment,
+                                    onPreviewImage = { att, bytes ->
+                                        onPhotoViewerChange(true)
+                                        previewPhoto = att to bytes
+                                    },
                                     onSaveAttachment = onSaveAttachment,
                                 )
                             }
@@ -1211,6 +1289,121 @@ private fun SignalConversationScreen(
                         onRequestDeleteMessage(target)
                     },
                 )
+            }
+        }
+    }
+
+    previewPhoto?.let { (att, bytes) ->
+        DisposableEffect(Unit) { onDispose { onPhotoViewerChange(false) } }
+        SignalFullscreenPhotoDialog(
+            attachment = att,
+            bytes = bytes,
+            onSave = { onSaveAttachment(att, bytes) },
+            onDismiss = { previewPhoto = null },
+        )
+    }
+}
+
+@Composable
+private fun SignalFullscreenPhotoDialog(
+    attachment: SignalAttachment,
+    bytes: ByteArray,
+    onSave: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val fullBitmap by produceState<ImageBitmap?>(initialValue = null, attachment.id, bytes.size) {
+        value = withContext(Dispatchers.Default) {
+            decodeScaledPreviewBitmap(bytes, maxDim = 2048)
+        }
+    }
+    var scale by remember(attachment.id) { mutableFloatStateOf(1f) }
+    var offset by remember(attachment.id) { mutableStateOf(Offset.Zero) }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+        ) {
+            val bitmap = fullBitmap
+            if (bitmap != null) {
+                Image(
+                    bitmap = bitmap,
+                    contentDescription = attachment.displayName,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(attachment.id) {
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    if (scale > 1.05f) {
+                                        scale = 1f
+                                        offset = Offset.Zero
+                                    } else {
+                                        scale = 2.5f
+                                    }
+                                },
+                            )
+                        }
+                        .pointerInput(attachment.id) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                val nextScale = (scale * zoom).coerceIn(1f, 4f)
+                                scale = nextScale
+                                offset = if (nextScale <= 1.01f) {
+                                    Offset.Zero
+                                } else {
+                                    offset + pan
+                                }
+                            }
+                        }
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = offset.x
+                            translationY = offset.y
+                        },
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter)
+                    .background(Color(0xB3000000))
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Outlined.Close,
+                        contentDescription = "Close photo viewer",
+                        tint = Color.White,
+                    )
+                }
+                Text(
+                    text = attachment.displayName,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    onClick = onSave,
+                    colors = ButtonDefaults.textButtonColors(contentColor = Color.White),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Save", fontWeight = FontWeight.SemiBold)
+                }
             }
         }
     }
@@ -1518,6 +1711,7 @@ private fun SignalMessageAttachmentsFooter(
     loadingIds: Set<String>,
     errors: Map<String, String>,
     onLoadAttachment: (String) -> Unit,
+    onPreviewImage: (SignalAttachment, ByteArray) -> Unit,
     onSaveAttachment: (SignalAttachment, ByteArray) -> Unit,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1545,7 +1739,7 @@ private fun SignalMessageAttachmentsFooter(
                                 .fillMaxWidth()
                                 .heightIn(min = 120.dp, max = 240.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .clickable { onSaveAttachment(att, payload.bytes) },
+                                .clickable { onPreviewImage(att, payload.bytes) },
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),

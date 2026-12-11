@@ -40,7 +40,7 @@ internal class SignalScreenFrameCache {
 
 internal fun SignalUiState.canOfferScreen(): Boolean =
     isLinked && !notOffered && !unreachable && !linkingBusy && !unlinkConfirmOpen && pendingProposal == null &&
-        actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
+        !photoViewerOpen && actionTarget == null && pendingDeleteMessage == null && mutatingMessageId == null &&
         editingMessage == null && replyingToMessage == null &&
         (activeChatId == null || (!loadingMessages && loadedHistoryChatId == activeChatId &&
             !SignalStore.isSensitiveThread(activeChatId, messages)))

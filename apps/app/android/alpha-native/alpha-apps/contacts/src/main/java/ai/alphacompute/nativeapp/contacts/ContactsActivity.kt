@@ -7,6 +7,8 @@ import ai.alphacompute.nativeapp.common.screen.ScreenActionActivity
 import ai.alphacompute.nativeapp.common.screen.SearchPillFrames
 import ai.alphacompute.nativeapp.common.theme.AlphaAppTheme
 import ai.alphacompute.nativeapp.common.theme.enableAlphaEdgeToEdge
+import ai.alphacompute.nativeapp.common.ui.AlphaContactPhotoLoader
+import ai.alphacompute.nativeapp.common.ui.LocalContactPhotoLoader
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.nativeui.theme.rememberAlphaThemeMode
 import android.Manifest
@@ -17,6 +19,7 @@ import android.provider.ContactsContract
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -29,6 +32,7 @@ import kotlinx.coroutines.flow.first
 
 class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     private lateinit var systemProvider: AndroidContactsSystemProvider
+    private lateinit var contactPhotoLoader: AlphaContactPhotoLoader
     private lateinit var contextPublisher: AlphaContextPublisher
     private lateinit var store: ContactsStore
     private var isActivityResumed by mutableStateOf(false)
@@ -41,6 +45,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
+        contactPhotoLoader.clearAll()
         store.refreshFromSystemProvider()
     }
 
@@ -49,6 +54,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
         enableAlphaEdgeToEdge()
 
         systemProvider = AndroidContactsSystemProvider(applicationContext)
+        contactPhotoLoader = AlphaContactPhotoLoader(applicationContext)
         contextPublisher = AlphaContextPublisher.create(applicationContext, "contacts")
         store = ContactsStore(systemProvider = systemProvider)
         store.refreshFromSystemProvider()
@@ -57,79 +63,87 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
         setContent {
             val activeTheme = rememberAlphaThemeMode(fallback = AlphaThemeMode.InkDark)
             AlphaAppTheme(themeMode = activeTheme) {
-                val uiState = store.uiState.collectAsState().value
-                val contextSnapshot = remember(uiState) { ContactsContextBuilder.fromState(uiState) }
+                CompositionLocalProvider(LocalContactPhotoLoader provides contactPhotoLoader) {
+                    val uiState = store.uiState.collectAsState().value
+                    val contextSnapshot = remember(uiState) { ContactsContextBuilder.fromState(uiState) }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
-                }
-
-                BackHandler(
-                    enabled = uiState.pendingDeleteContactId != null ||
-                        uiState.pendingDisambiguation != null ||
-                        uiState.draft != null ||
-                        uiState.selectedContactId != null,
-                ) {
-                    when {
-                        uiState.pendingDeleteContactId != null -> store.cancelDeleteContact()
-                        uiState.pendingDisambiguation != null -> store.dismissDisambiguation()
-                        uiState.draft != null -> store.closeDraft()
-                        uiState.selectedContactId != null -> store.closeDetail()
-                    }
-                }
-
-                ContactsScreen(
-                    uiState = uiState,
-                    placements = placements,
-                    onSearchPillPlaced = { pill, visible ->
-                        searchPills.placed(pill, visible)
-                        currentScreen()
-                    },
-                    onScreenRendered = { clear ->
-                        displayedState = uiState.takeIf { clear }
-                        currentScreen()
-                    },
-                    onFilterChange = store::selectFilter,
-                    onSearchChange = store::updateSearch,
-                    onSelectContact = { contact ->
-                        if (uiState.isPickerMode) {
-                            returnPickedContact(contact)
-                        } else {
-                            store.openContact(contact.id)
+                    LaunchedEffect(isActivityResumed, contextSnapshot) {
+                        if (isActivityResumed) {
+                            contextPublisher.publish(contextSnapshot)
                         }
-                    },
-                    onCloseDetail = store::closeDetail,
-                    onToggleFavorite = store::toggleFavorite,
-                    onNewContact = { store.openNewContactDraft() },
-                    onEditContact = { store.openEditContactDraft(it) },
-                    onDraftFieldChange = store::updateDraftField,
-                    onDraftPhoneKindChange = store::updateDraftPhoneKind,
-                    onDraftEmailKindChange = store::updateDraftEmailKind,
-                    onDraftToggleFavorite = store::toggleDraftFavorite,
-                    onCloseDraft = { store.closeDraft(it) },
-                    onSaveDraft = { store.saveDraft(it) },
-                    onRequestDelete = { store.requestDeleteContact(it) },
-                    onCancelDelete = store::cancelDeleteContact,
-                    onConfirmDelete = { store.confirmDeleteContact(it) },
-                    onSelectDisambiguation = { store.selectDisambiguatedContact(it) },
-                    onDismissDisambiguation = store::dismissDisambiguation,
-                    onCallNumber = { number -> ContactsActionLauncher.dialNumber(this, number) },
-                    onMessageNumber = { number -> ContactsActionLauncher.messageNumber(this, number) },
-                    onEmailAddress = { email -> ContactsActionLauncher.sendEmail(this, email) },
-                    onShareContact = { contact -> ContactsActionLauncher.shareContact(this, contact) },
-                    onAskAlpha = { prompt -> AlphaCrossAppIntents.launchAskAlpha(this, initialPrompt = prompt) },
-                    onRequestPermissions = {
-                        permissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.READ_CONTACTS,
-                                Manifest.permission.WRITE_CONTACTS,
-                            ),
-                        )
-                    },
-                    onDismissStatusBanner = store::clearStatusBanner,
-                )
+                    }
+
+                    BackHandler(
+                        enabled = uiState.pendingDeleteContactId != null ||
+                            uiState.pendingDisambiguation != null ||
+                            uiState.draft != null ||
+                            uiState.selectedContactId != null,
+                    ) {
+                        when {
+                            uiState.pendingDeleteContactId != null -> store.cancelDeleteContact()
+                            uiState.pendingDisambiguation != null -> store.dismissDisambiguation()
+                            uiState.draft != null -> store.closeDraft()
+                            uiState.selectedContactId != null -> store.closeDetail()
+                        }
+                    }
+
+                    ContactsScreen(
+                        uiState = uiState,
+                        placements = placements,
+                        onSearchPillPlaced = { pill, visible ->
+                            searchPills.placed(pill, visible)
+                            currentScreen()
+                        },
+                        onScreenRendered = { clear ->
+                            displayedState = uiState.takeIf { clear }
+                            currentScreen()
+                        },
+                        onFilterChange = store::selectFilter,
+                        onSearchChange = store::updateSearch,
+                        onSelectContact = { contact ->
+                            if (uiState.isPickerMode) {
+                                returnPickedContact(contact)
+                            } else {
+                                store.openContact(contact.id)
+                            }
+                        },
+                        onCloseDetail = store::closeDetail,
+                        onToggleFavorite = store::toggleFavorite,
+                        onNewContact = { store.openNewContactDraft() },
+                        onEditContact = { store.openEditContactDraft(it) },
+                        onDraftFieldChange = store::updateDraftField,
+                        onDraftPhoneKindChange = store::updateDraftPhoneKind,
+                        onDraftEmailKindChange = store::updateDraftEmailKind,
+                        onDraftToggleFavorite = store::toggleDraftFavorite,
+                        onCloseDraft = { store.closeDraft(it) },
+                        onSaveDraft = {
+                            store.saveDraft(it)
+                            contactPhotoLoader.clearAll()
+                        },
+                        onRequestDelete = { store.requestDeleteContact(it) },
+                        onCancelDelete = store::cancelDeleteContact,
+                        onConfirmDelete = {
+                            store.confirmDeleteContact(it)
+                            contactPhotoLoader.clearAll()
+                        },
+                        onSelectDisambiguation = { store.selectDisambiguatedContact(it) },
+                        onDismissDisambiguation = store::dismissDisambiguation,
+                        onCallNumber = { number -> ContactsActionLauncher.dialNumber(this, number) },
+                        onMessageNumber = { number -> ContactsActionLauncher.messageNumber(this, number) },
+                        onEmailAddress = { email -> ContactsActionLauncher.sendEmail(this, email) },
+                        onShareContact = { contact -> ContactsActionLauncher.shareContact(this, contact) },
+                        onAskAlpha = { prompt -> AlphaCrossAppIntents.launchAskAlpha(this, initialPrompt = prompt) },
+                        onRequestPermissions = {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_CONTACTS,
+                                    Manifest.permission.WRITE_CONTACTS,
+                                ),
+                            )
+                        },
+                        onDismissStatusBanner = store::clearStatusBanner,
+                    )
+                }
             }
         }
     }
@@ -149,6 +163,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
+        contactPhotoLoader.clearMisses()
         store.refreshFromSystemProvider()
     }
 
@@ -164,6 +179,7 @@ class ContactsActivity : ScreenActionActivity<ContactsScreenFrame>() {
     }
 
     override fun onDestroy() {
+        contactPhotoLoader.clearAll()
         contextPublisher.close()
         super.onDestroy()
     }

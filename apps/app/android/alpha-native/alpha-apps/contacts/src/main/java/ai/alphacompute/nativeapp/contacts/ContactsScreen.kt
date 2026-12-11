@@ -4,7 +4,7 @@ import ai.alphacompute.nativeapp.common.screen.MountedSearchPill
 import ai.alphacompute.nativeapp.common.ui.AlphaBrandBlue
 import ai.alphacompute.nativeapp.common.ui.AlphaEditorialTitle
 import ai.alphacompute.nativeapp.common.ui.AlphaSegmentedFilterRail
-import ai.alphacompute.nativeapp.common.ui.ContactMonogramAvatar
+import ai.alphacompute.nativeapp.common.ui.ContactPhotoAvatar
 import ai.alphacompute.nativeapp.common.ui.MaterialPillSearchBar
 import ai.alphacompute.nativeui.theme.LocalAlphaDarkTheme
 import androidx.compose.animation.AnimatedVisibility
@@ -294,7 +294,14 @@ private fun AlphaDeleteContactSheet(
                         .background(MaterialTheme.colorScheme.outlineVariant),
                 )
                 Spacer(modifier = Modifier.height(18.dp))
-                ContactMonogramAvatar(name = contact.displayName, size = 56.dp)
+                ContactPhotoAvatar(
+                    name = contact.displayName,
+                    size = 56.dp,
+                    contactId = contact.numericContactId,
+                    photoUri = contact.photoUri,
+                    photoThumbnailUri = contact.photoThumbnailUri,
+                    phoneNumber = contact.primaryPhone,
+                )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = "Delete contact?",
@@ -414,7 +421,14 @@ private fun AlphaContactDisambiguationSheet(
                                 .padding(horizontal = 4.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            ContactMonogramAvatar(name = choice.contact.displayName, size = 42.dp)
+                            ContactPhotoAvatar(
+                                name = choice.contact.displayName,
+                                size = 42.dp,
+                                contactId = choice.contact.numericContactId,
+                                photoUri = choice.contact.photoUri,
+                                photoThumbnailUri = choice.contact.photoThumbnailUri,
+                                phoneNumber = choice.phone?.number ?: choice.contact.primaryPhone,
+                            )
                             Spacer(modifier = Modifier.width(12.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
@@ -711,7 +725,14 @@ private fun FavoritesQuickStrip(
                         .padding(vertical = 4.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
-                    ContactMonogramAvatar(name = contact.displayName, size = 48.dp)
+                    ContactPhotoAvatar(
+                        name = contact.displayName,
+                        size = 48.dp,
+                        contactId = contact.numericContactId,
+                        photoUri = contact.photoUri,
+                        photoThumbnailUri = contact.photoThumbnailUri,
+                        phoneNumber = contact.primaryPhone,
+                    )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = contact.displayName.substringBefore(' '),
@@ -750,7 +771,14 @@ private fun ContactDirectoryRow(
                 .padding(horizontal = 20.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ContactMonogramAvatar(name = contact.displayName, size = 44.dp)
+            ContactPhotoAvatar(
+                name = contact.displayName,
+                size = 44.dp,
+                contactId = contact.numericContactId,
+                photoUri = contact.photoUri,
+                photoThumbnailUri = contact.photoThumbnailUri,
+                phoneNumber = contact.primaryPhone,
+            )
             Spacer(modifier = Modifier.width(14.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1054,7 +1082,15 @@ private fun ContactDetailScreen(
                     .padding(horizontal = 24.dp, vertical = 14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                ContactMonogramAvatar(name = contact.displayName, size = 84.dp)
+                ContactPhotoAvatar(
+                    name = contact.displayName,
+                    size = 84.dp,
+                    contactId = contact.numericContactId,
+                    photoUri = contact.photoUri,
+                    photoThumbnailUri = contact.photoThumbnailUri,
+                    phoneNumber = contact.primaryPhone,
+                    preferHighRes = true,
+                )
                 Spacer(modifier = Modifier.height(14.dp))
                 Text(
                     text = contact.displayName,

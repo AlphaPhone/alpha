@@ -3,6 +3,8 @@ package ai.alphacompute.os.settings.vault
 import android.text.InputType
 import android.view.View
 import java.io.File
+import java.util.concurrent.Executor
+import java.util.concurrent.RejectedExecutionException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -417,5 +419,215 @@ class AlphaAutofillEngineTest {
                 appPackage = "ai.alphacompute.os.settings",
             ),
         )
+    }
+
+    @Test
+    fun matchCredentialsBlocksHttpDowngradeWhileAllowingExplicitHttpAndHttpsRecords() {
+        val records = listOf(
+            VaultCredentialRecord(
+                id = "https-implicit",
+                label = "GitHub",
+                username = "alice@alpha.test",
+                password = "pw1",
+                website = "github.com",
+                createdAtMs = 100L,
+                updatedAtMs = 200L,
+            ),
+            VaultCredentialRecord(
+                id = "https-explicit",
+                label = "GitHub Explicit",
+                username = "bob@alpha.test",
+                password = "pw2",
+                website = "https://github.com",
+                createdAtMs = 100L,
+                updatedAtMs = 250L,
+            ),
+            VaultCredentialRecord(
+                id = "http-explicit",
+                label = "Home Router",
+                username = "admin",
+                password = "pw3",
+                website = "http://router.local",
+                createdAtMs = 100L,
+                updatedAtMs = 300L,
+            ),
+        )
+
+        val httpGithubForm = ParsedAutofillForm(
+            packageName = "ai.alphacompute.native.browser",
+            webDomain = "github.com",
+            webScheme = "http",
+            usernameNodeId = "u",
+            passwordNodeId = "p",
+            confirmPasswordNodeId = null,
+            usernameValue = "",
+            passwordValue = "",
+            isSignUpForm = false,
+        )
+        assertTrue(AlphaAutofillEngine.matchCredentials(httpGithubForm, records).isEmpty())
+        assertTrue(AlphaAutofillEngine.matchCredentials(httpGithubForm.copy(webScheme = "javascript"), records).isEmpty())
+        assertEquals(
+            listOf("https-explicit", "https-implicit"),
+            AlphaAutofillEngine.matchCredentials(httpGithubForm.copy(webScheme = "https"), records).map { it.record.id },
+        )
+
+        val httpRouterForm = httpGithubForm.copy(webDomain = "router.local", webScheme = "http")
+        assertEquals(
+            listOf("http-explicit"),
+            AlphaAutofillEngine.matchCredentials(httpRouterForm, records).map { it.record.id },
+        )
+
+        val savedHttpDecision = AlphaAutofillEngine.buildSaveDraft(
+            httpRouterForm.copy(webDomain = "printer.local", usernameValue = "admin", passwordValue = "pw4"),
+            records,
+        )
+        assertTrue(savedHttpDecision is AutofillSaveDecision.Upsert)
+        val savedHttpDraft = (savedHttpDecision as AutofillSaveDecision.Upsert).draft
+        assertEquals("http://printer.local", savedHttpDraft.website)
+        val savedHttpRecord = VaultCredentialRecord(
+            id = "http-saved",
+            label = savedHttpDraft.label,
+            username = savedHttpDraft.username,
+            password = savedHttpDraft.password,
+            website = savedHttpDraft.website,
+            createdAtMs = 400L,
+            updatedAtMs = 400L,
+        )
+        assertEquals(
+            listOf("http-saved"),
+            AlphaAutofillEngine.matchCredentials(
+                httpRouterForm.copy(webDomain = "printer.local"),
+                records + savedHttpRecord,
+            ).map { it.record.id },
+        )
+
+        val parsedHttpFromDomain = AlphaAutofillEngine.parseForm(
+            packageName = "ai.alphacompute.native.browser",
+            nodes = listOf(
+                AutofillNodeSnapshot(nodeId = "root", webDomain = "http://github.com", webScheme = "", isFocusable = false),
+                AutofillNodeSnapshot(
+                    nodeId = "p",
+                    htmlTag = "input",
+                    htmlAttrs = mapOf("type" to "password", "autocomplete" to "current-password"),
+                ),
+            ),
+        )
+        assertEquals("http", parsedHttpFromDomain.webScheme)
+        assertTrue(AlphaAutofillEngine.matchCredentials(parsedHttpFromDomain, records).isEmpty())
+    }
+
+    @Test
+    fun twoStepLoginMergesSameSiteUsernameRejectsCrossDomainLeakAndGatesSaveOnDeviceSecureAndVaultHealth() {
+        val page1Google = ParsedAutofillForm(
+            packageName = "ai.alphacompute.native.browser",
+            webDomain = "accounts.google.com",
+            webScheme = "https",
+            usernameNodeId = "u1",
+            passwordNodeId = null,
+            confirmPasswordNodeId = null,
+            usernameValue = "nubs@example.com",
+            passwordValue = "",
+            isSignUpForm = false,
+        )
+        val page2Google = ParsedAutofillForm(
+            packageName = "ai.alphacompute.native.browser",
+            webDomain = "accounts.google.com",
+            webScheme = "https",
+            usernameNodeId = null,
+            passwordNodeId = "p2",
+            confirmPasswordNodeId = null,
+            usernameValue = "",
+            passwordValue = "TwoStepSecret!99",
+            isSignUpForm = false,
+        )
+
+        val merged = requireNotNull(AlphaAutofillEngine.mergeSaveContexts(listOf(page1Google, page2Google)))
+        assertEquals("nubs@example.com", merged.usernameValue)
+        assertEquals("TwoStepSecret!99", merged.passwordValue)
+
+        val crossDomainPage2 = page2Google.copy(webDomain = "github.com")
+        val mergedCrossDomain = requireNotNull(AlphaAutofillEngine.mergeSaveContexts(listOf(page1Google, crossDomainPage2)))
+        assertEquals("", mergedCrossDomain.usernameValue)
+
+        var readVaultAttempted = false
+        val insecureOutcome = AlphaAutofillEngine.evaluateSaveRequest(
+            deviceSecure = false,
+            forms = listOf(page1Google, page2Google),
+            loadExisting = {
+                readVaultAttempted = true
+                emptyList()
+            },
+        )
+        assertTrue(insecureOutcome is AutofillSaveOutcome.Failed)
+        assertFalse(readVaultAttempted)
+
+        val corruptOutcome = AlphaAutofillEngine.evaluateSaveRequest(
+            deviceSecure = true,
+            forms = listOf(page1Google, page2Google),
+            loadExisting = { throw VaultCorruptionException("Corrupt vault") },
+        )
+        assertTrue(corruptOutcome is AutofillSaveOutcome.Failed)
+
+        val validOutcome = AlphaAutofillEngine.evaluateSaveRequest(
+            deviceSecure = true,
+            forms = listOf(page1Google, page2Google),
+            loadExisting = { emptyList() },
+        )
+        assertTrue(validOutcome is AutofillSaveOutcome.Upsert)
+        val upsert = validOutcome as AutofillSaveOutcome.Upsert
+        assertEquals("nubs@example.com", upsert.draft.username)
+        assertEquals("TwoStepSecret!99", upsert.draft.password)
+        assertEquals("accounts.google.com", upsert.draft.website)
+    }
+
+    @Test
+    fun autofillSessionUsesInjectableMonotonicClockAndAuthRunnerAlwaysCompletesOnError() {
+        var monotonicNow = 500_000L
+        try {
+            AlphaAutofillSession.monotonicClockMs = { monotonicNow }
+            AlphaAutofillSession.lock()
+            assertFalse(AlphaAutofillSession.isUnlocked())
+
+            AlphaAutofillSession.markUnlocked(ttlMs = 10_000L)
+            assertTrue(AlphaAutofillSession.isUnlocked())
+            monotonicNow += 9_999L
+            assertTrue(AlphaAutofillSession.isUnlocked())
+            monotonicNow += 1L
+            assertFalse(AlphaAutofillSession.isUnlocked())
+        } finally {
+            AlphaAutofillSession.resetClockForTest()
+        }
+
+        val immediate = Executor { runnable -> runnable.run() }
+        var deliveredSuccess: String? = null
+        AlphaAutofillAuthRunner.execute(
+            executor = immediate,
+            work = { "ok-response" },
+            onCompleteOnUi = { deliveredSuccess = it },
+        )
+        assertEquals("ok-response", deliveredSuccess)
+
+        var deliveredAfterCrash: String? = "sentinel"
+        var loggedCrash: Throwable? = null
+        AlphaAutofillAuthRunner.execute(
+            executor = immediate,
+            work = { throw IllegalStateException("Keystore boom") },
+            onCompleteOnUi = { deliveredAfterCrash = it },
+            onErrorLog = { loggedCrash = it },
+        )
+        assertNull(deliveredAfterCrash)
+        assertNotNull(loggedCrash)
+
+        val rejecting = Executor { throw RejectedExecutionException("shutdown") }
+        var deliveredAfterReject: String? = "sentinel"
+        var loggedReject: Throwable? = null
+        AlphaAutofillAuthRunner.execute(
+            executor = rejecting,
+            work = { "never-runs" },
+            onCompleteOnUi = { deliveredAfterReject = it },
+            onErrorLog = { loggedReject = it },
+        )
+        assertNull(deliveredAfterReject)
+        assertNotNull(loggedReject)
     }
 }

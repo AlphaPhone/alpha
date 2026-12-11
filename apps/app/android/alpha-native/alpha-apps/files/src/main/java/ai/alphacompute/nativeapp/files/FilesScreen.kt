@@ -72,6 +72,7 @@ import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
@@ -126,6 +127,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -214,6 +216,7 @@ private val OgCategories = listOf(
 fun FilesScreen(
     uiState: FilesUiState,
     previewBitmap: Bitmap?,
+    thumbnailLoader: FilesThumbnailLoader? = null,
     onSelectSection: (FilesSection) -> Unit,
     onOpenAllFiles: () -> Unit,
     onOpenFilter: () -> Unit,
@@ -403,6 +406,7 @@ fun FilesScreen(
                     FilesHomeContent(
                         palette = palette,
                         uiState = uiState,
+                        thumbnailLoader = thumbnailLoader,
                         onOpenAllFiles = onOpenAllFiles,
                         onSelectSection = onSelectSection,
                         onClickRecent = onClickEntry,
@@ -412,6 +416,7 @@ fun FilesScreen(
                     FilesDirectoryContent(
                         palette = palette,
                         uiState = uiState,
+                        thumbnailLoader = thumbnailLoader,
                         onClickEntry = onClickEntry,
                         onOpenInfo = onOpenInfo,
                     )
@@ -816,6 +821,7 @@ private fun FolderLockIcon(
 private fun FilesHomeContent(
     palette: FilesPalette,
     uiState: FilesUiState,
+    thumbnailLoader: FilesThumbnailLoader?,
     onOpenAllFiles: () -> Unit,
     onSelectSection: (FilesSection) -> Unit,
     onClickRecent: (FileEntry) -> Unit,
@@ -881,6 +887,7 @@ private fun FilesHomeContent(
                 FilesItemRow(
                     palette = palette,
                     entry = entry,
+                    thumbnailLoader = thumbnailLoader,
                     placeProportions = true,
                     onClick = { onClickRecent(entry) },
                     onOpenInfo = { onOpenRecentInfo(entry) },
@@ -1130,6 +1137,7 @@ private fun FilesFilterField(
 private fun FilesDirectoryContent(
     palette: FilesPalette,
     uiState: FilesUiState,
+    thumbnailLoader: FilesThumbnailLoader?,
     onClickEntry: (FileEntry) -> Unit,
     onOpenInfo: (FileEntry) -> Unit,
 ) {
@@ -1172,6 +1180,7 @@ private fun FilesDirectoryContent(
                     FilesGridTile(
                         palette = palette,
                         entry = entry,
+                        thumbnailLoader = thumbnailLoader,
                         onClick = { onClickEntry(entry) },
                         onLongClick = { onOpenInfo(entry) },
                     )
@@ -1187,6 +1196,7 @@ private fun FilesDirectoryContent(
                     FilesItemRow(
                         palette = palette,
                         entry = entry,
+                        thumbnailLoader = thumbnailLoader,
                         placeProportions = false,
                         onClick = { onClickEntry(entry) },
                         onOpenInfo = { onOpenInfo(entry) },
@@ -1197,11 +1207,99 @@ private fun FilesDirectoryContent(
     }
 }
 
+@Composable
+private fun FilesEntryThumbnail(
+    palette: FilesPalette,
+    entry: FileEntry,
+    thumbnailLoader: FilesThumbnailLoader?,
+    targetPx: Int,
+    fallbackIconSize: Dp,
+    showBadges: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val supportsThumb = thumbnailLoader != null && FilesThumbnailPolicy.supportsThumbnail(entry)
+    val thumbKey = remember(entry.id, entry.lastModifiedMs, entry.sizeBytes, targetPx) {
+        FilesThumbnailPolicy.cacheKey(entry, targetPx)
+    }
+    var loadedBitmap by remember(thumbKey, thumbnailLoader) {
+        mutableStateOf(if (supportsThumb) thumbnailLoader?.peek(entry, targetPx) else null)
+    }
+    LaunchedEffect(thumbKey, thumbnailLoader) {
+        if (supportsThumb && loadedBitmap == null) {
+            loadedBitmap = thumbnailLoader?.load(entry, targetPx)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (loadedBitmap != null && entry.kind == FileKind.PDF) palette.paperBackground else palette.iconWell)
+            .border(
+                width = if (loadedBitmap != null) 0.5.dp else 0.dp,
+                color = if (loadedBitmap != null) palette.border.copy(alpha = 0.6f) else Color.Transparent,
+                shape = RoundedCornerShape(12.dp),
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        val bitmap = loadedBitmap
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = entry.name,
+                contentScale = if (entry.kind == FileKind.PDF) ContentScale.Fit else ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (entry.kind == FileKind.VIDEO) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(if (showBadges) 6.dp else 3.dp)
+                        .size(if (showBadges) 22.dp else 16.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xB8000000)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(if (showBadges) 14.dp else 11.dp),
+                    )
+                }
+            } else if (entry.kind == FileKind.PDF && showBadges) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(Color(0xCC0B0B0B))
+                        .padding(horizontal = 5.dp, vertical = 2.dp),
+                ) {
+                    Text(
+                        text = "PDF",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                }
+            }
+        } else {
+            Icon(
+                imageVector = fileKindIcon(entry.kind),
+                contentDescription = entry.kind.label,
+                tint = palette.foreground,
+                modifier = Modifier.size(fallbackIconSize),
+            )
+        }
+    }
+}
+
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FilesItemRow(
     palette: FilesPalette,
     entry: FileEntry,
+    thumbnailLoader: FilesThumbnailLoader?,
     placeProportions: Boolean,
     onClick: () -> Unit,
     onOpenInfo: () -> Unit,
@@ -1232,20 +1330,15 @@ private fun FilesItemRow(
             ),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.iconWell),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = fileKindIcon(entry.kind),
-                contentDescription = entry.kind.label,
-                tint = palette.foreground,
-                modifier = Modifier.size(20.dp),
-            )
-        }
+        FilesEntryThumbnail(
+            palette = palette,
+            entry = entry,
+            thumbnailLoader = thumbnailLoader,
+            targetPx = FilesThumbnailPolicy.LIST_THUMBNAIL_PX,
+            fallbackIconSize = 20.dp,
+            showBadges = false,
+            modifier = Modifier.size(44.dp),
+        )
 
         Spacer(modifier = Modifier.width(14.dp))
 
@@ -1289,6 +1382,7 @@ private fun FilesItemRow(
 private fun FilesGridTile(
     palette: FilesPalette,
     entry: FileEntry,
+    thumbnailLoader: FilesThumbnailLoader?,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
@@ -1302,21 +1396,17 @@ private fun FilesGridTile(
             )
             .padding(4.dp),
     ) {
-        Box(
+        FilesEntryThumbnail(
+            palette = palette,
+            entry = entry,
+            thumbnailLoader = thumbnailLoader,
+            targetPx = FilesThumbnailPolicy.GRID_THUMBNAIL_PX,
+            fallbackIconSize = 28.dp,
+            showBadges = true,
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(12.dp))
-                .background(palette.iconWell),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = fileKindIcon(entry.kind),
-                contentDescription = entry.kind.label,
-                tint = palette.foreground,
-                modifier = Modifier.size(28.dp),
-            )
-        }
+                .aspectRatio(1f),
+        )
         Spacer(modifier = Modifier.height(6.dp))
         Text(
             text = entry.name,
