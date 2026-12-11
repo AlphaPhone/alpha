@@ -382,8 +382,10 @@ To check what a phone can download, run
 `pnpm cli ota verify-channel --kind all --download --json`. Compare the
 reported OS build and signing identity with the production release ledger.
 The versioned release stays a draft while the Pixel assets are outstanding.
-GitHub’s [Latest release](https://github.com/AlphaPhone/alpha/releases/latest) opens the highest
-published launcher version with its signed Pixel downloads. Phones continue to use their stable channel URLs.
+GitHub’s [Latest release](https://github.com/AlphaPhone/alpha/releases/latest) is the entry point for new Pixel installations.
+During the [Pixel installation hold](https://github.com/AlphaPhone/alpha/releases/tag/pixel-installation-notice-20261211), it serves a notice with no phone image.
+The publisher can replace the notice with a qualified signed bundle after verifying its protected enrollment.
+Installed phones continue to use their stable channel URLs.
 
 **Set up the GCP project once.** The administrator needs Compute Engine, service enablement,
 service-account and workload identity administration, project and artifact-bucket IAM, and
