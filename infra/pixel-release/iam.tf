@@ -9,7 +9,7 @@ locals {
   ota_path           = "${local.object_path}/signed/os-ota/"
   guest_files = {
     build = ["receipt.json", "target-files.zip", "physical-product.json", "enrollment.json"]
-    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin", "system-updater.apk"]
+    sign  = ["receipt.json", "release-record.json", "signed-target-files.zip", "fastboot-image.zip", "avb_pkmd.bin"]
   }
   guest_objects = {
     for lane, files in local.guest_files : lane => format(
@@ -51,14 +51,24 @@ locals {
   staged_product    = "resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/build/physical-product.json')"
   ota_objects       = "resource.name.startsWith('${local.ota_path}') && resource.name.endsWith('/ota.zip')"
   bridge_outputs    = "resource.name.startsWith('${local.object_path}/private/pixel-bridges/') && (resource.name.endsWith('/incremental.zip') || resource.name.endsWith('/incremental.json') || resource.name.endsWith('/verification.json'))"
+  updater_outputs = {
+    sign = {
+      bucket    = data.google_storage_bucket.artifacts.name
+      condition = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.build_path}') && resource.name.endsWith('/sign/system-updater.apk')"
+    }
+    qa-sign = {
+      bucket    = google_storage_bucket.qualification.name
+      condition = "resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('${local.qualification_path}') && resource.name.endsWith('/sign/system-updater.apk')"
+    }
+  }
   guest_read_objects = {
     qa-build = [local.delivered_objects]
     build    = [local.delivered_objects, local.guest_objects.build]
-    sign     = [local.signer_outputs.production, local.ota_objects, local.bridge_outputs]
+    sign     = [local.signer_outputs.production, local.ota_objects]
   }
   guest_write_objects = {
     build = [local.guest_objects.build]
-    sign  = [local.guest_objects.sign, local.ota_objects, local.bridge_outputs]
+    sign  = [local.guest_objects.sign, local.ota_objects]
   }
 }
 
@@ -437,7 +447,87 @@ resource "google_storage_bucket_iam_member" "qa_read_objects" {
   condition {
     title       = "alpha_pixel_qa_read_objects"
     description = "Read named launcher APKs, staging records and signed Pixel hardware qualification artifacts."
-    expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", [local.delivered_objects, local.staged_product, local.guest_objects.sign, local.ota_objects, local.bridge_outputs])}))"
+    expression  = "resource.type == 'storage.googleapis.com/Object' && ((${join(") || (", [local.delivered_objects, local.staged_product, local.guest_objects.sign, local.ota_objects])}))"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "sign_read_bridge" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest["sign"].member
+
+  condition {
+    title       = "alpha_pixel_sign_read_bridge"
+    description = "Read the named ZIP and receipts of a private source-specific Pixel update."
+    expression  = "resource.type == 'storage.googleapis.com/Object' && (${local.bridge_outputs})"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "sign_create_bridge" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.create_object.name
+  member = google_service_account.guest["sign"].member
+
+  condition {
+    title       = "alpha_pixel_sign_create_bridge"
+    description = "Create the named ZIP and receipts of a private source-specific Pixel update."
+    expression  = "resource.type == 'storage.googleapis.com/Object' && (${local.bridge_outputs})"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "qa_read_bridge" {
+  for_each = var.qa_readers
+
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = each.value
+
+  condition {
+    title       = "alpha_pixel_qa_read_bridge"
+    description = "Read the named ZIP and receipts of a private source-specific Pixel update."
+    expression  = "resource.type == 'storage.googleapis.com/Object' && (${local.bridge_outputs})"
+  }
+}
+
+resource "google_storage_bucket_iam_member" "signer_read_updater" {
+  for_each = local.updater_outputs
+
+  bucket = each.value.bucket
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest[each.key].member
+
+  condition {
+    title      = "${each.key}_read_signed_system_updater"
+    expression = each.value.condition
+  }
+}
+
+resource "google_storage_bucket_iam_member" "signer_create_updater" {
+  for_each = local.updater_outputs
+
+  bucket = each.value.bucket
+  role   = google_project_iam_custom_role.create_object.name
+  member = google_service_account.guest[each.key].member
+
+  condition {
+    title      = "${each.key}_create_signed_system_updater"
+    expression = each.value.condition
+  }
+}
+
+resource "google_storage_bucket_iam_member" "qa_read_updater" {
+  for_each = merge(
+    { for reader in var.qa_readers : "sign/${reader}" => { lane = "sign", reader = reader } },
+    { for reader in var.qualification_readers : "qa-sign/${reader}" => { lane = "qa-sign", reader = reader } },
+  )
+
+  bucket = local.updater_outputs[each.value.lane].bucket
+  role   = google_project_iam_custom_role.read_object.name
+  member = each.value.reader
+
+  condition {
+    title      = "${each.value.lane}_operator_read_signed_system_updater"
+    expression = local.updater_outputs[each.value.lane].condition
   }
 }
 
