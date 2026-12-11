@@ -149,6 +149,11 @@ final class AlphaNativeScreen {
     private static final String TELEGRAM_CONVERSATION = "telegram-conversation";
     private static final Control TELEGRAM_BACK = new Control("button", "Back to chats");
     private static final Control TELEGRAM_MESSAGE = new Control("field", "Message");
+    private static final ComponentName NATIVE_MAPS = new ComponentName("ai.alphacompute.native.maps",
+        "ai.alphacompute.nativeapp.maps.MapsActivity");
+    private static final String MAPS_RESULTS = "maps-results";
+    private static final Set<Control> MAPS_SEARCH = Set.of(new Control("field", "Search"), CLEAR_SEARCH);
+    private static final Pattern MAPS_RESULT_POSITION = Pattern.compile("Open result in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -305,10 +310,10 @@ final class AlphaNativeScreen {
             CALENDAR_EDIT_EVENT, CALENDAR_DRAFT,
             "calendar-event-detail", Set.of(new Control("button", "Close event"), new Control("button", "Edit event")))),
         new App(NATIVE_CLOCK, "Clock", Map.of(
-            "clock-alarms", withButton(CLOCK_TABS, "New alarm"),
-            "clock-timer", withButton(CLOCK_TABS, "New timer"),
+            "clock-alarms", withButtons(CLOCK_TABS, "New alarm"),
+            "clock-timer", withButtons(CLOCK_TABS, "New timer"),
             "clock-stopwatch", CLOCK_TABS,
-            "clock-world", withButton(CLOCK_TABS, "Add city"),
+            "clock-world", withButtons(CLOCK_TABS, "Add city"),
             CLOCK_NEW_ALARM, CLOCK_ALARM_DRAFT,
             CLOCK_EDIT_ALARM, CLOCK_ALARM_DRAFT,
             "clock-new-timer", Set.of(new Control("field", "Timer label"), new Control("button", "Back to timers"),
@@ -345,6 +350,12 @@ final class AlphaNativeScreen {
             "telegram-new-chat", Set.of(new Control("field", "Username (e.g. @alex)"), new Control("button", "Cancel")),
             TELEGRAM_CONVERSATION, Set.of(TELEGRAM_BACK, TELEGRAM_MESSAGE,
                 new Control("button", "Search in chat"), new Control("field", "Search messages in chat")))),
+        new App(NATIVE_MAPS, "Maps", Map.of(
+            "maps-main", withButtons(MAPS_SEARCH, "Zoom in", "Zoom out", "Light map", "Dark map"),
+            MAPS_RESULTS, withButtons(MAPS_SEARCH, "Close results"),
+            "maps-place-detail", withButtons(MAPS_SEARCH, "Close place detail"),
+            "maps-directions", withButtons(MAPS_SEARCH, "Close directions"),
+            "maps-saved", withButtons(MAPS_SEARCH, "Close saved places"))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -366,9 +377,9 @@ final class AlphaNativeScreen {
 
     private enum Roots { SINGLE, HUD_WITH_UNDERLAY }
 
-    private static Set<Control> withButton(Set<Control> controls, String label) {
+    private static Set<Control> withButtons(Set<Control> controls, String... labels) {
         var extended = new HashSet<>(controls);
-        extended.add(new Control("button", label));
+        for (String label : labels) extended.add(new Control("button", label));
         return Set.copyOf(extended);
     }
 
@@ -401,9 +412,13 @@ final class AlphaNativeScreen {
             && NATIVE_CONTACT_POSITION.matcher(control.label()).matches();
     }
 
-    private static boolean opensNativeConversationPosition(App app, String layer, Control control) {
+    private static boolean opensNativeRow(App app, String layer, Control control) {
+        if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_MAPS.equals(app.activity())) {
+            return MAPS_RESULTS.equals(layer) && MAPS_RESULT_POSITION.matcher(control.label()).matches();
+        }
         return NATIVE_MESSAGES.equals(app.activity().getPackageName()) && NATIVE_MESSAGES_LIST.equals(layer)
-            && control != null && "button".equals(control.role()) && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
+            && NATIVE_CONVERSATION_POSITION.matcher(control.label()).matches();
     }
 
     private static boolean reviewsNativeDraftChange(App app, String layer, Control control) {
@@ -507,7 +522,7 @@ final class AlphaNativeScreen {
                 Control control = Control.parse(extras.get("role"), extras.get("label"));
                 var recent = RecentPosition.parse(app, place, control);
                 boolean position = recent != null || opensNativeContactPosition(app, place, control)
-                    || opensNativeConversationPosition(app, place, control);
+                    || opensNativeRow(app, place, control);
                 if ((position ? extras.size() != 6 : !admitted(app, place, control)) || byControl.containsKey(control)) return null;
                 if (recent != null) {
                     if (!recentPositions.add(recent.position()) || (expandedRecent && recent.expanded())) return null;
@@ -553,6 +568,11 @@ final class AlphaNativeScreen {
                 case "telegram-menu" -> "Telegram options";
                 case "telegram-new-chat" -> "New Telegram chat";
                 case TELEGRAM_CONVERSATION -> "Telegram conversation";
+                case "maps-main" -> "Maps";
+                case MAPS_RESULTS -> "Map search results";
+                case "maps-place-detail" -> "Place details";
+                case "maps-directions" -> "Directions";
+                case "maps-saved" -> "Saved places";
                 case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";

@@ -435,6 +435,21 @@ public final class AlphaFloatingOverlayControllerTest {
             nativeAction("telegram", layer, "button", "Send")), 2));
     }
 
+    // spec/app/maps/index.md, "Story: Move between the screen's modes"
+    @Test public void readsMountedMapResultsByPositionWithoutAcceptingAnAddressOrStartingNavigation() {
+        var maps = new ComponentName("ai.alphacompute.native.maps", "ai.alphacompute.nativeapp.maps.MapsActivity");
+        var search = nativeAction("maps", "maps-results", "field", "Search");
+        var result = nativeAction("maps", "maps-results", "button", "Open result in position 2");
+        assertNotNull(AlphaNativeScreen.Offer.parse(maps, List.of(search, result), 1));
+        result.getExtras().putString("address", "private address");
+        assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(search, result), 1));
+        for (String label : List.of("Open result in position 0", "Open result in position 61", "Start navigation")) {
+            assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(search, nativeAction("maps", "maps-results", "button", label)), 2));
+        }
+        assertNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-main", "button", "Open result in position 2")), 3));
+        assertNotNull(AlphaNativeScreen.Offer.parse(maps, List.of(nativeAction("maps", "maps-place-detail", "button", "Close place detail")), 4));
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");

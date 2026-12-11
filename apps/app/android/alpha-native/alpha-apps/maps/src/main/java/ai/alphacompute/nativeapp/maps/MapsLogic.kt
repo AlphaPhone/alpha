@@ -29,6 +29,7 @@ sealed interface RerouteOutcome {
 data class MapsUiState(
     val cameraCenter: GeoPoint = GeoPoint(37.7749, -122.4194),
     val zoom: Double = 13.0,
+    val mapStyle: MapTileStyle? = null,
     val userLocation: GeoPoint? = null,
     val userAccuracyMeters: Float? = null,
     val isFollowingUser: Boolean = false,
@@ -73,26 +74,47 @@ class MapsStore(
     val uiState: StateFlow<MapsUiState> = _uiState.asStateFlow()
 
     private var idCounter = 1L
+    private var activeSearch: Any? = null
 
     fun updateSearchQuery(query: String) {
-        _uiState.update { it.copy(searchQuery = query, statusMessage = null) }
+        if (query != _uiState.value.searchQuery) activeSearch = null
+        _uiState.update { it.searchedText(query) }
     }
 
     fun clearSearch() {
-        _uiState.update {
-            it.copy(
-                searchQuery = "",
-                searchResults = emptyList(),
-                activeSheet = if (it.activeSheet == MapsSheet.SEARCH_RESULTS) MapsSheet.NONE else it.activeSheet,
-                statusMessage = null,
-            )
-        }
+        activeSearch = null
+        _uiState.update { it.clearedSearch() }
     }
+
+    internal fun replaceSearchOnScreen(before: MapsUiState, query: String): MapsUiState? =
+        replaceScreenState(before, before.searchedText(query))
+
+    internal fun clearSearchOnScreen(before: MapsUiState): MapsUiState? =
+        replaceScreenState(before, before.clearedSearch())
+
+    private fun replaceScreenState(before: MapsUiState, updated: MapsUiState): MapsUiState? {
+        if (_uiState.value !== before) return null
+        val after = if (updated == before) before else updated
+        return after.takeIf { _uiState.compareAndSet(before, after) }
+    }
+
+    private fun MapsUiState.searchedText(query: String) =
+        if (query == searchQuery) copy(statusMessage = null) else clearedSearch().copy(searchQuery = query)
+
+    private fun MapsUiState.clearedSearch() = copy(
+        isSearching = false,
+        searchQuery = "",
+        searchResults = emptyList(),
+        activeSheet = if (activeSheet == MapsSheet.SEARCH_RESULTS) MapsSheet.NONE else activeSheet,
+        statusMessage = null,
+    )
 
     suspend fun submitSearch(explicitQuery: String = _uiState.value.searchQuery): List<MapPlace> {
         val trimmed = explicitQuery.trim()
         if (trimmed.isEmpty()) return emptyList()
 
+        val request = Any()
+        activeSearch = request
         val directCoord = MapsProjection.parseCoordinateQuery(trimmed)
         if (directCoord != null) {
             val pin = MapPlace(
@@ -102,12 +124,13 @@ class MapsStore(
                 category = "Pin",
                 point = directCoord,
             )
+            clearSearch()
             selectPlace(pin, centerCamera = true)
             return listOf(pin)
         }
 
         _uiState.update {
-            it.copy(
+            it.clearedSearch().copy(
                 searchQuery = trimmed,
                 isSearching = true,
                 statusMessage = null,
@@ -117,9 +140,10 @@ class MapsStore(
         val outcome = try {
             remoteService.searchPlaces(trimmed, near)
         } catch (e: CancellationException) {
-            _uiState.update { it.copy(isSearching = false) }
+            if (activeSearch === request) _uiState.update { it.copy(isSearching = false) }
             throw e
         } catch (_: Throwable) {
+            if (activeSearch !== request) return emptyList()
             _uiState.update {
                 it.copy(
                     isSearching = false,
@@ -129,6 +153,7 @@ class MapsStore(
             return emptyList()
         }
 
+        if (activeSearch !== request) return emptyList()
         val firstPoint = outcome.places.firstOrNull()?.point
         _uiState.update { state ->
             state.copy(
@@ -637,6 +662,10 @@ class MapsStore(
         }
     }
 
+    fun setMapStyle(style: MapTileStyle) {
+        _uiState.update { it.copy(mapStyle = style) }
+    }
+
     fun focusCamera(point: GeoPoint, zoom: Double? = null) {
         _uiState.update { state ->
             state.copy(
@@ -680,43 +709,14 @@ class MapsStore(
 
 object MapsContextBuilder {
     fun fromState(state: MapsUiState): ForegroundContextSnapshot {
-        val selected = state.selectedPlace
-        val route = state.activeRoute
-        val screen = when {
-            state.isNavigating -> "navigation"
-            route != null -> "directions"
-            selected != null -> "place-detail"
-            state.activeSheet == MapsSheet.SAVED_PLACES -> "saved-places"
-            state.activeSheet == MapsSheet.SEARCH_RESULTS -> "search-results"
-            else -> "map"
+        val screen = if (state.isNavigating) "navigation" else when (state.activeSheet) {
+            MapsSheet.NONE -> "map"
+            MapsSheet.SEARCH_RESULTS -> "search-results"
+            MapsSheet.SAVED_PLACES -> "saved-places"
+            MapsSheet.PLACE_DETAIL -> "place-detail"
+            MapsSheet.DIRECTIONS -> "directions"
         }
-        val summary = when {
-            state.isNavigating && selected != null -> "Navigating to ${selected.name}"
-            route != null && selected != null -> "Directions to ${selected.name} (${MapsProjection.formatDuration(route.durationSeconds)})"
-            selected != null -> selected.name
-            state.searchQuery.isNotBlank() -> "Map search: ${state.searchQuery}"
-            else -> "Map at ${MapsProjection.formatCoordinates(state.cameraCenter)}"
-        }
-        return ForegroundContextSnapshot(
-            view = "maps",
-            route = "/maps/$screen",
-            screen = screen,
-            focusedEntityId = selected?.id,
-            summary = summary,
-            sensitive = false,
-            metadata = buildMap {
-                put("zoom", String.format(Locale.US, "%.1f", state.zoom))
-                put("savedCount", state.savedPlaces.size.toString())
-                put("navigating", state.isNavigating.toString())
-                if (selected != null) {
-                    put("placeName", selected.name)
-                }
-                if (route != null) {
-                    put("travelMode", route.mode.wireName)
-                    put("distance", MapsProjection.formatDistance(route.distanceMeters))
-                }
-            },
-        )
+        return ForegroundContextSnapshot(view = "maps", route = "/maps/$screen", screen = screen, summary = "Maps")
     }
 }
 
