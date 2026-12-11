@@ -114,6 +114,22 @@ class CameraQrAndDocScanTest {
     }
 
     @Test
+    fun partialScansAreNeverPublishedAndRefusedPublicationsDoNotConsumePages() {
+        var publishes = 0
+        var removes = 0
+        fun publish(written: Boolean, result: Int): Boolean = DocumentPdfExporter.publishPageSet(
+            written, publish = { publishes++; result }, removePartial = { removes++ },
+        )
+        assertFalse(publish(false, 1))
+        assertEquals(0, publishes)
+        assertFalse(publish(true, 0))
+        assertFalse(publish(true, 2))
+        assertFalse(DocumentPdfExporter.publishPageSet(true, { error("Permission revoked") }, { removes++ }))
+        assertTrue(publish(true, 1))
+        assertEquals(4, removes)
+    }
+
+    @Test
     fun scanModeLifecycleIntentAndAgentOpenWorkCleanly() {
         val store = CameraStore()
         store.updatePermissions(hasCamera = true, hasAudio = true)
@@ -136,8 +152,19 @@ class CameraQrAndDocScanTest {
         assertNotNull(store.removeScannedPage("p1"))
         assertEquals(1, store.uiState.value.scannedPages.size)
 
-        store.markPdfSavingStarted()
+        store.markPhotoCaptureStarted()
+        assertFalse(store.markPdfSavingStarted())
+        store.markPhotoCaptureFailed("Capture failed")
+        assertTrue(store.markPdfSavingStarted())
+        assertFalse(store.markPdfSavingStarted())
         assertTrue(store.uiState.value.isSavingPdf)
+        assertTrue(store.clearScannedPages().isEmpty())
+        assertNull(store.removeScannedPage("p2"))
+        store.markPdfSaveFailed("Storage unavailable")
+        assertEquals("Storage unavailable", store.uiState.value.errorMessage)
+        assertNull(store.uiState.value.statusMessage)
+        assertEquals("p2", store.uiState.value.scannedPages.single().id)
+        assertTrue(store.markPdfSavingStarted())
         store.markPdfSaved("content://media/external/downloads/42")
         assertFalse(store.uiState.value.isSavingPdf)
         assertTrue(store.uiState.value.scannedPages.isEmpty())
@@ -157,6 +184,22 @@ class CameraQrAndDocScanTest {
         val ctx = CameraContextBuilder.fromState(standalone.uiState.value)
         assertEquals("scan", ctx.screen)
         assertEquals("0", ctx.metadata["scannedPages"])
+    }
+
+    @Test
+    fun privateCodeValuesStayOffTheAgentContextAndClipboardActionsRequireTheOwner() {
+        val store = CameraStore()
+        store.updatePermissions(hasCamera = true, hasAudio = true)
+        for (raw in listOf("WIFI:T:WPA;S:Hidden;P:secret;;", "sgnl://linkdevice?uuid=secret", "secret 125419")) {
+            val code = requireNotNull(QrPayloadParser.parse(raw))
+            store.onCodeDetected(code)
+            val state = store.uiState.value
+            val snapshot = CameraContextBuilder.fromState(state)
+            assertTrue(snapshot.sensitive)
+            assertFalse(snapshot.summary.contains(code.title))
+            val controls = requireNotNull(store.cameraScreenSurface(state, { false }, { false }, { false }, { false }, { false }))
+            assertTrue(controls.controls.none { it.label == code.primaryActionLabel })
+        }
     }
 
     @Test

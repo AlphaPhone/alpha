@@ -1385,8 +1385,8 @@ private fun NotesOverflowMenuItem(
     label: String,
     icon: ImageVector,
     palette: NotesPalette,
-    destructive: Boolean = false,
     modifier: Modifier = Modifier,
+    destructive: Boolean = false,
     onClick: () -> Unit,
 ) {
     val contentColor = if (destructive) palette.danger else palette.foreground

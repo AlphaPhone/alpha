@@ -327,7 +327,7 @@ fun CameraScreen(
                 if (uiState.mode == CameraMode.SCAN && uiState.scannedPages.isNotEmpty()) {
                     ScannedPagesTray(
                         pages = uiState.scannedPages,
-                        isSavingPdf = uiState.isSavingPdf,
+                        isSavingPdf = uiState.isSavingPdf || uiState.isCapturingPhoto,
                         onRemovePage = onRemoveScannedPage,
                         onClearPages = onClearScannedPages,
                         onSavePdf = onSaveScannedPdf,

@@ -28,6 +28,7 @@ internal fun CameraStore.cameraScreenSurface(
     onSavePdf: () -> Boolean,
     onExecuteDetectedCode: (DetectedCode) -> Boolean,
     onRequestPermission: () -> Boolean,
+    onClearScans: () -> Unit = { clearScannedPages() },
 ): ScreenSurface? {
     if (state.launchMode.isSecure) return null
     if (!state.hasCameraPermission) {
@@ -62,17 +63,19 @@ internal fun CameraStore.cameraScreenSurface(
                 val prev = uiState.value.documentFilter
                 cycleDocumentFilter() != prev
             })
-            if (state.scannedPages.isNotEmpty() && !state.isSavingPdf) {
+            if (state.canExportPdf) {
                 add(ScreenControl.Button(CAMERA_SAVE_PDF_LABEL) { onSavePdf() })
                 add(ScreenControl.Button(CAMERA_CLEAR_PAGES_LABEL) {
-                    clearScannedPages()
+                    onClearScans()
                     uiState.value.scannedPages.isEmpty()
                 })
             }
         }
 
         state.detectedCode?.let { detected ->
-            add(ScreenControl.Button(detected.primaryActionLabel) { onExecuteDetectedCode(detected) })
+            if (!detected.requiresOwner) {
+                add(ScreenControl.Button(detected.primaryActionLabel) { onExecuteDetectedCode(detected) })
+            }
             add(ScreenControl.Button(CAMERA_DISMISS_CODE_LABEL) {
                 dismissDetectedCode()
                 uiState.value.detectedCode == null

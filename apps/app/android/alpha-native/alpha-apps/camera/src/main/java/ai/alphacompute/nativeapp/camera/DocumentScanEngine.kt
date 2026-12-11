@@ -14,7 +14,6 @@ import android.graphics.RectF
 import android.graphics.pdf.PdfDocument
 import androidx.exifinterface.media.ExifInterface
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
 import java.io.File
 import java.io.FileOutputStream
@@ -201,11 +200,17 @@ object DocumentPdfExporter {
             }
             if (!outputDir.exists()) outputDir.mkdirs()
             val outFile = File(outputDir, "page_$pageId.jpg")
-            FileOutputStream(outFile).use { stream ->
-                enhanced.compress(Bitmap.CompressFormat.JPEG, 92, stream)
+            try {
+                FileOutputStream(outFile).use { stream ->
+                    check(enhanced.compress(Bitmap.CompressFormat.JPEG, 92, stream))
+                }
+                outFile
+            } catch (error: Exception) {
+                outFile.delete()
+                throw error
+            } finally {
+                enhanced.recycle()
             }
-            enhanced.recycle()
-            outFile
         }.getOrNull()
     }
 
@@ -214,39 +219,42 @@ object DocumentPdfExporter {
         pageFiles: List<File>,
         displayName: String = createScanPdfDisplayName(),
     ): Uri? = withContext(Dispatchers.IO) {
-        if (pageFiles.isEmpty()) return@withContext null
+        if (pageFiles.isEmpty() || pageFiles.any { !it.isFile || it.length() == 0L }) return@withContext null
         val pdfDocument = PdfDocument()
         var pageCount = 0
         try {
             for (file in pageFiles) {
-                if (!file.isFile) continue
-                val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: continue
+                val bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return@withContext null
                 try {
                     val isLandscape = bitmap.width > bitmap.height
                     val pageW = if (isLandscape) PAGE_HEIGHT_PX else PAGE_WIDTH_PX
                     val pageH = if (isLandscape) PAGE_WIDTH_PX else PAGE_HEIGHT_PX
                     val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, pageCount + 1).create()
                     val page = pdfDocument.startPage(pageInfo)
-                    val canvas = page.canvas
-                    canvas.drawColor(Color.WHITE)
+                    try {
+                        val canvas = page.canvas
+                        canvas.drawColor(Color.WHITE)
 
-                    val availW = pageW - PAGE_MARGIN_PX * 2f
-                    val availH = pageH - PAGE_MARGIN_PX * 2f
-                    val scale = min(availW / bitmap.width.toFloat(), availH / bitmap.height.toFloat())
-                    val drawW = bitmap.width * scale
-                    val drawH = bitmap.height * scale
-                    val left = (pageW - drawW) / 2f
-                    val top = (pageH - drawH) / 2f
-                    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
-                    canvas.drawBitmap(bitmap, null, RectF(left, top, left + drawW, top + drawH), paint)
-                    pdfDocument.finishPage(page)
+                        val availW = pageW - PAGE_MARGIN_PX * 2f
+                        val availH = pageH - PAGE_MARGIN_PX * 2f
+                        val scale = min(availW / bitmap.width.toFloat(), availH / bitmap.height.toFloat())
+                        val drawW = bitmap.width * scale
+                        val drawH = bitmap.height * scale
+                        val left = (pageW - drawW) / 2f
+                        val top = (pageH - drawH) / 2f
+                        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        canvas.drawBitmap(bitmap, null, RectF(left, top, left + drawW, top + drawH), paint)
+                    } finally {
+                        pdfDocument.finishPage(page)
+                    }
                     pageCount++
                 } finally {
                     bitmap.recycle()
                 }
             }
-            if (pageCount == 0) return@withContext null
             writePdfToMediaStore(context, pdfDocument, displayName)
+        } catch (_: Exception) {
+            null
         } finally {
             pdfDocument.close()
         }
@@ -272,20 +280,16 @@ object DocumentPdfExporter {
         displayName: String,
     ): Uri? {
         val resolver = context.contentResolver
-        val collections = buildList {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                add(MediaStore.Downloads.EXTERNAL_CONTENT_URI to "Download/AlphaScans")
-            }
-            add(MediaStore.Files.getContentUri("external") to "Documents/AlphaScans")
-        }
+        val collections = listOf(
+            MediaStore.Downloads.EXTERNAL_CONTENT_URI to "Download/AlphaScans",
+            MediaStore.Files.getContentUri("external") to "Documents/AlphaScans",
+        )
         for ((collection, relativePath) in collections) {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, displayName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "application/pdf")
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
-                }
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relativePath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
             }
             val uri = runCatching { resolver.insert(collection, values) }.getOrNull() ?: continue
             val written = runCatching {
@@ -295,16 +299,23 @@ object DocumentPdfExporter {
                     true
                 } ?: false
             }.getOrDefault(false)
-            if (written) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val published = publishPageSet(
+                written = written,
+                publish = {
                     val finalize = ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }
-                    runCatching { resolver.update(uri, finalize, null, null) }
-                }
-                return uri
-            }
-            runCatching { resolver.delete(uri, null, null) }
+                    resolver.update(uri, finalize, null, null)
+                },
+                removePartial = { resolver.delete(uri, null, null) },
+            )
+            return uri.takeIf { published }
         }
         return null
+    }
+
+    internal fun publishPageSet(written: Boolean, publish: () -> Int, removePartial: () -> Unit): Boolean {
+        if (written && runCatching(publish).getOrNull() == 1) return true
+        runCatching(removePartial)
+        return false
     }
 
     private fun estimateCropForBitmap(bitmap: Bitmap): NormalizedCropRect {

@@ -258,8 +258,9 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         if (this is SecureCameraActivity) return
+        val current = store.uiState.value
         if (intent.action != AlphaAgentOpenContract.ACTION_AGENT_OPEN &&
-            (store.uiState.value.launchMode.isExternalCapture ||
+            (current.launchMode.isExternalCapture || current.isCapturingPhoto || current.isSavingPdf || current.isRecordingVideo ||
                 CameraIntentParser.parse(intent.action).launchMode.isExternalCapture)
         ) return
         setIntent(intent)
@@ -328,6 +329,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
         onTriggerShutter = ::triggerShutterAction,
         onOpenGallery = ::openPhotosGallery,
         onSavePdf = ::saveScannedPdf,
+        onClearScans = ::clearAllScannedPages,
         onExecuteDetectedCode = ::executeDetectedCodeAction,
         onRequestPermission = {
             requestCameraPermissions()
@@ -524,9 +526,8 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
 
     private fun saveScannedPdf(): Boolean {
         val state = store.uiState.value
-        if (state.scannedPages.isEmpty() || state.isSavingPdf) return false
+        if (!store.markPdfSavingStarted()) return false
         val pageFiles = state.scannedPages.map { File(it.filePath) }
-        store.markPdfSavingStarted()
         lifecycleScope.launch {
             val savedUri = DocumentPdfExporter.exportPagesToMediaStorePdf(
                 context = applicationContext,
@@ -566,27 +567,23 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
     }
 
     private fun executeDetectedCodeAction(code: DetectedCode): Boolean {
+        if (!isActivityResumed || store.uiState.value.detectedCode?.rawValue != code.rawValue) return false
         store.dismissDetectedCode()
         return when (code.kind) {
             DetectedCodeKind.URL -> launchPreferringPackage(
                 preferredPackage = NATIVE_BROWSER_PACKAGE,
                 intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
             )
-            DetectedCodeKind.SIGNAL_LINK -> launchPreferringPackage(
-                preferredPackage = NATIVE_SIGNAL_PACKAGE,
-                intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
-            )
+            DetectedCodeKind.SIGNAL_LINK -> {
+                val opened = runCatching {
+                    check(packageManager.checkSignatures(packageName, NATIVE_SIGNAL_PACKAGE) == PackageManager.SIGNATURE_MATCH)
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)).setPackage(NATIVE_SIGNAL_PACKAGE))
+                }.isSuccess
+                if (!opened) store.setStatusMessage("Alpha Signal is unavailable.")
+                opened
+            }
             DetectedCodeKind.WIFI -> {
-                val wifi = code.wifi
-                if (wifi != null && wifi.password.isNotEmpty()) {
-                    copyText("Wi-Fi password", wifi.password)
-                    store.setStatusMessage("Copied password for ${wifi.ssid}")
-                }
-                val panelIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
-                } else {
-                    Intent(Settings.ACTION_WIFI_SETTINGS)
-                }
+                val panelIntent = Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
                 runCatching { startActivity(panelIntent); true }.getOrElse {
                     runCatching { startActivity(Intent(Settings.ACTION_WIFI_SETTINGS)); true }.getOrDefault(false)
                 }
@@ -607,10 +604,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
                 preferredPackage = NATIVE_MAPS_PACKAGE,
                 intentFactory = { Intent(Intent.ACTION_VIEW, Uri.parse(code.rawValue)) },
             )
-            DetectedCodeKind.BARCODE, DetectedCodeKind.TEXT -> {
-                copyCodeToClipboard(code)
-                true
-            }
+            DetectedCodeKind.BARCODE, DetectedCodeKind.TEXT -> copyCodeToClipboard(code)
         }
     }
 
@@ -630,15 +624,20 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
         return ok
     }
 
-    private fun copyCodeToClipboard(code: DetectedCode) {
+    private fun copyCodeToClipboard(code: DetectedCode): Boolean {
+        if (!isActivityResumed) return false
         val text = code.wifi?.password?.takeIf { it.isNotEmpty() } ?: code.rawValue
-        copyText(code.kind.badgeLabel, text)
-        store.setStatusMessage("Copied to clipboard")
-    }
-
-    private fun copyText(label: String, text: String) {
-        val clipboard = getSystemService(ClipboardManager::class.java)
-        clipboard?.setPrimaryClip(ClipData.newPlainText(label, text))
+        val copied = runCatching {
+            val clip = ClipData.newPlainText(code.kind.badgeLabel, text)
+            if (code.requiresOwner) {
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean("android.content.extra.IS_SENSITIVE", true)
+                }
+            }
+            requireNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
+        }.isSuccess
+        store.setStatusMessage(if (copied) "Copied to clipboard" else "Could not copy to clipboard")
+        return copied
     }
 
     private fun startCountdown(seconds: Int, onComplete: () -> Unit) {

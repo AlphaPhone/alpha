@@ -188,14 +188,7 @@ class AndroidMapsLocationTracker(
 
     fun isLocationEnabled(): Boolean {
         val lm = locationManager ?: return false
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            runCatching { lm.isLocationEnabled }.getOrDefault(false)
-        } else {
-            runCatching {
-                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
-                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
-            }.getOrDefault(false)
-        }
+        return runCatching { lm.isLocationEnabled }.getOrDefault(false)
     }
 
     @SuppressLint("MissingPermission")

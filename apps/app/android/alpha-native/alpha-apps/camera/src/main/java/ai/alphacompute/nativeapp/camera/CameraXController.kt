@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
-import android.os.Build
 import android.provider.MediaStore
 import android.util.Size
 import androidx.camera.core.Camera
@@ -38,7 +37,6 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.Observer
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.concurrent.Executor
 import java.util.concurrent.ExecutorService
@@ -489,29 +487,18 @@ class CameraXController(
     }
 
     private fun decodeSmallThumbnail(context: Context, uri: Uri): Bitmap? {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val loaded = runCatching {
-                context.contentResolver.loadThumbnail(uri, Size(512, 512), null)
-            }.getOrNull()
-            if (loaded != null) return loaded
-        }
+        val resolver = context.contentResolver
+        runCatching { resolver.loadThumbnail(uri, Size(512, 512), null) }.getOrNull()?.let { return it }
         return runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input ->
-                val bytes = ByteArrayOutputStream().apply { input.copyTo(this) }.toByteArray()
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-                var sample = 1
-                while (maxDim / sample > 512) {
-                    sample *= 2
-                }
-                BitmapFactory.decodeByteArray(
-                    bytes,
-                    0,
-                    bytes.size,
-                    BitmapFactory.Options().apply { inSampleSize = sample },
-                )
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            val maxDim = maxOf(bounds.outWidth, bounds.outHeight)
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = 1
+                while (maxDim / inSampleSize > 512) inSampleSize *= 2
             }
+            resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
         }.getOrNull()
     }
 }

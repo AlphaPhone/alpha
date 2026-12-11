@@ -149,14 +149,18 @@ data class CameraUiState(
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 ) {
+    val canExportPdf: Boolean
+        get() = mode == CameraMode.SCAN && !launchMode.isSecure && scannedPages.isNotEmpty() &&
+            !isSavingPdf && !isCapturingPhoto && !isRecordingVideo && countdownRemainingSec == null
+
     val canSwitchLens: Boolean
-        get() = hasBackCamera && hasFrontCamera && !isRecordingVideo && !isSavingPdf && countdownRemainingSec == null
+        get() = hasBackCamera && hasFrontCamera && !isRecordingVideo && !isSavingPdf && !isCapturingPhoto && countdownRemainingSec == null
 
     val isModeLocked: Boolean
         get() = launchMode == CameraLaunchMode.IMAGE_CAPTURE ||
             launchMode == CameraLaunchMode.VIDEO_CAPTURE ||
             launchMode == CameraLaunchMode.DOCUMENT_SCAN ||
-            isRecordingVideo ||
+            isRecordingVideo || isCapturingPhoto ||
             isSavingPdf ||
             countdownRemainingSec != null
 
@@ -383,7 +387,7 @@ class CameraStore(
 
     fun setLens(lens: CameraLens): Boolean {
         val current = _uiState.value
-        if (current.isRecordingVideo || current.isSavingPdf || current.countdownRemainingSec != null) return false
+        if (current.isRecordingVideo || current.isCapturingPhoto || current.isSavingPdf || current.countdownRemainingSec != null) return false
         if (lens == CameraLens.BACK && !current.hasBackCamera) return false
         if (lens == CameraLens.FRONT && !current.hasFrontCamera) return false
         _uiState.update {
@@ -475,6 +479,7 @@ class CameraStore(
     }
 
     fun removeScannedPage(pageId: String): ScannedDocPage? {
+        if (_uiState.value.isSavingPdf) return null
         var removed: ScannedDocPage? = null
         _uiState.update { state ->
             removed = state.scannedPages.firstOrNull { it.id == pageId }
@@ -485,13 +490,16 @@ class CameraStore(
     }
 
     fun clearScannedPages(): List<ScannedDocPage> {
+        if (_uiState.value.isSavingPdf) return emptyList()
         val previous = _uiState.value.scannedPages
         _uiState.update { it.copy(scannedPages = emptyList(), statusMessage = null) }
         return previous
     }
 
-    fun markPdfSavingStarted() {
-        _uiState.update { it.copy(isSavingPdf = true, errorMessage = null, statusMessage = "Saving PDF...") }
+    fun markPdfSavingStarted(): Boolean {
+        val state = _uiState.value
+        if (!state.canExportPdf) return false
+        return _uiState.compareAndSet(state, state.copy(isSavingPdf = true, errorMessage = null, statusMessage = "Saving PDF..."))
     }
 
     fun markPdfSaved(uriString: String) {
@@ -500,7 +508,7 @@ class CameraStore(
                 isSavingPdf = false,
                 scannedPages = emptyList(),
                 lastSavedPdfUri = uriString,
-                statusMessage = "PDF saved to Downloads/AlphaScans",
+                statusMessage = "PDF saved.",
                 errorMessage = null,
             )
         }
@@ -510,6 +518,7 @@ class CameraStore(
         _uiState.update {
             it.copy(
                 isSavingPdf = false,
+                statusMessage = null,
                 errorMessage = message.ifBlank { "Unable to save PDF" },
             )
         }
@@ -674,7 +683,7 @@ object CameraContextBuilder {
             !state.hasCameraPermission -> "Camera permission required"
             state.isRecordingVideo -> "Recording video ${CameraFormatters.formatRecordingDuration(state.recordingElapsedSec)}"
             state.mode == CameraMode.SCAN -> "Document scan (${state.scannedPages.size} pages, ${state.documentFilter.label})"
-            state.detectedCode != null -> "Detected ${state.detectedCode.kind.badgeLabel}: ${state.detectedCode.title}"
+            state.detectedCode != null -> "Detected ${state.detectedCode.kind.badgeLabel}"
             state.countdownRemainingSec != null -> "Timer countdown ${state.countdownRemainingSec}s"
             else -> "${state.mode.label} mode (${state.lens.label} lens, ${CameraFormatters.formatZoomLabel(state.zoomRatio)})"
         }
@@ -684,7 +693,7 @@ object CameraContextBuilder {
             screen = screen,
             focusedEntityId = state.lastSavedPdfUri ?: state.lastCapturedMedia?.uriString,
             summary = summary,
-            sensitive = state.launchMode.isSecure,
+            sensitive = state.launchMode.isSecure || state.detectedCode?.requiresOwner == true,
             metadata = buildMap {
                 put("mode", state.mode.wireId)
                 put("lens", state.lens.wireId)

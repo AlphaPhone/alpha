@@ -42,7 +42,13 @@ data class DetectedCode(
     val primaryActionLabel: String,
     val wifi: WifiQrConfig? = null,
     val detectedAtMs: Long = 0L,
-)
+) {
+    val requiresOwner: Boolean
+        get() = when (kind) {
+            DetectedCodeKind.WIFI, DetectedCodeKind.SIGNAL_LINK, DetectedCodeKind.TEXT, DetectedCodeKind.BARCODE -> true
+            else -> false
+        }
+}
 
 data class RawDecodedCode(
     val text: String,
@@ -92,8 +98,8 @@ object QrPayloadParser {
                 rawValue = trimmed,
                 format = cleanFormat,
                 kind = DetectedCodeKind.SIGNAL_LINK,
-                title = "Signal device link",
-                subtitle = summarizeDisplay(trimmed),
+                title = "Signal link",
+                subtitle = "Review in Signal",
                 primaryActionLabel = "Open in Signal",
                 detectedAtMs = detectedAtMs,
             )
