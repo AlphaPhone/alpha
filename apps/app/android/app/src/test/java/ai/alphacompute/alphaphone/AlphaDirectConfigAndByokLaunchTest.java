@@ -5,6 +5,7 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.fail;
 
 import ai.alphacompute.alphaphone.ipc.AlphaPlatformBrokerService;
@@ -73,6 +74,53 @@ public final class AlphaDirectConfigAndByokLaunchTest {
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "cloud");
         AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_AI_MODE, "cloud");
         BillingReturn.consumeCheckoutCaller();
+    }
+
+    @Test
+    public void unreadableExistingCredentialsAreNeverReplacedOrErasedByAnotherProvider() throws Exception {
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("provider", "custom")
+            .put("baseUrl", "https://one.example/v1").put("model", "small").put("apiKey", "first"));
+        var file = app.getNoBackupFilesDir().toPath().resolve("direct-config/config.enc");
+        byte[] original = Files.readAllBytes(file);
+        SecretKey previous = testKey;
+        testKey = new SecretKeySpec(new byte[32], "AES");
+        try {
+            assertThrows(GeneralSecurityException.class, () -> AlphaDirectConfigStore.saveVoice(app,
+                new JSONObject().put("provider", "cartesia").put("apiKey", "other")));
+            assertThrows(GeneralSecurityException.class, () -> AlphaDirectConfigStore.clearVoice(app));
+            org.junit.Assert.assertArrayEquals(original, Files.readAllBytes(file));
+        } finally {
+            testKey = previous;
+        }
+        assertEquals("first", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+    }
+
+    @Test
+    public void implicitKeyReuseRequiresAnUnchangedProviderAndEndpoint() throws Exception {
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("provider", "custom")
+            .put("baseUrl", "https://one.example/v1").put("model", "small").put("apiKey", "first"));
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("baseUrl", "https://one.example/v1/").put("model", "large"));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveLlm(app,
+            new JSONObject().put("baseUrl", "https://two.example/v1").put("apiKey", "")));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveLlm(app,
+            new JSONObject().put("enabled", false).put("baseUrl", "https://one.example/v2")));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveLlm(app,
+            new JSONObject().put("provider", "openai")));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveLlm(app,
+            new JSONObject().put("provider", "openai").put("apiKey", "second")));
+        assertEquals("first", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+        AlphaDirectConfigStore.saveLlm(app, new JSONObject().put("baseUrl", "https://two.example/v1").put("apiKey", "second"));
+        assertEquals("second", AlphaDirectConfigStore.loadActiveLlm(app).apiKey());
+
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("provider", "cartesia").put("apiKey", "voice-one"));
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("voiceId", "new-voice"));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveVoice(app,
+            new JSONObject().put("provider", "elevenlabs")));
+        assertThrows(IllegalArgumentException.class, () -> AlphaDirectConfigStore.saveVoice(app,
+            new JSONObject().put("provider", "unsupported").put("apiKey", "voice-two")));
+        assertEquals("voice-one", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
+        AlphaDirectConfigStore.saveVoice(app, new JSONObject().put("provider", "elevenlabs").put("apiKey", "voice-two"));
+        assertEquals("voice-two", AlphaDirectConfigStore.loadActiveVoice(app).apiKey());
     }
 
     @Test

@@ -7,6 +7,8 @@ import ai.alphacompute.os.settings.vault.VaultCipher
 import android.content.Context
 import java.io.File
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.nio.charset.StandardCharsets
 import java.security.GeneralSecurityException
 
@@ -76,7 +78,6 @@ class AlphaByokKeyStore(
     private val cipher: VaultCipher,
     private val aad: ByteArray = AlphaByokContract.AAD.toByteArray(StandardCharsets.UTF_8),
 ) : ByokKeyStore {
-    private val lock = Any()
 
     override fun hasStoredFile(): Boolean = synchronized(lock) {
         storeFile.exists() && storeFile.length() > 0L
@@ -84,7 +85,7 @@ class AlphaByokKeyStore(
 
     @Throws(GeneralSecurityException::class, IOException::class)
     override fun load(): ByokStoredConfig = synchronized(lock) {
-        if (!storeFile.exists() || storeFile.length() == 0L) {
+        if (!storeFile.exists()) {
             return ByokStoredConfig()
         }
         val envelope = storeFile.readBytes()
@@ -100,7 +101,7 @@ class AlphaByokKeyStore(
         require(credentials.baseUrl.isNotBlank()) { "HTTPS base URL is required." }
         require(credentials.model.isNotBlank()) { "Model name is required." }
         require(credentials.apiKey.isNotBlank()) { "API key is required." }
-        val current = runCatching { load() }.getOrDefault(ByokStoredConfig())
+        val current = load()
         val updated = current.copy(llm = credentials)
         persistLocked(updated)
         updated
@@ -108,7 +109,7 @@ class AlphaByokKeyStore(
 
     @Throws(GeneralSecurityException::class, IOException::class)
     override fun clearLlm(): ByokStoredConfig = synchronized(lock) {
-        val current = runCatching { load() }.getOrDefault(ByokStoredConfig())
+        val current = load()
         val updated = current.copy(llm = null)
         if (!updated.hasAnyKey) {
             clearAll()
@@ -122,7 +123,7 @@ class AlphaByokKeyStore(
     override fun saveVoice(credentials: ByokVoiceCredentials): ByokStoredConfig = synchronized(lock) {
         require(credentials.providerId.isNotBlank()) { "Voice provider is required." }
         require(credentials.apiKey.isNotBlank()) { "Voice API key is required." }
-        val current = runCatching { load() }.getOrDefault(ByokStoredConfig())
+        val current = load()
         val updated = current.copy(voice = credentials)
         persistLocked(updated)
         updated
@@ -130,7 +131,7 @@ class AlphaByokKeyStore(
 
     @Throws(GeneralSecurityException::class, IOException::class)
     override fun clearVoice(): ByokStoredConfig = synchronized(lock) {
-        val current = runCatching { load() }.getOrDefault(ByokStoredConfig())
+        val current = load()
         val updated = current.copy(voice = null)
         if (!updated.hasAnyKey) {
             clearAll()
@@ -142,9 +143,8 @@ class AlphaByokKeyStore(
 
     @Throws(IOException::class)
     override fun clearAll() = synchronized(lock) {
-        if (storeFile.exists()) {
-            storeFile.delete()
-        }
+        Files.deleteIfExists(storeFile.toPath())
+        Unit
     }
 
     private fun persistLocked(config: ByokStoredConfig) {
@@ -160,17 +160,16 @@ class AlphaByokKeyStore(
             plaintext.fill(0)
         }
         val tempFile = File(storeFile.parentFile ?: File("."), "${storeFile.name}.tmp")
-        tempFile.writeBytes(envelope)
-        restrictOwnerOnly(tempFile)
-        if (storeFile.exists() && !storeFile.delete()) {
+        try {
+            tempFile.outputStream().use { stream ->
+                stream.write(envelope)
+                stream.fd.sync()
+            }
+            restrictOwnerOnly(tempFile)
+            Files.move(tempFile.toPath(), storeFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+        } finally {
             tempFile.delete()
-            throw IOException("Unable to replace encrypted BYOK key store.")
         }
-        if (!tempFile.renameTo(storeFile)) {
-            storeFile.writeBytes(envelope)
-            tempFile.delete()
-        }
-        restrictOwnerOnly(storeFile)
     }
 
     private fun restrictOwnerOnly(file: File) {
@@ -183,6 +182,8 @@ class AlphaByokKeyStore(
     }
 
     companion object {
+        private val lock = Any()
+
         fun forAndroid(context: Context): AlphaByokKeyStore {
             val dir = File(context.applicationContext.noBackupFilesDir, AlphaByokContract.DIRECTORY)
             val file = File(dir, AlphaByokContract.FILE_NAME)
@@ -237,7 +238,8 @@ class AlphaByokKeyStore(
         }
 
         internal fun parseConfigJson(raw: String): ByokStoredConfig {
-            val root = SettingsJson.parseObject(raw) ?: return ByokStoredConfig()
+            val root = SettingsJson.parseObject(raw) ?: throw IOException("Invalid provider key store")
+            if (root.long("schemaVersion") != 1L) throw IOException("Unsupported provider key store")
             val llmObj = root.obj("llm")
             val llm = if (llmObj != null) {
                 val providerId = llmObj.str("providerId")?.trim().orEmpty()
@@ -277,6 +279,9 @@ class AlphaByokKeyStore(
                 }
             } else {
                 null
+            }
+            if ((llmObj != null && llm == null) || (voiceObj != null && voice == null) || (llm == null && voice == null)) {
+                throw IOException("Incomplete provider key store")
             }
             return ByokStoredConfig(llm = llm, voice = voice)
         }

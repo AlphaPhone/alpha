@@ -115,11 +115,7 @@ public final class AlphaDirectConfigStore {
         long updatedAtMs
     ) {
         public boolean isUsable() {
-            String normalized = trimToEmpty(provider);
-            return enabled
-                && !normalized.isEmpty()
-                && !"auto".equals(normalized)
-                && isValidApiKey(apiKey);
+            return enabled && providerEnvKeyName() != null && isValidApiKey(apiKey);
         }
 
         public String maskedKey() {
@@ -193,7 +189,7 @@ public final class AlphaDirectConfigStore {
         if (context == null) throw new IllegalArgumentException("Context is required");
         JSONObject args = options == null ? new JSONObject() : options;
         synchronized (LOCK) {
-            StoredBundle current = loadBundleLocked(context);
+            StoredBundle current = readForUpdateLocked(context);
             if (args.optBoolean("clearKey", false)) {
                 persistBundleLocked(context, new StoredBundle(null, current.voice()));
                 return emptyLlmJson();
@@ -208,11 +204,18 @@ public final class AlphaDirectConfigStore {
                 ? args.optString("baseUrl", "")
                 : (previous == null ? "" : previous.baseUrl());
             String cleanBaseUrl = normalizeHttpsBaseUrl(rawBaseUrl);
+            if (previous != null && !previous.provider().equals(provider) && !args.has("baseUrl")) {
+                throw new IllegalArgumentException("Enter the HTTPS endpoint for the new provider.");
+            }
             String model = normalizeField(
                 args.has("model") ? args.optString("model", "") : (previous == null ? "" : previous.model()),
                 MAX_FIELD_LENGTH
             );
             String incomingKey = args.has("apiKey") ? trimToEmpty(args.optString("apiKey", "")) : "";
+            if (incomingKey.isEmpty() && previous != null && !previous.apiKey().isEmpty()
+                && (!previous.provider().equals(provider) || !previous.baseUrl().equals(cleanBaseUrl))) {
+                throw new IllegalArgumentException("Enter an API key for the new provider and endpoint.");
+            }
             String resolvedKey = !incomingKey.isEmpty()
                 ? incomingKey
                 : (previous == null ? "" : trimToEmpty(previous.apiKey()));
@@ -250,7 +253,7 @@ public final class AlphaDirectConfigStore {
     public static JSONObject clearLlm(Context context) throws IOException, GeneralSecurityException, JSONException {
         if (context == null) return emptyLlmJson();
         synchronized (LOCK) {
-            StoredBundle current = loadBundleLocked(context);
+            StoredBundle current = readForUpdateLocked(context);
             persistBundleLocked(context, new StoredBundle(null, current.voice()));
             return emptyLlmJson();
         }
@@ -280,7 +283,7 @@ public final class AlphaDirectConfigStore {
         if (context == null) throw new IllegalArgumentException("Context is required");
         JSONObject args = options == null ? new JSONObject() : options;
         synchronized (LOCK) {
-            StoredBundle current = loadBundleLocked(context);
+            StoredBundle current = readForUpdateLocked(context);
             VoiceConfig previous = current.voice();
             boolean clearKey = args.optBoolean("clearKey", false);
             boolean enabled = args.optBoolean("enabled", !clearKey);
@@ -309,6 +312,10 @@ public final class AlphaDirectConfigStore {
                 MAX_FIELD_LENGTH
             );
             String incomingKey = args.has("apiKey") ? trimToEmpty(args.optString("apiKey", "")) : "";
+            if (incomingKey.isEmpty() && previous != null && !previous.apiKey().isEmpty()
+                && !previous.provider().equals(provider)) {
+                throw new IllegalArgumentException("Enter an API key for the new voice provider.");
+            }
             String resolvedKey = !incomingKey.isEmpty()
                 ? incomingKey
                 : (previous == null ? "" : trimToEmpty(previous.apiKey()));
@@ -333,6 +340,9 @@ public final class AlphaDirectConfigStore {
                 resolvedKey,
                 System.currentTimeMillis()
             );
+            if (enabled && updated.providerEnvKeyName() == null) {
+                throw new IllegalArgumentException("Unsupported voice provider.");
+            }
             persistBundleLocked(context, new StoredBundle(current.llm(), updated));
             return updated.toSafeJson();
         }
@@ -342,7 +352,7 @@ public final class AlphaDirectConfigStore {
     public static JSONObject clearVoice(Context context) throws IOException, GeneralSecurityException, JSONException {
         if (context == null) return emptyVoiceJson("auto");
         synchronized (LOCK) {
-            StoredBundle current = loadBundleLocked(context);
+            StoredBundle current = readForUpdateLocked(context);
             persistBundleLocked(context, new StoredBundle(current.llm(), null));
             return emptyVoiceJson("auto");
         }
@@ -446,18 +456,29 @@ public final class AlphaDirectConfigStore {
             return cachedBundle;
         }
         try {
-            byte[] encrypted = Files.readAllBytes(file.toPath());
-            byte[] plaintext = cipherBackend.decrypt(encrypted);
-            JSONObject root = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
-            Arrays.fill(plaintext, (byte) 0);
-            StoredBundle bundle = new StoredBundle(parseLlm(root.optJSONObject("llm")), parseVoice(root.optJSONObject("voice")));
-            cachedPath = path;
-            cachedLastModified = lastMod;
-            cachedBundle = bundle;
-            return bundle;
+            return readForUpdateLocked(context);
         } catch (IOException | GeneralSecurityException | JSONException | RuntimeException unreadable) {
             clearCacheLocked();
             return new StoredBundle(null, null);
+        }
+    }
+
+    /** A failed read may hide a configured provider. Never replace it with an empty bundle. */
+    private static StoredBundle readForUpdateLocked(Context context)
+        throws IOException, GeneralSecurityException, JSONException {
+        File file = storeFile(context);
+        clearCacheLocked();
+        if (Files.notExists(file.toPath())) return new StoredBundle(null, null);
+        byte[] plaintext = cipherBackend.decrypt(Files.readAllBytes(file.toPath()));
+        try {
+            JSONObject root = new JSONObject(new String(plaintext, StandardCharsets.UTF_8));
+            StoredBundle bundle = new StoredBundle(parseLlm(root.optJSONObject("llm")), parseVoice(root.optJSONObject("voice")));
+            cachedPath = file.getAbsolutePath();
+            cachedLastModified = file.lastModified();
+            cachedBundle = bundle;
+            return bundle;
+        } finally {
+            Arrays.fill(plaintext, (byte) 0);
         }
     }
 
