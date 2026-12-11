@@ -35,6 +35,7 @@ class SignalAppTest {
         var proposalPending = false
         var proposalApproved = false
         var wipedOnSignOut = false
+        var onSignOut: () -> Unit = {}
         val recordedTimeouts = mutableListOf<Pair<String, Long>>()
 
         override val isConnected: Boolean = true
@@ -101,6 +102,7 @@ class SignalAppTest {
                     )
                 }
                 "/api/signal/account/sign-out" -> {
+                    onSignOut()
                     state = "disconnected"
                     provisioningUri = null
                     wipedOnSignOut = body?.boolOrNull("wipe") == true
@@ -356,6 +358,17 @@ class SignalAppTest {
         assertEquals("Status update", store.uiState.value.composerText)
         assertTrue(probe.sentMessages.isEmpty())
         assertEquals(true to null, replies.single())
+
+        val staleMessage = offer().targets.single { it.label == SIGNAL_MESSAGE_FIELD_LABEL }
+        store.setUnlinkConfirmOpen(true)
+        assertNull(actions.offer(assistant, frame()))
+        var withheldWhileUnlinking = false
+        probe.onSignOut = { withheldWhileUnlinking = actions.offer(assistant, frame()) == null }
+        assertTrue(store.unlinkDevice())
+        assertTrue(withheldWhileUnlinking)
+        assertNull(actions.offer(assistant, frame()))
+        assertEquals(false, actions.perform(assistant, frame(), staleMessage.id, ScreenInput.Fill("stale")))
+        assertTrue(store.uiState.value.composerText.isEmpty())
     }
 
     @Test

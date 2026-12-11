@@ -271,7 +271,12 @@ class SlackAppTest {
         assertTrue(actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("design")) == true)
         assertEquals("design", store.uiState.value.searchQuery)
         assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), searchId, ScreenInput.Fill("stale")))
+        val beforeRail = requireNotNull(offer()).targets.single { it.label == SLACK_SEARCH_LABEL }
+        store.setWorkspaceSwitcherOpen(true)
+        assertEquals(false, actions.perform(assistant, frameCache.frame(store.uiState.value), beforeRail.id, ScreenInput.Fill("stale")))
+        assertEquals("design", store.uiState.value.searchQuery)
         assertEquals(true, act("Clear search"))
+        store.setWorkspaceSwitcherOpen(false)
         assertEquals(true, act("Channels"))
         assertEquals(SlackSection.CHANNELS, store.uiState.value.section)
         assertEquals(true, act("More Slack options"))
