@@ -114,6 +114,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                                 Manifest.permission.READ_SMS,
                                 Manifest.permission.SEND_SMS,
                                 Manifest.permission.READ_CONTACTS,
+                                Manifest.permission.POST_NOTIFICATIONS,
                             ),
                         )
                     },
@@ -175,6 +176,7 @@ class MessagesActivity : ScreenActionActivity<MessagesScreenFrame>() {
                 true,
                 smsContentObserver,
             )
+            contentResolver.registerContentObserver(Telephony.Mms.CONTENT_URI, true, smsContentObserver)
             smsObserverRegistered = true
         }
     }

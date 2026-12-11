@@ -1,0 +1,62 @@
+package ai.alphacompute.nativeapp.messages
+
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.provider.Telephony
+
+/** A part acknowledgement belongs to a specific outbox row and creation time. */
+internal data class SmsSendReceipt(val rowId: Long, val createdMs: Long, val partCount: Int) {
+    fun callbacks(context: Context): ArrayList<PendingIntent> = (0 until partCount).mapTo(ArrayList()) { index ->
+        val intent = Intent(context, SmsPartSentReceiver::class.java).apply {
+            data = Uri.parse("alpha-sms://sent/$rowId/$createdMs/$partCount/$index")
+        }
+        PendingIntent.getBroadcast(context, index, intent, PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE)
+    }
+
+    fun nextType(reported: Set<Int>, success: Boolean): Int = when {
+        !success -> SmsProviderMappers.MESSAGE_TYPE_FAILED
+        partCount > 0 && reported.size == partCount && reported.all { it in 0 until partCount } ->
+            SmsProviderMappers.MESSAGE_TYPE_SENT
+        else -> SmsProviderMappers.MESSAGE_TYPE_OUTBOX
+    }
+
+    fun record(context: Context, index: Int, success: Boolean) {
+        if (index !in 0 until partCount || !isDefaultSmsApp(context)) return
+        val prefs = context.getSharedPreferences("sms_parts", Context.MODE_PRIVATE)
+        val key = "$rowId:$createdMs"
+        val reported = prefs.getStringSet(key, emptySet()).orEmpty() + index.toString()
+        val type = nextType(reported.mapNotNullTo(mutableSetOf(), String::toIntOrNull), success)
+        if (type == SmsProviderMappers.MESSAGE_TYPE_OUTBOX) {
+            prefs.edit().putStringSet(key, reported).apply()
+            return
+        }
+        val updated = runCatching {
+            context.contentResolver.update(
+                Telephony.Sms.CONTENT_URI,
+                ContentValues().apply { put(Telephony.Sms.TYPE, type) },
+                "${Telephony.Sms._ID}=? AND ${Telephony.Sms.DATE}=? AND ${Telephony.Sms.TYPE}=?",
+                arrayOf(rowId.toString(), createdMs.toString(), SmsProviderMappers.MESSAGE_TYPE_OUTBOX.toString()),
+            )
+        }.getOrNull() ?: return
+        prefs.edit().remove(key).apply()
+        if (updated > 0) SmsStoreChangeBus.notifyChanged()
+    }
+}
+
+class SmsPartSentReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val uri = intent.data ?: return
+        if (uri.scheme != "alpha-sms" || uri.host != "sent" || uri.pathSegments.size != 4) return
+        val (id, timestamp, parts, index) = uri.pathSegments
+        SmsSendReceipt(
+            id.toLongOrNull() ?: return,
+            timestamp.toLongOrNull() ?: return,
+            parts.toIntOrNull() ?: return,
+        ).record(context, index.toIntOrNull() ?: return, resultCode == Activity.RESULT_OK)
+    }
+}

@@ -287,6 +287,63 @@ class InboxLogicTest {
         assertTrue(cache.loadFolderMessages("b", MailFolder.INBOX).isEmpty())
     }
 
+    // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"
+    @Test
+    fun changingGrantsRetiresDraftDownloadsAndOptimisticRemovals() = runTest {
+        val wait = CompletableDeferred<Unit>()
+        val sink = object : InboxAttachmentSink {
+            override suspend fun saveToDownloads(fileName: String, mimeType: String, bytes: ByteArray): AttachmentSaveResult =
+                error("A stale download must not be written")
+        }
+        val probe = FakeCloudProbe { frame ->
+            val grant = frame.queryParams["grantId"]
+            val body = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS ->
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.manage","google.gmail.drafts"]},
+                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.manage","google.gmail.drafts"]}]"""
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> """{"messages":[{"id":"$grant","subject":"$grant"}]}"""
+                AlphaCloudBrokerContract.PATH_GMAIL_DRAFTS -> """{"drafts":[{"draftId":"d-$grant","messageId":"m-$grant"}]}"""
+                AlphaCloudBrokerContract.PATH_GMAIL_DRAFT -> {
+                    wait.await()
+                    """{"id":"d-a","providerDigest":"a","content":{"bodyText":"private"}}"""
+                }
+                AlphaCloudBrokerContract.PATH_GMAIL_ATTACHMENT -> {
+                    wait.await()
+                    """{"partId":"p","size":4,"dataBase64":"dGVzdA=="}"""
+                }
+                AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> {
+                    wait.await()
+                    val id = Regex(""""requestId":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
+                    """{"receipt":{"requestId":"$id","kind":"archive","reviewDigest":"digest","state":"prepared"}}"""
+                }
+                else -> error("Unexpected dispatch: ${frame.path}")
+            }
+            CloudResponseFrame(frame.callId, 200, body)
+        }
+        val store = InboxStore(InboxCloudClient(probe), InMemoryInboxCachePersistence(), attachmentSink = sink)
+        assertTrue(store.refreshAll())
+        val download = async(start = CoroutineStart.UNDISPATCHED) {
+            store.downloadAttachment("a", MailAttachment("p", "a.txt", "text/plain", 4))
+        }
+        val archive = async(start = CoroutineStart.UNDISPATCHED) { store.archiveMessage("a") }
+        assertTrue(store.uiState.value.messages.isEmpty())
+        store.selectAccount("b")
+        store.selectAccount("a")
+        store.selectFolder(MailFolder.DRAFTS)
+        val draft = async(start = CoroutineStart.UNDISPATCHED) { store.openMessage("m-a") }
+        assertTrue(store.uiState.value.isOperating)
+        store.selectAccount("b")
+        wait.complete(Unit)
+        assertFalse(download.await())
+        assertFalse(archive.await())
+        assertFalse(draft.await())
+        assertFalse(store.uiState.value.isOperating)
+        assertNull(store.uiState.value.pendingUndo)
+        assertNull(store.uiState.value.composeDraft)
+        assertNull(store.uiState.value.downloadingAttachmentKey)
+        assertEquals("m-b", store.uiState.value.messages.single().id)
+    }
+
     @Test
     fun offlineCacheLoadsPreviouslyFetchedMailAndBodiesWhenBrokerAbsent() = runTest {
         val cache = InMemoryInboxCachePersistence()

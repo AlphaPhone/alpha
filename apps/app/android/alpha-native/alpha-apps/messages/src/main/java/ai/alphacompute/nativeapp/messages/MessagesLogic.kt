@@ -309,26 +309,21 @@ class MessagesStore(
      */
     fun refreshFromSystemTelephony() {
         val perms = smsProvider.permissionsSnapshot()
-        val sysThreads = if (perms.readSms) smsProvider.readSystemThreads().orEmpty() else null
+        val sysThreads = if (perms.readSms) smsProvider.readSystemThreads() else null
+        if (perms.readSms && sysThreads == null) return
         _uiState.update { state ->
             if (sysThreads == null) {
-                state.copy(
+                val systemOpen = state.activeThreadId?.startsWith("sys-thread-") == true
+                val safe = if (systemOpen) state.enterThread(null) else state
+                safe.copy(
                     permissions = perms,
+                    threads = state.threads.filterNot { it.id.startsWith("sys-thread-") },
                     dataSource = MessagesDataSource.PERMISSION_REQUIRED,
                 )
             } else {
                 val activeLocal = state.activeThread?.takeIf { it.id.startsWith("msg-") }
                 val matchedSys = activeLocal?.let { local ->
-                    val localDigits = local.phoneNumber.filter(Char::isDigit)
-                    sysThreads.firstOrNull { sys ->
-                        val sysDigits = sys.phoneNumber.filter(Char::isDigit)
-                        when {
-                            localDigits.length >= 7 && sysDigits.length >= 7 ->
-                                sysDigits.endsWith(localDigits.takeLast(7))
-                            localDigits.length in 3..6 -> sysDigits == localDigits
-                            else -> false
-                        }
-                    }
+                    sysThreads.firstOrNull { sys -> SmsSendGate.sameRecipient(local.phoneNumber, sys.phoneNumber) }
                 }
                 val mergedThreads = if (activeLocal != null && matchedSys == null) {
                     listOf(activeLocal) + sysThreads
@@ -368,10 +363,11 @@ class MessagesStore(
     }
 
     fun openThread(threadId: String) {
-        smsProvider.markThreadRead(threadId)
+        if (uiState.value.threads.none { it.id == threadId }) return
+        val marked = !threadId.startsWith("sys-thread-") || smsProvider.markThreadRead(threadId)
         _uiState.update { state ->
             val updated = state.threads.map { thread ->
-                if (thread.id == threadId) thread.copy(unreadCount = 0) else thread
+                if (marked && thread.id == threadId) thread.copy(unreadCount = 0) else thread
             }
             state.enterThread(threadId).copy(threads = updated)
         }
@@ -580,33 +576,26 @@ class MessagesStore(
             body = body,
             userInitiatedTap = true,
         )
-        if (outcome == SmsDispatchOutcome.BLOCKED_SAFETY_GATE) {
-            _uiState.update { state ->
-                state.copy(
-                    composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
-                    attachmentVisit = null,
-                    lastSendError = "Enter a valid phone number to send a text message.",
-                )
+        val delivery = when (outcome) {
+            SmsDispatchOutcome.SUBMITTED_TO_CARRIER -> "Awaiting confirmation · SMS"
+            SmsDispatchOutcome.SENT_VIA_CARRIER -> "Sent · SMS"
+            else -> {
+                val reason = when (outcome) {
+                    SmsDispatchOutcome.BLOCKED_NO_PERMISSION -> "Allow SMS access to send this message."
+                    SmsDispatchOutcome.BLOCKED_SAFETY_GATE -> "Enter a valid phone number to send a text message."
+                    else -> "Message could not be sent via carrier. Check signal or SIM and try again."
+                }
+                _uiState.update { state ->
+                    state.copy(
+                        composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
+                        attachmentVisit = null,
+                        lastSendError = reason,
+                    )
+                }
+                return outcome
             }
-            return outcome
         }
-        if (outcome == SmsDispatchOutcome.FAILED_CARRIER_ERROR) {
-            _uiState.update { state ->
-                state.copy(
-                    composerText = if (explicitBody != null && state.composerText.isBlank()) body else state.composerText,
-                    attachmentVisit = null,
-                    lastSendError = "Message could not be sent via carrier. Check signal or SIM and try again.",
-                )
-            }
-            return outcome
-        }
-
         epochClock += 60L
-        val delivery = when {
-            outcome == SmsDispatchOutcome.SENT_VIA_CARRIER -> "Sent - SMS"
-            thread.transport == MessageTransportKind.RCS -> "Delivered - RCS"
-            else -> "Saved locally"
-        }
         val bubble = MessageBubble(
             id = "out-${++messageCounter}",
             fromMe = true,
@@ -661,13 +650,8 @@ class MessagesStore(
         val cleanName = resolvedName.ifEmpty { cleanPhone }
         if (cleanName.isEmpty()) return
 
-        val cleanDigits = cleanPhone.filter(Char::isDigit)
         val existing = _uiState.value.threads.firstOrNull { thread ->
-            val threadDigits = thread.phoneNumber.filter(Char::isDigit)
-            thread.senderName.equals(cleanName, ignoreCase = true) ||
-                (cleanDigits.length >= 7 && threadDigits.length >= 7 &&
-                    threadDigits.endsWith(cleanDigits.takeLast(7))) ||
-                (cleanDigits.length in 3..6 && threadDigits == cleanDigits)
+            SmsSendGate.sameRecipient(cleanPhone, thread.phoneNumber)
         }
         if (existing != null) {
             openThread(existing.id)

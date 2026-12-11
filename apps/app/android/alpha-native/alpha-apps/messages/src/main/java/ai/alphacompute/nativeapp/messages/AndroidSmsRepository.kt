@@ -1,6 +1,10 @@
 package ai.alphacompute.nativeapp.messages
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.app.role.RoleManager
 import android.content.BroadcastReceiver
@@ -14,6 +18,7 @@ import android.os.IBinder
 import android.provider.ContactsContract
 import android.provider.Telephony
 import android.telephony.SmsManager
+import android.telephony.SubscriptionManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -52,7 +57,8 @@ enum class SmsSendGateDecision {
 
 enum class SmsDispatchOutcome {
     SENT_VIA_CARRIER,
-    SAVED_LOCAL_ONLY,
+    SUBMITTED_TO_CARRIER,
+    BLOCKED_NO_PERMISSION,
     FAILED_CARRIER_ERROR,
     BLOCKED_SAFETY_GATE,
 }
@@ -62,6 +68,16 @@ enum class SmsDispatchOutcome {
  * and ONLY fires on an explicit user tap with `SEND_SMS` granted and valid recipient/body.
  */
 object SmsSendGate {
+    private val phone = Regex("[+]?[0-9]{3,15}")
+    fun destination(raw: String): String? =
+        raw.filterNot { it.isWhitespace() || it in "().-" }.takeIf(phone::matches)
+
+    fun sameRecipient(first: String, second: String): Boolean {
+        val a = destination(first) ?: return false
+        val b = destination(second) ?: return false
+        return a == b
+    }
+
     fun evaluate(
         userInitiatedTap: Boolean,
         hasSendSmsPermission: Boolean,
@@ -69,8 +85,7 @@ object SmsSendGate {
         body: String,
     ): SmsSendGateDecision {
         if (!userInitiatedTap) return SmsSendGateDecision.BLOCKED_NON_USER_INITIATED
-        val dialable = destinationAddress.filter { it.isDigit() || it == '+' }
-        if (dialable.length < 3 || body.trim().isEmpty()) {
+        if (destination(destinationAddress) == null || body.isBlank()) {
             return SmsSendGateDecision.BLOCKED_INVALID_INPUT
         }
         if (!hasSendSmsPermission) return SmsSendGateDecision.BLOCKED_NO_PERMISSION
@@ -86,6 +101,8 @@ object SmsProviderMappers {
     const val MESSAGE_TYPE_INBOX = 1
     const val MESSAGE_TYPE_SENT = 2
     const val MESSAGE_TYPE_OUTBOX = 4
+    const val MESSAGE_TYPE_FAILED = 5
+    const val MESSAGE_TYPE_QUEUED = 6
 
     fun groupRowsIntoThreads(
         rows: List<RawSmsRow>,
@@ -99,7 +116,7 @@ object SmsProviderMappers {
         val dateFmt = SimpleDateFormat("MMM d", Locale.US)
 
         return rows
-            .filter { it.address.isNotBlank() || it.body.isNotBlank() }
+            .filter { it.type != 3 && (it.address.isNotBlank() || it.body.isNotBlank()) }
             .groupBy { it.threadId.ifBlank { it.address.trim() } }
             .map { (threadId, threadRows) ->
                 val ordered = threadRows.sortedBy { it.dateEpochMs }
@@ -108,7 +125,7 @@ object SmsProviderMappers {
                 val displayName = resolveContactName(address)?.takeIf { it.isNotBlank() } ?: address
                 val unreadCount = ordered.count { it.type == MESSAGE_TYPE_INBOX && !it.read }
                 val bubbles = ordered.map { row ->
-                    val fromMe = row.type == MESSAGE_TYPE_SENT || row.type == MESSAGE_TYPE_OUTBOX
+                    val fromMe = row.type != MESSAGE_TYPE_INBOX
                     val dateGroup = when {
                         row.dateEpochMs >= todayStart -> "Today"
                         row.dateEpochMs >= yesterdayStart -> "Yesterday"
@@ -120,7 +137,12 @@ object SmsProviderMappers {
                         body = row.body,
                         timeLabel = timeFmt.format(Date(row.dateEpochMs)),
                         dateGroup = dateGroup,
-                        deliveryLabel = if (fromMe) "Sent · SMS" else null,
+                        deliveryLabel = when (row.type) {
+                            MESSAGE_TYPE_SENT -> "Sent · SMS"
+                            MESSAGE_TYPE_FAILED -> "Sending failed · SMS"
+                            MESSAGE_TYPE_OUTBOX, MESSAGE_TYPE_QUEUED -> "Awaiting confirmation · SMS"
+                            else -> null
+                        },
                         timestampEpochMs = row.dateEpochMs,
                     )
                 }
@@ -178,7 +200,7 @@ class NoOpSmsSystemProvider : SmsSystemProvider {
         body: String,
         userInitiatedTap: Boolean,
     ): SmsDispatchOutcome {
-        return if (userInitiatedTap) SmsDispatchOutcome.SAVED_LOCAL_ONLY else SmsDispatchOutcome.BLOCKED_SAFETY_GATE
+        return if (userInitiatedTap) SmsDispatchOutcome.BLOCKED_NO_PERMISSION else SmsDispatchOutcome.BLOCKED_SAFETY_GATE
     }
 }
 
@@ -219,9 +241,9 @@ object SmsPersistencePlanner {
         body: String,
         nowEpochMs: Long,
     ): SmsPersistenceRecord? {
-        val dialable = destinationAddress.filter { it.isDigit() || it == '+' }
+        val dialable = SmsSendGate.destination(destinationAddress) ?: return null
         val trimmedBody = body.trim()
-        if (dialable.length < 3 || trimmedBody.isEmpty()) return null
+        if (trimmedBody.isEmpty()) return null
         return SmsPersistenceRecord(
             address = dialable,
             body = trimmedBody,
@@ -323,12 +345,14 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
                     )
                 }
             }
-        }
+        }.getOrElse { return null }
+        rows += runCatching { MmsInbox.notices(appContext) }.getOrDefault(emptyList())
         val nameCache = HashMap<String, String?>()
         return SmsProviderMappers.groupRowsIntoThreads(
             rows = rows,
             resolveContactName = { address ->
-                nameCache.getOrPut(address) { resolveContactName(address) }
+                if (address !in nameCache) nameCache[address] = resolveContactName(address)
+                nameCache[address]
             },
             nowEpochMs = System.currentTimeMillis(),
         )
@@ -350,49 +374,36 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
             SmsSendGateDecision.BLOCKED_INVALID_INPUT,
             -> SmsDispatchOutcome.BLOCKED_SAFETY_GATE
 
-            SmsSendGateDecision.BLOCKED_NO_PERMISSION -> SmsDispatchOutcome.SAVED_LOCAL_ONLY
+            SmsSendGateDecision.BLOCKED_NO_PERMISSION -> SmsDispatchOutcome.BLOCKED_NO_PERMISSION
 
             SmsSendGateDecision.ALLOW_CARRIER_SEND -> {
-                val dialable = destinationAddress.filter { it.isDigit() || it == '+' }
-                val trimmedBody = body.trim()
-                val dispatched = runCatching {
-                    val manager = resolveSmsManager() ?: return@runCatching false
-                    val parts = manager.divideMessage(trimmedBody)
+                val dialable = SmsSendGate.destination(destinationAddress) ?: return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
+                val manager = resolveSmsManager() ?: return SmsDispatchOutcome.FAILED_CARRIER_ERROR
+                val text = body.trim()
+                val parts = runCatching { manager.divideMessage(text) }.getOrNull()
+                    ?.takeIf { it.isNotEmpty() } ?: return SmsDispatchOutcome.FAILED_CARRIER_ERROR
+                val record = SmsPersistencePlanner.buildSentRecord(dialable, text, System.currentTimeMillis())
+                    ?.copy(type = SmsProviderMappers.MESSAGE_TYPE_OUTBOX) ?: return SmsDispatchOutcome.BLOCKED_SAFETY_GATE
+                val receipt = if (isDefaultSmsApp(appContext)) {
+                    val uri = runCatching {
+                        appContext.contentResolver.insert(Telephony.Sms.Outbox.CONTENT_URI, record.toContentValues())
+                    }.getOrNull() ?: return SmsDispatchOutcome.FAILED_CARRIER_ERROR
+                    val id = uri.lastPathSegment?.toLongOrNull() ?: return SmsDispatchOutcome.FAILED_CARRIER_ERROR
+                    SmsSendReceipt(id, record.dateEpochMs, parts.size)
+                } else null
+                try {
+                    val callbacks = receipt?.callbacks(appContext)
                     if (parts.size > 1) {
-                        manager.sendMultipartTextMessage(dialable, null, parts, null, null)
+                        manager.sendMultipartTextMessage(dialable, null, parts, callbacks, null)
                     } else {
-                        manager.sendTextMessage(dialable, null, trimmedBody, null, null)
+                        manager.sendTextMessage(dialable, null, text, callbacks?.single(), null)
                     }
-                    true
-                }.onFailure { err ->
-                    Log.w(SMS_REPO_LOG_TAG, "Carrier SMS dispatch failed", err)
-                }.getOrDefault(false)
-                if (dispatched) {
-                    persistSentSmsIfDefaultApp(dialable, trimmedBody)
-                    SmsDispatchOutcome.SENT_VIA_CARRIER
-                } else {
+                    SmsDispatchOutcome.SUBMITTED_TO_CARRIER
+                } catch (_: RuntimeException) {
+                    receipt?.record(appContext, 0, false)
                     SmsDispatchOutcome.FAILED_CARRIER_ERROR
                 }
             }
-        }
-    }
-
-    private fun persistSentSmsIfDefaultApp(address: String, body: String) {
-        if (!isDefaultSmsApp(appContext)) return
-        val record = SmsPersistencePlanner.buildSentRecord(
-            destinationAddress = address,
-            body = body,
-            nowEpochMs = System.currentTimeMillis(),
-        ) ?: return
-        val inserted = runCatching {
-            appContext.contentResolver.insert(Telephony.Sms.Sent.CONTENT_URI, record.toContentValues())
-        }.onFailure { err ->
-            Log.w(SMS_REPO_LOG_TAG, "Failed to persist outgoing SMS into Telephony.Sms.Sent", err)
-        }.getOrNull()
-        if (inserted != null) {
-            SmsStoreChangeBus.notifyChanged()
-        } else {
-            Log.w(SMS_REPO_LOG_TAG, "Telephony.Sms.Sent insert returned null URI")
         }
     }
 
@@ -403,7 +414,7 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
         val values = ContentValues().apply {
             put(Telephony.Sms.READ, 1)
         }
-        return runCatching {
+        val sms = runCatching {
             appContext.contentResolver.update(
                 Telephony.Sms.CONTENT_URI,
                 values,
@@ -411,6 +422,15 @@ class AndroidSmsSystemProvider(private val context: Context) : SmsSystemProvider
                 arrayOf(rawThreadId),
             ) > 0
         }.getOrDefault(false)
+        val mms = runCatching {
+            appContext.contentResolver.update(
+                Telephony.Mms.CONTENT_URI,
+                values,
+                "${Telephony.Mms.THREAD_ID} = ? AND ${Telephony.Mms.READ} = 0",
+                arrayOf(rawThreadId),
+            ) > 0
+        }.getOrDefault(false)
+        return sms || mms
     }
 
     @Suppress("DEPRECATION")
@@ -484,7 +504,7 @@ object IncomingSmsAssembler {
 class SmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
         val appContext = context?.applicationContext ?: return
-        if (intent?.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION) return
+        if (intent?.action != Telephony.Sms.Intents.SMS_DELIVER_ACTION || !isDefaultSmsApp(appContext)) return
 
         val rawParts = runCatching {
             Telephony.Sms.Intents.getMessagesFromIntent(intent).orEmpty().map { sms ->
@@ -511,9 +531,7 @@ class SmsDeliverReceiver : BroadcastReceiver() {
                 Log.w(SMS_REPO_LOG_TAG, "Telephony.Sms.Inbox insert returned null URI")
             }
         }
-        if (persistedAny) {
-            SmsStoreChangeBus.notifyChanged()
-        }
+        if (persistedAny) notifyIncoming(appContext)
     }
 }
 
@@ -522,7 +540,46 @@ class SmsDeliverReceiver : BroadcastReceiver() {
  */
 class MmsDeliverReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context?, intent: Intent?) {
-        if (intent?.action != Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION) return
+        val appContext = context?.applicationContext ?: return
+        if (intent?.action != Telephony.Sms.Intents.WAP_PUSH_DELIVER_ACTION ||
+            intent.type != "application/vnd.wap.mms-message" || !isDefaultSmsApp(appContext)
+        ) return
+        val now = System.currentTimeMillis() / 1000L
+        val notice = MmsNotification.decode(intent.getByteArrayExtra("data") ?: return, now) ?: return
+        val subscription = intent.getIntExtra(
+            SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
+            intent.getIntExtra("subscription", SubscriptionManager.INVALID_SUBSCRIPTION_ID),
+        )
+        runCatching {
+            if (MmsInbox.insert(appContext, notice, subscription, now)) notifyIncoming(appContext)
+        }.onFailure { Log.w(SMS_REPO_LOG_TAG, "Could not store the incoming MMS notification") }
+    }
+}
+
+private fun notifyIncoming(context: Context) {
+    SmsStoreChangeBus.notifyChanged()
+    val manager = context.getSystemService(NotificationManager::class.java) ?: return
+    if (!manager.areNotificationsEnabled()) return
+    val channel = NotificationChannel("incoming", "Incoming messages", NotificationManager.IMPORTANCE_HIGH)
+    manager.createNotificationChannel(channel)
+    val open = PendingIntent.getActivity(
+        context,
+        0,
+        Intent(context, MessagesActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+    )
+    val alert = Notification.Builder(context, channel.id)
+        .setSmallIcon(android.R.drawable.stat_notify_chat)
+        .setContentTitle("New message")
+        .setContentIntent(open)
+        .setVisibility(Notification.VISIBILITY_PRIVATE)
+        .setCategory(Notification.CATEGORY_MESSAGE)
+        .setAutoCancel(true)
+        .build()
+    try {
+        manager.notify(1, alert)
+    } catch (_: SecurityException) {
+        Unit
     }
 }
 

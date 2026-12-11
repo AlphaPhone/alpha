@@ -71,7 +71,7 @@ class MessagesLogicTest {
                         SmsDispatchOutcome.SENT_VIA_CARRIER
                     }
                 }
-                SmsSendGateDecision.BLOCKED_NO_PERMISSION -> SmsDispatchOutcome.SAVED_LOCAL_ONLY
+                SmsSendGateDecision.BLOCKED_NO_PERMISSION -> SmsDispatchOutcome.BLOCKED_NO_PERMISSION
                 else -> SmsDispatchOutcome.BLOCKED_SAFETY_GATE
             }
         }
@@ -644,8 +644,64 @@ class MessagesLogicTest {
     }
 
     @Test
+    fun deniedSendsAndAmbiguousNumbersCannotChangeATargetOrReportDelivery() {
+        val provider = FakeSmsSystemProvider(SmsPermissionsSnapshot())
+        val existing = fixtureThreads().first().copy(senderName = "Alex", phoneNumber = "4155550199")
+        val store = MessagesStore(provider, listOf(existing))
+        store.startOrOpenChat("Alex", "2025550199", "draft", userInitiatedSend = true)
+        assertEquals("2025550199", store.uiState.value.activeThread?.phoneNumber)
+        assertTrue(store.uiState.value.activeThread?.messages.orEmpty().isEmpty())
+        assertEquals("draft", store.uiState.value.composerText)
+        assertNotNull(store.uiState.value.lastSendError)
+        assertTrue(provider.carrierSent.isEmpty())
+        assertFalse(SmsSendGate.sameRecipient("+14155550199", "+442055550199"))
+        assertTrue(SmsSendGate.sameRecipient("+1 (415) 555-0199", "+14155550199"))
+        assertNull(SmsSendGate.destination("111;222"))
+        assertNull(SmsSendGate.destination("Alex123"))
+        assertNull(SmsSendGate.destination("1++2"))
+    }
+
+    @Test
+    fun mmsNotificationKeepsTheReferenceAndRejectsMalformedOrUntrustedInput() {
+        fun field(text: String) = text.toByteArray() + byteArrayOf(0)
+        fun bytes(vararg values: Int) = values.map(Int::toByte).toByteArray()
+        val sender = field("+14155550199/TYPE=PLMN")
+        val headers = bytes(0x8c, 0x82, 0x98) + field("transaction") + bytes(
+            0x8d, 0x92, 0x89, sender.size + 1, 0x80,
+        ) + sender + bytes(0x8a, 0x80, 0x8e, 2, 1, 0, 0x88, 3, 0x81, 1, 90, 0x83)
+        val location = "https://mmsc.example.test/retrieve/1"
+        val valid = headers + field(location)
+        assertEquals(MmsNotification("transaction", location, "+14155550199", 190, 256), MmsNotification.decode(valid, 100))
+        for (end in valid.indices) assertNull(MmsNotification.decode(valid.copyOf(end), 100))
+        assertNull(MmsNotification.decode(headers + field("file:///private"), 100))
+        assertNull(MmsNotification.decode(headers + field("http://user@host"), 100))
+        assertNull(MmsNotification.decode(bytes(0x8c, 0x82, 0x88, 31, 255, 255, 255, 255, 127), 100))
+        assertNull(MmsNotification.decode(valid + bytes(0x83) + field(location), 100))
+    }
+
+    @Test
+    fun multipartReceiptsRequireEveryPartAndOutboxRowsNeverClaimDelivery() {
+        val receipt = SmsSendReceipt(2, 500, 3)
+        assertEquals(SmsProviderMappers.MESSAGE_TYPE_OUTBOX, receipt.nextType(setOf(0, 1), true))
+        assertEquals(SmsProviderMappers.MESSAGE_TYPE_OUTBOX, receipt.nextType(setOf(1, 2, 3), true))
+        assertEquals(SmsProviderMappers.MESSAGE_TYPE_SENT, receipt.nextType(setOf(0, 1, 2), true))
+        assertEquals(SmsProviderMappers.MESSAGE_TYPE_FAILED, receipt.nextType(setOf(0, 1), false))
+        val rows = listOf(3, 4, 5).map { type ->
+            RawSmsRow("sms-$type", "123", "+14155550199", "body", 500 + type.toLong(), type, true)
+        }
+        val messages = SmsProviderMappers.groupRowsIntoThreads(rows, nowEpochMs = 600).single().messages
+        assertEquals(2, messages.size)
+        assertTrue(messages.all { it.fromMe })
+        assertTrue(messages.first().deliveryLabel.orEmpty().contains("Awaiting"))
+        assertTrue(messages.last().deliveryLabel.orEmpty().contains("failed"))
+    }
+
+    @Test
     fun openingThreadClearsUnreadAndSendingPromotesThreadToTopOfUnpinned() {
-        val store = MessagesStore(initialThreads = fixtureThreads())
+        val store = MessagesStore(
+            smsProvider = FakeSmsSystemProvider(SmsPermissionsSnapshot(sendSms = true)),
+            initialThreads = fixtureThreads(),
+        )
         store.openThread("msg-elena")
         assertEquals("msg-elena", store.uiState.value.activeThreadId)
 
