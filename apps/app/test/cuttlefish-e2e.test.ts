@@ -17,6 +17,7 @@ import {
   parseDisplaySize,
   parseFileMode,
   parseInstalledPackages,
+  parseKeyboardDiagnostics,
   parseLauncherComponentMap,
   parsePackageFacts,
   parseResolvedActivityComponent,
@@ -29,6 +30,7 @@ import {
   parseVoiceOverlayWindowState,
   renderContactSheetHtml,
   resolveOnboardingTapTarget,
+  visibleKeyboardFrame,
 } from "../scripts/cuttlefish-e2e.ts";
 
 function crc32Table(buf: Buffer): number {
@@ -89,6 +91,8 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
 
     const apps = loadSuiteApps();
     expect(apps).toHaveLength(19);
+    const focused = parseCuttlefishCliArgs(["--ask-input", "--dry-run", "--serial", "pixel"]);
+    expect(buildDryRunPlan(focused, apps)).toEqual({ mode: "dry-run", serial: "pixel", stages: ["public-launcher-ask-input"] });
     const plan = buildDryRunPlan(opts, apps);
     expect(plan.totalSuiteApps).toBe(19);
     expect((plan.standaloneApps as unknown[]).length).toBe(18);
@@ -302,6 +306,14 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
       '<hierarchy><node text="" content-desc="Ask Alpha" resource-id="ai.alphacompute.alphaphone:id/alpha_floating_pill" class="android.widget.LinearLayout" clickable="true" bounds="[120,1120][600,1220]" /></hierarchy>',
     );
     expect(findNodeByResourceId(overlayNodes, "alpha_floating_pill")?.contentDesc).toBe("Ask Alpha");
+
+    const keyboardDisplay = (id: number, shown: boolean) =>
+      `Display: mDisplayId=${id}\n  WindowInsetsStateController\n    InsetsSource id=3 type=ime frame=[0,802][720,1280] visible=${shown} flags= sideHint=BOTTOM\n  Control map:\n`;
+    expect(visibleKeyboardFrame(keyboardDisplay(1, true) + keyboardDisplay(0, false))).toBeUndefined();
+    expect(visibleKeyboardFrame(keyboardDisplay(0, true))).toEqual([0, 802, 720, 1280]);
+
+    expect(parseKeyboardDiagnostics("Keyboard mode = 4")).toEqual({ theme: null, width: null, height: null });
+    expect(parseKeyboardDiagnostics("  Keyboard theme = 4\n  Keyboard width = 1080\n  Keyboard height = 667")).toEqual({ theme: 4, width: 1080, height: 667 });
 
     const firefoxNodes = parseUiDumpNodes(
       '<hierarchy><node text="" class="android.view.View" clickable="true" bounds="[80,1088][640,1184]"><node text="Continue" class="android.widget.TextView" clickable="false" bounds="[301,1119][419,1153]" /></node></hierarchy>',
