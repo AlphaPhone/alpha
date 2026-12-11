@@ -915,13 +915,14 @@ function sharedScreenText(screen: ScreenDescription, askingMenu: boolean): strin
       : ((panel === "Themes & navigation" || notifications || phoneUse) && role === "option"
         || panel === "Wallet sections" && role === "tab") ? value === "selected" ? "selected" : "not selected" : undefined;
     if (!disabled) return state === undefined ? label : `${label} (${state})`;
-    if (sandboxedPlay && (label === "Installing…" || label === "Installed in /data/app")) return label;
+    if (sandboxedPlay && (label === "Installing…" || label === "Removing…" || label === "Installed in /data/app")) return label;
     if (phoneUse || sandboxedPlay) return `${label} (${state === undefined ? "" : `${state}, `}owner control)`;
     return `${label} (disabled)`;
   });
   const scene = album ? "A photo album is open in Photos."
     : fileMenu === undefined ? `The current view is ${view}.` : `I can see the ${fileMenu} menu in ${view}.`;
-  const listed = labels.length > 0 ? `I can see ${controlList.format(labels)}.` : undefined;
+  const controls = controlList.format(labels);
+  const listed = labels.length > 0 ? `I can see ${controls}${controls.endsWith("…") ? "" : "."}` : undefined;
   const visible = panel === undefined ? listed === undefined ? scene : `In ${view}, ${listed}`
     : `${panel} is open in ${view}.${listed === undefined ? "" : ` ${listed}`}`;
   return screen.truncated ? `${visible} The screen description is partial.` : visible;
