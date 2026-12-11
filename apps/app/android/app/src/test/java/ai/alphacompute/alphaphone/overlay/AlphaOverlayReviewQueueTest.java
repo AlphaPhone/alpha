@@ -429,6 +429,8 @@ public final class AlphaOverlayReviewQueueTest {
         var activity = Robolectric.buildActivity(Activity.class).setup();
         AlphaFloatingOverlayController overlay = AlphaFloatingOverlayController.shared(activity.get());
         reopenSheetOverlay(overlay, activity.get());
+        AlphaOverlayChatClient chatClient = getField(overlay, "chatClient");
+        org.robolectric.util.ReflectionHelpers.setField(chatClient, "conversationId", "conv-calendar-1");
 
         List<Boolean> staleChoices = new ArrayList<>();
         overlay.onTrackedProposalReview(
@@ -484,6 +486,34 @@ public final class AlphaOverlayReviewQueueTest {
         assertEquals("rev-fresh-new-chat", getField(overlay, "pendingReviewId"));
         assertNotNull(getField(overlay, "screenReviewRow"));
         assertTrue(freshNewChatChoices.isEmpty());
+
+        org.robolectric.util.ReflectionHelpers.setField(chatClient, "conversationId", "conv-calendar-1");
+        callInstanceMethod(overlay, "clearSuppressedReviewsForConversation",
+            org.robolectric.util.ReflectionHelpers.ClassParameter.from(String.class, "conv-calendar-1"));
+        callInstanceMethod(overlay, "clearSheetMessagesForSwitch");
+        shadowOf(Looper.getMainLooper()).idle();
+
+        List<Boolean> restoredOwnerChoices = new ArrayList<>();
+        overlay.onTrackedProposalReview(
+            "rev-cal-stale",
+            "calendar",
+            "Share calendar events?",
+            "Read today's events",
+            "Allow",
+            "Cancel",
+            restoredOwnerChoices::add
+        );
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals("rev-cal-stale", getField(overlay, "pendingReviewId"));
+        View restoredRow = getField(overlay, "screenReviewRow");
+        assertNotNull(restoredRow);
+        assertTrue(restoredOwnerChoices.isEmpty());
+        TextView allowBtn = findTextView(restoredRow, "Allow");
+        assertNotNull(allowBtn);
+        allowBtn.performClick();
+        shadowOf(Looper.getMainLooper()).idle();
+        assertEquals(1, restoredOwnerChoices.size());
+        assertEquals(Boolean.TRUE, restoredOwnerChoices.get(0));
     }
 
     private static AlphaHeadlessDeviceActionClient.Rpc deviceProposalsRpc(

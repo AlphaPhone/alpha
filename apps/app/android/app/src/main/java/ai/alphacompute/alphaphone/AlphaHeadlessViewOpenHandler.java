@@ -3182,15 +3182,7 @@ public final class AlphaHeadlessViewOpenHandler {
             @Override public void collapseOverlayForBack() {
                 if (!BuildConfig.ALPHA_CORE_HEADLESS) return;
                 try {
-                    boolean collapsedSheet = AlphaFloatingOverlayController.shared(appContext)
-                        .collapseToPillForBackSync(250L);
-                    if (collapsedSheet) {
-                        try {
-                            Thread.sleep(150L);
-                        } catch (InterruptedException interrupted) {
-                            Thread.currentThread().interrupt();
-                        }
-                    }
+                    AlphaFloatingOverlayController.shared(appContext).collapseToPillForBackSync(400L);
                 } catch (RuntimeException ignored) {
                 }
             }

@@ -349,6 +349,22 @@ public class AlphaOverlayEightPolishFixesTest {
     }
 
     @Test
+    public void collapseToPillForBackSyncDetachesSheetWindowImmediatelyWithoutSleep() {
+        runWithExpandedSheet(controller -> {
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            org.robolectric.util.ReflectionHelpers.setField(controller, "imeBottomInsetPx", 0);
+            boolean collapsed = controller.collapseToPillForBackSync(400L);
+            assertTrue(collapsed);
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(Boolean.TRUE.equals(org.robolectric.util.ReflectionHelpers.getField(
+                controller,
+                "sheetWindowAttached"
+            )));
+            assertFalse(controller.collapseToPillForBackSync(400L));
+        });
+    }
+
+    @Test
     public void messagesScrollLockedAndApprovalCardAboveKeyboardRaisesSheetHeight() {
         runWithExpandedSheet(controller -> {
             View root = controller.debugRootView();

@@ -301,9 +301,13 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private ExecutorService overlayEnvExecutor;
     private CoalescingRunner overlayEnvRunner;
     private CoalescingRunner overlayForegroundRunner;
+    private CoalescingRunner systemUiForegroundRunner;
     private CoalescingRunner fallbackObserveRunner;
     private final AtomicBoolean pendingOverlayEnvForce = new AtomicBoolean(false);
     private final AtomicReference<String[]> pendingForegroundSnapshot = new AtomicReference<>();
+    private final AtomicReference<String> pendingSystemUiClassName = new AtomicReference<>("");
+    private final AtomicLong foregroundEventEpoch = new AtomicLong(0L);
+    private final AtomicLong pendingSystemUiEpoch = new AtomicLong(0L);
     private final AtomicBoolean serviceDestroyed = new AtomicBoolean(false);
     private final Runnable overlayEnvTrailingCheck = () -> {
         overlayEnvTrailingPending.set(false);
@@ -417,6 +421,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 });
                 overlayEnvRunner = new CoalescingRunner(overlayEnvExecutor, this::runOverlayEnvironmentCheckOffMain);
                 overlayForegroundRunner = new CoalescingRunner(overlayEnvExecutor, this::runOverlayForegroundCheckOffMain);
+                systemUiForegroundRunner = new CoalescingRunner(overlayEnvExecutor, this::runSystemUiForegroundCheckOffMain);
                 fallbackObserveRunner = new CoalescingRunner(overlayEnvExecutor, this::runFallbackObserveOffMain);
             }
         }
@@ -460,13 +465,14 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
             if (SYSTEM_UI_PACKAGE.equals(nodeText(rawEventPkg))) {
                 refreshOverlayEnvironmentIfNeeded(true);
-                notifyOverlayForeground(SYSTEM_UI_PACKAGE, event.getClassName() == null ? "" : event.getClassName().toString());
+                scheduleSystemUiForegroundUpdate(event.getClassName() == null ? "" : event.getClassName().toString());
                 return;
             }
             String previousPackage = activePackage;
             CharSequence pkg = rawEventPkg;
             CharSequence cls = event.getClassName();
             if (pkg != null && pkg.length() > 0 && !SELF_PACKAGE.equals(pkg.toString())) {
+                foregroundEventEpoch.incrementAndGet();
                 activePackage = pkg.toString();
             }
             activeActivity = resolveNextActivity(
@@ -532,6 +538,79 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
     }
 
+    private void scheduleSystemUiForegroundUpdate(String className) {
+        if (serviceDestroyed.get()) return;
+        long capturedEpoch = foregroundEventEpoch.get();
+        pendingSystemUiClassName.set(className == null ? "" : className);
+        pendingSystemUiEpoch.set(capturedEpoch);
+        ensureOverlayRunners();
+        CoalescingRunner runner;
+        synchronized (overlayEnvExecutorLock) {
+            runner = systemUiForegroundRunner;
+        }
+        if (runner != null) {
+            runner.request();
+        }
+    }
+
+    private void runSystemUiForegroundCheckOffMain() {
+        if (serviceDestroyed.get()) return;
+        String cls = pendingSystemUiClassName.get();
+        long capturedEpoch = pendingSystemUiEpoch.get();
+        boolean ownsForeground;
+        try {
+            ownsForeground = systemUiOwnsForeground();
+        } catch (RuntimeException ignored) {
+            return;
+        }
+        if (!ownsForeground || serviceDestroyed.get() || foregroundEventEpoch.get() != capturedEpoch) {
+            return;
+        }
+        overlayEnvHandler.post(() -> applyConfirmedSystemUiForeground(cls, capturedEpoch));
+    }
+
+    private void applyConfirmedSystemUiForeground(String cls, long capturedEpoch) {
+        if (serviceDestroyed.get() || foregroundEventEpoch.get() != capturedEpoch) return;
+        String previousPackage = activePackage;
+        activePackage = SYSTEM_UI_PACKAGE;
+        activeActivity = resolveNextActivity(
+            previousPackage,
+            activePackage,
+            activeActivity,
+            cls == null || cls.isEmpty() ? null : cls
+        );
+        boolean packageChanged = !activePackage.equals(previousPackage);
+        if (packageChanged) {
+            activeWindowFlagSecure = false;
+            lastObservedNodes.set(0);
+            lastRetryObserveElapsedMs.set(0L);
+        }
+        notifyOverlayForeground(activePackage, activeActivity);
+        ControlListener listener = LISTENER.get();
+        if (listener != null) {
+            if (AlphaControlPolicy.isBlockedTarget(activePackage, activeActivity)) {
+                Log.i(TAG_POLICY, "event=refuse pkg=" + activePackage + " targetKind=BlockedApp protection=ScreenClear");
+            }
+            listener.onForegroundChanged(activePackage, activeActivity);
+        }
+    }
+
+    static void dispatchSystemUiForegroundCheck(
+        java.util.function.BooleanSupplier ownsForegroundSupplier,
+        Executor workerExecutor,
+        java.util.function.Consumer<Runnable> mainPoster,
+        Runnable onConfirmed
+    ) {
+        if (ownsForegroundSupplier == null || workerExecutor == null || mainPoster == null || onConfirmed == null) {
+            return;
+        }
+        workerExecutor.execute(() -> {
+            if (ownsForegroundSupplier.getAsBoolean()) {
+                mainPoster.accept(onConfirmed);
+            }
+        });
+    }
+
     private void scheduleFallbackObservation() {
         ensureOverlayRunners();
         CoalescingRunner runner;
@@ -565,9 +644,11 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         overlayEnvTrailingPending.set(false);
         pendingOverlayEnvForce.set(false);
         pendingForegroundSnapshot.set(null);
+        pendingSystemUiClassName.set("");
         synchronized (overlayEnvExecutorLock) {
             if (overlayEnvRunner != null) overlayEnvRunner.reset();
             if (overlayForegroundRunner != null) overlayForegroundRunner.reset();
+            if (systemUiForegroundRunner != null) systemUiForegroundRunner.reset();
             if (fallbackObserveRunner != null) fallbackObserveRunner.reset();
             if (overlayEnvExecutor != null) {
                 overlayEnvExecutor.shutdownNow();
@@ -575,6 +656,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             }
             overlayEnvRunner = null;
             overlayForegroundRunner = null;
+            systemUiForegroundRunner = null;
             fallbackObserveRunner = null;
         }
         replaceNodeCache(localRevision.incrementAndGet(), null, Collections.emptyMap());

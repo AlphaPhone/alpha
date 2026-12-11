@@ -270,4 +270,55 @@ public final class AlphaAccessibilityServiceBottomControlsTest {
             executor.shutdownNow();
         }
     }
+
+    @Test
+    public void systemUiForegroundCheckRunsOffCallerThreadAndNotifiesMainOnlyWhenConfirmed() throws Exception {
+        ExecutorService worker = Executors.newSingleThreadExecutor();
+        try {
+            long callerThreadId = Thread.currentThread().getId();
+            AtomicReference<Long> checkThreadId = new AtomicReference<>(0L);
+            AtomicReference<String> observedPkg = new AtomicReference<>("com.example.allowed");
+            AtomicInteger listenerCalls = new AtomicInteger(0);
+            CountDownLatch confirmedLatch = new CountDownLatch(1);
+
+            AlphaAccessibilityService.dispatchSystemUiForegroundCheck(
+                () -> {
+                    checkThreadId.set(Thread.currentThread().getId());
+                    return true;
+                },
+                worker,
+                task -> {
+                    task.run();
+                    confirmedLatch.countDown();
+                },
+                () -> {
+                    observedPkg.set("com.android.systemui");
+                    listenerCalls.incrementAndGet();
+                }
+            );
+            Assert.assertTrue(confirmedLatch.await(2, TimeUnit.SECONDS));
+            Assert.assertNotEquals(Long.valueOf(callerThreadId), checkThreadId.get());
+            Assert.assertEquals("com.android.systemui", observedPkg.get());
+            Assert.assertEquals(1, listenerCalls.get());
+
+            CountDownLatch transientChecked = new CountDownLatch(1);
+            AlphaAccessibilityService.dispatchSystemUiForegroundCheck(
+                () -> {
+                    transientChecked.countDown();
+                    return false;
+                },
+                worker,
+                Runnable::run,
+                () -> {
+                    observedPkg.set("should-not-update");
+                    listenerCalls.incrementAndGet();
+                }
+            );
+            Assert.assertTrue(transientChecked.await(2, TimeUnit.SECONDS));
+            Assert.assertEquals("com.android.systemui", observedPkg.get());
+            Assert.assertEquals(1, listenerCalls.get());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
 }
