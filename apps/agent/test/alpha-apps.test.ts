@@ -1183,6 +1183,7 @@ describe("Bounded external app control in the Alpha product plugin", () => {
     expect(isBlockedTarget("com.android.settings")).toBe(true);
     const alwaysBlockedNative = new Set([
       "ai.alphacompute.native.assistant",
+      "ai.alphacompute.native.calendar",
       "ai.alphacompute.os.overlay",
       "ai.alphacompute.os.settings",
     ]);
