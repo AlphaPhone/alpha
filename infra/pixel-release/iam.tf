@@ -585,6 +585,19 @@ resource "google_storage_bucket_iam_member" "historical_bridge_qualification_rea
   }
 }
 
+resource "google_storage_bucket_iam_member" "historical_bridge_enrollment_reader" {
+  bucket = data.google_storage_bucket.artifacts.name
+  role   = google_project_iam_custom_role.read_object.name
+  member = google_service_account.guest["sign"].member
+
+  condition {
+    title = "read_retained_v1508_to_v1532_bridge_for_enrollment"
+    expression = format("resource.type == 'storage.googleapis.com/Object' && resource.name.startsWith('%s/private/pixel-bridges/%s/%s/') && (%s)",
+      local.object_path, "647d81c6fee6919200421f7f93ffcf86c45c008b061482f13745daa70046ce29", "4a70a89f4a39991ad33ab09151c51ee8acd1bf53bf6032b0e754447ace346d0c",
+    join(" || ", [for file in ["incremental.zip", "incremental.json", "verification.json"] : "resource.name.endsWith('/${file}')"]))
+  }
+}
+
 resource "google_storage_bucket_iam_member" "historical_full_drill_enrollment_reader" {
   bucket = google_storage_bucket.qualification.name
   role   = google_project_iam_custom_role.read_object.name
