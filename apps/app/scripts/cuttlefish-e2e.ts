@@ -994,11 +994,27 @@ function createAdbClient(options: CuttlefishE2eOptions): AdbClient {
   return { run, shell, shellSafe, screencap };
 }
 
-function dumpUiNodes(adb: AdbClient, allWindows = false): readonly UiNode[] {
+function dumpUiNodes(adb: Pick<AdbClient, "shellSafe">, allWindows = false): readonly UiNode[] {
   const remotePath = "/sdcard/alpha-e2e-uidump.xml";
   adb.shellSafe(`rm -f ${remotePath} && uiautomator dump ${allWindows ? "--windows " : ""}${remotePath}`, 20_000);
   const xml = adb.shellSafe(`cat ${remotePath} && rm -f ${remotePath}`, 15_000);
-  return parseUiDumpNodes(xml);
+  return allWindows ? parseAlphaWindowBehindIme(xml) : parseUiDumpNodes(xml);
+}
+
+function parseAlphaWindowBehindIme(xml: string): readonly UiNode[] {
+  const display = /<display\b[^>]*\bid="0"[^>]*>([\s\S]*?)<\/display>/.exec(xml)?.[1] ?? "";
+  const windows = Array.from(display.matchAll(/<hierarchy\b[^>]*>[\s\S]*?<\/hierarchy>/g), ([hierarchy]) => parseUiDumpNodes(hierarchy))
+    .filter((nodes) => nodes.some((node) => node.packageName === CORE_PACKAGE));
+  return windows.length === 1 ? windows[0] ?? [] : [];
+}
+
+/** Reads the focused window, or the single Alpha window on display 0 while the active keyboard owns focus. */
+export function readAlphaInputWindow(adb: Pick<AdbClient, "shellSafe">): readonly UiNode[] {
+  const focused = dumpUiNodes(adb);
+  if (focused.length === 0 || focused.some((node) => node.packageName === CORE_PACKAGE)) return focused;
+  const method = adb.shellSafe("dumpsys input_method --user $(am get-current-user) | grep -E '^[[:space:]]*mCurImeId='");
+  const imePackage = /^\s*mCurImeId=([^/\s]+)\//m.exec(method)?.[1];
+  return imePackage && focused.some((node) => node.packageName === imePackage) ? dumpUiNodes(adb, true) : [];
 }
 
 async function dismissPermissionDialogs(adb: AdbClient): Promise<number> {
@@ -1309,12 +1325,12 @@ async function pollUiNodes(
   predicate: (nodes: readonly UiNode[]) => boolean,
   timeoutMs = 5000,
   intervalMs = 500,
-  allWindows = false,
+  read: (device: AdbClient) => readonly UiNode[] = dumpUiNodes,
 ): Promise<readonly UiNode[]> {
   const deadline = Date.now() + timeoutMs;
   let last: readonly UiNode[] = [];
   while (Date.now() < deadline) {
-    last = dumpUiNodes(adb, allWindows);
+    last = read(adb);
     if (predicate(last)) return last;
     await pauseMs(intervalMs);
   }
@@ -1928,7 +1944,7 @@ async function checkPublicLauncherInput(adb: AdbClient, outDir: string) {
   const alphaNodes = (nodes: readonly UiNode[]) => nodes.filter((node) => node.packageName === CORE_PACKAGE);
   const control = (nodes: readonly UiNode[], label: string) => alphaNodes(nodes).find((node) =>
     node.clickable && (node.text === label || node.contentDesc === label));
-  const observe = (found: (nodes: readonly UiNode[]) => boolean) => pollUiNodes(adb, found, 8000, 400, true);
+  const observe = (found: (nodes: readonly UiNode[]) => boolean) => pollUiNodes(adb, found, 8000, 400, readAlphaInputWindow);
   const opener = (nodes: readonly UiNode[]) => control(nodes, "Open conversation");
   const field = (nodes: readonly UiNode[]) => alphaNodes(nodes).find((node) => node.editable && [node.contentDesc, node.hint, node.text].some((value) => value === "Message Alpha"));
   const sheet = (nodes: readonly UiNode[]) => control(nodes, "Expand chat") !== undefined;

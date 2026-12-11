@@ -28,6 +28,7 @@ import {
   parseTopResumedPackage,
   parseUiDumpNodes,
   parseVoiceOverlayWindowState,
+  readAlphaInputWindow,
   renderContactSheetHtml,
   resolveOnboardingTapTarget,
   visibleKeyboardFrame,
@@ -306,6 +307,27 @@ describe('Cuttlefish Alpha NEXT E2E runner helpers (spec/app/image/index.md, "St
       '<hierarchy><node text="" content-desc="Ask Alpha" resource-id="ai.alphacompute.alphaphone:id/alpha_floating_pill" class="android.widget.LinearLayout" clickable="true" bounds="[120,1120][600,1220]" /></hierarchy>',
     );
     expect(findNodeByResourceId(overlayNodes, "alpha_floating_pill")?.contentDesc).toBe("Ask Alpha");
+
+    const hierarchy = (pkg: string, label: string) =>
+      `<hierarchy><node package="${pkg}" content-desc="${label}" clickable="true" bounds="[20,30][120,70]"/></hierarchy>`;
+    const homeWindow = hierarchy("ai.alphacompute.alphaphone", "Open conversation");
+    const sendWindow = `<window>${hierarchy("ai.alphacompute.alphaphone", "Send")}</window>`;
+    const keyboardWindow = hierarchy("com.android.inputmethod.latin", "Enter");
+    const inputLabels = (focused: string, windows: string) => {
+      let dump = "";
+      const nodes = readAlphaInputWindow({ shellSafe(command) {
+        if (command.includes("uiautomator dump")) dump = command.includes("--windows") ? windows : focused;
+        if (command.startsWith("cat ")) return dump;
+        if (command.startsWith("dumpsys input_method")) return "  mCurImeId=com.android.inputmethod.latin/.LatinIME";
+        return "";
+      } });
+      return nodes.map((node) => node.contentDesc);
+    };
+    const keyboardAndSheet = `<displays><display id="1">${sendWindow}</display><display id="0"><window>${keyboardWindow}</window>${sendWindow}</display></displays>`;
+    expect(inputLabels(homeWindow, keyboardAndSheet)).toEqual(["Open conversation"]);
+    expect(inputLabels(keyboardWindow, keyboardAndSheet)).toEqual(["Send"]);
+    expect(inputLabels(keyboardWindow, `<displays><display id="0">${sendWindow}${sendWindow}</display></displays>`)).toEqual([]);
+    expect(inputLabels(hierarchy("com.android.systemui", "Allow"), keyboardAndSheet)).toEqual([]);
 
     const keyboardDisplay = (id: number, shown: boolean) =>
       `Display: mDisplayId=${id}\n  WindowInsetsStateController\n    InsetsSource id=3 type=ime frame=[0,802][720,1280] visible=${shown} flags= sideHint=BOTTOM\n  Control map:\n`;
