@@ -250,7 +250,8 @@ class TelegramStore(
     }
 
     suspend fun runSearch() {
-        val entered = _uiState.value.searchQuery
+        val state = _uiState.value
+        val entered = state.searchQuery
         val query = entered.trim()
         if (query.isEmpty()) {
             _uiState.update { it.copy(searchResults = null) }
@@ -259,7 +260,7 @@ class TelegramStore(
         }
         val result = api.search(query)
         _uiState.update { current ->
-            if (!current.isSignedIn || current.searchQuery != entered) return@update current
+            if (!current.isSignedIn || current.searchQuery != entered || current.status?.user?.id != state.status?.user?.id) return@update current
             when (result) {
                 is TelegramApiResult.Ok -> current.copy(searchResults = result.value, errorBanner = null)
                 is TelegramApiResult.Error -> current.copy(errorBanner = result.message)
@@ -275,7 +276,10 @@ class TelegramStore(
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingChats = true) }
         }
-        when (val res = api.listChats(filter = state.filter, query = state.searchQuery)) {
+        val res = api.listChats(filter = state.filter, query = state.searchQuery)
+        val latest = _uiState.value
+        if (!latest.isSignedIn || latest.status?.user?.id != state.status?.user?.id) return
+        when (res) {
             is TelegramApiResult.Ok -> {
                 val sorted = sortChats(res.value.chats)
                 _uiState.update { current ->
@@ -299,7 +303,7 @@ class TelegramStore(
         _uiState.update { state ->
             state.copy(
                 activeChatId = chatId,
-                openedFromChat = existing ?: state.openedFromChat?.takeIf { it.chat == chatId }
+                openedFromChat = (existing ?: state.openedFromChat?.takeIf { it.chat == chatId })?.copy()
                     ?: TelegramChat(chat = chatId, title = chatId),
                 messages = emptyList(),
                 loadingMessages = false,
@@ -681,13 +685,16 @@ class TelegramStore(
 
     private fun applyStatus(status: TelegramAccountStatus, preserveLocalError: Boolean = false) {
         _uiState.update { current ->
+            val session = if (current.isSignedIn && (!status.isSignedIn || current.status?.user?.id != status.user?.id)) {
+                TelegramUiState(selectedCountry = current.selectedCountry)
+            } else current
             val serverTrouble = status.troubleMessage()
             val nextError = when {
                 serverTrouble != null -> serverTrouble
-                preserveLocalError && !current.unreachable -> current.errorBanner
+                preserveLocalError && !session.unreachable -> session.errorBanner
                 else -> null
             }
-            current.copy(
+            session.copy(
                 status = status,
                 notOffered = false,
                 unreachable = false,

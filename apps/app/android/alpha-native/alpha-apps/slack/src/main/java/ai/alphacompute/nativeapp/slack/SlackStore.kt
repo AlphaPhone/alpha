@@ -297,8 +297,8 @@ class SlackStore(
             is SlackApiResult.Ok -> {
                 val connected = res.value
                 _uiState.update {
-                    it.copy(
-                        completingOAuth = false,
+                    SlackUiState(
+                        accounts = it.accounts.filterNot { previous -> previous.accountId == connected.accountId } + connected,
                         activeAccountId = connected.accountId,
                         statusMessage = "Connected ${connected.teamName}.",
                         errorBanner = null,
@@ -346,6 +346,11 @@ class SlackStore(
         _uiState.update {
             it.copy(
                 activeAccountId = accountId,
+                directory = emptyMap(),
+                newDmDialogOpen = false,
+                newDmQuery = "",
+                newDmUsers = emptyList(),
+                searchQuery = "",
                 activeChannelId = null,
                 openedFromConversation = null,
                 activeThreadTs = null,
@@ -466,7 +471,7 @@ class SlackStore(
         _uiState.update {
             it.copy(
                 activeChannelId = channelId,
-                openedFromConversation = existing,
+                openedFromConversation = existing.copy(),
                 activeThreadTs = null,
                 messages = emptyList(),
                 historyLoaded = false,
@@ -776,7 +781,8 @@ class SlackStore(
         when (val res = api.findUsers(accountId, "")) {
             is SlackApiResult.Ok -> {
                 _uiState.update { state ->
-                    state.copy(directory = state.directory + res.value.associateBy { it.id })
+                    if (state.activeAccount?.accountId != accountId) state
+                    else state.copy(directory = state.directory + res.value.associateBy { it.id })
                 }
             }
             else -> {}
@@ -832,8 +838,8 @@ class SlackStore(
         if (current.activeAccount?.accountId != accountId || current.activeChannelId != channelId || current.activeThreadTs != threadTs) return
         when (res) {
             is SlackApiResult.Ok -> _uiState.update { it.copy(threadReplies = res.value, repliesLoaded = true) }
-            is SlackApiResult.Error -> _uiState.update { it.copy(errorBanner = res.message) }
-            is SlackApiResult.Unreachable -> _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+            is SlackApiResult.Error -> _uiState.update { it.copy(repliesLoaded = false, errorBanner = res.message) }
+            is SlackApiResult.Unreachable -> _uiState.update { it.copy(repliesLoaded = false, unreachable = true, errorBanner = res.message) }
         }
     }
 

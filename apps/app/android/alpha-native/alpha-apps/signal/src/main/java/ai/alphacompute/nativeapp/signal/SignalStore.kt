@@ -111,12 +111,15 @@ class SignalStore(
                         status.authStage == "LinkSecondaryNaming" ||
                         (!status.isLinking && status.provisioningUri.isNullOrBlank())
                     val nextLink = if (shouldClearLink) null else current.activeLink
+                    val session = if (current.isLinked && (!status.isLinked || current.status?.aci != status.aci)) {
+                        SignalUiState(deviceNameInput = current.deviceNameInput)
+                    } else current
                     val nextError = when {
                         status.error != null -> status.error
-                        isBackgroundPoll && status.isLinked && !current.unreachable -> current.errorBanner
+                        isBackgroundPoll && status.isLinked && !session.unreachable -> session.errorBanner
                         else -> null
                     }
-                    current.copy(
+                    session.copy(
                         status = status,
                         activeLink = nextLink,
                         linkDismissed = stillDismissed,
@@ -359,7 +362,8 @@ class SignalStore(
     }
 
     suspend fun runSearch() {
-        val entered = _uiState.value.searchQuery
+        val state = _uiState.value
+        val entered = state.searchQuery
         val query = entered.trim()
         if (query.isEmpty()) {
             _uiState.update { it.copy(searchResults = emptyList()) }
@@ -368,7 +372,7 @@ class SignalStore(
         }
         val response = api.searchMessages(query)
         _uiState.update { current ->
-            if (current.searchQuery != entered || !current.isLinked) return@update current
+            if (current.searchQuery != entered || !current.isLinked || current.status?.aci != state.status?.aci) return@update current
             when (response) {
                 is SignalApiResult.Ok -> current.copy(searchResults = response.value, errorBanner = null)
                 is SignalApiResult.Error -> current.copy(errorBanner = response.message)
@@ -384,7 +388,10 @@ class SignalStore(
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingChats = true) }
         }
-        when (val res = api.listChats(query = state.searchQuery, unreadOnly = state.filter.unreadOnly)) {
+        val res = api.listChats(query = state.searchQuery, unreadOnly = state.filter.unreadOnly)
+        val latest = _uiState.value
+        if (!latest.isLinked || latest.status?.aci != state.status?.aci) return
+        when (res) {
             is SignalApiResult.Ok -> {
                 val sorted = sortChats(res.value.chats)
                 _uiState.update { current ->
@@ -421,7 +428,7 @@ class SignalStore(
         _uiState.update {
             it.copy(
                 activeChatId = chatId,
-                openedFromChat = existing,
+                openedFromChat = existing.copy(),
                 messages = emptyList(),
                 loadingMessages = false,
                 loadedHistoryChatId = null,
