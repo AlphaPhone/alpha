@@ -28,18 +28,17 @@ data class GoogleMailAccount(
             capabilities.contains("google.gmail.triage") ||
                 capabilities.contains("google.gmail.mailbox") ||
                 capabilities.contains("google.gmail.manage") ||
-                capabilities.contains("google.gmail.drafts") ||
-                capabilities.isEmpty()
+                capabilities.contains("google.gmail.drafts")
             )
 
     val canModify: Boolean
-        get() = connected && (
+        get() = canRead && (
             capabilities.contains("google.gmail.manage") ||
                 capabilities.contains("google.gmail.mailbox")
             )
 
     val canSend: Boolean
-        get() = connected && capabilities.contains("google.gmail.send")
+        get() = canRead && capabilities.contains("google.gmail.send")
 }
 
 data class MailAttachment(
@@ -125,7 +124,7 @@ data class InboxUiState(
     val shownImageMessageIds: Set<String> = emptySet(),
 ) {
     val activeAccount: GoogleMailAccount?
-        get() = accounts.firstOrNull { it.connectionId == activeAccountId } ?: accounts.firstOrNull()
+        get() = accounts.firstOrNull { it.connectionId == activeAccountId && it.canRead }
 
     val unreadCount: Int
         get() = messages.count { it.isUnread }

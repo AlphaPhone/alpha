@@ -124,9 +124,11 @@ class WalletLogicTest {
         var outcome: BiometricGateOutcome = BiometricGateOutcome.AUTHENTICATED,
     ) : WalletBiometricAuthenticator {
         var promptsShown: Int = 0
+        var duringPrompt: () -> Unit = {}
         override fun isDeviceBiometricAvailable(): Boolean = available
         override suspend fun authenticate(title: String, subtitle: String): BiometricGateOutcome {
             promptsShown += 1
+            duringPrompt()
             return outcome
         }
     }
@@ -220,8 +222,17 @@ class WalletLogicTest {
         assertTrue(store.uiState.value.errorMessage!!.contains("expired", ignoreCase = true))
 
         now -= 100_000L
+        bio.outcome = BiometricGateOutcome.UNAVAILABLE
+        assertFalse(store.approveActiveReview())
+        assertFalse(store.uiState.value.isDeciding)
+        bio.outcome = BiometricGateOutcome.AUTHENTICATED
+        bio.duringPrompt = store::closeSheet
+        assertFalse(store.approveActiveReview())
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.decideRequest(42L) })
+        bio.duringPrompt = {}
+        assertTrue(store.openTransferReview(42L))
         assertTrue(store.approveActiveReview())
-        assertEquals(2, bio.promptsShown)
+        assertEquals(4, bio.promptsShown)
         assertTrue(probe.recordedCalls.any { it.first == "POST" && it.second == WalletApiPaths.decideRequest(42L) })
         assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
         assertEquals(1, store.uiState.value.operations.size)
@@ -244,8 +255,12 @@ class WalletLogicTest {
         assertEquals(1, store.uiState.value.pendingAgentApprovals.size)
         assertEquals("appr-1", store.uiState.value.pendingAgentApprovals.single().id)
 
+        bio.outcome = BiometricGateOutcome.UNAVAILABLE
+        assertFalse(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = true))
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.resolveApproval("appr-1") })
+        bio.outcome = BiometricGateOutcome.AUTHENTICATED
         assertTrue(store.resolveAgentApproval(store.uiState.value.pendingAgentApprovals.single(), approve = true))
-        assertEquals(1, bio.promptsShown)
+        assertEquals(2, bio.promptsShown)
         val resolveIdx = probe.recordedCalls.indexOfLast { it.second == WalletApiPaths.resolveApproval("appr-1") }
         assertTrue(resolveIdx >= 0)
         val resolveBody = requireNotNull(probe.recordedBodies[resolveIdx])

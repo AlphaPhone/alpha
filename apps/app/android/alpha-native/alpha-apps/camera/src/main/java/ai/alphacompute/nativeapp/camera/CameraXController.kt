@@ -374,6 +374,10 @@ class CameraXController(
             runCatching { context.contentResolver.openFileDescriptor(uri, "w") }.getOrNull()
         }
 
+        if (externalOutputUri != null && externalPfd == null) {
+            onError("Unable to open destination output URI")
+            return
+        }
         try {
             val pending = if (externalPfd != null) {
                 val fdOptions = FileDescriptorOutputOptions.Builder(externalPfd).build()

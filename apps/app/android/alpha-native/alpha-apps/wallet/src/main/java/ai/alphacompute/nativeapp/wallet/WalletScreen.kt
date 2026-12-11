@@ -1454,7 +1454,7 @@ private fun ReviewTransferSheetContent(
                 text = if (biometricAvailable) {
                     "Confirm with your device lock to approve."
                 } else {
-                    "Approve against the exact terms above."
+                    "Set up a device lock to approve."
                 },
                 color = palette.muted,
                 fontSize = 13.sp,
@@ -1485,7 +1485,7 @@ private fun ReviewTransferSheetContent(
             }
             Button(
                 onClick = onApprove,
-                enabled = !isDeciding,
+                enabled = biometricAvailable && !isDeciding,
                 shape = CircleShape,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = WalletAlphaBlue,

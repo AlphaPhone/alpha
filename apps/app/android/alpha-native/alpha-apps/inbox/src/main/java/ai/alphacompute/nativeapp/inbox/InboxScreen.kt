@@ -160,6 +160,7 @@ internal fun InboxScreen(
                 draft = uiState.composeDraft,
                 fromEmail = uiState.activeAccount?.email,
                 isSending = uiState.isSending,
+                canSend = uiState.activeAccount?.canSend == true && uiState.connectionStatus == InboxConnectionStatus.CONNECTED,
                 snackbarHostState = snackbarHostState,
                 onUpdateDraft = onUpdateDraft,
                 onSend = onSendDraft,
@@ -1604,6 +1605,7 @@ private fun InboxComposeView(
     draft: ComposeDraft,
     fromEmail: String?,
     isSending: Boolean,
+    canSend: Boolean,
     snackbarHostState: SnackbarHostState,
     onUpdateDraft: ((ComposeDraft) -> ComposeDraft) -> Unit,
     onSend: () -> Unit,
@@ -1638,7 +1640,7 @@ private fun InboxComposeView(
                     actions = {
                         FilledIconButton(
                             onClick = onSend,
-                            enabled = !isSending && draft.toText.isNotBlank(),
+                            enabled = canSend && !isSending && draft.toText.isNotBlank(),
                             colors = IconButtonDefaults.filledIconButtonColors(
                                 containerColor = AlphaBrandBlue,
                                 contentColor = Color.White,

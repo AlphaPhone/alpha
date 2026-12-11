@@ -5,6 +5,9 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaShareChoices
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -17,7 +20,7 @@ class InboxLogicTest {
 
     private class FakeCloudProbe(
         override val isConnected: Boolean = true,
-        private val responder: (CloudRequestFrame) -> CloudResponseFrame?,
+        private val responder: suspend (CloudRequestFrame) -> CloudResponseFrame?,
     ) : InboxCloudProbe {
         val requests = mutableListOf<CloudRequestFrame>()
 
@@ -212,6 +215,76 @@ class InboxLogicTest {
         assertTrue(store.uiState.value.messages.isEmpty())
         assertTrue(probe.requests.any { it.path.endsWith("/dispatch") && it.bodyJson!!.contains("\"kind\":\"send\"") })
         assertTrue(probe.requests.any { it.path.endsWith("/dispatch") && it.bodyJson!!.contains("\"kind\":\"archive\"") })
+    }
+
+    // spec/app/inbox/index.md, "Story: Connect Gmail and keep to its grant"
+    @Test
+    fun changingAccountsRetiresOldListsThreadsDraftsAndUndispatchedMail() = runTest {
+        val cache = InMemoryInboxCachePersistence()
+        val list = CompletableDeferred<Unit>()
+        val thread = CompletableDeferred<Unit>()
+        val prepare = CompletableDeferred<Unit>()
+        var slow = false
+        var revoke = false
+        val probe = FakeCloudProbe { frame ->
+            val grant = frame.queryParams["grantId"]
+            val body = when (frame.path) {
+                AlphaCloudBrokerContract.PATH_GOOGLE_ACCOUNTS -> {
+                    if (revoke) return@FakeCloudProbe CloudResponseFrame(frame.callId, 401, "{}")
+                    """[{"connected":true,"connectionId":"a","grantedCapabilities":["google.gmail.triage","google.gmail.send"]},
+                        {"connected":true,"connectionId":"b","grantedCapabilities":["google.gmail.triage"]},
+                        {"connected":true,"connectionId":"no-read","grantedCapabilities":["google.gmail.send"]}]"""
+                }
+                AlphaCloudBrokerContract.PATH_GMAIL_SEARCH -> {
+                    if (slow && grant == "a") list.await()
+                    """{"messages":[{"id":"$grant","subject":"$grant"}]}"""
+                }
+                AlphaCloudBrokerContract.PATH_GMAIL_THREAD -> {
+                    thread.await()
+                    """{"messages":[{"message":{"id":"a"},"bodyText":"Private mail"}]}"""
+                }
+                AlphaCloudBrokerContract.PATH_GMAIL_OPERATIONS -> {
+                    prepare.await()
+                    val id = Regex(""""requestId":"([^"]+)"""").find(frame.bodyJson.orEmpty())!!.groupValues[1]
+                    """{"receipt":{"requestId":"$id","kind":"send","reviewDigest":"digest","state":"prepared"}}"""
+                }
+                else -> error("Unexpected dispatch: ${frame.path}")
+            }
+            CloudResponseFrame(frame.callId, 200, body)
+        }
+        val store = InboxStore(InboxCloudClient(probe), cache)
+        assertTrue(store.refreshAll())
+        assertEquals(listOf("a", "b"), store.uiState.value.accounts.map { it.connectionId })
+        slow = true
+        val reading = async(start = CoroutineStart.UNDISPATCHED) { store.openMessage("a") }
+        val searching = async(start = CoroutineStart.UNDISPATCHED) { store.refreshFolderList() }
+        store.openCompose(ComposeDraft(toText = "a@example.org", bodyText = "From A"))
+        val sending = async(start = CoroutineStart.UNDISPATCHED) { store.sendCurrentDraft() }
+        assertFalse(store.sendCurrentDraft())
+        store.selectAccount("b")
+        assertNull(store.uiState.value.composeDraft)
+        val newDraft = ComposeDraft(toText = "b@example.org", bodyText = "From B")
+        store.openCompose(newDraft)
+        assertFalse(store.sendCurrentDraft())
+        assertFalse(store.archiveMessage("b"))
+        list.complete(Unit)
+        thread.complete(Unit)
+        prepare.complete(Unit)
+        assertFalse(reading.await())
+        assertFalse(searching.await())
+        assertFalse(sending.await())
+        assertEquals("b", store.uiState.value.messages.single().id)
+        assertEquals(newDraft, store.uiState.value.composeDraft)
+        assertTrue(store.uiState.value.threadMessages.isEmpty())
+        assertNull(cache.loadMessageBody("a", "a"))
+        assertEquals(1, probe.requests.count { it.method == "POST" })
+        revoke = true
+        assertFalse(store.refreshAll())
+        assertTrue(store.uiState.value.messages.isEmpty())
+        assertNull(store.uiState.value.composeDraft)
+        assertNull(store.uiState.value.activeAccount)
+        assertTrue(cache.loadAccounts().isEmpty())
+        assertTrue(cache.loadFolderMessages("b", MailFolder.INBOX).isEmpty())
     }
 
     @Test

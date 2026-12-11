@@ -11,7 +11,7 @@ import kotlin.coroutines.resume
 
 enum class BiometricGateOutcome {
     AUTHENTICATED,
-    UNAVAILABLE_FALLBACK_ALLOWED,
+    UNAVAILABLE,
     CANCELLED,
     FAILED,
 }
@@ -41,7 +41,7 @@ class AndroidWalletBiometricAuthenticator(
 
     override suspend fun authenticate(title: String, subtitle: String): BiometricGateOutcome {
         if (!isDeviceBiometricAvailable()) {
-            return BiometricGateOutcome.UNAVAILABLE_FALLBACK_ALLOWED
+            return BiometricGateOutcome.UNAVAILABLE
         }
         return suspendCancellableCoroutine { cont ->
             val cancellationSignal = CancellationSignal()
@@ -75,7 +75,7 @@ class AndroidWalletBiometricAuthenticator(
                         BiometricPrompt.BIOMETRIC_ERROR_NO_BIOMETRICS,
                         BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL,
                         BiometricPrompt.BIOMETRIC_ERROR_HW_NOT_PRESENT,
-                        BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE -> BiometricGateOutcome.UNAVAILABLE_FALLBACK_ALLOWED
+                        BiometricPrompt.BIOMETRIC_ERROR_HW_UNAVAILABLE -> BiometricGateOutcome.UNAVAILABLE
                         else -> BiometricGateOutcome.FAILED
                     }
                     cont.resume(outcome)

@@ -331,6 +331,7 @@ class WalletStore(
 
     suspend fun submitSendForReview(): Boolean {
         val state = _uiState.value
+        if (state.sendDraft.isSubmitting || state.isDeciding || state.activeSheet != WalletSheet.SEND) return false
         val holding = resolveSelectedSendHolding(state) ?: return false
         val recipient = state.sendDraft.recipient.trim()
         val amount = state.sendDraft.amount.trim()
@@ -411,9 +412,28 @@ class WalletStore(
         }
     }
 
+    private suspend fun confirmApproval(title: String, subtitle: String): Boolean {
+        if (_uiState.value.isDeciding) return false
+        _uiState.update { it.copy(isDeciding = true, errorMessage = null, noticeMessage = null) }
+        var verified = false
+        try {
+            when (biometricAuthenticator.authenticate(title, subtitle)) {
+                BiometricGateOutcome.AUTHENTICATED -> verified = true
+                BiometricGateOutcome.CANCELLED -> _uiState.update { it.copy(noticeMessage = "Approval cancelled.") }
+                BiometricGateOutcome.FAILED -> _uiState.update { it.copy(errorMessage = "Device verification failed.") }
+                BiometricGateOutcome.UNAVAILABLE -> _uiState.update {
+                    it.copy(errorMessage = "Device authentication is required to approve.")
+                }
+            }
+            return verified
+        } finally {
+            if (!verified) _uiState.update { it.copy(isDeciding = false) }
+        }
+    }
+
     suspend fun approveActiveReview(): Boolean {
         val terms = _uiState.value.activeReview ?: return false
-        if (nowMs() > terms.expiresAtMs) {
+        if (nowMs() >= terms.expiresAtMs) {
             _uiState.update {
                 it.copy(
                     errorMessage = "Review expired. Reopen review to get fresh terms before approving.",
@@ -422,25 +442,17 @@ class WalletStore(
             return false
         }
 
-        val gateOutcome = biometricAuthenticator.authenticate(
+        val confirmed = confirmApproval(
             title = "Approve Wallet Transfer",
             subtitle = "Send ${terms.formattedAmount} ${terms.symbol} to ${WalletUnits.abbreviateAddress(terms.recipient)}",
         )
-        if (gateOutcome == BiometricGateOutcome.CANCELLED) {
-            _uiState.update { it.copy(noticeMessage = "Approval cancelled.") }
+        if (!confirmed) return false
+        val current = _uiState.value
+        if (current.activeSheet != WalletSheet.REVIEW_TRANSFER || current.activeReview !== terms ||
+            nowMs() >= terms.expiresAtMs || !apiClient.isAgentLinked) {
+            _uiState.update { it.copy(isDeciding = false, errorMessage = "Review expired or changed. Reopen it to approve.") }
             return false
         }
-        if (gateOutcome == BiometricGateOutcome.FAILED) {
-            _uiState.update { it.copy(errorMessage = "Biometric verification failed. Transfer not sent.") }
-            return false
-        }
-
-        if (nowMs() > terms.expiresAtMs) {
-            _uiState.update { it.copy(errorMessage = "Review expired during verification. Reopen review.") }
-            return false
-        }
-
-        _uiState.update { it.copy(isDeciding = true, errorMessage = null) }
         val result = apiClient.decideTransfer(
             requestId = terms.requestId,
             approve = true,
@@ -477,6 +489,7 @@ class WalletStore(
     }
 
     suspend fun declineTransferRequest(requestId: Long): Boolean {
+        if (_uiState.value.isDeciding) return false
         _uiState.update { it.copy(isDeciding = true, errorMessage = null) }
         val result = apiClient.decideTransfer(requestId = requestId, approve = false)
         return when (result) {
@@ -504,17 +517,11 @@ class WalletStore(
     }
 
     suspend fun resolveAgentApproval(item: AgentApprovalItem, approve: Boolean): Boolean {
+        if (_uiState.value.isDeciding || item !in _uiState.value.pendingAgentApprovals) return false
         if (approve) {
-            val gateOutcome = biometricAuthenticator.authenticate(
-                title = "Approve Agent Request",
-                subtitle = item.summary,
-            )
-            if (gateOutcome == BiometricGateOutcome.CANCELLED) {
-                _uiState.update { it.copy(noticeMessage = "Approval cancelled.") }
-                return false
-            }
-            if (gateOutcome == BiometricGateOutcome.FAILED) {
-                _uiState.update { it.copy(errorMessage = "Biometric verification failed.") }
+            if (!confirmApproval("Approve Agent Request", item.summary)) return false
+            if (item !in _uiState.value.pendingAgentApprovals || !apiClient.isAgentLinked) {
+                _uiState.update { it.copy(isDeciding = false, errorMessage = "Request changed. Review it again.") }
                 return false
             }
         }

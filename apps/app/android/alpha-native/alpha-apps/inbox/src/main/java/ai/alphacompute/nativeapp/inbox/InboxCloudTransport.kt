@@ -410,6 +410,7 @@ class InboxCloudClient(
         kind: String,
         messageId: String,
         expectedHistoryId: String,
+        isCurrent: () -> Boolean,
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = nextId("op-$kind")
@@ -425,6 +426,12 @@ class InboxCloudClient(
         if (!prepResp.isSuccess) return CloudCallResult.Failed("Prepare failed (${prepResp.status})")
         val prepared = InboxJsonCodec.parseOperationReceipt(prepResp.bodyJson)
             ?: return CloudCallResult.Failed("Invalid prepare receipt")
+        if (prepared.requestId != requestId || prepared.kind != kind) {
+            return CloudCallResult.Failed("Mismatched operation receipt")
+        }
+        if (!isCurrent() || prepared.reviewDigest.isBlank()) {
+            return CloudCallResult.Failed("Review changed before dispatch")
+        }
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
         if (prepared.state != "prepared") return CloudCallResult.Failed("Operation ${prepared.state}")
 
@@ -446,7 +453,8 @@ class InboxCloudClient(
         if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
         if (!dispResp.isSuccess) return CloudCallResult.Failed("Dispatch failed (${dispResp.status})")
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
-        return if (ended?.state == "succeeded") {
+        return if (ended?.state == "succeeded" && ended.requestId == requestId &&
+            ended.kind == prepared.kind && ended.reviewDigest == prepared.reviewDigest) {
             CloudCallResult.Ok(true)
         } else {
             CloudCallResult.Failed("Operation ${ended?.state ?: "unconfirmed"}")
@@ -462,6 +470,7 @@ class InboxCloudClient(
         subject: String,
         bodyText: String,
         replyMessageId: String?,
+        isCurrent: () -> Boolean,
     ): CloudCallResult<Boolean> {
         if (!probe.isConnected) return CloudCallResult.Offline("Offline")
         val requestId = nextId("op-send")
@@ -478,6 +487,12 @@ class InboxCloudClient(
         if (!prepResp.isSuccess) return CloudCallResult.Failed("Send prepare refused (${prepResp.status})")
         val prepared = InboxJsonCodec.parseOperationReceipt(prepResp.bodyJson)
             ?: return CloudCallResult.Failed("Invalid send prepare receipt")
+        if (prepared.requestId != requestId || prepared.kind != "send") {
+            return CloudCallResult.Failed("Mismatched operation receipt")
+        }
+        if (!isCurrent() || prepared.reviewDigest.isBlank()) {
+            return CloudCallResult.Failed("Review changed before dispatch")
+        }
         if (prepared.state == "succeeded") return CloudCallResult.Ok(true)
         if (prepared.state != "prepared") return CloudCallResult.Failed("Send ${prepared.state}")
 
@@ -497,12 +512,13 @@ class InboxCloudClient(
         if (dispResp.isReauthError) return CloudCallResult.ReauthRequired
         if (!dispResp.isSuccess) return CloudCallResult.Failed("Send failed (${dispResp.status})")
         val ended = InboxJsonCodec.parseOperationReceipt(dispResp.bodyJson)
-        return if (ended?.state == "succeeded") {
+        return if (ended?.state == "succeeded" && ended.requestId == requestId &&
+            ended.kind == prepared.kind && ended.reviewDigest == prepared.reviewDigest) {
             CloudCallResult.Ok(true)
         } else {
             CloudCallResult.Failed("Send ${ended?.state ?: "unconfirmed"}")
         }
     }
 
-    private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID().toString().take(8)}"
+    private fun nextId(prefix: String): String = "$prefix-${UUID.randomUUID()}"
 }
