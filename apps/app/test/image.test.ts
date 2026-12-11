@@ -2240,13 +2240,20 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   }).pipe(Effect.provide(NodeServices.layer)));
   expect(applied.outcome).toBe("EnrollmentWritten");
   expect(evaluateNativeProduct().status).toBe(0);
+  const enrolledProduct = readFileSync(productFile, "utf8");
+  writeFileSync(productFile, enrolledProduct.replace("$(call inherit-product, vendor/alphaphone/system-update-enrollment/enrollment.mk)", ""));
+  expect(evaluateNativeProduct().stderr).toContain("differ from the verified enrollment");
+  writeFileSync(productFile, enrolledProduct);
   for (const input of Object.keys(applied.files)) {
     const absolute = join(checkout, input);
     const bytes = readFileSync(absolute);
     rmSync(absolute);
     expect(evaluateNativeProduct().stderr).toContain(`Missing ${input}`);
+    writeFileSync(absolute, input.endsWith("config.xml") ? bytes.toString().replace(">true<", ">false<") : "");
+    expect(evaluateNativeProduct().stderr).toContain("differ from the verified enrollment");
     writeFileSync(absolute, bytes);
   }
+  expect(evaluateNativeProduct().status).toBe(0);
   expect(() => reviewedPixelQualification(directory)).toThrow("pixel10a-qualification.json");
   const privateLedger = evidenceFile("disabled-drills", { taken: events.filter((event) => event.type !== "pass" && event.type !== "enable") });
   const drillEvidence = Object.fromEntries(Object.keys(drills).map((drill) => [drill, evidenceFile(drill, { schema: 1, drill, result: "passed" })]));
