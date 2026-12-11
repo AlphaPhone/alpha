@@ -1,10 +1,12 @@
 // spec/release/os.md, "Story: Publish a signed OS update"
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import assert from "node:assert/strict";
+import { createHash, X509Certificate } from "node:crypto";
 import { createWriteStream, openAsBlob } from "node:fs";
-import { mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { Transform } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { pipeline } from "node:stream/promises";
 
 const policyMember = /^(?:SYSTEM|PRODUCT|SYSTEM_EXT|VENDOR|ODM)\/(?:[a-z_]+\/)*etc\/selinux\/[\w.-]*mac_permissions\.xml$/;
@@ -227,7 +229,312 @@ export async function verifyPixelImagePolicy({ targetFiles, factory, ota, macPer
   }
 }
 
-if (import.meta.main) {
+type ImageDigest = { readonly sizeBytes: number; readonly sha256: string };
+type Extent = { readonly start: number; readonly blocks: number };
+type BridgePartition = {
+  readonly name: string;
+  readonly target: ImageDigest;
+  readonly source: ImageDigest | null;
+  readonly sourceOperations: number;
+  readonly extents: Record<string, Extent>;
+  readonly verity: { readonly hashAlgorithm: string; readonly salt: string; readonly fecRoots: number };
+  readonly postinstall: readonly [boolean, string, string, boolean];
+};
+type BridgeManifest = {
+  readonly minor: number; readonly timestamp: number; readonly securityPatch: string;
+  readonly blockSize: number; readonly dynamic: readonly string[]; readonly groups: string;
+  readonly partitions: readonly BridgePartition[];
+};
+
+const androidManifest = String.raw`
+import base64, hashlib, json, pathlib, re, struct, sys
+from importlib.util import spec_from_file_location, module_from_spec
+schema = pathlib.Path("/srv/aosp/system/update_engine/scripts/update_metadata_pb2.py")
+if hashlib.sha256(schema.read_bytes()).hexdigest() != "b34ed8787dd27192b4ec44c5e26ceecf609b88ba569af66490787f725f5b8ab1":
+    raise ValueError("Unreviewed Android update_engine protobuf schema")
+spec = spec_from_file_location("update_metadata_pb2", schema)
+module = module_from_spec(spec)
+spec.loader.exec_module(module)
+with open(sys.argv[1], "rb") as payload:
+    header = payload.read(24)
+    magic, major, length, siglen = struct.unpack(">4sQQI", header)
+    if magic != b"CrAU" or major != 2 or not 0 < length <= 32*1024*1024 or not 0 < siglen <= 65536:
+        raise ValueError("Invalid signed Android payload header")
+    data = payload.read(length)
+    if len(data) != length or str(24 + length) != sys.argv[2] or base64.b64encode(hashlib.sha256(header+data).digest()).decode() != sys.argv[3]:
+        raise ValueError("Pixel payload metadata differs from its signed properties")
+    manifest = module.DeltaArchiveManifest.FromString(data)
+if not manifest.IsInitialized() or manifest.partial_update or manifest.block_size != 4096 or not 0 < len(manifest.partitions) <= 128:
+    raise ValueError("Invalid or partial Pixel manifest")
+def image(info):
+    if not 0 < info.size <= 12*(1024**3) or len(info.hash) != 32:
+        raise ValueError("Missing, oversized or unhashed Pixel partition")
+    return dict(sizeBytes=info.size, sha256=info.hash.hex())
+def extent(e, size):
+    if not e.HasField("start_block") or not e.num_blocks or (e.start_block + e.num_blocks)*manifest.block_size > size:
+        raise ValueError("Invalid Pixel partition extent")
+    return dict(start=e.start_block, blocks=e.num_blocks)
+partitions = []
+for p in manifest.partitions:
+    if not re.fullmatch("[a-z][a-z0-9_]{0,63}", p.partition_name) or not p.operations:
+        raise ValueError("Invalid Pixel partition name or empty operations")
+    target = image(p.new_partition_info)
+    source = image(p.old_partition_info) if p.HasField("old_partition_info") else None
+    ops = 0
+    for op in p.operations:
+        kind = module.InstallOperation.Type.Name(op.type)
+        reads = kind in {"SOURCE_COPY","SOURCE_BSDIFF","BROTLI_BSDIFF","PUFFDIFF","ZUCCHINI","LZ4DIFF_BSDIFF","LZ4DIFF_PUFFDIFF"}
+        if reads != bool(op.src_extents) or (reads and (source is None or len(op.src_sha256_hash) != 32)):
+            raise ValueError("Unverified Pixel source operation")
+        if not op.dst_extents:
+            raise ValueError("Pixel operation has no destination")
+        for region in op.dst_extents:
+            extent(region, target["sizeBytes"])
+        if reads:
+            for region in op.src_extents:
+                extent(region, source["sizeBytes"])
+            ops += 1
+    extents = {name:extent(getattr(p,name),target["sizeBytes"]) for name in
+        ("hash_tree_data_extent","hash_tree_extent","fec_data_extent","fec_extent") if p.HasField(name)}
+    for data, output in (("hash_tree_data_extent","hash_tree_extent"),("fec_data_extent","fec_extent")):
+        if (data in extents) != (output in extents) or data in extents and extents[data]["start"]+extents[data]["blocks"] > extents[output]["start"]:
+            raise ValueError("Incomplete or overlapping Pixel verity extents")
+    if ("hash_tree_extent" in extents and not p.hash_tree_algorithm) or ("fec_extent" in extents and not p.fec_roots):
+        raise ValueError("Missing Pixel verity parameters")
+    partitions.append(dict(name=p.partition_name,source=source,target=target,sourceOperations=ops,extents=extents,
+        verity=dict(hashAlgorithm=p.hash_tree_algorithm,salt=p.hash_tree_salt.hex(),fecRoots=p.fec_roots if "fec_extent" in extents else 0),
+        postinstall=[p.run_postinstall,p.postinstall_path,p.filesystem_type,p.postinstall_optional]))
+groups = manifest.dynamic_partition_metadata
+print(json.dumps(dict(minor=manifest.minor_version,timestamp=manifest.max_timestamp,securityPatch=manifest.security_patch_level,
+    blockSize=manifest.block_size,groups=hashlib.sha256(groups.SerializeToString(deterministic=True)).hexdigest(),
+    dynamic=sorted(n for g in groups.groups for n in g.partition_names),partitions=partitions)))
+`;
+
+function objectOf(value: unknown, name: string): Record<string, unknown> {
+  assert(value && typeof value === "object" && !Array.isArray(value), `Invalid Pixel ${name}`);
+  return Object.fromEntries(Object.entries(value));
+}
+
+function fields(bytes: Buffer) {
+  const map = new Map<string, string>();
+  for (const line of bytes.toString("utf8").trimEnd().split("\n")) {
+    const match = /^([\w-]+)=(.*)$/.exec(line);
+    assert(match && !map.has(match[1]), "Duplicate or invalid OTA metadata field");
+    map.set(match[1], match[2].trim());
+  }
+  return Object.fromEntries(map);
+}
+
+function rollbackValues(value: unknown) {
+  assert(Array.isArray(value) && value.length > 0, "Missing AVB rollback indices");
+  const result = new Map<string, bigint>();
+  const locations = new Set<number>();
+  for (const row of value) {
+    const { partition, location, index } = objectOf(row, "AVB rollback index");
+    assert(typeof location === "number" && Number.isSafeInteger(location) && location >= 0 && !locations.has(location) &&
+      typeof partition === "string" && /^[a-z][a-z0-9_]+$/.test(partition) &&
+      typeof index === "string" && /^\d+$/.test(index), "Invalid or duplicate AVB rollback location");
+    result.set(`${partition}@${location}`, BigInt(index));
+    locations.add(location);
+  }
+  return result;
+}
+
+async function verifiedImage(image: string, expected: ImageDigest) {
+  const info = await stat(image);
+  assert(info.isFile() && info.size === expected.sizeBytes && await digestFile(image) === expected.sha256,
+    `Reconstructed Pixel partition differs: ${path.basename(image)}`);
+}
+
+function verifiedVerity(delta: BridgeManifest, canonicalVbmeta: readonly string[]) {
+  const bound = new Set<string>();
+  for (const info of canonicalVbmeta) for (const descriptor of info.matchAll(/^    Hashtree descriptor:\n((?:      [^\n]+\n)+)/gm)) {
+    const fields = new Map(descriptor[1].trimEnd().split("\n").map(line => {
+      const match = /^      ([\w ]+):\s*(.*)$/.exec(line);
+      assert(match, "Invalid AVB hashtree descriptor field");
+      return [match[1], match[2].trim()] as const;
+    }));
+    const name = fields.get("Partition Name") ?? "";
+    if (!delta.dynamic.includes(name)) continue;
+    assert(!bound.has(name), `Ambiguous Pixel AVB hashtree: ${name}`);
+    bound.add(name);
+    const partition = delta.partitions.find(p => p.name === name);
+    assert(partition, `Missing dynamic Pixel partition: ${name}`);
+    const number = (key: string) => {
+      const match = /^(\d+)(?: bytes)?$/.exec(fields.get(key) ?? "");
+      assert(match && Number.isSafeInteger(Number(match[1])), `Invalid AVB descriptor ${key}`);
+      return Number(match[1]);
+    };
+    assert(number("Data Block Size") === delta.blockSize && number("Hash Block Size") === delta.blockSize,
+      "AVB and delta block sizes differ");
+    const region = (bytes: number, count: number): Extent => {
+      assert(count > 0 && bytes % delta.blockSize === 0 && count % delta.blockSize === 0 &&
+        bytes + count <= partition.target.sizeBytes, "Invalid AVB protected region");
+      return { start: bytes / delta.blockSize, blocks: count / delta.blockSize };
+    };
+    const roots = number("FEC num roots");
+    const fecOffset = number("FEC offset");
+    const tree = { hash_tree_data_extent: region(0, number("Image Size")), hash_tree_extent: region(number("Tree Offset"), number("Tree Size")) };
+    assert.deepEqual(partition.extents, roots ? { ...tree, fec_data_extent: region(0, fecOffset),
+      fec_extent: region(fecOffset, number("FEC size")) } : tree, `Pixel bridge verity differs from signed AVB: ${name}`);
+    assert.deepEqual(partition.verity, { hashAlgorithm: fields.get("Hash Algorithm"), salt: fields.get("Salt"), fecRoots: roots },
+      `Pixel bridge verity parameters differ from signed AVB: ${name}`);
+  }
+  assert.deepEqual([...bound].sort(), [...delta.dynamic].sort(), "Missing signed AVB hashtree for a dynamic Pixel partition");
+}
+
+/** Compares every reconstructed partition with both signed identities and keeps the actual source operations and verity extents. */
+export async function verifyBridgePartitions(
+  source: BridgeManifest, target: BridgeManifest, delta: BridgeManifest,
+  directories: { readonly source: string; readonly target: string; readonly delta: string }, canonicalVbmeta: readonly string[],
+) {
+  assert(source.minor === 0 && target.minor === 0 && delta.minor > 0, "Expected two full Pixel payloads and a source-bound delta");
+  assert(source.timestamp < target.timestamp && target.timestamp === delta.timestamp && target.securityPatch >= source.securityPatch &&
+    target.securityPatch === delta.securityPatch, "Pixel payload timestamps or security patches do not advance safely");
+  assert(target.groups === delta.groups && delta.blockSize === target.blockSize, "Pixel target dynamic partition layouts differ");
+  const names = (m: BridgeManifest) => m.partitions.map(p => p.name).sort();
+  const listed = names(target);
+  assert(listed.includes("vbmeta") && listed.includes("system") && listed.length === new Set(listed).size,
+    "Missing or duplicate Pixel partition");
+  assert.deepEqual(names(source), listed, "Source and canonical target partition inventories differ");
+  assert.deepEqual(names(delta), listed, "Canonical and incremental target partition inventories differ");
+  for (const directory of Object.values(directories)) {
+    const actual = await readdir(directory, { withFileTypes: true });
+    assert.deepEqual(actual.map(f => f.isFile() ? f.name : "").sort(), listed.map(n => n + ".img"),
+      "Reconstructed Pixel partition inventory differs");
+  }
+  const system = delta.partitions.find(p => p.name === "system");
+  assert(system?.postinstall[0] && delta.dynamic.includes("system") &&
+    system.extents.hash_tree_extent && system.extents.fec_extent, "Missing verity tree or FEC for Pixel system postinstall");
+  verifiedVerity(delta, canonicalVbmeta);
+  assert(delta.partitions.some(p => p.sourceOperations > 0), "No verified operations read the Pixel source");
+  for (const applied of delta.partitions) {
+    const previous = source.partitions.find(p => p.name === applied.name)!;
+    const canonical = target.partitions.find(p => p.name === applied.name)!;
+    assert(!previous.source && !canonical.source, "Canonical Pixel update unexpectedly depends on a source partition");
+    if (applied.source !== null) assert.deepEqual(applied.source, previous.target, `Incremental source differs: ${applied.name}`);
+    assert.deepEqual(applied.target, canonical.target, `Incremental target differs: ${applied.name}`);
+    assert.deepEqual(applied.postinstall, canonical.postinstall, `Incremental postinstall differs: ${applied.name}`);
+    const image = applied.name + ".img";
+    await verifiedImage(path.join(directories.source, image), previous.target);
+    await verifiedImage(path.join(directories.target, image), canonical.target);
+    await verifiedImage(path.join(directories.delta, image), canonical.target);
+  }
+  return delta.partitions.map(p => ({ ...p, prior: source.partitions.find(previous => previous.name === p.name)!.target }));
+}
+
+type BridgeFile = { readonly ota: string; readonly record: string };
+
+async function verifyPixelBridge(source: BridgeFile, target: BridgeFile, delta: BridgeFile, tools: string, work: string) {
+  const scratch = await mkdtemp(path.join(work, "pixel-bridge-"));
+  const publicKeys = new URL("../../../../apps/app/aosp/signing/public/", import.meta.url);
+  const cert = fileURLToPath(new URL("releasekey.x509.pem", publicKeys));
+  const otaSigner = hash(new X509Certificate(await readFile(cert)).raw);
+  const avbSigner = hash(await readFile(new URL("avb_pkmd.bin", publicKeys)));
+  try {
+    async function inspect(file: BridgeFile, role: "source" | "target" | "delta", inputDir?: string) {
+      assert((await stat(file.record)).size <= policyLimit, "Oversized Pixel SDK release record");
+      const bytes = await readFile(file.record);
+      const record = objectOf(JSON.parse(bytes.toString()), "SDK release record");
+      const build = objectOf(record.build, "build");
+      const artifacts = objectOf(record.artifacts, "SDK artifacts");
+      const ota = objectOf(artifacts.ota, "SDK OTA");
+      const signedTargets = objectOf(artifacts.signedTargetFiles, "SDK signed target files");
+      const avb = objectOf(record.verifiedBoot, "SDK verified boot");
+      const certificates = objectOf(record.certificates, "SDK signer identities");
+      const sdkPayload = objectOf(record.payload, "SDK payload");
+      assert(record.schema === 1 && record.kind === "aosp-release-compatibility" && record.channel === "stable" &&
+        record.device === "stallion" && record.product === "alpha_stallion_phone" && record.downgradeAllowed === false &&
+        Array.isArray(record.problems) && record.problems.length === 0 && certificates.releasekey === otaSigner &&
+        avb.publicKeySha256 === avbSigner && typeof signedTargets.sha256 === "string" && /^[a-f0-9]{64}$/.test(signedTargets.sha256),
+      "Unrecognized Pixel record, signer or channel");
+      const archiveSha256 = await digestFile(file.ota);
+      assert((await stat(file.ota)).size === ota.sizeBytes && archiveSha256 === ota.sha256 &&
+        (role === "delta" ? ota.type === "incremental" : ota.type === "full" && ota.incrementalFrom === null),
+      "Pixel archive differs from the SDK release record");
+      const members = inventory(file.ota);
+      for (const name of ["payload.bin", "payload_properties.txt", "META-INF/com/android/metadata"]) assert(members.has(name), `Missing ${name}`);
+      const metadata = fields(output("unzip", ["-p", file.ota, "META-INF/com/android/metadata"]));
+      const properties = fields(output("unzip", ["-p", file.ota, "payload_properties.txt"]));
+      const sdkMeta = objectOf(sdkPayload.metadata, "SDK OTA metadata");
+      for (const [key, value] of Object.entries(metadata)) assert.equal(value, String(sdkMeta[key]).trim(), `SDK OTA metadata differs: ${key}`);
+      assert(Object.keys(metadata).length === Object.keys(sdkMeta).length && metadata["ota-type"] === "AB" &&
+        metadata["pre-device"] === record.device && metadata["post-build"] === build.fingerprint &&
+        metadata["post-build-incremental"] === build.incremental && metadata["post-sdk-level"] === build.sdk &&
+        metadata["post-security-patch-level"] === build.securityPatch && metadata["post-timestamp"] === build.dateUtc &&
+        /^\d{4}-\d{2}-\d{2}$/.test(metadata["post-security-patch-level"]) && !Object.hasOwn(metadata, "ota-wipe") &&
+        !Object.hasOwn(metadata, "ota-downgrade") && !Object.hasOwn(metadata, "spl-downgrade"), "Unsafe Pixel target metadata");
+      const payload = path.join(scratch, role + ".bin");
+      const images = path.join(scratch, role);
+      await mkdir(images);
+      await extract(file.ota, "payload.bin", payload);
+      const size = (await stat(payload)).size;
+      const payloadSha256 = await digestFile(payload);
+      assert.deepEqual(properties, sdkPayload.properties, "Pixel payload properties differ from the SDK record");
+      assert(payloadSha256 === sdkPayload.sha256 && size === sdkPayload.sizeBytes && properties.FILE_SIZE === String(size) &&
+        properties.FILE_HASH === Buffer.from(payloadSha256, "hex").toString("base64"), "Pixel payload differs from its recorded digest");
+      const env = { ...process.env, PATH: tools + path.delimiter + process.env.PATH, TMPDIR: scratch };
+      execFileSync(path.join(tools, "check_ota_package_signature"), [cert, file.ota], { env, maxBuffer: policyLimit, timeout: 3600000 });
+      const manifest: BridgeManifest = JSON.parse(output("python3", ["-I", "-c", androidManifest, payload,
+        properties.METADATA_SIZE, properties.METADATA_HASH]).toString());
+      assert(/^[1-9][0-9]*$/.test(metadata["post-timestamp"]) && manifest.timestamp === Number(metadata["post-timestamp"]) &&
+        manifest.securityPatch === build.securityPatch, "Pixel payload build differs from OTA metadata");
+      const args = [`--payload=${payload}`, `--output_dir=${images}`, "--single_thread=true"];
+      if (inputDir) args.push(`--input_dir=${inputDir}`);
+      execFileSync(path.join(tools, "ota_extractor"), args, { env, maxBuffer: 8 * 1024 ** 2, timeout: 3600000 });
+      await rm(payload);
+      return { images, manifest, build, avb, certificates, ota, signedTargets, metadata,
+        recordSha256: hash(bytes), archiveSha256, payloadSha256 };
+    }
+    const previous = await inspect(source, "source");
+    const canonical = await inspect(target, "target");
+    const applied = await inspect(delta, "delta", previous.images);
+    assert(applied.archiveSha256 !== canonical.archiveSha256 && previous.archiveSha256 !== canonical.archiveSha256 &&
+      objectOf(applied.ota.incrementalFrom, "delta source").sha256 === previous.signedTargets.sha256 &&
+      applied.metadata["pre-build"] === previous.build.fingerprint && applied.metadata["pre-build-incremental"] === previous.build.incremental &&
+      !previous.metadata["pre-build"] && !canonical.metadata["pre-build"] &&
+      typeof canonical.build.vendorSecurityPatch === "string" && typeof previous.build.vendorSecurityPatch === "string" &&
+      canonical.build.vendorSecurityPatch >= previous.build.vendorSecurityPatch, "Pixel bridge does not bind the prior signed build");
+    assert.deepEqual(applied.build, canonical.build, "Pixel bridge SDK target build differs");
+    assert(applied.signedTargets.sha256 === canonical.signedTargets.sha256 && applied.signedTargets.sizeBytes === canonical.signedTargets.sizeBytes,
+      "Pixel bridge SDK target files differ");
+    assert.deepEqual(applied.certificates, canonical.certificates, "Pixel bridge target signing certificates differ");
+    assert.deepEqual(previous.certificates, canonical.certificates, "Pixel bridge source signing certificates differ");
+    assert.deepEqual(applied.avb, canonical.avb, "Pixel bridge target AVB differs");
+    const from = rollbackValues(previous.avb.rollbackIndexes);
+    const to = rollbackValues(canonical.avb.rollbackIndexes);
+    assert(from.size === to.size && [...from].every(([name, index]) => (to.get(name) ?? -1n) >= index), "Pixel AVB rollback indices regressed");
+    const canonicalVbmeta: string[] = [];
+    for (const release of [previous, canonical, applied]) {
+      const images = objectOf(release.avb.images, "verified AVB image digests");
+      assert(Object.hasOwn(images, "vbmeta"), "Missing Pixel AVB root");
+      for (const [partition, digest] of Object.entries(images)) {
+        assert(release.manifest.partitions.find(p => p.name === partition)?.target.sha256 === digest && typeof digest === "string",
+          `Pixel partition differs from SDK AVB verification: ${partition}`);
+        if (release === canonical && /^vbmeta(?:_|$)/.test(partition)) {
+          canonicalVbmeta.push(output(path.join(tools, "avbtool"), ["info_image", "--image", path.join(canonical.images, partition + ".img")]).toString());
+        }
+      }
+    }
+    const partitions = await verifyBridgePartitions(previous.manifest, canonical.manifest, applied.manifest,
+      { source: previous.images, target: canonical.images, delta: applied.images }, canonicalVbmeta);
+    const binding = (v: typeof previous) => ({ recordSha256: v.recordSha256, otaSha256: v.archiveSha256,
+      payloadSha256: v.payloadSha256, signedTargetsSha256: v.signedTargets.sha256, fingerprint: v.build.fingerprint });
+    return { schema: "alpha-pixel-bridge-verification/v1", source: binding(previous), target: binding(canonical), bridge: binding(applied),
+      otaCertificateSha256: otaSigner, avbPublicKeySha256: avbSigner, minorVersion: applied.manifest.minor, blockSize: applied.manifest.blockSize, partitions };
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+if (import.meta.main && process.argv[2] === "bridge") {
+  const args = process.argv.slice(3);
+  assert(args.length === 9 && args.every(Boolean), "Missing Pixel bridge verification inputs");
+  const [source, target, delta, priorRecord, fullRecord, deltaRecord, tools, work, receipt] = args;
+  const proof = await verifyPixelBridge({ ota: source, record: priorRecord }, { ota: target, record: fullRecord },
+    { ota: delta, record: deltaRecord }, tools, work);
+  await writeFile(receipt, JSON.stringify(proof), { flag: "wx", mode: 0o600 });
+} else if (import.meta.main) {
   const [targetFiles, factory, ota, record, tools, work, receipt] = process.argv.slice(2);
   if (!targetFiles || !factory || !ota || !record || !tools || !work || !receipt) throw new Error("Missing Pixel policy verification inputs");
   if ((await stat(record)).size > policyLimit) throw new Error("The signed release record exceeds its size bound");

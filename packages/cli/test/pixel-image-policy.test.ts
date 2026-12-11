@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { verifyPixelImagePolicy } from "../src/commands/pixel-image-policy.ts";
+import { verifyBridgePartitions, verifyPixelImagePolicy } from "../src/commands/pixel-image-policy.ts";
 
 const platformPath = "SYSTEM/etc/selinux/plat_mac_permissions.xml";
 const platformPolicy = "<policy><signer signature='0123'><seinfo value='platform'/></signer></policy>";
@@ -44,6 +44,52 @@ function e2fsTool(tool: string) {
 }
 
 describe('Verify the signed Pixel factory and full OTA (spec/release/os.md, "Story: Publish a signed OS update")', () => {
+  it("reconstructs every source-bound partition to the canonical public bytes before recording the private bridge", async () => {
+    const work = mkdtempSync(path.join(os.tmpdir(), "pixel-reconstructed-"));
+    try {
+      const directories = { source: path.join(work, "source"), target: path.join(work, "target"), delta: path.join(work, "delta") };
+      const names = ["system", "vbmeta", "modem"];
+      const sourceBytes = Buffer.alloc(16384, 1);
+      const targetBytes = Buffer.alloc(16384, 2);
+      const image = (bytes: Buffer) => ({ sha256: digest(bytes), sizeBytes: bytes.length });
+      const regions = {
+        hash_tree_data_extent: { start: 0, blocks: 2 }, hash_tree_extent: { start: 2, blocks: 1 },
+        fec_data_extent: { start: 0, blocks: 3 }, fec_extent: { start: 3, blocks: 1 },
+      };
+      const signedTree = [["Partition Name", "system"], ["Image Size", "8192 bytes"], ["Tree Offset", "8192"],
+        ["Tree Size", "4096 bytes"], ["FEC num roots", "2"], ["FEC offset", "12288"], ["FEC size", "4096 bytes"],
+        ["Data Block Size", "4096 bytes"], ["Hash Block Size", "4096 bytes"], ["Hash Algorithm", "sha256"], ["Salt", "abc0"]];
+      const avb = ["    Hashtree descriptor:\n" + signedTree.map(([key, value]) => `      ${key}: ${value}\n`).join("")];
+      for (const [role, directory] of Object.entries(directories)) {
+        for (const name of names) put(directory, name + ".img", role === "source" ? sourceBytes : targetBytes);
+      }
+      const partition = (name: string, bytes: Buffer) => ({
+        name, source: null, target: image(bytes), sourceOperations: 0, extents: {},
+        verity: { hashAlgorithm: "sha256", salt: "abc0", fecRoots: 2 },
+        postinstall: [name === "system", name === "system" ? "system/bin/otapreopt_script" : "", "ext4", true] as const,
+      });
+      const source = { minor: 0, blockSize: 4096, timestamp: 100, securityPatch: "2026-06-05",
+        groups: digest("groups"), dynamic: ["system"], partitions: names.map(name => partition(name, sourceBytes)) };
+      const target = { ...source, timestamp: 101, partitions: names.map(name => partition(name, targetBytes)) };
+      type Manifest = Parameters<typeof verifyBridgePartitions>[2];
+      const delta: Manifest = { ...target, minor: 9, partitions: target.partitions.map<Manifest["partitions"][number]>(p => ({ ...p, source: image(sourceBytes),
+        sourceOperations: 1, extents: p.name === "system" ? regions : {} })) };
+      const verify = (bridge: Manifest) => verifyBridgePartitions(source, target, bridge, directories, avb);
+      expect((await verify(delta)).map(p => [p.name, p.prior.sha256, p.target.sha256])).toEqual(
+        names.map(name => [name, digest(sourceBytes), digest(targetBytes)]));
+      await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, sourceOperations: 0 })) })).rejects.toThrow("No verified operations");
+      await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, extents: {} })) })).rejects.toThrow("Missing verity");
+      await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, source: image(targetBytes) })) })).rejects.toThrow("Incremental source differs");
+      await expect(verify({ ...delta, partitions: delta.partitions.map(p => ({ ...p, extents: { ...p.extents,
+        ...(p.name === "system" && { hash_tree_extent: { start: 1, blocks: 1 } }) } })) })).rejects.toThrow("differs from signed AVB");
+      await expect(verify({ ...delta, partitions: delta.partitions.slice(0, 2) })).rejects.toThrow("partition inventories differ");
+      put(directories.delta, "modem.img", sourceBytes);
+      await expect(verify(delta)).rejects.toThrow("Reconstructed Pixel partition differs: modem.img");
+    } finally {
+      rmSync(work, { recursive: true, force: true });
+    }
+  });
+
   it("refuses a stale packaged policy, unreviewed policy file or mismatched OTA partition before delivery", async () => {
     const work = mkdtempSync(path.join(os.tmpdir(), "pixel-policy-"));
     try {
