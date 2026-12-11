@@ -1145,8 +1145,10 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
-    public void voiceCaptureTargetsSupportedAlphaVoiceCloudPluginMethods() {
-        Set<String> localMethods = pluginMethodNames(AlphaLocalSpeechPlugin.class);
+    public void voiceCaptureTargetsSupportedAlphaVoiceCloudPluginMethods() throws ClassNotFoundException {
+        assertFalse(pluginMethodNames(AlphaLocalSpeechPlugin.class).contains("discardRecording"));
+        Set<String> localMethods = pluginMethodNames(Class.forName("ai.alphacompute.alphaphone.AlphaCoreSpeechHost$HeadlessLocalSpeech"));
+        assertTrue(localMethods.contains("discardRecording"));
         assertTrue(localMethods.contains("startRecording"));
         assertTrue(localMethods.contains("stopRecording"));
         assertTrue(localMethods.contains("cancelRecording"));
@@ -1184,8 +1186,8 @@ public final class AlphaOverlayChatClientVoiceTest {
     @Test
     public void recordingEvidenceRequiresTheCurrentMicrophoneAndItsActualRelease() throws Exception {
         var listener = new RecordingListener();
-        var starts = new ArrayList<java.util.function.Consumer<JSONObject>>();
-        var stops = new ArrayList<java.util.function.Consumer<JSONObject>>();
+        var starts = new ArrayList<Consumer<JSONObject>>();
+        var stops = new ArrayList<Consumer<JSONObject>>();
         try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
             if ("startRecording".equals(method)) starts.add(resolve);
             if ("cancelRecording".equals(method)) stops.add(resolve);
@@ -1218,11 +1220,99 @@ public final class AlphaOverlayChatClientVoiceTest {
     }
 
     @Test
+    public void aSecondRecordingCanStartAfterSuccessFailureAndAutomaticStop() throws Exception {
+        var listener = new RecordingListener();
+        var draft = new AtomicReference<String>();
+        var released = new ArrayList<String>();
+        var attempt = new AtomicInteger();
+        try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+            switch (method) {
+                case "startRecording" -> {
+                    String next = "draft-" + attempt.incrementAndGet();
+                    assertTrue("Previous draft still occupies the recorder", draft.compareAndSet(null, next));
+                    resolve.accept(new JSONObject(java.util.Map.of("recordingId", next, "status", "recording")));
+                }
+                case "stopRecording" -> resolve.accept(new JSONObject(java.util.Map.of("recordingId", draft.get())));
+                case "transcribeLocalRecording" -> {
+                    if (attempt.get() == 2) reject.accept("unavailable", "Recognizer stopped");
+                    else resolve.accept(new JSONObject(java.util.Map.of("text", "heard")));
+                }
+                case "discardRecording" -> {
+                    String owned = options.optString("recordingId");
+                    assertEquals(draft.getAndSet(null), owned);
+                    released.add(owned);
+                    resolve.accept(new JSONObject());
+                }
+                default -> throw new AssertionError(method);
+            }
+            return true;
+        })) {
+            for (int turn = 1; turn <= 4; turn++) {
+                client.toggleAmbientVoiceInput(listener.transcripts::add);
+                assertTrue(client.recorderStarted());
+                if (turn == 3) {
+                    client.handleSpeechEvent("recordingStopped", new JSONObject().put("recordingId", draft.get())
+                        .put("status", "recorded"), 1L);
+                } else assertTrue(client.finishAmbientRecording());
+                assertTrue(client.recorderReleased());
+                assertFalse(client.isVoiceActivityActive());
+                assertNull(draft.get());
+            }
+            assertEquals(List.of("draft-1", "draft-2", "draft-3", "draft-4"), released);
+            assertEquals(List.of("heard", "heard"), listener.transcripts);
+        }
+    }
+
+    @Test
+    public void stopAndEarlyFinishFencePendingAcquisitionAndDeferOnlyTheCurrentRestart() throws Exception {
+        for (boolean finish : List.of(false, true)) {
+            var listener = new RecordingListener();
+            var starts = new ArrayList<Consumer<JSONObject>>();
+            var cancels = new ArrayList<Consumer<JSONObject>>();
+            try (var client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
+                switch (method) {
+                    case "startRecording" -> starts.add(resolve);
+                    case "stopRecording" -> reject.accept("unavailable", "No recording is active");
+                    case "cancelRecording" -> cancels.add(resolve);
+                    default -> throw new AssertionError(method);
+                }
+                return true;
+            })) {
+                client.continueHandedOffVoice("", "unfinished", listener.transcripts::add);
+                if (finish) assertTrue(client.finishAmbientRecording());
+                else client.stopActiveVoiceSession();
+                assertEquals(1, cancels.size());
+                assertFalse(client.isVoiceActivityActive());
+                assertFalse(client.recorderReleased());
+                assertEquals(finish ? List.of("unfinished") : List.of(), listener.drafts);
+                client.toggleAmbientVoiceInput(listener.transcripts::add);
+                starts.get(0).accept(new JSONObject().put("recordingId", "old").put("status", "recording"));
+                assertFalse(client.recorderStarted());
+                assertEquals(1, starts.size());
+                cancels.get(0).accept(new JSONObject());
+                assertEquals(2, starts.size());
+                starts.get(1).accept(new JSONObject().put("recordingId", "new").put("status", "recording"));
+                assertTrue(client.recorderStarted());
+                client.pauseVoiceCapture();
+                client.resumeVoiceCapture();
+                assertEquals(2, starts.size());
+                client.stopActiveVoiceSession();
+                cancels.get(1).accept(new JSONObject());
+                assertTrue(client.recorderReleased());
+                assertEquals(2, starts.size());
+                assertFalse(client.isVoiceActivityActive());
+                assertTrue(listener.transcripts.isEmpty());
+            }
+        }
+    }
+
+    @Test
     public void mutingDropsUnsentHandoffWordsAndStopCannotResume() {
         RecordingListener listener = new RecordingListener();
         var starts = new AtomicInteger();
         AlphaOverlayChatClient client = new AlphaOverlayChatClient(app, listener, (plugin, method, id, options, resolve, reject) -> {
             if (method.equals("startRecording")) starts.incrementAndGet();
+            if (method.equals("cancelRecording")) resolve.accept(new JSONObject());
             if (method.equals("stopRecording")) resolve.accept(new JSONObject(java.util.Map.of("recordingId", "r")));
             if (method.equals("transcribeLocalRecording")) resolve.accept(new JSONObject(java.util.Map.of("text", "second")));
             return true;
@@ -1308,7 +1398,8 @@ public final class AlphaOverlayChatClientVoiceTest {
                 List.of(
                     "AlphaVoiceCloud.startRecording",
                     "AlphaVoiceCloud.stopRecording",
-                    "AlphaVoiceCloud.transcribeLocalRecording"
+                    "AlphaVoiceCloud.transcribeLocalRecording",
+                    "AlphaVoiceCloud.discardRecording"
                 ),
                 calls
             );
@@ -1421,7 +1512,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             recordingStarts.get(1).accept(new JSONObject().put("recordingId", "old-capture"));
             client.toggleVoiceInput(listener.transcripts::add);
             client.onSheetCollapsed();
-            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 1));
+            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 2));
+            assertEquals("AlphaVoiceCloud.discardRecording", calls.get(calls.size() - 1));
 
             client.toggleVoiceInput(listener.transcripts::add);
             recordingStarts.get(2).accept(new JSONObject().put("recordingId", "current-capture"));
@@ -1580,6 +1672,7 @@ public final class AlphaOverlayChatClientVoiceTest {
                 }
             }
             if ("transcribeLocalRecording".equals(method)) recognition.add(resolve);
+            if ("cancelRecording".equals(method)) resolve.accept(new JSONObject());
             return true;
         });
 
@@ -1606,7 +1699,8 @@ public final class AlphaOverlayChatClientVoiceTest {
             client.toggleAmbientVoiceInput(listener.transcripts::add);
             client.toggleAmbientVoiceInput(listener.transcripts::add);
             client.stopActiveVoiceSession();
-            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 1));
+            assertEquals("AlphaVoiceCloud.cancel", calls.get(calls.size() - 2));
+            assertEquals("AlphaVoiceCloud.discardRecording", calls.get(calls.size() - 1));
             recognition.get(1).accept(new JSONObject().put("text", "late transcript"));
             assertEquals(List.of("kept across app switch"), listener.transcripts);
             assertFalse(client.isVoiceActivityActive());

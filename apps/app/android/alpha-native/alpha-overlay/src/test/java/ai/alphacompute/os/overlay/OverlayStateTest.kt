@@ -1357,7 +1357,7 @@ class OverlayStateTest {
     }
 
     @Test
-    fun voiceControllerStateMachine_transitionsCleanlyWithZeroCannedAcksOrErrorClutter() {
+    fun voiceControllerStateMachine_preservesDictationAndSettlesWithoutErrorClutter() {
         val idle = VoiceCaptureState()
         assertEquals(VoiceCapturePhase.IDLE, idle.phase)
         assertFalse(idle.isActive)
@@ -1381,8 +1381,12 @@ class OverlayStateTest {
         val completed = VoiceCaptureReducer.onFinalTranscript(processing, "On it. Dim display to 20%")
         assertEquals(VoiceCapturePhase.IDLE, completed.phase)
         assertFalse(completed.isActive)
-        assertEquals("Dim display to 20%", completed.lastCompletedTranscript)
-        assertFalse(AntiSlopPolicy.containsCannedAck(completed.lastCompletedTranscript))
+        assertEquals("On it. Dim display to 20%", completed.lastCompletedTranscript)
+        for (spoken in listOf("Let me check my calendar", "Hold on to this receipt", "Of course I disagree")) {
+            val dictated = VoiceCaptureReducer.onFinalTranscript(processing, "  $spoken  ")
+            assertEquals(spoken, dictated.lastCompletedTranscript)
+            assertNull(dictated.handoffTranscript)
+        }
 
         val fallback = VoiceCaptureReducer.onMicToggle(
             state = idle,

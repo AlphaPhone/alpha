@@ -258,6 +258,12 @@ class AssistantOgParityTest {
         assertFalse(store.uiState.value.isVoiceMicMuted)
         assertFalse(store.uiState.value.isSpeakerMuted)
 
+        voice.rmsCallback?.invoke(1.5f)
+        assertEquals(1f, store.uiState.value.voiceRmsLevel, 0.001f)
+        for (invalid in listOf(Float.NaN, Float.NEGATIVE_INFINITY, Float.POSITIVE_INFINITY, -0.1f)) {
+            voice.rmsCallback?.invoke(invalid)
+            assertEquals(0f, store.uiState.value.voiceRmsLevel, 0.001f)
+        }
         voice.rmsCallback?.invoke(0.75f)
         assertEquals(0.75f, store.uiState.value.voiceRmsLevel, 0.001f)
 

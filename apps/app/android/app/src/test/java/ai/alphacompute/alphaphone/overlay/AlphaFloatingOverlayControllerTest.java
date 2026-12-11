@@ -694,8 +694,9 @@ public final class AlphaFloatingOverlayControllerTest {
                         if (permissionDenied.get()) reject.accept("permission-denied", "Microphone permission denied.");
                         else resolve.accept(new JSONObject(Map.of("recordingId", id)));
                     }
-                    case "stopRecording" -> resolve.accept(new JSONObject(Map.of("recordingId", id)));
+                    case "stopRecording" -> resolve.accept(new JSONObject());
                     case "transcribeLocalRecording" -> recognized.add(resolve);
+                    case "cancelRecording", "discardRecording" -> resolve.accept(new JSONObject());
                 }
                 return true;
             })) {
@@ -796,7 +797,7 @@ public final class AlphaFloatingOverlayControllerTest {
                 int afterRecognition = voiceCalls.size();
                 recognized.get(5).accept(new JSONObject(Map.of("text", dictation)));
                 assertEquals(dictation, composer.getText().toString());
-                assertEquals(afterRecognition, voiceCalls.size());
+                assertEquals(List.of("discardRecording"), voiceCalls.subList(afterRecognition, voiceCalls.size()));
                 assertEquals(8, messages.getChildCount());
                 assertFalse(Boolean.TRUE.equals(getField(overlay, "turnInFlight")));
 

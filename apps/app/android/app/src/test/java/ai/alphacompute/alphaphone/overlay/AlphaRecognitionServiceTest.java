@@ -2,8 +2,14 @@ package ai.alphacompute.alphaphone.overlay;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.io.IOException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 
@@ -21,6 +27,59 @@ public final class AlphaRecognitionServiceTest {
         live.cancel();
         assertFalse(live.startIfWanted(starts::incrementAndGet));
         assertEquals(1, starts.get());
+    }
+
+    @Test public void eachRecognizerReleasesItsModelHoldOnSuccessFailureOrPriorCancellation() throws Exception {
+        var releases = new AtomicInteger();
+        var cancels = new AtomicInteger();
+        var stopped = new AlphaRecognitionService.CaptureSession(null);
+        stopped.requestStop();
+        assertEquals("final", stopped.recognize(() -> "final", cancels::incrementAndGet, releases::incrementAndGet));
+        stopped.cancel();
+        assertEquals(1, releases.get());
+        assertEquals(0, cancels.get());
+        var failed = new AlphaRecognitionService.CaptureSession(null);
+        assertThrows(IOException.class, () -> failed.recognize(() -> { throw new IOException(); },
+            cancels::incrementAndGet, releases::incrementAndGet));
+        assertEquals(2, releases.get());
+        var abandoned = new AlphaRecognitionService.CaptureSession(null);
+        abandoned.cancel();
+        assertNull(abandoned.recognize(() -> { throw new AssertionError("Cancelled before admission"); },
+            cancels::incrementAndGet, releases::incrementAndGet));
+        assertEquals(3, releases.get());
+    }
+
+    @Test public void cancellingRunningInferenceDropsLateTextAndReleasesOnTheWorker() throws Exception {
+        var session = new AlphaRecognitionService.CaptureSession(null);
+        var running = new CountDownLatch(1);
+        var cancelled = new CountDownLatch(1);
+        var cancels = new AtomicInteger();
+        var releases = new AtomicInteger();
+        var recognizer = new FutureTask<>(() -> session.recognize(() -> {
+            running.countDown();
+            assertTrue(cancelled.await(5, TimeUnit.SECONDS));
+            return "late transcript";
+        }, () -> {
+            cancels.incrementAndGet();
+            cancelled.countDown();
+        }, () -> {
+            assertEquals("recognizer-worker", Thread.currentThread().getName());
+            releases.incrementAndGet();
+        }));
+        new Thread(recognizer, "recognizer-worker").start();
+        assertTrue(running.await(5, TimeUnit.SECONDS));
+        session.cancel();
+        session.cancel();
+        assertNull(recognizer.get(5, TimeUnit.SECONDS));
+        assertEquals(1, cancels.get());
+        assertEquals(1, releases.get());
+    }
+
+    @Test public void mutedAndStuckMicrophonesDoNotInvokeInferenceOrSuppressQuietSpeech() {
+        assertFalse(AlphaRecognitionService.hasSignal(new float[0]));
+        assertFalse(AlphaRecognitionService.hasSignal(new float[16_000 * 30]));
+        assertFalse(AlphaRecognitionService.hasSignal(new float[] { 0.002f, 0.002f, 0.002f }));
+        assertTrue(AlphaRecognitionService.hasSignal(new float[] { 0f, 0.0001f, -0.0001f }));
     }
 
     @Test public void speechIsVisibleToAndroidRecognizerClientsAndSilenceCannotClipTheMeter() {

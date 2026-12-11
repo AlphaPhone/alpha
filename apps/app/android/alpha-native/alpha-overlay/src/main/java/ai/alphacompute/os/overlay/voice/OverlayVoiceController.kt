@@ -10,7 +10,6 @@ import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
 import androidx.core.content.ContextCompat
-import ai.alphacompute.os.overlay.model.AntiSlopPolicy
 import ai.alphacompute.os.overlay.model.OverlayVoiceUiPhase
 import java.util.Locale
 
@@ -140,11 +139,10 @@ object VoiceCaptureReducer {
 
     fun onFinalTranscript(state: VoiceCaptureState, rawFinal: String): VoiceCaptureState {
         if (!state.isActive || !state.usesSystemRecognizer) return state
-        val cleaned = AntiSlopPolicy.stripCannedAckPrefix(rawFinal).trim()
         return state.copy(
             phase = VoiceCapturePhase.IDLE,
             partialTranscript = "",
-            lastCompletedTranscript = cleaned.ifEmpty { rawFinal.trim() },
+            lastCompletedTranscript = rawFinal.trim(),
             usesSystemRecognizer = false,
             voiceLevel = 0f,
         )

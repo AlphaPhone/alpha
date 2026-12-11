@@ -414,6 +414,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private volatile boolean freshConversation;
     private volatile VoiceCapture voiceCapture;
     private volatile String confirmedRecorder = "";
+    private volatile VoiceCapture drainingCapture;
     private volatile String pendingForkContext = "";
     private volatile String activeRecordingId = "";
     private volatile String foregroundAppMode = "standard";
@@ -1706,7 +1707,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     }
 
     boolean recorderReleased() {
-        return confirmedRecorder.isEmpty();
+        return drainingCapture == null && confirmedRecorder.isEmpty();
     }
 
     private void recordingReleased(String recordingId) {
@@ -3281,7 +3282,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private AlphaCoreSpeechHost ensureSpeechHost() {
         synchronized (speechLock) {
             if (speechHost == null) {
-                speechHost = new AlphaCoreSpeechHost(appContext, (pluginName, eventName, data) ->
+                speechHost = AlphaCoreSpeechHost.forOverlay(appContext, (pluginName, eventName, data) ->
                     handleSpeechEvent(eventName, data, SystemClock.elapsedRealtime()));
             }
             return speechHost;
@@ -3292,11 +3293,15 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         if ("recordingStopped".equals(eventName) && data != null) {
             String id = resolveRecordingId(data, "");
             if (!id.isEmpty()) onVoiceThread(() -> {
-                recordingReleased(id);
                 VoiceCapture capture = voiceCapture;
-                if (capture != null && capture.recording && id.equals(capture.recordingId)) {
-                    finishVoiceCapture(capture, "Recording ended", null);
+                if (capture == null || !capture.recording || !id.equals(capture.recordingId)) return;
+                if ("recorded".equals(data.optString("status"))) {
+                    recordingReleased(id);
+                    discardDraft(capture);
+                } else {
+                    cancelRecorder(capture);
                 }
+                finishVoiceCapture(capture, "Recording ended", null);
             });
             return;
         }
@@ -3401,6 +3406,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             listener.onVoicePausedChanged(false);
         }
         voiceCapture = capture;
+        if (drainingCapture != null) {
+            listener.onVoiceState(true, "Starting microphone...");
+            return;
+        }
         SpeechDispatch dispatcher;
         try {
             dispatcher = speechDispatch();
@@ -3418,7 +3427,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             "overlay-rec-" + UUID.randomUUID(),
             new JSONObject(),
             result -> onVoiceThread(() -> {
-                if (currentVoiceCapture(capture) && capture.recording) {
+                if (currentVoiceCapture(capture) && capture.transcriptionId == null && capture.recordingId.isEmpty()) {
                     capture.recordingId = resolveRecordingId(result, "");
                     if (!capture.recordingId.isEmpty() && "recording".equals(result.optString("status"))) {
                         confirmedRecorder = capture.recordingId;
@@ -3435,6 +3444,10 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
 
     private void stopVoiceCapture(VoiceCapture capture) {
         capture.recording = false;
+        if (drainingCapture != null) {
+            finishVoiceCapture(capture, "", null);
+            return;
+        }
         listener.onVoiceState(false, "Transcribing...");
         SpeechDispatch dispatcher = speechDispatch();
         boolean accepted = dispatcher.dispatch(
@@ -3444,11 +3457,19 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             new JSONObject(),
             result -> onVoiceThread(() -> {
                 recordingReleased(capture.recordingId);
-                if (currentVoiceCapture(capture)) transcribeRecording(dispatcher, capture, resolveRecordingId(result, capture.recordingId));
+                if (currentVoiceCapture(capture) && capture.transcriptionId == null) {
+                    transcribeRecording(dispatcher, capture, resolveRecordingId(result, capture.recordingId));
+                }
             }),
-            (code, message) -> onVoiceThread(() -> finishVoiceCapture(capture, "", null))
+            (code, message) -> onVoiceThread(() -> stopFailed(capture))
         );
-        if (!accepted) finishVoiceCapture(capture, "Voice unavailable", null);
+        if (!accepted) stopFailed(capture);
+    }
+
+    private void stopFailed(VoiceCapture capture) {
+        if (!currentVoiceCapture(capture) || capture.transcriptionId != null) return;
+        cancelRecorder(capture);
+        finishVoiceCapture(capture, "Voice unavailable", null);
     }
 
     void retireVoiceCapture() {
@@ -3456,18 +3477,49 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
         voiceCapture = null;
         if (capture == null) return;
         listener.onVoiceState(false, "");
+        if (drainingCapture != null) return;
+        if (capture.transcriptionId == null) {
+            cancelRecorder(capture);
+            return;
+        }
         SpeechDispatch dispatcher = existingSpeechDispatch();
-        if (dispatcher == null || (!capture.recording && capture.transcriptionId == null)) return;
-        JSONObject options = capture.recording ? new JSONObject()
-            : new JSONObject(Map.of("requestId", capture.transcriptionId));
+        if (dispatcher == null) return;
         dispatcher.dispatch(
-            VOICE_CAPTURE_PLUGIN,
-            capture.recording ? "cancelRecording" : "cancel",
-            "overlay-cancel-" + UUID.randomUUID(),
-            options,
-            ignored -> onVoiceThread(() -> recordingReleased(capture.recordingId)),
-            (code, message) -> {}
+            VOICE_CAPTURE_PLUGIN, "cancel", "overlay-cancel-" + UUID.randomUUID(),
+            new JSONObject(Map.of("requestId", capture.transcriptionId)), ignored -> {}, (code, message) -> {}
         );
+        discardDraft(capture);
+    }
+
+    private void discardDraft(VoiceCapture capture) {
+        SpeechDispatch dispatcher = existingSpeechDispatch();
+        if (dispatcher == null || capture.recordingId.isEmpty()) return;
+        dispatcher.dispatch(
+            VOICE_CAPTURE_PLUGIN, "discardRecording", "overlay-discard-" + UUID.randomUUID(),
+            new JSONObject(Map.of("recordingId", capture.recordingId)), ignored -> {}, (code, message) -> {}
+        );
+    }
+
+    private void cancelRecorder(VoiceCapture capture) {
+        SpeechDispatch dispatcher = existingSpeechDispatch();
+        if (dispatcher == null) return;
+        drainingCapture = capture;
+        boolean accepted = dispatcher.dispatch(
+            VOICE_CAPTURE_PLUGIN, "cancelRecording", "overlay-cancel-" + UUID.randomUUID(), new JSONObject(),
+            ignored -> onVoiceThread(() -> recorderDrained(capture, true)),
+            (code, message) -> onVoiceThread(() -> recorderDrained(capture, false))
+        );
+        if (!accepted) recorderDrained(capture, false);
+    }
+
+    private void recorderDrained(VoiceCapture capture, boolean released) {
+        if (drainingCapture != capture) return;
+        drainingCapture = null;
+        if (released) recordingReleased(capture.recordingId);
+        VoiceCapture pending = voiceCapture;
+        if (pending == null || pending == capture || closed.get()) return;
+        if (released) startVoiceCapture(pending);
+        else finishVoiceCapture(pending, "Voice unavailable", null);
     }
 
     private void transcribeRecording(SpeechDispatch dispatcher, VoiceCapture capture, String recordingId) {
@@ -3475,6 +3527,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
             finishVoiceCapture(capture, "", null);
             return;
         }
+        capture.recordingId = recordingId;
         capture.transcriptionId = "overlay-asr-" + UUID.randomUUID();
         JSONObject options = new JSONObject(Map.of(
             "requestId", capture.transcriptionId, "recordingId", recordingId, "automatic", false
@@ -3493,6 +3546,7 @@ public final class AlphaOverlayChatClient implements AutoCloseable {
     private void finishVoiceCapture(VoiceCapture capture, String status, JSONObject result) {
         if (!currentVoiceCapture(capture)) return;
         voiceCapture = null;
+        if (capture.transcriptionId != null) discardDraft(capture);
         listener.onVoiceState(false, status);
         String heard = result == null ? "" : SpokenDomainNormalizer.normalize(result.optString("text", "").trim());
         if (heard.isEmpty()) {

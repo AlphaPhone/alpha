@@ -16,6 +16,7 @@ import android.speech.RecognitionService;
 import android.speech.SpeechRecognizer;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -87,16 +88,17 @@ public final class AlphaRecognitionService extends RecognitionService {
 
     // spec/app/voice/index.md, "Story: Go where the conversation takes me"
     private void runSession(CaptureSession session) {
+        float[] audio = null;
         try {
             if (session.cancelled) return;
             if (session.stopRequested) {
                 session.error(SpeechRecognizer.ERROR_NO_MATCH);
                 return;
             }
-            float[] audio = capture(session);
+            audio = capture(session);
             if (session.cancelled || audio == null) return;
             deliverEndOfSpeech(session.listener);
-            if (audio.length == 0) {
+            if (!hasSignal(audio)) {
                 session.error(SpeechRecognizer.ERROR_NO_MATCH);
                 return;
             }
@@ -106,8 +108,16 @@ public final class AlphaRecognitionService extends RecognitionService {
         } catch (RuntimeException unavailable) {
             session.error(SpeechRecognizer.ERROR_AUDIO);
         } finally {
+            if (audio != null) Arrays.fill(audio, 0f);
             clearIfActive(session);
         }
+    }
+
+    static boolean hasSignal(float[] audio) {
+        for (int index = 1; index < audio.length; index++) {
+            if (audio[index] != audio[0]) return true;
+        }
+        return false;
     }
 
     private static float[] capture(CaptureSession session) {
@@ -124,6 +134,8 @@ public final class AlphaRecognitionService extends RecognitionService {
             AudioFormat.ENCODING_PCM_16BIT,
             Math.max(minBytes * 2, SAMPLE_RATE_HZ / 2)
         );
+        float[] samples = null;
+        short[] chunk = null;
         try {
             if (recorder.getState() != AudioRecord.STATE_INITIALIZED) {
                 session.error(SpeechRecognizer.ERROR_AUDIO);
@@ -137,8 +149,8 @@ public final class AlphaRecognitionService extends RecognitionService {
             if (session.cancelled) return null;
             deliverReadyForSpeech(session.listener);
             var noiseGate = new AlphaVoiceNoiseGate.PcmSpeechGate();
-            short[] chunk = new short[1024];
-            float[] samples = new float[MAX_CAPTURE_SAMPLES];
+            chunk = new short[1024];
+            samples = new float[MAX_CAPTURE_SAMPLES];
             long deadline = SystemClock.elapsedRealtime() + MAX_CAPTURE_SAMPLES * 1000L / SAMPLE_RATE_HZ;
             int count = 0;
             int buffered = 0;
@@ -165,8 +177,13 @@ public final class AlphaRecognitionService extends RecognitionService {
             }
             if (session.cancelled) return null;
             for (int i = 0; i < buffered; i++) samples[count++] = chunk[i] / 32768.0f;
-            return count == samples.length ? samples : Arrays.copyOf(samples, count);
+            if (count < samples.length) return Arrays.copyOf(samples, count);
+            float[] complete = samples;
+            samples = null;
+            return complete;
         } finally {
+            if (chunk != null) Arrays.fill(chunk, (short) 0);
+            if (samples != null) Arrays.fill(samples, 0f);
             recorder.release();
         }
     }
@@ -178,8 +195,8 @@ public final class AlphaRecognitionService extends RecognitionService {
 
     private void transcribe(CaptureSession session, float[] audio) {
         try {
-            InferenceSession inference = VoiceAssets.sharedInference(getApplicationContext());
-            String transcript = inference.client().transcribe(audio);
+            InferenceSession.Client client = VoiceAssets.sharedInference(getApplicationContext()).client();
+            String transcript = session.recognize(() -> client.transcribe(audio), client::cancel, client::release);
             String cleaned = transcript == null ? "" : SpokenDomainNormalizer.normalize(transcript.trim());
             if (session.cancelled) return;
             if (cleaned.isEmpty()) {
@@ -189,7 +206,6 @@ public final class AlphaRecognitionService extends RecognitionService {
                 ArrayList<String> matches = new ArrayList<>(1);
                 matches.add(cleaned);
                 bundle.putStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION, matches);
-                bundle.putFloatArray(SpeechRecognizer.CONFIDENCE_SCORES, new float[] { 1.0f });
                 deliverResults(session.listener, bundle);
             }
         } catch (Exception | LinkageError failed) {
@@ -251,6 +267,7 @@ public final class AlphaRecognitionService extends RecognitionService {
         final Callback listener;
         private volatile boolean stopRequested;
         private volatile boolean cancelled;
+        private Runnable cancelInference;
 
         CaptureSession(Callback listener) {
             this.listener = listener;
@@ -267,8 +284,26 @@ public final class AlphaRecognitionService extends RecognitionService {
         }
 
         synchronized void cancel() {
+            if (cancelled) return;
             cancelled = true;
             stopRequested = true;
+            if (cancelInference != null) cancelInference.run();
+        }
+
+        String recognize(Callable<String> decode, Runnable cancel, Runnable release) throws Exception {
+            try {
+                synchronized (this) {
+                    if (cancelled) return null;
+                    cancelInference = cancel;
+                }
+                String transcript = decode.call();
+                return cancelled ? null : transcript;
+            } finally {
+                synchronized (this) {
+                    cancelInference = null;
+                }
+                release.run();
+            }
         }
 
         void error(int code) {

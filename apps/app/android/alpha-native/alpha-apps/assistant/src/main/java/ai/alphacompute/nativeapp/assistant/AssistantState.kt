@@ -1120,7 +1120,7 @@ class AssistantStore(
                     ) {
                         state
                     } else {
-                        state.copy(voiceRmsLevel = level)
+                        state.copy(voiceRmsLevel = if (level.isFinite()) level.coerceIn(0f, 1f) else 0f)
                     }
                 }
             },
