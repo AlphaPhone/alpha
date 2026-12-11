@@ -629,18 +629,22 @@ object WalletAgentOpenHandler {
             }
             "receive" -> {
                 val family = WalletFamily.fromWire(target.queryOrPayload("family", "chain"))
-                if (store.uiState.value.canReceive) {
-                    store.openReceiveSheet(family)
+                if (!store.uiState.value.canReceive) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return false
                 }
+                store.openReceiveSheet(family)
                 verified.reply(true, """{"view":"wallet","sheet":"receive"}""", null)
                 return true
             }
             "send" -> {
-                if (store.uiState.value.canSend) {
-                    store.openSendSheet()
-                    target.queryOrPayload("recipient", "to")?.let(store::updateSendRecipient)
-                    target.queryOrPayload("amount")?.let(store::updateSendAmount)
+                if (!store.uiState.value.canSend) {
+                    verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+                    return false
                 }
+                store.openSendSheet()
+                target.queryOrPayload("recipient", "to")?.let(store::updateSendRecipient)
+                target.queryOrPayload("amount")?.let(store::updateSendAmount)
                 verified.reply(true, """{"view":"wallet","sheet":"send"}""", null)
                 return true
             }

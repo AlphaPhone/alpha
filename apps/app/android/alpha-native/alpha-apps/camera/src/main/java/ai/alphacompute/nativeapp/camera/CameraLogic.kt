@@ -278,7 +278,12 @@ class CameraStore(
 
     fun applyLaunchIntent(parsed: ParsedCameraIntent) {
         _uiState.update { state ->
+            val resetMedia = state.launchMode.isSecure || parsed.launchMode.isSecure || parsed.launchMode.isExternalCapture
             state.copy(
+                lastCapturedMedia = if (resetMedia) null else state.lastCapturedMedia,
+                lastSavedPdfUri = if (resetMedia) null else state.lastSavedPdfUri,
+                scannedPages = if (resetMedia) emptyList() else state.scannedPages,
+                secureSessionMediaUris = emptyList(),
                 launchMode = parsed.launchMode,
                 mode = parsed.initialMode,
                 lens = parsed.preferredLens ?: state.lens,
@@ -506,6 +511,7 @@ class CameraStore(
     }
 
     fun setZoomRatio(requestedRatio: Float): Float {
+        if (!requestedRatio.isFinite()) return _uiState.value.zoomRatio
         var applied = 1.0f
         _uiState.update { state ->
             applied = requestedRatio.coerceIn(state.minZoomRatio, state.maxZoomRatio)
@@ -698,6 +704,13 @@ object CameraAgentOpenHandler {
             verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
             return false
         }
+        val state = store.uiState.value
+        if (state.launchMode.isSecure || state.launchMode.isExternalCapture || state.isRecordingVideo ||
+            state.isCapturingPhoto || state.isSavingPdf || state.countdownRemainingSec != null
+        ) {
+            verified.reply(false, null, AlphaAgentOpenContract.FAIL_NOT_READY)
+            return false
+        }
         val first = target.firstSegment()?.lowercase(Locale.ROOT)
         val isCapture = first == "capture" || first == "take" || first == "shutter"
         var lensApplied = true
@@ -707,6 +720,11 @@ object CameraAgentOpenHandler {
             "scan", "document", "doc" -> store.selectMode(CameraMode.SCAN)
             "selfie", "front" -> lensApplied = store.setLens(CameraLens.FRONT)
             "back", "rear" -> lensApplied = store.setLens(CameraLens.BACK)
+            null, "open", "camera" -> Unit
+            else -> {
+                verified.reply(false, null, AlphaAgentOpenContract.FAIL_ROUTE_REFUSED)
+                return false
+            }
         }
         target.queryOrPayload("mode")?.lowercase(Locale.ROOT)?.let { rawMode ->
             when (rawMode) {

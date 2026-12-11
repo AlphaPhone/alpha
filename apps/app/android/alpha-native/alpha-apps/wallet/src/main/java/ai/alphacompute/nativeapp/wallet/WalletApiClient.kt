@@ -1,11 +1,9 @@
 package ai.alphacompute.nativeapp.wallet
 
-import ai.alphacompute.nativeapp.common.ipc.AlphaAgentTransport
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BinderJsonCodec
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
-import ai.alphacompute.nativeapp.common.ipc.TransportMode
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -178,11 +176,10 @@ interface WalletApiClient {
 
 class BinderWalletApiClient(
     private val probe: BinderBrokerProbe,
-    private val transport: AlphaAgentTransport,
 ) : WalletApiClient {
 
     override val isAgentLinked: Boolean
-        get() = transport.connectionState.value.mode == TransportMode.BINDER_LIVE || probe.isConnected
+        get() = probe.isConnected
 
     override suspend fun getStatus(): WalletApiResult<WalletStatusPayload> {
         val resp = send("GET", WalletApiPaths.WALLET) ?: return unlinked()
@@ -273,7 +270,13 @@ class BinderWalletApiClient(
             path = path,
             bodyJson = bodyJson,
         )
-        return runCatching { probe.request(frame) }.getOrNull()
+        return try {
+            probe.request(frame)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: RuntimeException) {
+            null
+        }
     }
 
     private fun <T> parseResult(

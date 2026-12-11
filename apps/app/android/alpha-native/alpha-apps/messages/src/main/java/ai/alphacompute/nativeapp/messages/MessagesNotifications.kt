@@ -182,11 +182,8 @@ class MessagesNotificationHelper(
     }
 }
 
-internal fun hasAndroidPostNotificationsPermission(
-    context: Context,
-    sdkInt: Int = Build.VERSION.SDK_INT,
-): Boolean {
-    if (!MessagesNotificationContract.isPostNotificationsRuntimeCheckRequired(sdkInt)) return true
+internal fun hasAndroidPostNotificationsPermission(context: Context): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
     return ContextCompat.checkSelfPermission(
         context,
         Manifest.permission.POST_NOTIFICATIONS,

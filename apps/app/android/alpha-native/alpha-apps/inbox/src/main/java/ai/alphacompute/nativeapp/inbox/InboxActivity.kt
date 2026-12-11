@@ -91,7 +91,8 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
         setContent {
             val session = activeSession
-            if (session == null || session !== agentTransport.ownerSession.value) {
+            val observed = agentTransport.ownerSession.collectAsState().value
+            if (session == null || session !== observed) {
                 AlphaAppTheme {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         TextButton(onClick = agentTransport::connect) { Text("Waiting for Alpha. Retry") }
@@ -277,7 +278,7 @@ class InboxActivity : ScreenActionActivity<InboxScreenFrame>() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
             InboxAgentOpenHandler.apply(store, verified) { msgId ->
                 sessionScope.launch { store.openMessage(msgId) }
             }

@@ -272,7 +272,7 @@ fun CameraScreen(
                         )
                     }
                     val savedPdf = uiState.lastSavedPdfUri
-                    if (savedPdf != null && !uiState.launchMode.isExternalCapture) {
+                    if (savedPdf != null && !uiState.launchMode.isExternalCapture && !uiState.launchMode.isSecure) {
                         Surface(
                             onClick = { onOpenSavedPdf(savedPdf) },
                             shape = CircleShape,
@@ -678,7 +678,7 @@ private fun CameraOgControlDeck(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (!uiState.launchMode.isExternalCapture && uiState.mode != CameraMode.SCAN) {
+            if (!uiState.launchMode.isExternalCapture && !uiState.launchMode.isSecure && uiState.mode != CameraMode.SCAN) {
                 Box(
                     modifier = Modifier
                         .size(52.dp)

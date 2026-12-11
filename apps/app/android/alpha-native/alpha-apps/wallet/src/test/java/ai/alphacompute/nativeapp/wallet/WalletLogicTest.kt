@@ -4,10 +4,12 @@ import ai.alphacompute.nativeapp.common.ipc.AgentOpenReplySink
 import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
-import ai.alphacompute.nativeapp.common.ipc.ResilientAlphaAgentTransport
+import ai.alphacompute.nativeapp.common.ipc.ResidentSession
+import ai.alphacompute.nativeapp.common.ipc.forSession
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -24,6 +26,7 @@ class WalletLogicTest {
         var canHold: Boolean = true,
         var expiresAtMs: Long = 2_000_000_000_000L,
     ) : BinderBrokerProbe {
+        override val ownerSession = MutableStateFlow<ResidentSession?>(null)
         val recordedCalls = mutableListOf<Pair<String, String>>()
         val recordedBodies = mutableListOf<String?>()
         var pendingRequestsJson: String = "[]"
@@ -162,9 +165,7 @@ class WalletLogicTest {
     @Test
     fun unlinkedAndSetupStatesDegradeGracefullyWithoutDummyBalances() = runTest {
         val disconnectedProbe = FakeWalletAgentBroker(connected = false)
-        val transport = ResilientAlphaAgentTransport(probe = disconnectedProbe)
-        transport.connect()
-        val api = BinderWalletApiClient(probe = disconnectedProbe, transport = transport)
+        val api = BinderWalletApiClient(probe = disconnectedProbe)
         val store = WalletStore(apiClient = api, biometricAuthenticator = FakeBiometric())
 
         store.refresh()
@@ -173,10 +174,8 @@ class WalletLogicTest {
         assertTrue(store.uiState.value.operations.isEmpty())
 
         val setupProbe = FakeWalletAgentBroker(connected = true, custody = "none")
-        val setupTransport = ResilientAlphaAgentTransport(probe = setupProbe)
-        setupTransport.connect()
         val setupStore = WalletStore(
-            apiClient = BinderWalletApiClient(probe = setupProbe, transport = setupTransport),
+            apiClient = BinderWalletApiClient(probe = setupProbe),
             biometricAuthenticator = FakeBiometric(),
         )
         setupStore.refresh()
@@ -190,14 +189,43 @@ class WalletLogicTest {
     }
 
     @Test
+    fun staleWalletApprovalCannotUseTheNewAccountEvenAfterSuccessfulAuthentication() = runTest {
+        val probe = FakeWalletAgentBroker()
+        fun session(owner: String) = ResidentSession.read("""{"state":"running","ownerScope":"$owner","epoch":7}""")!!
+        val original = session("a".repeat(64))
+        probe.ownerSession.value = original
+        val api = BinderWalletApiClient(probe.forSession(original))
+        val biometric = FakeBiometric()
+        val store = WalletStore(api, biometric, nowMs = { 1_764_700_000_000L })
+        assertTrue(store.openTransferReview(42L))
+        biometric.duringPrompt = { probe.ownerSession.value = session("b".repeat(64)) }
+        assertFalse(store.approveActiveReview())
+        assertFalse(api.isAgentLinked)
+        assertFalse(store.uiState.value.isDeciding)
+        assertFalse(probe.recordedCalls.any { it.second == WalletApiPaths.decideRequest(42L) })
+    }
+
+    @Test
+    fun agentCannotClaimToOpenUnavailableSheets() {
+        val store = WalletStore(BinderWalletApiClient(FakeWalletAgentBroker(false)), FakeBiometric())
+        for (sheet in listOf("send", "receive")) {
+            var failure: String? = null
+            val request = VerifiedAgentOpen("alpha://wallet/$sheet", "claim", 1, null, null) { _, _, _, error ->
+                failure = error
+            }
+            assertFalse(WalletAgentOpenHandler.apply(store, request))
+            assertEquals("NotReady", failure)
+            assertEquals(WalletSheet.NONE, store.uiState.value.activeSheet)
+        }
+    }
+
+    @Test
     fun sendFlowRequiresReviewAndBiometricGateAndRespectsExpiry() = runTest {
         var now = 1_764_700_000_000L
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready", expiresAtMs = now + 60_000L)
-        val transport = ResilientAlphaAgentTransport(probe = probe)
-        transport.connect()
         val bio = FakeBiometric(available = true, outcome = BiometricGateOutcome.CANCELLED)
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe = probe),
             biometricAuthenticator = bio,
             nowMs = { now },
         )
@@ -243,11 +271,9 @@ class WalletLogicTest {
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready").apply {
             approvalsJson = """[{"id":"appr-1","state":"pending","action":"wallet_transfer","revision":"r1","summary":"Send 10 USDC","expiresAt":"2099-01-01T00:00:00Z"},{"id":"appr-cal","state":"pending","action":"schedule_event","revision":"r1","summary":"Lunch"}]"""
         }
-        val transport = ResilientAlphaAgentTransport(probe = probe)
-        transport.connect()
         val bio = FakeBiometric(available = true, outcome = BiometricGateOutcome.AUTHENTICATED)
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe = probe),
             biometricAuthenticator = bio,
         )
 
@@ -301,10 +327,8 @@ class WalletLogicTest {
     @Test
     fun switchWalletOffOnDeclineAndSendValidationWorkWithoutLeakingRequests() = runTest {
         val probe = FakeWalletAgentBroker(connected = true, custody = "ready")
-        val transport = ResilientAlphaAgentTransport(probe = probe)
-        transport.connect()
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe = probe),
             biometricAuthenticator = FakeBiometric(),
         )
 
@@ -379,10 +403,8 @@ class WalletLogicTest {
             approvalsRootKey = "proposals"
             approvalsJson = """[{"id":"appr-2","state":"pending","action":"wallet_transfer","revision":"r2","summary":"Send 5 SOL"}]"""
         }
-        val transport = ResilientAlphaAgentTransport(probe = probe)
-        transport.connect()
         val store = WalletStore(
-            apiClient = BinderWalletApiClient(probe = probe, transport = transport),
+            apiClient = BinderWalletApiClient(probe = probe),
             biometricAuthenticator = FakeBiometric(),
         )
         store.refresh()

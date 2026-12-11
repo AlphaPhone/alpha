@@ -94,6 +94,27 @@ class CameraLogicTest {
     }
 
     @Test
+    fun secureAndExternalLaunchCannotInheritMediaOrExecuteQueuedAgentCapture() {
+        val prior = CameraUiState(
+            lastCapturedMedia = LastCapturedMedia("content://prior", false),
+            lastSavedPdfUri = "content://prior-report",
+            scannedPages = listOf(ScannedDocPage("page", "/prior", DocumentFilterMode.ENHANCED)),
+            secureSessionMediaUris = listOf("content://prior-secure"),
+        )
+        for (action in listOf(CameraIntentParser.ACTION_STILL_IMAGE_CAMERA_SECURE, CameraIntentParser.ACTION_IMAGE_CAPTURE)) {
+            val store = CameraStore(prior)
+            store.applyLaunchIntent(CameraIntentParser.parse(action))
+            val current = store.uiState.value
+            assertNull(current.lastCapturedMedia)
+            assertNull(current.lastSavedPdfUri)
+            assertTrue(current.scannedPages.isEmpty())
+            assertTrue(current.secureSessionMediaUris.isEmpty())
+            val request = VerifiedAgentOpen("alpha://camera/capture", "claim", 1, null, null)
+            assertFalse(CameraAgentOpenHandler.apply(store, request) { error("Unexpected capture") })
+        }
+    }
+
+    @Test
     fun secureCameraIsolatesSessionMediaAndMarksContextSensitive() {
         val store = CameraStore()
         store.applyLaunchIntent(CameraIntentParser.parse(CameraIntentParser.ACTION_STILL_IMAGE_CAMERA_SECURE))

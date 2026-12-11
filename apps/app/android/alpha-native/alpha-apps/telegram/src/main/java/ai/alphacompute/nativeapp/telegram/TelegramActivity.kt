@@ -91,7 +91,8 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
 
         setContent {
             val session = activeSession
-            if (session == null || session !== agentClient.ownerSession.value) {
+            val observed = agentClient.ownerSession.collectAsState().value
+            if (session == null || session !== observed) {
                 AlphaCommsTheme {
                     androidx.compose.material3.TextButton(onClick = agentClient::connect) {
                         androidx.compose.material3.Text("Waiting for Alpha. Retry")
@@ -355,7 +356,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
 
     private suspend fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
             TelegramAgentOpenHandler.apply(store, verified)
             return
         }

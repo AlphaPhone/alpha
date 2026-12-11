@@ -199,14 +199,15 @@ class BrowserWebViewPool(
     private var privateProfile: String? = null
 
     init {
-        if (supportsPrivateTabs()) {
-            runCatching {
+        runCatching {
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                 val profiles = ProfileStore.getInstance()
                 profiles.allProfileNames.filter { it.startsWith(PRIVATE_PREFIX) && it !in activeProfiles }
                     .forEach { name -> runCatching { profiles.deleteProfile(name) } }
             }
         }
     }
+
     private val faviconCache = BrowserFaviconCache(context)
     private val _thumbnails = MutableStateFlow<Map<String, Bitmap>>(emptyMap())
     val thumbnails: StateFlow<Map<String, Bitmap>> = _thumbnails.asStateFlow()
@@ -283,8 +284,8 @@ class BrowserWebViewPool(
         privateProfile = null
         activeProfiles.remove(name)
         return runCatching {
-            ProfileStore.getInstance().deleteProfile(name)
-            true
+            WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) &&
+                ProfileStore.getInstance().deleteProfile(name)
         }.getOrDefault(false)
     }
 
@@ -349,7 +350,12 @@ class BrowserWebViewPool(
                     privateProfile = it
                     activeProfiles.add(it)
                 }
-                if (!supportsPrivateTabs() || runCatching { WebViewCompat.setProfile(this, name) }.isFailure) {
+                val attached = runCatching {
+                    if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return@runCatching false
+                    WebViewCompat.setProfile(this, name)
+                    true
+                }.getOrDefault(false)
+                if (!attached) {
                     destroy()
                     if (entries.values.none { it.isPrivate }) releasePrivateProfile()
                     return null

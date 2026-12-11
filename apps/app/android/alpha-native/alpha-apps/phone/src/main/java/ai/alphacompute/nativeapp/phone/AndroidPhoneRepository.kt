@@ -1,6 +1,7 @@
 package ai.alphacompute.nativeapp.phone
 
 import android.Manifest
+import android.app.role.RoleManager
 import android.annotation.SuppressLint
 import android.content.ContentProviderOperation
 import android.content.ContentUris
@@ -607,6 +608,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? {
+        if (!hasVoicemailAccess("com.android.voicemail.permission.READ_VOICEMAIL")) return null
         val rows = mutableListOf<RawVoicemailRow>()
         val projection = arrayOf(
             VoicemailContract.Voicemails._ID,
@@ -664,6 +666,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun markVoicemailRead(voicemailId: String): Boolean {
+        if (!hasVoicemailAccess("com.android.voicemail.permission.WRITE_VOICEMAIL")) return false
         val numericId = voicemailId.removePrefix("vm-").toLongOrNull() ?: return false
         val uri = ContentUris.withAppendedId(VoicemailContract.Voicemails.CONTENT_URI, numericId)
         val values = ContentValues().apply {
@@ -676,6 +679,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun deleteSystemVoicemail(voicemailId: String): Boolean {
+        if (!hasVoicemailAccess("com.android.voicemail.permission.WRITE_VOICEMAIL")) return false
         val numericId = voicemailId.removePrefix("vm-").toLongOrNull() ?: return false
         val uri = ContentUris.withAppendedId(VoicemailContract.Voicemails.CONTENT_URI, numericId)
         return runCatching {
@@ -703,6 +707,12 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         }
 
         return CallPlaceOutcome.FAILED
+    }
+
+    private fun hasVoicemailAccess(permission: String): Boolean {
+        val roles = appContext.getSystemService(RoleManager::class.java) ?: return false
+        return roles.isRoleHeld(RoleManager.ROLE_DIALER) &&
+            (Build.VERSION.SDK_INT < 31 || isGranted(permission))
     }
 
     private fun isGranted(permission: String): Boolean {
@@ -866,6 +876,7 @@ class AlphaInCallService : InCallService() {
         this.availableEndpoints = availableEndpoints.toList()
     }
 
+    @androidx.annotation.RequiresApi(34)
     override fun onCallEndpointChanged(callEndpoint: CallEndpoint) {
         TelecomCallBridge.onAudioChanged(this, isSpeaker = callEndpoint.endpointType == CallEndpoint.TYPE_SPEAKER)
     }

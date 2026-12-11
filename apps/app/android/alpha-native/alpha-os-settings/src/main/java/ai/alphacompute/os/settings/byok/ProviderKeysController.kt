@@ -320,11 +320,14 @@ data class ProviderKeysUiState(
     val hubStatusPill: String
         get() = when (activeMode) {
             LocalAiMode.OWN_KEY -> if (savedLlm != null) "Own key" else "Setup"
-            else -> "Cloud"
+            LocalAiMode.LOCAL -> "Local"
+            LocalAiMode.CLOUD -> "Cloud"
         }
 
     val hubSummaryLine: String
         get() = when {
+            activeMode == LocalAiMode.LOCAL -> "On-device AI selected"
+            activeMode == LocalAiMode.OWN_KEY && savedLlm == null -> "Save a provider key to finish setup"
             activeMode == LocalAiMode.OWN_KEY && savedLlm != null ->
                 "${savedLlm.providerLabel} (${savedLlm.model}) - ${savedLlm.maskedKey}"
             savedLlm != null ->

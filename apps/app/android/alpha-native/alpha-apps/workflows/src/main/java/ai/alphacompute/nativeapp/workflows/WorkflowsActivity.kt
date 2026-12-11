@@ -82,7 +82,8 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
 
         setContent {
             val session = activeSession
-            if (session == null || session !== transport.ownerSession.value) {
+            val observed = transport.ownerSession.collectAsState().value
+            if (session == null || session !== observed) {
                 AlphaAppTheme {
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         TextButton(onClick = transport::connect) { Text("Waiting for Alpha. Retry") }
@@ -213,7 +214,7 @@ class WorkflowsActivity : ScreenActionActivity<WorkflowsScreenFrame>() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
-        AlphaNativeAgentOpenActivity.consumeHandoff(intent)?.let { verified ->
+        AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
             WorkflowsAgentOpenHandler.apply(store, verified) { routineId ->
                 sessionScope.launch { store.openRoutineDetail(routineId) }
             }

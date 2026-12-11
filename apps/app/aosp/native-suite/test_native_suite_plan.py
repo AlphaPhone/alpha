@@ -667,7 +667,7 @@ class NativeSuitePlanTest(unittest.TestCase):
         )
         for node in blocks:
             granted = {perm.attrib["name"] for perm in node.findall("permission")}
-            self.assertTrue(granted, f"{node.attrib['package']} has empty privapp block")
+            self.assertIn("android.permission.START_ACTIVITIES_FROM_BACKGROUND", granted, node.attrib["package"])
             self.assertTrue(
                 granted.isdisjoint(FORBIDDEN_PRIVAPP_PERMISSIONS),
                 f"forbidden privileged grant in {node.attrib['package']}: {granted}",
@@ -1191,6 +1191,8 @@ class NativeSuitePlanTest(unittest.TestCase):
                 "android.permission.READ_PHONE_STATE",
                 "android.permission.WRITE_CALL_LOG",
                 "android.permission.ANSWER_PHONE_CALLS",
+                "com.android.voicemail.permission.READ_VOICEMAIL",
+                "com.android.voicemail.permission.WRITE_VOICEMAIL",
                 "android.permission.POST_NOTIFICATIONS",
             }.issubset(phone_perms),
             f"AlphaNativePhone missing Dialer permissions: {phone_perms}",

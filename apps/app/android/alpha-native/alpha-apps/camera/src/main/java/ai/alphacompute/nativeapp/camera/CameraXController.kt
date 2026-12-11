@@ -123,13 +123,10 @@ class CameraXController(
         val preview = Preview.Builder().build().also {
             it.surfaceProvider = previewView.surfaceProvider
         }
-        previewUseCase = preview
-
         try {
             clearZoomObserver()
-            provider.unbindAll()
-            imageAnalysis?.clearAnalyzer()
-            imageAnalysis = null
+            unbindOwnedUseCases()
+            previewUseCase = preview
 
             val boundCamera = when (mode) {
                 CameraMode.PHOTO -> {
@@ -162,7 +159,7 @@ class CameraXController(
                         } catch (_: Throwable) {
                             analysis.clearAnalyzer()
                             imageAnalysis = null
-                            provider.unbindAll()
+                            provider.unbind(preview, capture, analysis)
                             provider.bindToLifecycle(lifecycleOwner, selector, preview, capture)
                         }
                     } else {
@@ -314,9 +311,9 @@ class CameraXController(
                 mainExecutor,
                 object : ImageCapture.OnImageSavedCallback {
                     override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                        runCatching {
-                            stream.flush()
-                            stream.close()
+                        if (runCatching { stream.use { it.flush() } }.isFailure) {
+                            onError("Unable to finalize photo at destination")
+                            return
                         }
                         val thumb = if (includeInlineThumbnail) {
                             decodeSmallThumbnail(context, externalOutputUri)
@@ -352,7 +349,11 @@ class CameraXController(
             mainExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                    val savedUri = outputFileResults.savedUri ?: MediaStore.Images.Media.EXTERNAL_CONTENT_URI
+                    val savedUri = outputFileResults.savedUri
+                    if (savedUri == null || savedUri == Uri.EMPTY) {
+                        onError("Photo saved without a usable media reference")
+                        return
+                    }
                     val thumb = if (includeInlineThumbnail) {
                         decodeSmallThumbnail(context, savedUri)
                     } else {
@@ -430,7 +431,11 @@ class CameraXController(
                             onError(event.cause?.message ?: "Video recording failed (${event.error})")
                         } else {
                             val savedUri = externalOutputUri ?: event.outputResults.outputUri
-                            onFinished(savedUri)
+                            if (savedUri == Uri.EMPTY) {
+                                onError("Video saved without a usable media reference")
+                            } else {
+                                onFinished(savedUri)
+                            }
                         }
                     }
                 }
@@ -451,14 +456,20 @@ class CameraXController(
         clearZoomObserver()
         runCatching { activeRecording?.stop() }
         activeRecording = null
-        runCatching { imageAnalysis?.clearAnalyzer() }
-        imageAnalysis = null
-        runCatching { cameraProvider?.unbindAll() }
+        runCatching { unbindOwnedUseCases() }
+        activePreviewView = null
+        runCatching { analysisExecutor.shutdown() }
+    }
+
+    private fun unbindOwnedUseCases() {
+        val owned = listOfNotNull(previewUseCase, imageCapture, imageAnalysis, videoCapture)
+        imageAnalysis?.clearAnalyzer()
+        if (owned.isNotEmpty()) cameraProvider?.unbind(*owned.toTypedArray())
         activeCamera = null
+        imageAnalysis = null
         imageCapture = null
         videoCapture = null
         previewUseCase = null
-        runCatching { analysisExecutor.shutdown() }
     }
 
     private fun clearZoomObserver() {
