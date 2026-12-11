@@ -9,6 +9,12 @@ on:
         type: choice
         default: release
         options: [release, qualification]
+      legacy_ota:
+        description: Optional private preserving OTA packages for an approved hardware drill
+        required: false
+        type: choice
+        default: none
+        options: [none, field, original-v1508-v1532, field-and-original]
       publish_run:
         description: Main launcher release workflow run that published the APK
         required: true
@@ -102,6 +108,20 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Require the enrolled private bridge policy for a legacy hardware drill
+        if: inputs.legacy_ota != '' && inputs.legacy_ota != 'none'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELECTION: ${{ inputs.legacy_ota }}
+          NATIVE_UI: ${{ inputs.native_ui }}
+        run: |
+          set -euo pipefail
+          [[ "$PIXEL_PURPOSE" == release && "$NATIVE_UI" == false ]]
+          case "$SELECTION" in field|original-v1508-v1532|field-and-original) ;; *) exit 1 ;; esac
+          revision=$(sed -nE 's|^[[:space:]]*uses: AlphaPhone/alpha/\.github/workflows/pixel-sign\.yml@([a-f0-9]{40})$|\1|p' .github/workflows/pixel-compute.yml)
+          [[ "$revision" =~ ^[a-f0-9]{40}$ ]]
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GITHUB_REPOSITORY/contents/apps/app/aosp/pixel10a-bridge-sources.json?ref=$revision" |
+            cmp - apps/app/aosp/pixel10a-bridge-sources.json
       - name: Bind the published manifest, public channel, delivered bytes and source candidate
         id: source
         env:

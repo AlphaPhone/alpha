@@ -419,7 +419,10 @@ function qualificationManifestUrl(value: unknown) {
   return url.href;
 }
 
+type PrivateBridgeSelection = "field" | "original-v1508-v1532" | "field-and-original";
+
 type SignerProvenance = {
+  readonly privateBridgeSelection?: PrivateBridgeSelection;
   readonly toolCommit: string;
   readonly productSdk: string;
   readonly builderImageId: string;
@@ -431,7 +434,11 @@ async function signerProvenance(file: string): Promise<SignerProvenance> {
   const builderImageId = stringFrom(raw.builderImageId, positiveId, "observed compiler image ID");
   const signerImageId = stringFrom(raw.signerImageId, positiveId, "observed enrolled signer image ID");
   if (builderImageId === signerImageId) throw new Error("The enrolled signer and compiler require different boot images");
-  return { builderImageId, signerImageId, toolCommit: stringFrom(raw.toolCommit, commitSha, "enrolled signer commit"),
+  const selection = raw.privateBridgeSelection;
+  if (selection !== undefined && selection !== "field" && selection !== "original-v1508-v1532" && selection !== "field-and-original") {
+    throw new Error("Unknown private Pixel bridge selection");
+  }
+  return { ...(selection === undefined ? {} : { privateBridgeSelection: selection }), builderImageId, signerImageId, toolCommit: stringFrom(raw.toolCommit, commitSha, "enrolled signer commit"),
     productSdk: stringFrom(raw.productSdk, commitSha, "admitted product SDK") };
 }
 
@@ -741,15 +748,22 @@ function qualificationManifest(approval: UpdaterEnrollment, release: JsonRecord,
   };
 }
 
-async function previousPixelReleases(guest: Guest, built: BuildReceipt, unsigned: string, work: string) {
-  if (guest.purpose !== "release") return { releases: [], historic: undefined };
-  const policy = await readJson(path.join(guest.app, "aosp/pixel10a-bridge-sources.json"), "previous Pixel releases");
-  if (policy.schema !== "alpha-pixel-bridge-sources/v1" || !Array.isArray(policy.sources)) throw new Error("Unrecognized Pixel bridge policy");
+function pixelBridgeTargetTimestamp(unsigned: string, work: string) {
   const props = capture("unzip", ["-p", "-UU", unsigned, "SYSTEM/build.prop"], work);
   const dates = [...props.matchAll(/^ro\.build\.date\.utc=([1-9][0-9]*)$/gm)];
   if (dates.length !== 1) throw new Error("Pixel bridge target lacks a unique build timestamp");
-  const targetTimestamp = byteCount(Number(dates[0]?.[1]), "target build timestamp");
-  const releases = [];
+  return byteCount(Number(dates[0]?.[1]), "target build timestamp");
+}
+
+async function previousPixelReleases(guest: Guest, built: BuildReceipt, unsigned: string, work: string, selection: PrivateBridgeSelection | undefined) {
+  if (selection === undefined) return { releases: [], historic: undefined };
+  if (guest.purpose !== "release") throw new Error("Private legacy OTAs require the production signing identity");
+  const field = selection !== "original-v1508-v1532";
+  const historical = selection !== "field";
+  const policy = await readJson(path.join(guest.app, "aosp/pixel10a-bridge-sources.json"), "previous Pixel releases");
+  if (policy.schema !== "alpha-pixel-bridge-sources/v1" || !Array.isArray(policy.sources)) throw new Error("Unrecognized Pixel bridge policy");
+  const targetTimestamp = field ? pixelBridgeTargetTimestamp(unsigned, work) : undefined;
+  const loaded = [];
   const known = new Set<string>();
   for (const item of policy.sources) {
     const prior = objectFrom(item, "previous Pixel release");
@@ -769,8 +783,9 @@ async function previousPixelReleases(guest: Guest, built: BuildReceipt, unsigned
     const ota = artifact(otaRow, releaseBucket, otaObject);
     if (otaObject.split("/")[2] !== ota.sha256) throw new Error("Source OTA storage path disagrees with its digest");
     const timestamp = byteCount(prior.timestamp, "source timestamp");
-    if (number === built.buildNumber || timestamp > targetTimestamp) continue;
-    if (timestamp === targetTimestamp) throw new Error("A distinct Pixel bridge target must advance the timestamp");
+    const selected = targetTimestamp !== undefined && number !== built.buildNumber && timestamp < targetTimestamp;
+    if (number !== built.buildNumber && timestamp === targetTimestamp) throw new Error("A distinct Pixel bridge target must advance the timestamp");
+    if (!selected && !historical) continue;
     const stem = path.join(work, `previous-${targets.sha256}`);
     const recordFile = `${stem}.json`;
     await download(record, recordFile);
@@ -785,13 +800,14 @@ async function previousPixelReleases(guest: Guest, built: BuildReceipt, unsigned
     const otaFile = `${stem}-full.zip`;
     await download(targets, `${stem}.zip`);
     await download(ota, otaFile);
-    releases.push({ version, sourceCommit, publishedBundleSha256, fingerprint, timestamp, targets, record, ota, recordFile, otaFile });
+    loaded.push({ selected, version, sourceCommit, publishedBundleSha256, fingerprint, timestamp, targets, record, ota, recordFile, otaFile });
   }
+  const releases = loaded.filter((entry) => entry.selected);
+  if (!historical) return { releases, historic: undefined };
   const pair = objectFrom(policy.retainedPair, "reviewed historical bridge pair");
-  const from = releases.find((entry) => entry.targets.sha256 === pair.source);
-  const to = releases.find((entry) => entry.targets.sha256 === pair.target);
-  if (!from || !to) return { releases, historic: undefined };
-  if (from === to || from.timestamp >= to.timestamp) {
+  const from = loaded.find((entry) => entry.targets.sha256 === pair.source);
+  const to = loaded.find((entry) => entry.targets.sha256 === pair.target);
+  if (!from || !to || from === to || from.timestamp >= to.timestamp) {
     throw new Error("Invalid historical Pixel bridge direction");
   }
   const unsignedTarget = artifact(objectFrom(pair.unsignedTarget, "original unsigned target"),
@@ -830,7 +846,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
   if (await digest(archive) !== stringFrom(enrolled, sha256, "enrolled OTA tools SHA-256")) throw new Error("Signing tools do not match the prepared image pin");
   const tools = path.join(work, "tools");
   runCommand("unzip", ["-q", archive, "-d", tools], work);
-  const { releases: bridges, historic } = await previousPixelReleases(guest, built, targetFiles, work);
+  const { releases: bridges, historic } = await previousPixelReleases(guest, built, targetFiles, work, signer?.privateBridgeSelection);
   const request = path.join(work, "signing-request.json");
   const output = path.join(work, "signed");
   const source = capture("pnpm", ["-s", "aosp", "source-request", "--aosp-source", aospRoot, "--factory-image", guest.factory], guest.app);
@@ -934,7 +950,7 @@ async function sign(guest: Guest, run: Run, controllerCommit: string, built: Bui
     avb: await upload(path.join(output, "avb_pkmd.bin"), run.bucket, `${run.prefix}/sign/avb_pkmd.bin`),
     record: recordArtifact,
     ota: otaArtifact,
-    ...(privateBridges.length === 0 ? {} : { privateBridges }),
+    ...(signer?.privateBridgeSelection === undefined ? {} : { privateBridgeSelection: signer.privateBridgeSelection, privateBridges }),
     ...(qualificationManifestFile === undefined ? {} : {
       manifest: await upload(qualificationManifestFile, run.bucket, `${run.prefix}/sign/qualification-manifest.json`),
     }),

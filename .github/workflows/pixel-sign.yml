@@ -67,6 +67,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TOOL_COMMIT: ${{ job.workflow_sha }}
+          PIXEL_LEGACY_OTA: ${{ github.event.inputs.legacy_ota || 'none' }}
+          PIXEL_NATIVE_UI: ${{ inputs.native_ui }}
           BUILDER_IMAGE_ID: ${{ inputs.build_image_id }}
           RESOLVED_IMAGE_ID: ${{ inputs.host_image_id }}
           PIXEL_RELEASE_IMAGE: ${{ vars.PIXEL_SIGNER_IMAGE }}
@@ -134,6 +136,7 @@ jobs:
         run: |
           bash "$VM" receipt
           jq -e --slurpfile pins "$RUNNER_TEMP/pixel-signer.json" '.commit == env.PIXEL_SOURCE and .controllerCommit == env.GITHUB_SHA and .attempt == env.PIXEL_ATTEMPT and .signAttempt == env.GITHUB_RUN_ATTEMPT and .signerCommit == $pins[0].toolCommit and .sdkCommit == $pins[0].productSdk and .signerImageId == $pins[0].signerImageId and .builderImageId == $pins[0].builderImageId' "$RUNNER_TEMP/sign-receipt.json"
+          jq -e --slurpfile pins "$RUNNER_TEMP/pixel-signer.json" '(.privateBridgeSelection // "none") == ($pins[0].privateBridgeSelection // "none")' "$RUNNER_TEMP/sign-receipt.json"
           echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           jq -r '.ota | "object=\(.object)\ngeneration=\(.generation)\nsha256=\(.sha256)"' "$RUNNER_TEMP/sign-receipt.json" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4

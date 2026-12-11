@@ -2247,18 +2247,17 @@ export function pixelSigningRequest(file: string) {
   if (packReviewedHistoricalPair !== undefined && packReviewedHistoricalPair !== true) return refuse("only the reviewed historical bridge pair can be requested");
   const sources: readonly string[] = bridgeSourceDigests ?? [];
   const previous = (sha256: string, suffix: string) => ({ file: join(dirname(resolve(file)), `previous-${sha256}${suffix}`), sha256 });
+  const full = { ...base, targetFiles, out, apksigner: "/usr/local/bin/apksigner",
+    ...(sources.length === 0 ? {} : { additionalIncrementalSources: sources.map((sha256) => previous(sha256, ".zip")) }) };
+  if (packReviewedHistoricalPair !== true) return full;
   const pair = reviewedBridgeSources.retainedPair;
   const historicTarget = reviewedBridgeSources.sources.find((source) => source.targetFiles.sha256 === pair.target);
   if (!historicTarget) return refuse("the historical target is missing from reviewed Pixel releases");
-  const retainedIncremental = {
+  return { ...full, retainedIncremental: {
     source: previous(pair.source, ".zip"), signedTarget: previous(pair.target, ".zip"),
     unsignedTarget: previous(pair.unsignedTarget.sha256, "-unsigned.zip"),
     releaseRecord: { file: previous(pair.target, ".json").file, sha256: historicTarget.record.sha256 },
-  };
-  return { ...base, targetFiles, out, apksigner: "/usr/local/bin/apksigner",
-    ...(sources.length === 0 ? {} : { additionalIncrementalSources: sources.map((sha256) => previous(sha256, ".zip")) }),
-    ...(packReviewedHistoricalPair === true ? { retainedIncremental } : {}) };
-
+  } };
 }
 
 /** Opens the signing packet after the production target has passed SDK and Alpha admission. */

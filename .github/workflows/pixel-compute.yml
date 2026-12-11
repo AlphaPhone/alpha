@@ -167,7 +167,7 @@ jobs:
 
   release-downloads:
     needs: sign
-    if: ${{ !cancelled() && needs.sign.result == 'success' && inputs.purpose != 'qualification' }}
+    if: ${{ !cancelled() && needs.sign.result == 'success' && inputs.purpose != 'qualification' && (github.event.inputs.legacy_ota == '' || github.event.inputs.legacy_ota == 'none') }}
     runs-on: ubuntu-24.04
     permissions:
       actions: write

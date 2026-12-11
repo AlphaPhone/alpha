@@ -2302,8 +2302,13 @@ describe("Sign a preserving OS update (spec/release/os.md, \"Story: Sign a prese
     const pinned = pixelSigningRequest(write(directory, "known-bridge-request.json",
       { ...request, bridgeSourceDigests: [old, current], packReviewedHistoricalPair: true }));
     expect(pinned.additionalIncrementalSources).toEqual([old, current].map((sha256) => ({ file: join(directory, `previous-${sha256}.zip`), sha256 })));
-    expect(pinned.retainedIncremental?.source).toEqual(pinned.additionalIncrementalSources?.[0]);
-    expect(pinned.retainedIncremental?.signedTarget).toEqual(pinned.additionalIncrementalSources?.[1]);
+    if (!("retainedIncremental" in pinned)) throw new Error("Expected the requested historical pair");
+    expect(pinned.retainedIncremental.source).toEqual(pinned.additionalIncrementalSources?.[0]);
+    expect(pinned.retainedIncremental.signedTarget).toEqual(pinned.additionalIncrementalSources?.[1]);
+    const field = pixelSigningRequest(write(directory, "field-only.json", { ...request, bridgeSourceDigests: [old, current] }));
+    expect(field).toEqual({ ...admittedRequest, additionalIncrementalSources: pinned.additionalIncrementalSources });
+    const historical = pixelSigningRequest(write(directory, "historical-only.json", { ...request, packReviewedHistoricalPair: true }));
+    expect(historical).toEqual({ ...admittedRequest, retainedIncremental: pinned.retainedIncremental });
     for (const override of [
       { bridgeSourceDigests: ["f".repeat(64)] }, { bridgeSourceDigests: [old, old] },
       { additionalIncrementalSources: [{ file: "elsewhere", sha256: old }] },

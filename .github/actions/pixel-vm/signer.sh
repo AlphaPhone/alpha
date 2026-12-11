@@ -13,7 +13,15 @@ for commit in "$PIXEL_SOURCE" "$GITHUB_SHA"; do
   test "$(git rev-parse --verify "$commit^{commit}")" = "$commit"
 done
 policy=(apps/app/aosp/pixel10a.json apps/app/aosp/pixel10a-release.json apps/app/aosp/pixel10a-ota-channel.json
-  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pixel10a-bridge-sources.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing)
+  apps/app/aosp/pixel10a-enrollment.json apps/app/aosp/pilot-system-update-enrollment.json apps/app/aosp/signing)
+selection=${PIXEL_LEGACY_OTA:-none}
+case "$selection" in
+  none) ;;
+  field|original-v1508-v1532|field-and-original)
+    [[ "$PIXEL_PURPOSE" == release && "${PIXEL_NATIVE_UI:-false}" == false ]]
+    policy+=(apps/app/aosp/pixel10a-bridge-sources.json) ;;
+  *) exit 1 ;;
+esac
 if [[ "$PIXEL_PURPOSE" == qualification ]]; then
   policy+=(apps/app/aosp/pixel10a-qualification.json)
   test "$PIXEL_SOURCE" = "$GITHUB_SHA"
@@ -23,7 +31,7 @@ else
 fi
 git diff --exit-code --name-only "$PIXEL_SOURCE" "$GITHUB_SHA" -- eliza.lock.json "${policy[@]}"
 git diff --exit-code --name-only "$PIXEL_SOURCE" "$TOOL_COMMIT" -- "${policy[@]}" ':(exclude)apps/app/aosp/signing/release-signer.json'
-if [[ "$PIXEL_PURPOSE" == release ]]; then
+if [[ "$selection" != none ]]; then
   bridge_policy=apps/app/aosp/pixel10a-bridge-sources.json
   jq -e '.schema == "alpha-pixel-bridge-sources/v1" and ([.sources[].version] | sort == [1508,1532])' "$bridge_policy" >/dev/null
   while IFS= read -r published; do
@@ -52,5 +60,6 @@ cert() { git show "$1:apps/app/aosp/signing/release-signer.json" | jq -er '.sign
 test "$(cert "$PIXEL_SOURCE")" = "$(cert "$TOOL_COMMIT")"
 sdk=$(git show "$PIXEL_SOURCE:eliza.lock.json" | jq -er '.commit | select(test("^[0-9a-f]{40}$"))')
 jq -n --arg toolCommit "$TOOL_COMMIT" --arg productSdk "$sdk" --arg builderImageId "$BUILDER_IMAGE_ID" \
-  --arg signerImageId "$PIXEL_RELEASE_IMAGE_ID" '{$toolCommit,$productSdk,$builderImageId,$signerImageId}' > "$RUNNER_TEMP/pixel-signer.json"
+  --arg signerImageId "$PIXEL_RELEASE_IMAGE_ID" --arg selection "$selection" \
+  '{$toolCommit,$productSdk,$builderImageId,$signerImageId} + (if $selection == "none" then {} else {privateBridgeSelection:$selection} end)' > "$RUNNER_TEMP/pixel-signer.json"
 printf 'PIXEL_RELEASE_IMAGE=%s\nPIXEL_RELEASE_IMAGE_ID=%s\n' "$PIXEL_RELEASE_IMAGE" "$PIXEL_RELEASE_IMAGE_ID" >> "$GITHUB_ENV"
