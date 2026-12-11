@@ -199,24 +199,19 @@ object AndroidFilesRepository {
         maxEdgePx: Int = 1600,
     ): ImagePreviewLoaded? = withContext(Dispatchers.IO) {
         runCatching {
-            val bytes = openInputStream(context, entry)?.use { input ->
-                ByteArrayOutputStream().apply { input.copyTo(this) }.toByteArray()
-            } ?: return@runCatching null
+            require(maxEdgePx > 0)
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            openInputStream(context, entry)?.use { BitmapFactory.decodeStream(it, null, bounds) }
             val w = bounds.outWidth
             val h = bounds.outHeight
             if (w <= 0 || h <= 0) return@runCatching null
             var sample = 1
-            while ((w / sample) > maxEdgePx * 2 || (h / sample) > maxEdgePx * 2) {
+            while (maxOf(w, h) / sample > maxEdgePx && sample <= Int.MAX_VALUE / 2) {
                 sample *= 2
             }
-            val bitmap = BitmapFactory.decodeByteArray(
-                bytes,
-                0,
-                bytes.size,
-                BitmapFactory.Options().apply { inSampleSize = sample },
-            ) ?: return@runCatching null
+            val bitmap = openInputStream(context, entry)?.use {
+                BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
+            } ?: return@runCatching null
             ImagePreviewLoaded(bitmap = bitmap, width = w, height = h)
         }.getOrNull()
     }
@@ -235,10 +230,7 @@ object AndroidFilesRepository {
                     if (count <= 0) return@runCatching null
                     val safeIndex = requestedPage.coerceIn(0, count - 1)
                     renderer.openPage(safeIndex).use { page ->
-                        val scale = (maxWidthPx.toFloat() / page.width.coerceAtLeast(1).toFloat())
-                            .coerceIn(1f, 3f)
-                        val renderW = (page.width * scale).toInt().coerceAtLeast(1)
-                        val renderH = (page.height * scale).toInt().coerceAtLeast(1)
+                        val (renderW, renderH) = pdfPreviewSize(page.width, page.height, maxWidthPx)
                         val bitmap = Bitmap.createBitmap(renderW, renderH, Bitmap.Config.ARGB_8888)
                         bitmap.eraseColor(Color.WHITE)
                         page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

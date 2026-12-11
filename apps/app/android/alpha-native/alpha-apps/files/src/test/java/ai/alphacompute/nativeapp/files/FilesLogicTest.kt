@@ -4,7 +4,11 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import ai.alphacompute.nativeapp.common.screen.ScreenActions
 import ai.alphacompute.nativeapp.common.screen.ScreenInput
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -13,6 +17,39 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FilesLogicTest {
+    @Test
+    fun dismissReplaceAndDeleteRetireDelayedPreviewResults() = runTest {
+        val store = FilesStore()
+        val file = sampleEntries[1]
+        val page = QuickPreviewState.Pdf(file, 1, 3)
+        suspend fun slowly(): QuickPreviewState = withContext(NonCancellable) {
+            delay(10)
+            page
+        }
+        store.loadPreview(this, file) { slowly() }
+        yield()
+        store.closePreview()
+        delay(20)
+        assertNull(store.uiState.value.previewState)
+        store.loadPreview(this, file) { slowly() }
+        yield()
+        store.loadPreview(this, file) { page.copy(pageIndex = 2) }
+        delay(20)
+        assertEquals(page.copy(pageIndex = 2), store.uiState.value.previewState)
+        store.loadPreview(this, file) { slowly() }
+        yield()
+        store.removeEntry(file.id)
+        delay(20)
+        assertNull(store.uiState.value.previewState)
+    }
+
+    @Test
+    fun pdfPreviewBoundsBothEdgesEvenForExtremeAspectRatios() {
+        assertEquals(1440 to 720, pdfPreviewSize(10000, 5000, 1440))
+        assertEquals(1 to 2880, pdfPreviewSize(1, Int.MAX_VALUE, 1440))
+        assertEquals(900 to 1200, pdfPreviewSize(300, 400, 1440))
+    }
+
     private val sampleEntries = listOf(
         FileEntry(
             id = "dir:docs",

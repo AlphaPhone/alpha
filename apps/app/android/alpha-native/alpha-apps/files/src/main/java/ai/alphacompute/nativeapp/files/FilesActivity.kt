@@ -41,7 +41,7 @@ import kotlinx.coroutines.launch
 
 class FilesActivity : ScreenActionActivity<FilesUiState>() {
     private lateinit var contextPublisher: AlphaContextPublisher
-    private val store = FilesStore()
+    private val store = FilesStore { previewBitmap = null }
 
     private var previewBitmap by mutableStateOf<Bitmap?>(null)
     private var isActivityResumed by mutableStateOf(false)
@@ -127,7 +127,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                         (!uiState.isHomeScreen && !uiState.isOpenDocumentMode),
                 ) {
                     when {
-                        uiState.previewState != null -> closePreview()
+                        uiState.previewState != null -> store.closePreview()
                         uiState.selectedInfoEntry != null -> store.closeInfo()
                         uiState.canNavigateUp -> {
                             if (store.navigateUp()) refreshActiveListing()
@@ -178,7 +178,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
                     onOpenInfo = store::openInfo,
                     onCloseInfo = store::closeInfo,
                     onPreviewEntry = { entry -> openBuiltInPreview(entry) },
-                    onClosePreview = { closePreview() },
+                    onClosePreview = store::closePreview,
                     onStepPdfPage = { delta -> stepPdfPage(delta) },
                     onCopyPreviewText = { text -> copyToClipboard(text) },
                     onOpenExternal = { entry -> openWithSystemViewer(entry) },
@@ -241,7 +241,7 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
     }
 
     override fun onDestroy() {
-        previewBitmap = null
+        store.closePreview()
         contextPublisher.close()
         super.onDestroy()
     }
@@ -405,63 +405,22 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         finish()
     }
 
-    private fun openBuiltInPreview(entry: FileEntry) {
-        previewBitmap = null
-        store.setPreviewState(QuickPreviewState.Loading(entry))
-        lifecycleScope.launch {
+    private fun openBuiltInPreview(entry: FileEntry, pageIndex: Int = 0) {
+        store.loadPreview(lifecycleScope, entry) {
             when (entry.kind) {
-                FileKind.TEXT -> {
-                    val loaded = AndroidFilesRepository.readTextPreview(applicationContext, entry)
-                    if (loaded != null) {
-                        store.setPreviewState(
-                            QuickPreviewState.Text(
-                                entry = entry,
-                                text = loaded.text,
-                                truncated = loaded.truncated,
-                            ),
-                        )
-                    } else {
-                        store.setPreviewState(QuickPreviewState.Error(entry, "Unable to read text file"))
-                    }
-                }
-                FileKind.IMAGE -> {
-                    val loaded = AndroidFilesRepository.loadImagePreview(applicationContext, entry)
-                    if (loaded != null) {
-                        previewBitmap = loaded.bitmap
-                        store.setPreviewState(
-                            QuickPreviewState.Image(
-                                entry = entry,
-                                width = loaded.width,
-                                height = loaded.height,
-                            ),
-                        )
-                    } else {
-                        store.setPreviewState(QuickPreviewState.Error(entry, "Unable to decode image"))
-                    }
-                }
-                FileKind.PDF -> {
-                    loadPdfPage(entry, pageIndex = 0)
-                }
-                else -> {
-                    store.setPreviewState(QuickPreviewState.Error(entry, "No built-in preview for ${entry.mimeType}"))
-                }
+                FileKind.TEXT -> AndroidFilesRepository.readTextPreview(applicationContext, entry)?.let {
+                    QuickPreviewState.Text(entry, it.text, it.truncated)
+                } ?: QuickPreviewState.Error(entry, "Unable to read text file")
+                FileKind.IMAGE -> AndroidFilesRepository.loadImagePreview(applicationContext, entry)?.let {
+                    previewBitmap = it.bitmap
+                    QuickPreviewState.Image(entry, it.width, it.height)
+                } ?: QuickPreviewState.Error(entry, "Unable to decode image")
+                FileKind.PDF -> AndroidFilesRepository.renderPdfPage(applicationContext, entry, pageIndex)?.let {
+                    previewBitmap = it.bitmap
+                    QuickPreviewState.Pdf(entry, it.pageIndex, it.pageCount)
+                } ?: QuickPreviewState.Error(entry, "Unable to render PDF document")
+                else -> QuickPreviewState.Error(entry, "No built-in preview for ${entry.mimeType}")
             }
-        }
-    }
-
-    private suspend fun loadPdfPage(entry: FileEntry, pageIndex: Int) {
-        val rendered = AndroidFilesRepository.renderPdfPage(applicationContext, entry, pageIndex)
-        if (rendered != null) {
-            previewBitmap = rendered.bitmap
-            store.setPreviewState(
-                QuickPreviewState.Pdf(
-                    entry = entry,
-                    pageIndex = rendered.pageIndex,
-                    pageCount = rendered.pageCount,
-                ),
-            )
-        } else {
-            store.setPreviewState(QuickPreviewState.Error(entry, "Unable to render PDF document"))
         }
     }
 
@@ -469,15 +428,8 @@ class FilesActivity : ScreenActionActivity<FilesUiState>() {
         val current = store.uiState.value.previewState as? QuickPreviewState.Pdf ?: return false
         val target = (current.pageIndex + delta).coerceIn(0, (current.pageCount - 1).coerceAtLeast(0))
         if (target == current.pageIndex) return false
-        lifecycleScope.launch {
-            loadPdfPage(current.entry, target)
-        }
+        openBuiltInPreview(current.entry, target)
         return true
-    }
-
-    private fun closePreview() {
-        previewBitmap = null
-        store.closePreview()
     }
 
     private fun openWithSystemViewer(entry: FileEntry): Boolean {

@@ -16,6 +16,66 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MapsLogicTest {
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun lateSearchRouteAndLocationCannotReplaceNewerRequestsOrReopenDismissedSheets() = runTest {
+        val first = GeoPoint(37.0, -122.0)
+        val second = GeoPoint(38.0, -123.0)
+        val oldSearch = CompletableDeferred<Unit>()
+        val oldRoute = CompletableDeferred<Unit>()
+        val remote = object : MapsRemoteService {
+            override fun connect() = Unit
+            override fun disconnect() = Unit
+            override suspend fun searchPlaces(query: String, near: GeoPoint?): MapsSearchOutcome {
+                if (query == "old") oldSearch.await()
+                val place = MapPlace(id = query, name = query, address = "", point = if (query == "old") first else second)
+                return MapsSearchOutcome(listOf(place), MapsDataSource.ALPHA_CLOUD, "Alpha Cloud Maps")
+            }
+            override suspend fun fetchRoute(from: GeoPoint, to: GeoPoint, mode: TravelMode): RoutePlan {
+                if (to == first) oldRoute.await()
+                return RoutePlan(
+                    mode = mode, distanceMeters = 2000.0, durationSeconds = 100.0,
+                    geometry = listOf(from, to), steps = emptyList(),
+                    attribution = "Alpha Cloud Maps", source = MapsDataSource.ALPHA_CLOUD,
+                )
+            }
+        }
+        val store = MapsStore(remote)
+        launch { assertTrue(store.submitSearch("old").isEmpty()) }
+        runCurrent()
+        store.clearSearch()
+        store.submitSearch("new")
+        oldSearch.complete(Unit)
+        runCurrent()
+        assertEquals("new", store.uiState.value.searchResults.single().id)
+        assertEquals(second, store.uiState.value.cameraCenter)
+        store.dropPin(first)
+        launch { assertNull(store.requestDirectionsToSelected(explicitOrigin = second)) }
+        runCurrent()
+        store.dropPin(second)
+        val fresh = store.requestDirectionsToSelected(explicitOrigin = first)
+        oldRoute.complete(Unit)
+        runCurrent()
+        assertEquals(fresh, store.uiState.value.activeRoute)
+        assertEquals(second, fresh?.geometry?.last())
+        assertFalse(store.uiState.value.isLoadingRoute)
+        val location = CompletableDeferred<GeoPoint?>()
+        launch {
+            val open = VerifiedAgentOpen(
+                uri = "alpha://maps/navigate?lat=37&lng=-122", claimId = "pending", ticket = 2,
+                nonce = "nav", payload = null,
+            )
+            assertFalse(MapsAgentOpenHandler.apply(store, open) { location.await() })
+        }
+        runCurrent()
+        store.setActiveSheet(MapsSheet.NONE)
+        location.complete(second)
+        runCurrent()
+        assertFalse(store.uiState.value.isNavigating)
+        assertNull(store.uiState.value.activeRoute)
+        assertEquals(MapsSheet.NONE, store.uiState.value.activeSheet)
+    }
+
 
     @Test
     fun webMercatorProjectionRoundTripsAndCalculatesVisibleTiles() {

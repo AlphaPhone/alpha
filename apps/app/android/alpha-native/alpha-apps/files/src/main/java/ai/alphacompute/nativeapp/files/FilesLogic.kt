@@ -8,10 +8,14 @@ import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 enum class FilesSection(val label: String, val wireId: String) {
     RECENTS("Recents", "recents"),
@@ -385,9 +389,17 @@ object FilesIntentParser {
     }
 }
 
+internal fun pdfPreviewSize(width: Int, height: Int, maxWidth: Int): Pair<Int, Int> {
+    require(width > 0 && height > 0 && maxWidth > 0)
+    val scale = minOf(3.0, maxWidth.toDouble() / width, 2880.0 / maxOf(width, height))
+    return (width * scale).toInt().coerceAtLeast(1) to (height * scale).toInt().coerceAtLeast(1)
+}
+
 class FilesStore(
     initialState: FilesUiState = FilesUiState(),
+    private val clearPreviewBitmap: () -> Unit = {},
 ) {
+    private var previewJob: Job? = null
     private val _uiState = MutableStateFlow(initialState)
     val uiState: StateFlow<FilesUiState> = _uiState.asStateFlow()
 
@@ -558,27 +570,46 @@ class FilesStore(
         _uiState.update { it.copy(isNewFolderDialogOpen = open) }
     }
 
-    fun setPreviewState(preview: QuickPreviewState?) {
+    internal fun loadPreview(
+        scope: CoroutineScope,
+        entry: FileEntry,
+        load: suspend () -> QuickPreviewState,
+    ) {
+        previewJob?.cancel()
+        clearPreviewBitmap()
+        setPreviewState(QuickPreviewState.Loading(entry))
+        previewJob = scope.launch {
+            val result = load()
+            ensureActive()
+            setPreviewState(result)
+        }
+    }
+
+    internal fun setPreviewState(preview: QuickPreviewState) {
         _uiState.update { it.copy(previewState = preview, selectedInfoEntry = null) }
     }
 
     fun closePreview() {
+        previewJob?.cancel()
+        previewJob = null
+        clearPreviewBitmap()
         _uiState.update { it.copy(previewState = null) }
     }
 
     fun removeEntry(entryId: String) {
+        if (_uiState.value.previewState?.entry?.id == entryId) closePreview()
         _uiState.update { state ->
             state.copy(
                 entries = state.entries.filterNot { it.id == entryId },
                 deleteTarget = null,
                 selectedInfoEntry = state.selectedInfoEntry?.takeUnless { it.id == entryId },
-                previewState = state.previewState?.takeUnless { it.entry.id == entryId },
                 statusMessage = null,
             )
         }
     }
 
     fun applyRenamedEntry(oldId: String, updated: FileEntry) {
+        if (_uiState.value.previewState?.entry?.id == oldId) closePreview()
         _uiState.update { state ->
             state.copy(
                 entries = state.entries.map { if (it.id == oldId) updated else it },
