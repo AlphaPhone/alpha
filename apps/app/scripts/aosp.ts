@@ -21,7 +21,7 @@ import {
   readsSourceLock, signerRecordAdmitted, stageProblems, type CoreShape, type HomeCandidate, type OtaCommand, type Patch, type Stage, type Target,
 } from "../gen/app__image.ts";
 import * as Os from "../gen/release__os.ts";
-import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, soongNativePatch } from "./pixel-source.ts";
+import { pixelCameraOverrides, pixelImagePatches, pixelSourceRequest, sdkSourcePatch } from "./pixel-source.ts";
 import { ReleaseRefused, dispatch, ledger, osKept, runCli } from "./release.ts";
 
 const app = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -595,7 +595,7 @@ const stage = (argv: readonly string[]) => Effect.gen(function* () {
   const apksigner = found.values.apksigner ?? "apksigner";
   const { descriptor, launcher } = yield* launcherDescriptor(found, stage, apk, apksigner);
   const production = stage.mode === "Production" || listenerImage(stage);
-  const patches = yield* attempt(() => [...(stage.target === "Pixel10a" ? pixelImagePatches() : [soongNativePatch()]),
+  const patches = yield* attempt(() => [...(stage.target === "Pixel10a" ? pixelImagePatches() : [sdkSourcePatch("soong-app-native")]),
     ...(found.repeated.patch ?? []).flatMap((name) => { const known = PATCHES[name]; return known === undefined ? [] : [patchReference(known.patch === "ProtectedPower" ? "power" : name, known.manifest, known.file)]; })]);
   const factory = found.values["factory-image"];
   const sourceOptions = yield* attempt(() => {

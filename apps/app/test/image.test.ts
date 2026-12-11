@@ -175,7 +175,8 @@ describe("Stage Alpha into an image (spec/app/image/index.md, \"Story: Stage Alp
     const production = await run("source-request", "--aosp-source", sourceRoot, "--factory-image", inputs.factory);
     expect(production).toMatchObject({ ok: true, value: { profile: { name: "pixel10a", file: place("@elizaos/os/aosp/aosp.lock.json") },
       boardConfiguration: board, vendorManifest: vendor,
-      patches: [{ name: "soong-app-native" }, { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
+      patches: [{ name: "soong-app-native" }, { name: "recovery-postinstall-snapshots" },
+        { name: "alpha-alarm-volume" }, { name: "alpha-shared-storage" },
         { name: "alpha-usb-debugging" }, { name: "alpha-stallion-verified-boot" }, { name: "alpha-launcher3-home-priority" },
         { name: "alpha-latinime-default-theme" }, { name: "alpha-gesture-navigation" }] } });
   });
