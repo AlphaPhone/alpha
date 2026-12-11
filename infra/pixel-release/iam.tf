@@ -485,12 +485,12 @@ resource "google_storage_bucket_iam_member" "publisher_downloads" {
 
   condition {
     title       = "read_production_pixel_downloads"
-    description = "Read the approved launcher, signed OTA, fastboot image, AVB key and signed release record."
+    description = "Read the approved launcher, applied enrollment receipt, signed OTA, fastboot image, AVB key and signed release record."
     expression = join(" ", [
       "resource.type == 'storage.googleapis.com/Object' &&",
       "((${local.delivered_objects}) || (${local.ota_objects}) ||",
       "(resource.name.startsWith('${local.build_path}') &&",
-      "(resource.name.endsWith('/sign/fastboot-image.zip') || resource.name.endsWith('/sign/avb_pkmd.bin') || resource.name.endsWith('/sign/release-record.json'))))",
+      "(resource.name.endsWith('/build/enrollment.json') || resource.name.endsWith('/sign/fastboot-image.zip') || resource.name.endsWith('/sign/avb_pkmd.bin') || resource.name.endsWith('/sign/release-record.json'))))",
     ])
   }
 }
