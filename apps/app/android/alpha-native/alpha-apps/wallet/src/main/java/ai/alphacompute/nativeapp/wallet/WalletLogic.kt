@@ -5,17 +5,22 @@ import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenRouter
 import ai.alphacompute.nativeapp.common.ipc.ForegroundContextSnapshot
 import ai.alphacompute.nativeapp.common.ipc.VerifiedAgentOpen
 import java.util.Locale
+import java.util.UUID
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 enum class WalletSheet {
     NONE,
     RECEIVE,
     SEND,
     REVIEW_TRANSFER,
+    ADD_PASS,
+    PASS_DETAIL,
 }
 
 data class SendDraftState(
@@ -27,6 +32,7 @@ data class SendDraftState(
 )
 
 data class WalletUiState(
+    val activeTab: WalletSectionTab = WalletSectionTab.CRYPTO,
     val isLoading: Boolean = false,
     val custody: WalletCustody = WalletCustody.UNLINKED,
     val canHold: Boolean = false,
@@ -47,7 +53,18 @@ data class WalletUiState(
     val biometricAvailable: Boolean = false,
     val noticeMessage: String? = null,
     val errorMessage: String? = null,
+    val passes: List<WalletPassRecord> = emptyList(),
+    val selectedPassId: String? = null,
+    val addPassMode: AddPassMode = AddPassMode.MANUAL,
+    val passBrightnessBoosted: Boolean = false,
+    val copiedPassCode: String? = null,
+    val isImportingPass: Boolean = false,
+    val isOpeningBankLink: Boolean = false,
+    val passNoticeMessage: String? = null,
+    val passErrorMessage: String? = null,
 ) {
+    val selectedPass: WalletPassRecord?
+        get() = selectedPassId?.let { id -> passes.firstOrNull { it.id == id } }
     val canSend: Boolean
         get() = custody == WalletCustody.READY && !isMutatingCustody && sendableHoldings.isNotEmpty()
 
@@ -94,20 +111,38 @@ class WalletStore(
     private val apiClient: WalletApiClient,
     private val biometricAuthenticator: WalletBiometricAuthenticator,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
+    private val passRepository: WalletPassRepository = InMemoryWalletPassRepository(),
 ) {
     private val _uiState = MutableStateFlow(
         WalletUiState(biometricAvailable = biometricAuthenticator.isDeviceBiometricAvailable()),
     )
     val uiState: StateFlow<WalletUiState> = _uiState.asStateFlow()
     private var refreshGeneration: Long = 0L
+    private val passMutex = Mutex()
+    private var passesLoaded = false
     private var sheetGeneration = 0L
+
+    private fun WalletUiState.resetCrypto() = WalletUiState(
+        biometricAvailable = biometricAvailable,
+        activeTab = activeTab,
+        activeSheet = if (activeSheet == WalletSheet.ADD_PASS || activeSheet == WalletSheet.PASS_DETAIL) activeSheet else WalletSheet.NONE,
+        passes = passes,
+        selectedPassId = selectedPassId,
+        addPassMode = addPassMode,
+        passBrightnessBoosted = passBrightnessBoosted,
+        copiedPassCode = copiedPassCode,
+        isImportingPass = isImportingPass,
+        isOpeningBankLink = isOpeningBankLink,
+        passNoticeMessage = passNoticeMessage,
+        passErrorMessage = passErrorMessage,
+    )
 
     suspend fun refresh() {
         val generation = ++refreshGeneration
         val bioAvailable = biometricAuthenticator.isDeviceBiometricAvailable()
         if (!apiClient.isAgentLinked) {
             sheetGeneration++
-            _uiState.value = WalletUiState(biometricAvailable = bioAvailable)
+            _uiState.update { it.resetCrypto().copy(biometricAvailable = bioAvailable) }
             return
         }
 
@@ -147,7 +182,7 @@ class WalletStore(
                     val replaced = before.custody != status.custody || before.accounts != status.accounts
                     if (replaced) sheetGeneration++
                     _uiState.update { state ->
-                        val base = if (replaced) WalletUiState(
+                        val base = if (replaced) state.resetCrypto().copy(
                             isLoading = true, biometricAvailable = bioAvailable, noticeMessage = state.noticeMessage,
                         ) else state
                         base.copy(
@@ -233,8 +268,7 @@ class WalletStore(
             when (val res = apiClient.createWallet()) {
                 is WalletApiResult.Ok -> {
                     _uiState.update {
-                        WalletUiState(
-                            biometricAvailable = it.biometricAvailable,
+                        it.resetCrypto().copy(
                             custody = res.data.custody,
                             canHold = res.data.canHold,
                             accounts = res.data.accounts,
@@ -267,8 +301,7 @@ class WalletStore(
             when (val res = apiClient.switchWallet(on)) {
                 is WalletApiResult.Ok -> {
                     _uiState.update {
-                        WalletUiState(
-                            biometricAvailable = it.biometricAvailable,
+                        it.resetCrypto().copy(
                             custody = res.data.custody,
                             canHold = res.data.canHold,
                             accounts = res.data.accounts,
@@ -616,6 +649,9 @@ class WalletStore(
                 sendDraft = SendDraftState(),
                 isReviewLoading = false,
                 copiedAddress = null,
+                selectedPassId = null,
+                passBrightnessBoosted = false,
+                copiedPassCode = null,
             )
         }
     }
@@ -624,7 +660,350 @@ class WalletStore(
         _uiState.update { it.copy(noticeMessage = null, errorMessage = null) }
     }
 
+    fun selectTab(tab: WalletSectionTab) {
+        _uiState.update { state ->
+            if (state.activeTab == tab) return@update state
+            if (tab == WalletSectionTab.CRYPTO) {
+                val closePassSheet = state.activeSheet == WalletSheet.ADD_PASS || state.activeSheet == WalletSheet.PASS_DETAIL
+                state.copy(
+                    activeTab = tab,
+                    activeSheet = if (closePassSheet) WalletSheet.NONE else state.activeSheet,
+                    selectedPassId = null,
+                    passBrightnessBoosted = false,
+                    copiedPassCode = null,
+                )
+            } else {
+                state.copy(activeTab = tab)
+            }
+        }
+    }
+
+    suspend fun loadPasses() {
+        passMutex.withLock { ensurePassesLoaded() }
+    }
+
+    private suspend fun <T> withLoadedPasses(block: suspend () -> T): T = passMutex.withLock {
+        ensurePassesLoaded()
+        block()
+    }
+
+    private suspend fun ensurePassesLoaded() {
+        if (passesLoaded) return
+        val loaded = try {
+            passRepository.load()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            null
+        }
+        if (loaded == null ||
+            loaded.size > WalletPassSecurity.MAX_PASSES ||
+            loaded.any { WalletPassSecurity.containsPaymentCardData(it) } ||
+            loaded.distinctBy { it.id }.size != loaded.size
+        ) {
+            _uiState.update { it.copy(passErrorMessage = PASS_STORE_UNREADABLE_MESSAGE, passNoticeMessage = null) }
+            return
+        }
+        passesLoaded = true
+        _uiState.update { it.copy(passes = loaded) }
+    }
+
+    fun openAddPassSheet(mode: AddPassMode = AddPassMode.MANUAL) {
+        _uiState.update {
+            it.copy(
+                activeTab = WalletSectionTab.PASSES,
+                activeSheet = WalletSheet.ADD_PASS,
+                addPassMode = mode,
+                selectedPassId = null,
+                passBrightnessBoosted = false,
+                passErrorMessage = null,
+            )
+        }
+    }
+
+    fun selectAddPassMode(mode: AddPassMode) {
+        _uiState.update { it.copy(addPassMode = mode, passErrorMessage = null) }
+    }
+
+    fun selectPass(id: String) {
+        _uiState.update { state ->
+            if (state.activeTab != WalletSectionTab.PASSES || state.selectedPassId == id) {
+                return@update state
+            }
+            val pass = state.passes.firstOrNull { it.id == id } ?: return@update state
+            state.copy(
+                activeSheet = WalletSheet.PASS_DETAIL,
+                selectedPassId = pass.id,
+                passBrightnessBoosted = pass.hasBarcode,
+                copiedPassCode = null,
+                passErrorMessage = null,
+            )
+        }
+    }
+
+    fun togglePassBrightness() {
+        if (_uiState.value.selectedPassId == null) return
+        _uiState.update { it.copy(passBrightnessBoosted = !it.passBrightnessBoosted) }
+    }
+
+    fun markPassCodeCopied(code: String) {
+        _uiState.update { it.copy(copiedPassCode = code, passNoticeMessage = "Code copied to clipboard.") }
+    }
+
+    fun dismissPassNotice() {
+        _uiState.update { it.copy(passNoticeMessage = null, passErrorMessage = null) }
+    }
+
+    fun beginBankLinkOpen(): Boolean {
+        var began = false
+        _uiState.update {
+            began = !it.isOpeningBankLink
+            if (began) it.copy(isOpeningBankLink = true, passNoticeMessage = null, passErrorMessage = null) else it
+        }
+        return began
+    }
+
+    fun reportBankLinkResult(opened: Boolean) {
+        _uiState.update {
+            if (!it.isOpeningBankLink) {
+                it
+            } else if (opened) {
+                it.copy(isOpeningBankLink = false, passNoticeMessage = "Opened bank portal in browser.", passErrorMessage = null)
+            } else {
+                it.copy(isOpeningBankLink = false, passErrorMessage = "Could not open that bank quick-link.", passNoticeMessage = null)
+            }
+        }
+    }
+
+    fun setImportingPass(importing: Boolean) {
+        _uiState.update { it.copy(isImportingPass = importing) }
+    }
+
+    fun reportPassImportError(message: String) {
+        _uiState.update {
+            it.copy(
+                isImportingPass = false,
+                passErrorMessage = message,
+                passNoticeMessage = null,
+            )
+        }
+    }
+
+    suspend fun addManualPass(draft: ManualPassDraft): PassSaveResult {
+        val cleanTitle = draft.title.trim().take(WalletPassSecurity.MAX_TITLE_LENGTH)
+        if (cleanTitle.isEmpty()) {
+            val msg = "Enter a pass title."
+            _uiState.update { it.copy(passErrorMessage = msg, passNoticeMessage = null) }
+            return PassSaveResult.Rejected(msg)
+        }
+        val cleanOrg = draft.organization.trim().take(WalletPassSecurity.MAX_ORG_LENGTH)
+        val cleanSubtitle = draft.subtitle.trim().take(WalletPassSecurity.MAX_SUBTITLE_LENGTH)
+        val cleanBarcode = if (draft.barcodeFormat == PassBarcodeFormat.NONE) {
+            ""
+        } else {
+            draft.barcodeValue.trim().take(WalletPassSecurity.MAX_BARCODE_LENGTH)
+        }
+        val cleanNotes = draft.notes.trim().take(WalletPassSecurity.MAX_NOTES_LENGTH)
+        val extraFields = if (draft.detailValue.trim().isNotEmpty()) {
+            listOf(
+                PassField(
+                    key = "detail",
+                    label = draft.detailLabel.trim().ifEmpty { "Details" },
+                    value = draft.detailValue.trim(),
+                ),
+            )
+        } else {
+            emptyList()
+        }
+        val effectiveFormat = if (cleanBarcode.isEmpty()) PassBarcodeFormat.NONE else draft.barcodeFormat
+        val effectiveKind = if (draft.kind == PassKind.BANK_LINK) PassKind.MEMBERSHIP_CARD else draft.kind
+        val record = WalletPassRecord(
+            id = "pass-${UUID.randomUUID()}",
+            kind = effectiveKind,
+            title = cleanTitle,
+            organization = cleanOrg,
+            subtitle = cleanSubtitle,
+            barcodeFormat = effectiveFormat,
+            barcodeValue = cleanBarcode,
+            primaryFields = extraFields,
+            notes = cleanNotes,
+            addedAtMs = nowMs(),
+        )
+        if (WalletPassSecurity.containsPaymentCardData(record)) {
+            _uiState.update {
+                it.copy(passErrorMessage = WalletPassSecurity.PAN_REJECTED_MESSAGE, passNoticeMessage = null)
+            }
+            return PassSaveResult.Rejected(WalletPassSecurity.PAN_REJECTED_MESSAGE, isPanRejection = true)
+        }
+        return persistNewPass(record, notice = "Pass saved to this device.")
+    }
+
+    suspend fun addBankLink(name: String, rawUrl: String, accentColor: String = ""): PassSaveResult {
+        val validation = WalletPassSecurity.validateBankLinkUrl(rawUrl)
+        if (validation is BankUrlValidation.Invalid) {
+            _uiState.update { it.copy(passErrorMessage = validation.reason, passNoticeMessage = null) }
+            return PassSaveResult.Rejected(validation.reason)
+        }
+        val valid = validation as BankUrlValidation.Valid
+        val cleanName = name.trim().take(WalletPassSecurity.MAX_TITLE_LENGTH).ifEmpty { valid.host }
+        val record = WalletPassRecord(
+            id = "bank-${UUID.randomUUID()}",
+            kind = PassKind.BANK_LINK,
+            title = cleanName,
+            organization = cleanName,
+            subtitle = valid.host,
+            barcodeFormat = PassBarcodeFormat.NONE,
+            barcodeValue = "",
+            bankUrl = valid.url,
+            backgroundColor = WalletPassSecurity.sanitizeColor(accentColor),
+            addedAtMs = nowMs(),
+        )
+        if (WalletPassSecurity.containsPaymentCardData(record)) {
+            _uiState.update {
+                it.copy(passErrorMessage = WalletPassSecurity.PAN_REJECTED_MESSAGE, passNoticeMessage = null)
+            }
+            return PassSaveResult.Rejected(WalletPassSecurity.PAN_REJECTED_MESSAGE, isPanRejection = true)
+        }
+        return persistNewPass(record, notice = "Bank quick-link saved.")
+    }
+
+    suspend fun importPkpass(bytes: ByteArray): PassSaveResult {
+        _uiState.update { it.copy(isImportingPass = true, passErrorMessage = null) }
+        return try {
+            when (val parsed = WalletPkpassParser.parse(bytes, id = "pkpass-${UUID.randomUUID()}", addedAtMs = nowMs())) {
+                is PkpassParseResult.Ok -> {
+                    persistNewPass(parsed.record, notice = "Imported .pkpass into Wallet.")
+                }
+                is PkpassParseResult.PanRejected -> {
+                    _uiState.update {
+                        it.copy(
+                            passErrorMessage = parsed.message,
+                            passNoticeMessage = null,
+                        )
+                    }
+                    PassSaveResult.Rejected(parsed.message, isPanRejection = true)
+                }
+                is PkpassParseResult.Invalid -> {
+                    _uiState.update {
+                        it.copy(
+                            passErrorMessage = parsed.message,
+                            passNoticeMessage = null,
+                        )
+                    }
+                    PassSaveResult.Rejected(parsed.message)
+                }
+            }
+        } finally {
+            _uiState.update { it.copy(isImportingPass = false) }
+        }
+    }
+
+    suspend fun togglePinPass(id: String) = withLoadedPasses {
+        val current = _uiState.value.passes
+        val target = current.firstOrNull { it.id == id } ?: return@withLoadedPasses
+        if (target.archived) return@withLoadedPasses
+        val updated = current.map { pass ->
+            if (pass.id == id) pass.copy(pinned = !pass.pinned) else pass
+        }
+        val err = savePassesSafely(updated)
+        if (err != null) {
+            _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
+            return@withLoadedPasses
+        }
+        _uiState.update { it.copy(passes = updated, passErrorMessage = null) }
+    }
+
+    suspend fun toggleArchivePass(id: String) = withLoadedPasses {
+        val current = _uiState.value.passes
+        if (current.none { it.id == id }) return@withLoadedPasses
+        val updated = current.map { pass ->
+            if (pass.id == id) {
+                val nextArchived = !pass.archived
+                pass.copy(archived = nextArchived, pinned = if (nextArchived) false else pass.pinned)
+            } else {
+                pass
+            }
+        }
+        val err = savePassesSafely(updated)
+        if (err != null) {
+            _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
+            return@withLoadedPasses
+        }
+        _uiState.update { it.copy(passes = updated, passErrorMessage = null) }
+    }
+
+    suspend fun deletePass(id: String) = withLoadedPasses {
+        val current = _uiState.value.passes
+        if (current.none { it.id == id }) return@withLoadedPasses
+        val remaining = current.filterNot { it.id == id }
+        val err = savePassesSafely(remaining)
+        if (err != null) {
+            _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
+            return@withLoadedPasses
+        }
+        val closingSelected = _uiState.value.selectedPassId == id
+        _uiState.update { state ->
+            state.copy(
+                passes = remaining,
+                selectedPassId = if (closingSelected) null else state.selectedPassId,
+                activeSheet = if (closingSelected && state.activeSheet == WalletSheet.PASS_DETAIL) {
+                    WalletSheet.NONE
+                } else {
+                    state.activeSheet
+                },
+                passBrightnessBoosted = if (closingSelected) false else state.passBrightnessBoosted,
+                copiedPassCode = if (closingSelected) null else state.copiedPassCode,
+                passNoticeMessage = "Pass removed from this device.",
+                passErrorMessage = null,
+            )
+        }
+    }
+
+    private suspend fun persistNewPass(record: WalletPassRecord, notice: String): PassSaveResult = withLoadedPasses {
+        val current = _uiState.value.passes
+        if (current.size >= WalletPassSecurity.MAX_PASSES) {
+            val msg = "Pass limit reached (${WalletPassSecurity.MAX_PASSES}). Delete an old pass first."
+            _uiState.update { it.copy(passErrorMessage = msg, passNoticeMessage = null) }
+            return@withLoadedPasses PassSaveResult.Rejected(msg)
+        }
+        val updated = current + record
+        val err = savePassesSafely(updated)
+        if (err != null) {
+            _uiState.update { it.copy(passErrorMessage = err, passNoticeMessage = null) }
+            return@withLoadedPasses PassSaveResult.Rejected(err)
+        }
+        _uiState.update {
+            it.copy(
+                activeTab = WalletSectionTab.PASSES,
+                passes = updated,
+                activeSheet = WalletSheet.NONE,
+                selectedPassId = null,
+                passBrightnessBoosted = false,
+                passNoticeMessage = notice,
+                passErrorMessage = null,
+            )
+        }
+        PassSaveResult.Saved(record)
+    }
+
+    private suspend fun savePassesSafely(passes: List<WalletPassRecord>): String? {
+        if (!passesLoaded) return PASS_STORE_UNREADABLE_MESSAGE
+        return try {
+            passRepository.save(passes)
+            null
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: PassStoreLimitException) {
+            e.message ?: "Saved passes exceed the 2 MB device storage limit."
+        } catch (_: Exception) {
+            "Could not persist passes on device."
+        }
+    }
+
     companion object {
+        const val PASS_STORE_UNREADABLE_MESSAGE =
+            "Saved passes could not be read, so changes are not saved to keep them safe."
+
         fun holdingKey(holding: WalletHolding): String = "${holding.family.wireName}:${holding.chainId}:${holding.asset}"
 
         fun resolveSelectedSendHolding(state: WalletUiState): WalletHolding? {
@@ -642,16 +1021,23 @@ object WalletContextBuilder {
             WalletSheet.RECEIVE -> "receive"
             WalletSheet.SEND -> "send"
             WalletSheet.REVIEW_TRANSFER -> "review-transfer"
-            WalletSheet.NONE -> when (state.custody) {
-                WalletCustody.UNLINKED -> "unlinked"
-                WalletCustody.NONE -> "setup"
-                WalletCustody.OFF -> "paused"
-                WalletCustody.UNAVAILABLE -> "unavailable"
-                WalletCustody.READY -> "overview"
+            WalletSheet.ADD_PASS -> "add-pass"
+            WalletSheet.PASS_DETAIL -> "pass-detail"
+            WalletSheet.NONE -> if (state.activeTab == WalletSectionTab.PASSES) {
+                "passes"
+            } else {
+                when (state.custody) {
+                    WalletCustody.UNLINKED -> "unlinked"
+                    WalletCustody.NONE -> "setup"
+                    WalletCustody.OFF -> "paused"
+                    WalletCustody.UNAVAILABLE -> "unavailable"
+                    WalletCustody.READY -> "overview"
+                }
             }
         }
         val summary = when {
             sensitive -> "Wallet action in progress"
+            state.activeTab == WalletSectionTab.PASSES -> "${state.passes.size} saved passes"
             state.custody == WalletCustody.READY -> "${state.holdings.size} holdings | ${state.totalPendingApprovalsCount} pending approvals"
             state.custody == WalletCustody.NONE -> "Wallet setup required"
             state.custody == WalletCustody.OFF -> "Wallet paused"
@@ -667,6 +1053,7 @@ object WalletContextBuilder {
                 "custody" to state.custody.name.lowercase(Locale.ROOT),
                 "pendingApprovals" to state.totalPendingApprovalsCount.toString(),
                 "holdingCount" to state.holdings.size.toString(),
+                "passCount" to state.passes.size.toString(),
             ),
         )
     }
@@ -682,8 +1069,15 @@ object WalletAgentOpenHandler {
         val segment = target.firstSegment()?.lowercase(Locale.ROOT)
         when (segment) {
             null, "overview", "activity", "approvals" -> {
+                store.selectTab(WalletSectionTab.CRYPTO)
                 store.closeSheet()
                 verified.reply(true, """{"view":"wallet"}""", null)
+                return true
+            }
+            "passes", "cards" -> {
+                store.closeSheet()
+                store.selectTab(WalletSectionTab.PASSES)
+                verified.reply(true, """{"view":"wallet","tab":"passes"}""", null)
                 return true
             }
             "receive" -> {

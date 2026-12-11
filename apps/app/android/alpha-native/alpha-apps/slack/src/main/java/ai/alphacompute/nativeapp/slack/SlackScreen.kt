@@ -519,8 +519,14 @@ private fun SlackChannelsListScreen(
     onDismissBanner: () -> Unit,
 ) {
     val activeAccount = uiState.activeAccount
-    val groups = remember(uiState.conversations, uiState.section, uiState.searchQuery) {
-        SlackChannelGrouping.partition(uiState.conversations, uiState.section, uiState.searchQuery)
+    val groups = remember(uiState.conversations, uiState.section, uiState.searchQuery, uiState.directory, activeAccount) {
+        SlackChannelGrouping.partition(
+            conversations = uiState.conversations,
+            section = uiState.section,
+            searchQuery = uiState.searchQuery,
+            directory = uiState.directory,
+            activeAccount = activeAccount,
+        )
     }
     val showWorkspaceRail = uiState.workspaceSwitcherOpen || uiState.accounts.size > 1
     var overflowOpen by remember { mutableStateOf(false) }
@@ -755,7 +761,12 @@ private fun SlackChannelsListScreen(
                         rawUrl = SlackAvatarResolver.forUser(uiState.directory[match.user]),
                     )
                     ChatListRow(
-                        title = if (match.channel.startsWith("D")) match.channelName else "#${match.channelName.trimStart('#')}",
+                        title = SlackTextFormatter.formatSearchChannelTitle(
+                            match = match,
+                            conversations = uiState.conversations,
+                            directory = uiState.directory,
+                            activeAccount = activeAccount,
+                        ),
                         preview = "${match.userName}: ${SlackTextFormatter.formatMessageText(match.text, uiState.directory)}",
                         timeLabel = ChatTimeFormatter.formatListTimestamp(match.epochMs),
                         unreadCount = 0,
@@ -834,6 +845,7 @@ private fun SlackChannelsListScreen(
                             SlackDirectMessageRow(
                                 conversation = conv,
                                 directory = uiState.directory,
+                                activeAccount = activeAccount,
                                 avatarLoader = avatarLoader,
                                 onClick = { onOpenConversation(conv.id) },
                             )
@@ -1017,10 +1029,12 @@ private fun SlackChannelRow(
 private fun SlackDirectMessageRow(
     conversation: SlackConversation,
     directory: Map<String, SlackUser>,
+    activeAccount: SlackAccount?,
     avatarLoader: SlackAvatarLoader<ImageBitmap>?,
     onClick: () -> Unit,
 ) {
     val isUnread = conversation.unread > 0
+    val displayTitle = SlackTextFormatter.formatTitle(conversation, directory, activeAccount)
     val timeLabel = ChatTimeFormatter.formatListTimestamp(SlackTextFormatter.tsToEpochMs(conversation.latestTs))
     val peerAvatar = rememberSlackAvatar(
         avatarLoader = avatarLoader,
@@ -1035,7 +1049,7 @@ private fun SlackDirectMessageRow(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         CircularAvatarImage(
-            name = conversation.displayTitle,
+            name = displayTitle,
             avatarBitmap = peerAvatar,
             size = 38.dp,
         )
@@ -1046,7 +1060,7 @@ private fun SlackDirectMessageRow(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
-                text = conversation.displayTitle,
+                text = displayTitle,
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (isUnread) FontWeight.SemiBold else FontWeight.Medium,
                 color = if (conversation.muted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
@@ -1128,6 +1142,7 @@ private fun SlackConversationScreen(
     val context = LocalContext.current
     var actionTarget by remember(avatarLoader, conversation.id, uiState.activeThreadTs) { mutableStateOf<SlackMessage?>(null) }
     val isThread = uiState.activeThreadTs != null
+    val conversationTitle = SlackTextFormatter.formatTitle(conversation, uiState.directory, uiState.activeAccount)
     val threadPresentation = remember(uiState.activeThreadTs, uiState.messages, uiState.threadReplies) {
         SlackChannelGrouping.buildThreadPresentation(
             activeThreadTs = uiState.activeThreadTs,
@@ -1207,14 +1222,14 @@ private fun SlackConversationScreen(
                                     rawUrl = SlackAvatarResolver.forConversation(conversation, uiState.directory),
                                 )
                                 CircularAvatarImage(
-                                    name = conversation.displayTitle,
+                                    name = conversationTitle,
                                     avatarBitmap = dmHeaderAvatar,
                                     size = 32.dp,
                                 )
                             }
                             Column {
                                 Text(
-                                    text = if (isThread) "Thread" else conversation.displayTitle,
+                                    text = if (isThread) "Thread" else conversationTitle,
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onBackground,
@@ -1222,7 +1237,7 @@ private fun SlackConversationScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 val subtitle = if (isThread) {
-                                    "${conversation.displayTitle} \u00B7 ${threadPresentation.replyCount} ${if (threadPresentation.replyCount == 1) "reply" else "replies"}"
+                                    "$conversationTitle \u00B7 ${threadPresentation.replyCount} ${if (threadPresentation.replyCount == 1) "reply" else "replies"}"
                                 } else {
                                     conversation.topic ?: uiState.activeAccount?.teamName ?: "Slack"
                                 }
@@ -1339,7 +1354,7 @@ private fun SlackConversationScreen(
                         uiState.editingMessage != null -> "Edit message"
                         uiState.pendingUpload != null -> "Add a comment (optional)"
                         isThread -> "Reply in thread"
-                        else -> "Message ${conversation.displayTitle}"
+                        else -> "Message $conversationTitle"
                     },
                     onValueChange = onComposerChange,
                     onSend = onSendMessage,

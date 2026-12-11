@@ -40,6 +40,7 @@ kotlin {
 
 dependencies {
     implementation(project(":alpha-apps:common"))
+    implementation("com.google.zxing:core:3.5.3")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20250517")
