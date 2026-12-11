@@ -25,6 +25,41 @@ import org.junit.Test
 class AlphaOsClientEnginesTest {
 
     @Test
+    fun accessibilityStartsUnconfirmedAndRejectsUnrelatedServices() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val client = AlphaOsClient(dispatcher = dispatcher, ioDispatcher = dispatcher)
+        assertFalse(client.state.value.phoneUse.accessibilityActive)
+        client.setAccessibilityEnabled(true)
+        advanceUntilIdle()
+        assertFalse(client.state.value.phoneUse.accessibilityActive)
+        assertFalse(client.state.value.phoneUse.controlTierLabel.contains("Accessibility"))
+        client.close()
+
+        val pkg = "ai.alphacompute.alphaphone"
+        val service = "ai.alphacompute.control.AlphaAccessibilityService"
+        assertTrue(AlphaOsClient.isCoreAccessibilityService(pkg, service))
+        assertFalse(AlphaOsClient.isCoreAccessibilityService("other", service))
+        assertFalse(AlphaOsClient.isCoreAccessibilityService(pkg, "${service}2"))
+        assertFalse(AlphaOsClient.isCoreAccessibilityService(pkg, null))
+    }
+
+    @Test
+    fun accessibilityReportsOnlyAndroidReadbackIncludingRejectedAndDelayedChanges() = runTest {
+        assertTrue(AlphaOsClient.accessibilityAfter(null, { true }) { error("no user action") })
+        assertFalse(AlphaOsClient.accessibilityAfter(true, { false }) { false })
+        assertTrue(AlphaOsClient.accessibilityAfter(false, { true }) { throw SecurityException() })
+        assertFalse(AlphaOsClient.accessibilityAfter(true, { throw SecurityException() }) { true })
+        assertFalse(AlphaOsClient.accessibilityAfter(true, { false }) { true })
+        assertTrue(AlphaOsClient.accessibilityAfter(false, { true }) { true })
+        var polls = 0
+        var writes = 0
+        assertTrue(AlphaOsClient.accessibilityAfter(true, { ++polls == 3 }) { ++writes == 1 })
+        assertEquals(3, polls)
+        assertEquals(1, writes)
+        assertFalse(AlphaOsClient.accessibilityAfter(false, { false }) { true })
+    }
+
+    @Test
     fun reversibleProfilePreservesManualEditsDuringRestore() {
         val manager = ReversibleProfileManager()
 

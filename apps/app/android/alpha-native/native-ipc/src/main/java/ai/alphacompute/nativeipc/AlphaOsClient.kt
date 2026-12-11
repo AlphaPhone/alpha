@@ -11,6 +11,7 @@ import ai.alphacompute.ipc.IAlphaEventCallback
 import ai.alphacompute.ipc.IAlphaPlatformBroker
 import ai.alphacompute.nativeui.theme.AlphaThemeMode
 import ai.alphacompute.playbridge.AlphaPlayBridge
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.app.ActivityManager
 import android.content.ComponentName
 import android.content.Context
@@ -18,8 +19,11 @@ import android.content.Intent
 import android.content.ServiceConnection
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.os.Build
 import android.os.IBinder
+import android.provider.Settings
+import android.view.accessibility.AccessibilityManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -108,6 +112,9 @@ class AlphaOsClient(
 
     private val controlBridgeClient: AlphaControlBridgeClient? =
         context?.let { AlphaControlBridgeClient(it.applicationContext) }
+
+    private val accessibilityUpdates = Mutex()
+    private var releaseAccessibilityObserver: (() -> Unit)? = null
 
     private val virtualDisplaySessionManager = VirtualDisplaySessionManager(
         VirtualDisplaySessionManager.fromClient(controlBridgeClient),
@@ -307,6 +314,8 @@ class AlphaOsClient(
     /** Begin non-blocking Binder and live Android OS runtime probes. */
     fun start() {
         val ctx = context?.applicationContext ?: return
+        if (releaseAccessibilityObserver == null) observeAccessibility(ctx)
+        refreshAccessibility()
         bindAgentBroker(ctx)
         if (!bindPlatformBroker(ctx)) {
             applyLocalAiDisconnected("Alpha Core is not connected. Start Alpha Core to manage local AI models.")
@@ -344,10 +353,6 @@ class AlphaOsClient(
 
             val refreshedThemes = activeThemeController.currentState()
             val refreshedAvf = probeAvfState()
-            val tierLabel = buildControlTierLabel(
-                appFunctionsReady = appFunctionsLive,
-                bridgeV2 = vdSupported,
-            )
 
             _state.update { current ->
                 current.copy(
@@ -362,7 +367,7 @@ class AlphaOsClient(
                         virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
                         liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
                         liveOsWritePermissionsGranted = hasWritePerms,
-                        controlTierLabel = tierLabel,
+                        controlTierLabel = buildControlTierLabel(appFunctionsLive, vdSupported, current.phoneUse.accessibilityActive),
                         discoveredFunctions = appFunctions,
                         currentSettingValues = liveSettings,
                     ),
@@ -376,6 +381,8 @@ class AlphaOsClient(
 
     /** Release Binder bindings and background jobs. */
     fun close() {
+        runCatching { releaseAccessibilityObserver?.invoke() }
+        releaseAccessibilityObserver = null
         platformRecovery.cancel()
         agentRecovery.cancel()
         playJob?.cancel()
@@ -401,10 +408,57 @@ class AlphaOsClient(
         }
     }
 
-    fun setAccessibilityEnabled(enabled: Boolean) {
-        runCatching { controlBridgeClient?.setAlphaAccessibilityEnabled(enabled) }
-        _state.update { current ->
-            current.copy(phoneUse = current.phoneUse.copy(accessibilityActive = enabled))
+    fun setAccessibilityEnabled(enabled: Boolean) = refreshAccessibility(enabled)
+
+    private fun observeAccessibility(ctx: Context) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            val manager = ctx.getSystemService(AccessibilityManager::class.java)
+            val listener = AccessibilityManager.AccessibilityServicesStateChangeListener { refreshAccessibility() }
+            if (manager != null && runCatching { manager.addAccessibilityServicesStateChangeListener(listener) }.isSuccess) {
+                releaseAccessibilityObserver = { manager.removeAccessibilityServicesStateChangeListener(listener) }
+                return
+            }
+        }
+        val observer = object : ContentObserver(null) {
+            override fun onChange(selfChange: Boolean) {
+                scope.launch {
+                    delay(250)
+                    refreshAccessibility()
+                }
+            }
+        }
+        for (key in listOf(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES, Settings.Secure.ACCESSIBILITY_ENABLED)) {
+            runCatching { ctx.contentResolver.registerContentObserver(Settings.Secure.getUriFor(key), false, observer) }
+        }
+        releaseAccessibilityObserver = { ctx.contentResolver.unregisterContentObserver(observer) }
+    }
+
+    private fun refreshAccessibility(request: Boolean? = null) {
+        scope.launch {
+            accessibilityUpdates.withLock {
+                val enabled = withContext(ioDispatcher) {
+                    accessibilityAfter(request, ::isCoreAccessibilityEnabled) { desired ->
+                        controlBridgeClient?.setAlphaAccessibilityEnabled(desired) == true
+                    }
+                }
+                _state.update { current ->
+                    val phone = current.phoneUse
+                    current.copy(phoneUse = phone.copy(
+                        accessibilityActive = enabled,
+                        controlTierLabel = buildControlTierLabel(phone.appFunctionsAvailable, phone.virtualDisplaySupported, enabled),
+                    ))
+                }
+            }
+        }
+    }
+
+    private fun isCoreAccessibilityEnabled(): Boolean {
+        val ctx = context?.applicationContext ?: return false
+        val manager = ctx.getSystemService(AccessibilityManager::class.java) ?: return false
+        if (!manager.isEnabled || !AlphaIpcContract.hasSameSignatureAsCore(ctx)) return false
+        return manager.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK).any { service ->
+            val info = service.resolveInfo?.serviceInfo
+            isCoreAccessibilityService(info?.packageName, info?.name)
         }
     }
 
@@ -1423,6 +1477,24 @@ class AlphaOsClient(
     }
 
     companion object {
+        internal fun isCoreAccessibilityService(packageName: String?, serviceName: String?): Boolean =
+            packageName == AlphaIpcContract.CORE_PACKAGE && serviceName == "ai.alphacompute.control.AlphaAccessibilityService"
+
+        internal suspend fun accessibilityAfter(
+            request: Boolean?,
+            read: () -> Boolean,
+            toggle: (Boolean) -> Boolean,
+        ): Boolean {
+            fun observed() = runCatching(read).getOrDefault(false)
+            if (request != null && runCatching { toggle(request) }.getOrDefault(false)) {
+                repeat(5) {
+                    if (observed() == request) return request
+                    delay(120)
+                }
+            }
+            return observed()
+        }
+
         private val playOperations = Mutex()
         const val PLUGIN_LOCAL_LLM = "AlphaLocalLlm"
         private const val PLATFORM_BIND_TIMEOUT_MS = 4_000L
@@ -1474,15 +1546,16 @@ class AlphaOsClient(
             ),
             phoneUse = PhoneUseState(
                 appFunctionsAvailable = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
-                accessibilityActive = true,
+                accessibilityActive = false,
                 controlBridgeV2Connected = false,
                 virtualDisplaySupported = false,
                 virtualDisplaySessionState = formatSessionState(virtualDisplaySessionManager.currentSnapshot().state),
                 liveOsSettingsBacked = activeProfileManager.isLiveAndroidStore,
                 liveOsWritePermissionsGranted = ReversibleProfileManager.hasLiveOsWritePermissions(context),
                 controlTierLabel = buildControlTierLabel(
-                    appFunctionsReady = true,
+                    appFunctionsReady = Build.VERSION.SDK_INT >= AppFunctionsBridge.MIN_APP_FUNCTIONS_API,
                     bridgeV2 = false,
+                    accessibility = false,
                 ),
                 executionMode = savedExecutionMode,
                 discoveredFunctions = defaultDiscoveredAppFunctions(),
@@ -1568,11 +1641,12 @@ class AlphaOsClient(
             VirtualDisplaySessionManager.SessionState.STOPPED -> "Stopped"
         }
 
-    private fun buildControlTierLabel(appFunctionsReady: Boolean, bridgeV2: Boolean): String = when {
-        appFunctionsReady && bridgeV2 -> "AppFunctions + Accessibility · Control Bridge v2 active"
-        appFunctionsReady -> "AppFunctions + Accessibility · Control Bridge v2 standby"
-        else -> "Accessibility Service · Tier 1"
-    }
+    private fun buildControlTierLabel(appFunctionsReady: Boolean, bridgeV2: Boolean, accessibility: Boolean): String =
+        listOfNotNull(
+            "AppFunctions".takeIf { appFunctionsReady },
+            "Accessibility".takeIf { accessibility },
+            "Control Bridge v2".takeIf { bridgeV2 },
+        ).joinToString(" · ").ifEmpty { "No screen control confirmed" }
 
     private fun detectDeviceRamGb(ctx: Context?): Double {
         if (ctx == null) return 8.0

@@ -1,7 +1,6 @@
 package ai.alphacompute.nativeapp.slack
 
 import ai.alphacompute.nativeapp.chatkit.BinderResidentAgentClient
-import ai.alphacompute.nativeapp.common.ipc.BinderBrokerProbe
 import ai.alphacompute.nativeapp.common.ipc.BrokerRequestFrame
 import ai.alphacompute.nativeapp.common.ipc.BrokerResponseFrame
 import kotlinx.coroutines.CompletableDeferred
@@ -15,7 +14,7 @@ import org.junit.Test
 
 class SlackDmNameResolutionTest {
 
-    private class DmResolutionProbe : BinderBrokerProbe {
+    private class DmResolutionProbe : SlackAppTest.VerifiedProbe {
         val userQueries = mutableListOf<String>()
         var failStrangerLookupWithUnreachable = false
         var strangerLookupEnabled = true

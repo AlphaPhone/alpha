@@ -35,11 +35,7 @@ class AlphaThemeProvider : ContentProvider() {
         } else {
             AlphaThemeMode.Default
         }
-        val seeScreenEnabled = if (prefs != null) {
-            runCatching { resolvePersistedSeeScreenEnabled(prefs) }.getOrDefault(DEFAULT_SEE_SCREEN_ENABLED)
-        } else {
-            DEFAULT_SEE_SCREEN_ENABLED
-        }
+        val seeScreenEnabled = resolvePersistedSeeScreenEnabled(prefs)
 
         val columns = resolveProjection(projection)
         val row = buildRowValues(columns, mode, seeScreenEnabled)
@@ -102,17 +98,19 @@ class AlphaThemeProvider : ContentProvider() {
             return AlphaThemeContract.parseThemeMode(rawId, AlphaThemeMode.Default)
         }
 
-        fun resolvePersistedSeeScreenEnabled(prefs: SettingsPreferenceStore): Boolean =
-            prefs.getBoolean(PREF_KEY_SEE_SCREEN_ENABLED, DEFAULT_SEE_SCREEN_ENABLED)
+        fun resolvePersistedSeeScreenEnabled(prefs: SettingsPreferenceStore?): Boolean =
+            runCatching { prefs?.getBoolean(PREF_KEY_SEE_SCREEN_ENABLED, DEFAULT_SEE_SCREEN_ENABLED) == true }
+                .getOrDefault(false)
 
         fun persistSeeScreenEnabled(
             prefs: SettingsPreferenceStore,
             enabled: Boolean,
             onChanged: () -> Unit = {},
         ): Boolean {
-            prefs.putBoolean(PREF_KEY_SEE_SCREEN_ENABLED, enabled)
+            runCatching { prefs.putBoolean(PREF_KEY_SEE_SCREEN_ENABLED, enabled) }
+            val observed = resolvePersistedSeeScreenEnabled(prefs)
             onChanged()
-            return enabled
+            return observed
         }
 
         fun seeScreenColumnValue(enabled: Boolean): Int = if (enabled) 1 else 0
