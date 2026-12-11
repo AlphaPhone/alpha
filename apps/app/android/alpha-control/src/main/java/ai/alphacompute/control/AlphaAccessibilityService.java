@@ -31,6 +31,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -243,6 +244,52 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return thread;
     });
 
+    static final class CoalescingRunner {
+        private final Executor executor;
+        private final Runnable task;
+        private final AtomicBoolean scheduled = new AtomicBoolean(false);
+        private final AtomicBoolean dirty = new AtomicBoolean(false);
+
+        CoalescingRunner(Executor executor, Runnable task) {
+            this.executor = executor;
+            this.task = task;
+        }
+
+        void request() {
+            dirty.set(true);
+            if (!scheduled.compareAndSet(false, true)) {
+                return;
+            }
+            try {
+                executor.execute(this::drain);
+            } catch (RuntimeException rejected) {
+                scheduled.set(false);
+            }
+        }
+
+        void reset() {
+            dirty.set(false);
+            scheduled.set(false);
+        }
+
+        private void drain() {
+            try {
+                while (dirty.getAndSet(false)) {
+                    task.run();
+                }
+            } finally {
+                scheduled.set(false);
+                if (dirty.get() && scheduled.compareAndSet(false, true)) {
+                    try {
+                        executor.execute(this::drain);
+                    } catch (RuntimeException rejected) {
+                        scheduled.set(false);
+                    }
+                }
+            }
+        }
+    }
+
     private final AtomicInteger localRevision = new AtomicInteger(0);
     private final AtomicInteger lastObservedNodes = new AtomicInteger(0);
     private final AtomicLong lastRetryObserveElapsedMs = new AtomicLong(0L);
@@ -250,6 +297,18 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private final AtomicLong lastOverlayEnvCheckElapsedMs = new AtomicLong(0L);
     private final Handler overlayEnvHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean overlayEnvTrailingPending = new AtomicBoolean(false);
+    private final Object overlayEnvExecutorLock = new Object();
+    private ExecutorService overlayEnvExecutor;
+    private CoalescingRunner overlayEnvRunner;
+    private CoalescingRunner overlayForegroundRunner;
+    private CoalescingRunner systemUiForegroundRunner;
+    private CoalescingRunner fallbackObserveRunner;
+    private final AtomicBoolean pendingOverlayEnvForce = new AtomicBoolean(false);
+    private final AtomicReference<String[]> pendingForegroundSnapshot = new AtomicReference<>();
+    private final AtomicReference<String> pendingSystemUiClassName = new AtomicReference<>("");
+    private final AtomicLong foregroundEventEpoch = new AtomicLong(0L);
+    private final AtomicLong pendingSystemUiEpoch = new AtomicLong(0L);
+    private final AtomicBoolean serviceDestroyed = new AtomicBoolean(false);
     private final Runnable overlayEnvTrailingCheck = () -> {
         overlayEnvTrailingPending.set(false);
         refreshOverlayEnvironmentIfNeeded(true);
@@ -351,9 +410,28 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         ACTUATION_IN_PROGRESS.set(active);
     }
 
+    private void ensureOverlayRunners() {
+        synchronized (overlayEnvExecutorLock) {
+            if (serviceDestroyed.get()) return;
+            if (overlayEnvExecutor == null || overlayEnvExecutor.isShutdown()) {
+                overlayEnvExecutor = Executors.newSingleThreadExecutor((runnable) -> {
+                    Thread thread = new Thread(runnable, "alpha-control-overlay-env");
+                    thread.setDaemon(true);
+                    return thread;
+                });
+                overlayEnvRunner = new CoalescingRunner(overlayEnvExecutor, this::runOverlayEnvironmentCheckOffMain);
+                overlayForegroundRunner = new CoalescingRunner(overlayEnvExecutor, this::runOverlayForegroundCheckOffMain);
+                systemUiForegroundRunner = new CoalescingRunner(overlayEnvExecutor, this::runSystemUiForegroundCheckOffMain);
+                fallbackObserveRunner = new CoalescingRunner(overlayEnvExecutor, this::runFallbackObserveOffMain);
+            }
+        }
+    }
+
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
+        serviceDestroyed.set(false);
+        ensureOverlayRunners();
         LIVE.set(this);
         Log.i(TAG_SERVICE, "event=connected tier=TierAccessibility");
         ControlListener listener = LISTENER.get();
@@ -385,11 +463,16 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             return;
         }
         if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED || type == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
-            if (SYSTEM_UI_PACKAGE.equals(nodeText(rawEventPkg)) && !systemUiOwnsForeground()) return;
+            if (SYSTEM_UI_PACKAGE.equals(nodeText(rawEventPkg))) {
+                refreshOverlayEnvironmentIfNeeded(true);
+                scheduleSystemUiForegroundUpdate(event.getClassName() == null ? "" : event.getClassName().toString());
+                return;
+            }
             String previousPackage = activePackage;
             CharSequence pkg = rawEventPkg;
             CharSequence cls = event.getClassName();
             if (pkg != null && pkg.length() > 0 && !SELF_PACKAGE.equals(pkg.toString())) {
+                foregroundEventEpoch.incrementAndGet();
                 activePackage = pkg.toString();
             }
             activeActivity = resolveNextActivity(
@@ -423,7 +506,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                         nowMs
                     );
                 if (shouldObserve) {
-                    captureObservation(false, 80, event.getSource(), false, true);
+                    scheduleFallbackObservation();
                 }
             }
             return;
@@ -449,9 +532,101 @@ public final class AlphaAccessibilityService extends AccessibilityService {
                 if (listener != null) {
                     listener.onForegroundChanged(activePackage, activeActivity);
                 } else {
-                    captureObservation(false, 80, event.getSource(), false, true);
+                    scheduleFallbackObservation();
                 }
             }
+        }
+    }
+
+    private void scheduleSystemUiForegroundUpdate(String className) {
+        if (serviceDestroyed.get()) return;
+        long capturedEpoch = foregroundEventEpoch.get();
+        pendingSystemUiClassName.set(className == null ? "" : className);
+        pendingSystemUiEpoch.set(capturedEpoch);
+        ensureOverlayRunners();
+        CoalescingRunner runner;
+        synchronized (overlayEnvExecutorLock) {
+            runner = systemUiForegroundRunner;
+        }
+        if (runner != null) {
+            runner.request();
+        }
+    }
+
+    private void runSystemUiForegroundCheckOffMain() {
+        if (serviceDestroyed.get()) return;
+        String cls = pendingSystemUiClassName.get();
+        long capturedEpoch = pendingSystemUiEpoch.get();
+        boolean ownsForeground;
+        try {
+            ownsForeground = systemUiOwnsForeground();
+        } catch (RuntimeException ignored) {
+            return;
+        }
+        if (!ownsForeground || serviceDestroyed.get() || foregroundEventEpoch.get() != capturedEpoch) {
+            return;
+        }
+        overlayEnvHandler.post(() -> applyConfirmedSystemUiForeground(cls, capturedEpoch));
+    }
+
+    private void applyConfirmedSystemUiForeground(String cls, long capturedEpoch) {
+        if (serviceDestroyed.get() || foregroundEventEpoch.get() != capturedEpoch) return;
+        String previousPackage = activePackage;
+        activePackage = SYSTEM_UI_PACKAGE;
+        activeActivity = resolveNextActivity(
+            previousPackage,
+            activePackage,
+            activeActivity,
+            cls == null || cls.isEmpty() ? null : cls
+        );
+        boolean packageChanged = !activePackage.equals(previousPackage);
+        if (packageChanged) {
+            activeWindowFlagSecure = false;
+            lastObservedNodes.set(0);
+            lastRetryObserveElapsedMs.set(0L);
+        }
+        notifyOverlayForeground(activePackage, activeActivity);
+        ControlListener listener = LISTENER.get();
+        if (listener != null) {
+            if (AlphaControlPolicy.isBlockedTarget(activePackage, activeActivity)) {
+                Log.i(TAG_POLICY, "event=refuse pkg=" + activePackage + " targetKind=BlockedApp protection=ScreenClear");
+            }
+            listener.onForegroundChanged(activePackage, activeActivity);
+        }
+    }
+
+    static void dispatchSystemUiForegroundCheck(
+        java.util.function.BooleanSupplier ownsForegroundSupplier,
+        Executor workerExecutor,
+        java.util.function.Consumer<Runnable> mainPoster,
+        Runnable onConfirmed
+    ) {
+        if (ownsForegroundSupplier == null || workerExecutor == null || mainPoster == null || onConfirmed == null) {
+            return;
+        }
+        workerExecutor.execute(() -> {
+            if (ownsForegroundSupplier.getAsBoolean()) {
+                mainPoster.accept(onConfirmed);
+            }
+        });
+    }
+
+    private void scheduleFallbackObservation() {
+        ensureOverlayRunners();
+        CoalescingRunner runner;
+        synchronized (overlayEnvExecutorLock) {
+            runner = fallbackObserveRunner;
+        }
+        if (runner != null) {
+            runner.request();
+        }
+    }
+
+    private void runFallbackObserveOffMain() {
+        if (serviceDestroyed.get() || activePackage.isEmpty() || LISTENER.get() != null) return;
+        try {
+            captureObservation(false, 80, null, false, true);
+        } catch (RuntimeException ignored) {
         }
     }
 
@@ -463,9 +638,27 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     @Override
     public void onDestroy() {
+        serviceDestroyed.set(true);
         LIVE.compareAndSet(this, null);
         overlayEnvHandler.removeCallbacks(overlayEnvTrailingCheck);
         overlayEnvTrailingPending.set(false);
+        pendingOverlayEnvForce.set(false);
+        pendingForegroundSnapshot.set(null);
+        pendingSystemUiClassName.set("");
+        synchronized (overlayEnvExecutorLock) {
+            if (overlayEnvRunner != null) overlayEnvRunner.reset();
+            if (overlayForegroundRunner != null) overlayForegroundRunner.reset();
+            if (systemUiForegroundRunner != null) systemUiForegroundRunner.reset();
+            if (fallbackObserveRunner != null) fallbackObserveRunner.reset();
+            if (overlayEnvExecutor != null) {
+                overlayEnvExecutor.shutdownNow();
+                overlayEnvExecutor = null;
+            }
+            overlayEnvRunner = null;
+            overlayForegroundRunner = null;
+            systemUiForegroundRunner = null;
+            fallbackObserveRunner = null;
+        }
         replaceNodeCache(localRevision.incrementAndGet(), null, Collections.emptyMap());
         lastObservedNodes.set(0);
         lastObservedPackage = "";
@@ -1275,57 +1468,106 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     private void notifyOverlayForeground(String pkg, String activity) {
+        if (OVERLAY_LISTENER.get() == null || serviceDestroyed.get()) return;
+        pendingForegroundSnapshot.set(new String[] { pkg == null ? "" : pkg, activity == null ? "" : activity });
+        ensureOverlayRunners();
+        CoalescingRunner runner;
+        synchronized (overlayEnvExecutorLock) {
+            runner = overlayForegroundRunner;
+        }
+        if (runner != null) {
+            runner.request();
+        }
+    }
+
+    private void runOverlayForegroundCheckOffMain() {
+        if (serviceDestroyed.get()) return;
         OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
         if (overlayListener == null) return;
-        KeyguardManager keyguard = getSystemService(KeyguardManager.class);
-        boolean locked = keyguard != null && (keyguard.isKeyguardLocked() || keyguard.isDeviceLocked());
-        List<AccessibilityWindowInfo> windows = getWindows();
-        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
-        AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
-        boolean sensitive = isSensitiveViewActive(windows, primaryRoot);
-        String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
-        boolean securityOverlay = securityOverlayPkg != null;
-        String primaryPkg = (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot))
-            ? primaryRoot.getPackageName().toString()
-            : null;
-        ForegroundTarget target = resolveLiveForegroundTarget(securityOverlayPkg, primaryPkg, pkg, activity);
-        String effectivePkg = target.packageName;
-        String effectiveActivity = target.activityName;
-        if (activePackage.isEmpty() && !effectivePkg.isEmpty() && !securityOverlay) {
-            activePackage = effectivePkg;
+        String[] snapshot = pendingForegroundSnapshot.getAndSet(null);
+        String pkg = snapshot != null ? snapshot[0] : activePackage;
+        String activity = snapshot != null ? snapshot[1] : activeActivity;
+        try {
+            if (SYSTEM_UI_PACKAGE.equals(pkg) && !systemUiOwnsForeground()) {
+                return;
+            }
+            KeyguardManager keyguard = getSystemService(KeyguardManager.class);
+            boolean locked = keyguard != null && (keyguard.isKeyguardLocked() || keyguard.isDeviceLocked());
+            List<AccessibilityWindowInfo> windows = getWindows();
+            AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+            AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
+            boolean sensitive = isSensitiveViewActive(windows, primaryRoot);
+            String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
+            boolean securityOverlay = securityOverlayPkg != null;
+            String primaryPkg = (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot))
+                ? primaryRoot.getPackageName().toString()
+                : null;
+            ForegroundTarget target = resolveLiveForegroundTarget(securityOverlayPkg, primaryPkg, pkg, activity);
+            String effectivePkg = target.packageName;
+            String effectiveActivity = target.activityName;
+            if (activePackage.isEmpty() && !effectivePkg.isEmpty() && !securityOverlay && !SYSTEM_UI_PACKAGE.equals(effectivePkg)) {
+                activePackage = effectivePkg;
+            }
+            boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(
+                effectivePkg,
+                primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "",
+                activeWindowFlagSecure
+            );
+            boolean protectedScreen = locked || activeWindowFlagSecure || privateTab || sensitive || securityOverlay;
+            boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(effectivePkg, effectiveActivity);
+            overlayEnvHandler.post(() -> {
+                if (serviceDestroyed.get()) return;
+                OverlayLifecycleListener liveListener = OVERLAY_LISTENER.get();
+                if (liveListener != null) {
+                    liveListener.onForegroundWindowChanged(effectivePkg, effectiveActivity, protectedScreen, blockedTarget);
+                }
+            });
+            notifyOverlayEnvironment(overlayListener, windows, primaryRoot, effectivePkg, effectiveActivity, true);
+        } catch (RuntimeException ignored) {
         }
-        boolean privateTab = AlphaControlPolicy.isPrivateBrowserWindow(
-            effectivePkg,
-            primary != null && primary.getTitle() != null ? primary.getTitle().toString() : "",
-            activeWindowFlagSecure
-        );
-        boolean protectedScreen = locked || activeWindowFlagSecure || privateTab || sensitive || securityOverlay;
-        boolean blockedTarget = !effectivePkg.isEmpty() && AlphaControlPolicy.isBlockedTarget(effectivePkg, effectiveActivity);
-        overlayListener.onForegroundWindowChanged(effectivePkg, effectiveActivity, protectedScreen, blockedTarget);
-        notifyOverlayEnvironment(overlayListener, windows, primaryRoot, effectivePkg, effectiveActivity, true);
     }
 
     private void refreshOverlayEnvironmentIfNeeded(boolean force) {
-        OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
-        if (overlayListener == null) return;
+        if (OVERLAY_LISTENER.get() == null || serviceDestroyed.get()) return;
         long nowMs = SystemClock.elapsedRealtime();
         long lastMs = lastOverlayEnvCheckElapsedMs.get();
         if (!force && lastMs > 0L && (nowMs - lastMs) < OVERLAY_ENV_POLL_INTERVAL_MS) {
             return;
         }
         lastOverlayEnvCheckElapsedMs.set(nowMs);
-        List<AccessibilityWindowInfo> windows = getWindows();
-        AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
-        AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
-        String pkg = activePackage;
-        if (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot)) {
-            pkg = primaryRoot.getPackageName().toString();
+        if (force) {
+            pendingOverlayEnvForce.set(true);
         }
-        String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
-        if (securityOverlayPkg != null) {
-            pkg = securityOverlayPkg;
+        ensureOverlayRunners();
+        CoalescingRunner runner;
+        synchronized (overlayEnvExecutorLock) {
+            runner = overlayEnvRunner;
         }
-        notifyOverlayEnvironment(overlayListener, windows, primaryRoot, pkg, activeActivity, false);
+        if (runner != null) {
+            runner.request();
+        }
+    }
+
+    private void runOverlayEnvironmentCheckOffMain() {
+        if (serviceDestroyed.get()) return;
+        OverlayLifecycleListener overlayListener = OVERLAY_LISTENER.get();
+        if (overlayListener == null) return;
+        boolean force = pendingOverlayEnvForce.getAndSet(false);
+        try {
+            List<AccessibilityWindowInfo> windows = getWindows();
+            AccessibilityWindowInfo primary = findPrimaryAppWindow(windows);
+            AccessibilityNodeInfo primaryRoot = primary != null ? primary.getRoot() : null;
+            String pkg = activePackage;
+            if (primaryRoot != null && primaryRoot.getPackageName() != null && !isSelfNode(primaryRoot)) {
+                pkg = primaryRoot.getPackageName().toString();
+            }
+            String securityOverlayPkg = findSystemSecurityOverlayPackage(windows);
+            if (securityOverlayPkg != null) {
+                pkg = securityOverlayPkg;
+            }
+            notifyOverlayEnvironment(overlayListener, windows, primaryRoot, pkg, activeActivity, force);
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private void notifyOverlayEnvironment(
@@ -1363,7 +1605,16 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         lastEnvSystemOverlayHidden = systemOverlayHidden;
         lastEnvExternalImeVisible = externalImeVisible;
         lastEnvBottomInteractiveControls = bottomInteractiveControls;
-        overlayListener.onOverlayEnvironmentChanged(systemOverlayHidden, externalImeVisible, bottomInteractiveControls);
+        final boolean finalSystemHidden = systemOverlayHidden;
+        final boolean finalImeVisible = externalImeVisible;
+        final boolean finalBottomControls = bottomInteractiveControls;
+        overlayEnvHandler.post(() -> {
+            if (serviceDestroyed.get()) return;
+            OverlayLifecycleListener liveListener = OVERLAY_LISTENER.get();
+            if (liveListener != null) {
+                liveListener.onOverlayEnvironmentChanged(finalSystemHidden, finalImeVisible, finalBottomControls);
+            }
+        });
     }
 
     public static boolean isRecentsOrSystemUiActivity(String packageName, String activityName) {
@@ -1533,9 +1784,10 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         }
         if (windows != null) {
             for (AccessibilityWindowInfo window : windows) {
-                if (window == null) continue;
+                if (window == null || shouldSkipWindowRoot(window)) continue;
                 AccessibilityNodeInfo root = window.getRoot();
                 String wPkg = root != null && root.getPackageName() != null ? root.getPackageName().toString() : "";
+                if (SELF_PACKAGE.equals(wPkg)) continue;
                 if (SYSTEM_UI_PACKAGE.equals(wPkg)) {
                     Rect bounds = new Rect();
                     window.getBoundsInScreen(bounds);
@@ -1754,6 +2006,26 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    static boolean shouldSkipWindowRoot(int windowType, CharSequence windowTitle) {
+        if (windowType == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY
+            || windowType == AccessibilityWindowInfo.TYPE_INPUT_METHOD
+            || windowType == AccessibilityWindowInfo.TYPE_SPLIT_SCREEN_DIVIDER) {
+            return true;
+        }
+        if (windowTitle != null) {
+            String title = windowTitle.toString();
+            if (title.startsWith("AskAlphaOverlay") || title.contains(SELF_PACKAGE)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean shouldSkipWindowRoot(AccessibilityWindowInfo window) {
+        if (window == null) return true;
+        return shouldSkipWindowRoot(window.getType(), window.getTitle());
+    }
+
     private static boolean isSelfNode(AccessibilityNodeInfo node) {
         if (node == null || node.getPackageName() == null) return false;
         return SELF_PACKAGE.equals(node.getPackageName().toString());
@@ -1761,7 +2033,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
 
     private static boolean isSelfOverlayWindow(AccessibilityWindowInfo window) {
         if (window == null) return true;
-        if (window.getType() == AccessibilityWindowInfo.TYPE_ACCESSIBILITY_OVERLAY) return true;
+        if (shouldSkipWindowRoot(window)) return true;
         return isSelfNode(window.getRoot());
     }
 
@@ -1787,6 +2059,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (keyguard != null && (keyguard.isKeyguardLocked() || keyguard.isDeviceLocked())) return true;
         if (windows == null) return false;
         for (AccessibilityWindowInfo window : windows) {
+            if (shouldSkipWindowRoot(window)) continue;
             if (!window.isFocused() || Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && window.getDisplayId() != Display.DEFAULT_DISPLAY) continue;
             AccessibilityNodeInfo root = window.getRoot();
             if (root != null && SYSTEM_UI_PACKAGE.equals(nodeText(root.getPackageName()))) return true;
@@ -1797,6 +2070,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     private static String findSystemSecurityOverlayPackage(List<AccessibilityWindowInfo> windows) {
         if (windows == null) return null;
         for (AccessibilityWindowInfo window : windows) {
+            if (shouldSkipWindowRoot(window)) continue;
             AccessibilityNodeInfo root = window.getRoot();
             if (root == null || root.getPackageName() == null) continue;
             String pkg = root.getPackageName().toString();
@@ -1895,7 +2169,7 @@ public final class AlphaAccessibilityService extends AccessibilityService {
             int remaining = maxVisited;
             for (AccessibilityWindowInfo window : windows) {
                 if (remaining <= 0) break;
-                if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                if (window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION || shouldSkipWindowRoot(window)) continue;
                 AccessibilityNodeInfo root = window.getRoot();
                 if (root == null) continue;
                 scannedAnyWindow = true;

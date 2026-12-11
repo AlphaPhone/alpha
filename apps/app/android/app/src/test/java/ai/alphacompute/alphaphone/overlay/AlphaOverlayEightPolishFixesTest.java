@@ -305,6 +305,66 @@ public class AlphaOverlayEightPolishFixesTest {
     }
 
     @Test
+    public void sheetWindowStaysFullScreenBehindKeyboardWithoutGapAndAppliesImePaddingOnce() {
+        runWithExpandedSheet(controller -> {
+            android.view.WindowManager.LayoutParams sheetLp = org.robolectric.util.ReflectionHelpers.getField(
+                controller,
+                "sheetLayoutParams"
+            );
+            assertNotNull(sheetLp);
+            assertEquals(
+                android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING,
+                sheetLp.softInputMode & android.view.WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST
+            );
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                assertEquals(0, sheetLp.getFitInsetsTypes());
+            }
+
+            View footer = controller.debugSheetFooterContainer();
+            assertNotNull(footer);
+            org.robolectric.util.ReflectionHelpers.setField(controller, "navBottomInsetPx", 48);
+            org.robolectric.util.ReflectionHelpers.setField(controller, "imeBottomInsetPx", 820);
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(
+                controller,
+                "syncSheetFullContainerLayout",
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(
+                    AlphaOverlaySheetPhysics.SheetBounds.class,
+                    new AlphaOverlaySheetPhysics.SheetBounds(2400, 1440, 200)
+                )
+            );
+            int dp12 = Math.round(12f * app.getResources().getDisplayMetrics().density);
+            assertEquals(820 + dp12, footer.getPaddingBottom());
+
+            org.robolectric.util.ReflectionHelpers.setField(controller, "imeBottomInsetPx", 0);
+            org.robolectric.util.ReflectionHelpers.callInstanceMethod(
+                controller,
+                "syncSheetFullContainerLayout",
+                org.robolectric.util.ReflectionHelpers.ClassParameter.from(
+                    AlphaOverlaySheetPhysics.SheetBounds.class,
+                    new AlphaOverlaySheetPhysics.SheetBounds(2400, 1440, 200)
+                )
+            );
+            assertEquals(48 + dp12, footer.getPaddingBottom());
+        });
+    }
+
+    @Test
+    public void collapseToPillForBackSyncDetachesSheetWindowImmediatelyWithoutSleep() {
+        runWithExpandedSheet(controller -> {
+            assertEquals(AlphaFloatingOverlayController.Mode.SHEET, controller.currentMode());
+            org.robolectric.util.ReflectionHelpers.setField(controller, "imeBottomInsetPx", 0);
+            boolean collapsed = controller.collapseToPillForBackSync(400L);
+            assertTrue(collapsed);
+            assertEquals(AlphaFloatingOverlayController.Mode.PILL, controller.currentMode());
+            assertFalse(Boolean.TRUE.equals(org.robolectric.util.ReflectionHelpers.getField(
+                controller,
+                "sheetWindowAttached"
+            )));
+            assertFalse(controller.collapseToPillForBackSync(400L));
+        });
+    }
+
+    @Test
     public void messagesScrollLockedAndApprovalCardAboveKeyboardRaisesSheetHeight() {
         runWithExpandedSheet(controller -> {
             View root = controller.debugRootView();
