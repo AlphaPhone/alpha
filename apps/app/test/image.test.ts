@@ -10,7 +10,7 @@ import { verifyDeviceSource } from "@elizaos/os";
 import { Cause, Clock, Effect, Exit, Fiber, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
+import { alphaPrivileged, firstBootGrants, launcherAccess, signerRecordAdmitted } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
 import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
@@ -748,6 +748,16 @@ describe("Ship what Alpha is built from, with its licences (spec/app/image/licen
 
 const channelBase = manifestUrl().slice(0, manifestUrl().lastIndexOf("/") + 1);
 const enrolledSigner = JSON.parse(readFileSync(place("aosp/signing/release-signer.json"), "utf8")) as { signerSha256: string };
+// spec/app/image/index.md, "Story: Sign Alpha's releases with one key"
+it("Refuses any rotation alongside the enrolled signer", () => {
+  expect(enrolledSigner.signerSha256).toMatch(/^[a-f0-9]{64}$/i);
+  expect(signerRecordAdmitted({ rotation: Object.hasOwn(enrolledSigner, "apkSigningRotation") })).toBe(true);
+  for (const apkSigningRotation of [null, {}, { lineage: "old" }]) {
+    const record = { ...enrolledSigner, apkSigningRotation };
+    expect(signerRecordAdmitted({ rotation: Object.hasOwn(record, "apkSigningRotation") })).toBe(false);
+  }
+});
+
 const testSignerRecord = (directory: string, versionCode: number | null = null) => write(directory, "release-signer.json", {
   ...enrolledSigner, lastRelease: { versionCode, versionName: null, recordedAt: null },
 });

@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { Machine as Conversation } from "../gen/app__assistant.effect.vibe";
 import { Machine as Composer } from "../gen/app__assistant__composer.effect.vibe";
 import { Machine as Reply } from "../gen/app__assistant__reply.effect.vibe";
+import { alwaysTheTripKeepsItsRules, alwaysTheConnectionKeepsItsRules } from "../gen/app__maps.ts";
 import { Machine as Screen, type Maps as ScreenState } from "../gen/app__maps.effect.vibe";
 import { Machine as Credits } from "../gen/app__maps__credits.effect.vibe";
 import { Machine as Shell } from "../gen/app__shell.effect.vibe";
@@ -329,11 +330,19 @@ describe("Maps on a phone", () => {
 
     // spec/app/maps/index.md, "Start guides along the route shown, with location allowed"
     await press("Start");
+    // spec/app/maps/index.md, "Story: Keep the trip's and the connection's rules"
+    const assertTripAndConnection = async () => {
+      const state = await runtime.runPromise(Effect.flatMap(Screen, (screen) => screen.get()));
+      expect(alwaysTheTripKeepsItsRules(state)).toBe(true);
+      expect(alwaysTheConnectionKeepsItsRules(state)).toBe(true);
+    };
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Going" && s.link.locator === "Guide");
+    await assertTripAndConnection();
 
     // spec/app/maps/navigation.md, "A fix moves guidance only when it is precise, fresh and close: arrival within 25 meters, a turn passed within 40 meters or after two fixes beyond 60, the route left beyond 75"
     move(world.maps, harbour.coordinate.latitude, harbour.coordinate.longitude, 8, world.now);
     await until(alpha, runtime, Screen, (s) => s.trip.guidance === "Arrived" && s.link.locator === "Nobody");
+    await assertTripAndConnection();
     await until(alpha, runtime, Screen, () => world.maps.watches.size === 0);
 
     // spec/app/maps/index.md, "End stops guidance and its location and goes back to the directions"
