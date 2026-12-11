@@ -1223,6 +1223,31 @@ message can be sent above the dark keyboard. Record the APK digest and the OS
 identities in the field result. Offer owners the tested APK and identify which
 source builds passed. The installer confirmation is a one-time owner action.
 
+For automatic discovery on eligible phones, use a subsequent signed launcher.
+The production publisher records the retained updater's public package identity,
+version, platform certificate, size and SHA-256 under `systemUpdater` in the
+immutable `alpha-release-bundle.json`. After running the field test on each
+source, save that public bundle and the redacted physical reports under
+`apps/app/aosp/release-evidence/`. Keep the raw device receipts private.
+
+Each report records `schema: 1`, the source OS fingerprint and original updater
+`versionCode` and `sha256` under `source`, the `installedUpdaterSha256`,
+`confirmation: "OwnerConfirmed"`, `osInstall: "NativeUnattended"`, the running
+`targetFingerprint`, the `appliedOtaSha256`, and `markerBefore` and `markerAfter`
+as SHA-256 digests. Include the physical Ask Alpha result under `input`.
+
+The reviewed `apps/app/aosp/pixel10a-field-update.json` names `schema: 1`, the
+immutable public OS release `tag`, its `publication` bundle and one `evidence`
+entry for each physical source report. References use the same `file` and
+`sha256` format as fleet enrollment. From `apps/app`, write
+`pnpm -s aosp field-offer` to
+`android/app/src/launcherRelease/assets/alpha-system-update/offer.json`.
+Place the matching retained production APK beside it as `system-updater.apk`.
+Review and ship those files together after the field observations pass. Release
+verification reads the public bundle by tag and compares the actual nested APK
+and offer with the qualified bytes. Eligible owners can then open **Enable system
+updates** from Home or Settings and approve the installation in Android.
+
 ### Observe a production OS update on the Pixel
 
 Use the USB workstation with Android Platform Tools and `jq`. Set `ANDROID_SERIAL` to the

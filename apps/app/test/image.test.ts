@@ -12,7 +12,7 @@ import { TestClock } from "effect/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { alphaPrivileged, firstBootGrants, launcherAccess } from "../gen/app__image.ts";
 import * as Channel from "../gen/release.ts";
-import { aosp, otaArguments, place, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
+import { aosp, otaArguments, place, reviewedFieldUpdater, reviewedPixelEnrollment, reviewedPixelQualification, stageCameraSource, stageKeyboardAndNavigationDefaults, stageStallionVerifiedBoot, writeProductionImageProvisioning, writeTelephonyDefaults } from "../scripts/aosp.ts";
 import { inventory, licences } from "../scripts/licences.ts";
 import { pixelImagePatches, pixelSourceRequest } from "../scripts/pixel-source.ts";
 import {
@@ -2197,6 +2197,25 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     manifestFile: join(directory, manifest.file), manifestUrl: Os.pinned.manifest, hosts: ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"], certificateSha256: certificate,
     publishRun: "42", publishAttempt: "1", publishCommit: "a".repeat(40),
   });
+  expect(reviewedFieldUpdater(directory)).toBeUndefined();
+  const target = "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.42.1:user/release-keys";
+  const updater = { packageName: "ai.eliza.systemupdater", versionCode: 123456, certificateSha256: digest("platform"),
+    sha256: digest("field installer"), bytes: 102400 };
+  write(directory, "aosp/pixel10a-release.json", { sourceLock: { sha256: sourceLockSha256 }, signer: { platformCertificateSha256: updater.certificateSha256 } });
+  const fieldPublication = evidenceFile("field-publication", { schema: "alpha-release-bundle/v1", version: 1400, pixel: { fingerprint: target, buildNumber: "alpha.42.1" },
+    ota: { sha256: digest("field target") }, signedRecord: { sha256: digest("signed record") }, systemUpdater: updater });
+  const fieldSource = { fingerprint: fingerprint(1), versionCode: 37, sha256: digest("original updater") };
+  const physical = { schema: 1, source: fieldSource, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
+    targetFingerprint: target, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
+    input: { activeIme: "com.android.inputmethod.latin/.LatinIME", keyboard: { theme: 4 }, navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
+  const stageField = (result: typeof physical) => write(directory, "aosp/pixel10a-field-update.json",
+    { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
+  stageField(physical);
+  expect(reviewedFieldUpdater(directory)?.offer).toEqual({ schema: 1, ...updater, sources: [fieldSource] });
+  stageField({ ...physical, installedUpdaterSha256: digest("another installer") });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  stageField({ ...physical, markerAfter: digest("new data") });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
   const versionedManifest = evidenceFile("published-versioned", {
     schema: 1, product, device, url: osArchiveUrl("alpha-os-v2.zip", undefined, "alpha-v1400"), buildFingerprint: fingerprint(2),
     buildTimestamp: 2, sizeBytes: 1900, sha256: digest("update.zip"),
