@@ -1238,7 +1238,7 @@ as SHA-256 digests. Under `previousInput`, record the selected light
 `keyboard.theme` (`3`) and active three-button `navigation` (`"0"`). On an older
 keyboard that omits the rendered theme from Android diagnostics, match its
 checked Settings choice to the theme IDs in that release’s signed keyboard.
-Include the physical Ask Alpha result from the upgraded phone under `input`.
+Save the passing `ask-input-report.json` from that target fingerprint under `input`.
 
 The reviewed `apps/app/aosp/pixel10a-field-update.json` names `schema: 1`, the
 immutable public OS release `tag`, its `publication` bundle and one `evidence`

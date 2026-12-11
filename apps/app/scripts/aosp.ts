@@ -1379,7 +1379,8 @@ const fieldObservation = Schema.Struct({
   }), installedUpdaterSha256: reviewDigest,
   confirmation: Schema.Literal("OwnerConfirmed"), osInstall: Schema.Literal("NativeUnattended"),
   targetFingerprint: Schema.String, appliedOtaSha256: reviewDigest, markerBefore: reviewDigest, markerAfter: reviewDigest,
-  input: Schema.Struct({ activeIme: Schema.String, keyboard: Schema.Struct({ theme: Schema.Literal(4) }),
+  input: Schema.Struct({ stage: Schema.Literal("public-launcher-ask-input"), ok: Schema.Literal(true), fingerprint: fieldFingerprint,
+    activeIme: Schema.String, keyboard: Schema.Struct({ theme: Schema.Literal(4) }),
     navigation: Schema.Literal("2"), promptSubmitted: Schema.Literal(true), buttonAboveKeyboard: Schema.Literal(true) }),
 });
 
@@ -1402,7 +1403,7 @@ export function reviewedFieldUpdater(root: string) {
   const sources = approval.evidence.map(ref => {
     const result = Schema.decodeUnknownSync(fieldObservation)(load(ref));
     if (result.source.fingerprint === result.targetFingerprint ||
-        result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint ||
+        result.installedUpdaterSha256 !== updater.sha256 || result.targetFingerprint !== published.pixel.fingerprint || result.input.fingerprint !== result.targetFingerprint ||
         result.appliedOtaSha256 !== published.ota.sha256 || result.markerBefore !== result.markerAfter ||
         !/^com\.android\.inputmethod\.latin\/(?:com\.android\.inputmethod\.latin)?\.LatinIME$/.test(result.input.activeIme)) {
       throw new UsageError({ message: "Field evidence must show this confirmed updater, preserved data, and the published native OS on the same source" });

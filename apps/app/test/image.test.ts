@@ -2207,7 +2207,8 @@ it(`admits production enrollment and the separate disabled-device ledger for the
   const fieldSource = { fingerprint: "Alpha/alpha_stallion_phone/stallion:17/cp2a/alpha.41.1:user/release-keys", versionCode: 37, sha256: digest("original updater") };
   const physical = { schema: 1, source: fieldSource, previousInput: { keyboard: { theme: 3 }, navigation: "0" }, installedUpdaterSha256: updater.sha256, confirmation: "OwnerConfirmed", osInstall: "NativeUnattended",
     targetFingerprint: target, appliedOtaSha256: digest("field target"), markerBefore: digest("marker"), markerAfter: digest("marker"),
-    input: { activeIme: "com.android.inputmethod.latin/.LatinIME", keyboard: { theme: 4 }, navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
+    input: { stage: "public-launcher-ask-input", ok: true, fingerprint: target, activeIme: "com.android.inputmethod.latin/.LatinIME",
+      keyboard: { theme: 4 }, navigation: "2", promptSubmitted: true, buttonAboveKeyboard: true } };
   const stageField = (result: typeof physical) => write(directory, "aosp/pixel10a-field-update.json",
     { schema: 1, tag: "alpha-v1400", publication: fieldPublication, evidence: [evidenceFile("physical-input", result)] });
   stageField(physical);
@@ -2216,6 +2217,10 @@ it(`admits production enrollment and the separate disabled-device ledger for the
     stageField({ ...physical, previousInput });
     expect(() => reviewedFieldUpdater(directory)).toThrow();
   }
+  stageField({ ...physical, input: { ...physical.input, fingerprint: fieldSource.fingerprint } });
+  expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
+  stageField({ ...physical, input: { ...physical.input, ok: false } });
+  expect(() => reviewedFieldUpdater(directory)).toThrow();
   stageField({ ...physical, installedUpdaterSha256: digest("another installer") });
   expect(() => reviewedFieldUpdater(directory)).toThrow("Field evidence");
   stageField({ ...physical, markerAfter: digest("new data") });
