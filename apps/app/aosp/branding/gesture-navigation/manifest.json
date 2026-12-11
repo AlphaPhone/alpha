@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "project": "frameworks/base",
+  "revision": "94b4c163b7dfe5ce3607f7bb8456f9573f7de57d",
+  "baselineLockSha256": "b7041cce4faf186f5c6e410694b52d8ee4ef2edab8edbef58119e943089d2ce3",
+  "patch": "alpha-gesture-navigation.patch",
+  "purpose": "Select Android's gesture overlay once for the primary unmanaged Pixel owner, including a preserving update that retained three-button navigation.",
+  "files": [
+    {
+      "path": "packages/SystemUI/src/com/android/systemui/navigationbar/NavigationModeController.java",
+      "beforeSha256": "8ccdd770fca2e5359f98a676c5d4fc9d7bd49a0b8305c0caea0d86f350d00931",
+      "afterSha256": "5aaf5f863840fe0576fcb5b416f7ed397c27ad36ddd2b49c45250fab9dcf10e4"
+    }
+  ],
+  "patchSha256": "054282f921ec1f9adb1d442fce9bf1e2b9b49d39eff625f1bbc751799010c283"
+}
