@@ -370,6 +370,34 @@ class WalletPassesTest {
     }
 
     @Test
+    fun unreadablePassStoreIsNeverOverwrittenByALaterAdd() = runTest {
+        val dir = Files.createTempDirectory("wallet-passes-corrupt-test").toFile()
+        try {
+            val file = File(dir, "passes.json")
+            val corrupt = """[{"id":"keep","kind":"LoyaltyCard","title":"Cafe","barcodeFormat":"Code128","barcodeValue":"CAFE-1"},{"id":"keep","kind":"LoyaltyCard","title":"Dup"}]"""
+            file.writeText(corrupt, StandardCharsets.UTF_8)
+            val store = newStore(repo = FileWalletPassRepository(file))
+
+            store.loadPasses()
+            assertEquals(WalletStore.PASS_STORE_UNREADABLE_MESSAGE, store.uiState.value.passErrorMessage)
+
+            val added = store.addManualPass(
+                ManualPassDraft(
+                    kind = PassKind.LOYALTY_CARD,
+                    title = "Blue Bottle",
+                    barcodeFormat = PassBarcodeFormat.CODE128,
+                    barcodeValue = "BB-1001",
+                ),
+            )
+            assertEquals(PassSaveResult.Rejected(WalletStore.PASS_STORE_UNREADABLE_MESSAGE), added)
+            assertTrue(store.uiState.value.passes.isEmpty())
+            assertEquals(corrupt, file.readText(StandardCharsets.UTF_8))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun jsonCodecAndFileRepositoryPersistSafelyAndSanitizeCorruptEntries() = runTest {
         val dir = Files.createTempDirectory("wallet-passes-test").toFile()
         try {
@@ -406,7 +434,7 @@ class WalletPassesTest {
             assertEquals(bank, reloaded[1])
 
             file.writeText("{not valid json")
-            assertTrue(repo.load().isEmpty())
+            assertTrue(runCatching { repo.load() }.exceptionOrNull() is PassStoreUnreadableException)
 
             val taintedJson = """
                 [
@@ -416,10 +444,10 @@ class WalletPassesTest {
                   {"id":"badbank","kind":"BankLink","title":"BadBank","bankUrl":"http://insecure.example.com"}
                 ]
             """.trimIndent()
-            assertTrue(WalletPassJsonCodec.decodePasses(taintedJson).isEmpty())
+            assertNull(WalletPassJsonCodec.decodePasses(taintedJson))
             val archivedPinned = WalletPassJsonCodec.decodePasses(
                 """[{"id":"cafe","kind":"LoyaltyCard","title":"Cafe","barcodeFormat":"Code128","barcodeValue":"CAFE-1","pinned":true,"archived":true}]""",
-            ).single()
+            )!!.single()
             assertTrue(archivedPinned.archived)
             assertFalse(archivedPinned.pinned)
         } finally {

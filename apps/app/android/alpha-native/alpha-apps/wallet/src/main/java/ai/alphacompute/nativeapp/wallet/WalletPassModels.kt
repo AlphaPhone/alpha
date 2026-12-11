@@ -561,14 +561,15 @@ object WalletPassJsonCodec {
         return sb.toString()
     }
 
-    fun decodePasses(raw: String): List<WalletPassRecord> {
-        val parsed = SimpleJsonParser.parse(raw) ?: return emptyList()
-        val array = SimpleJsonParser.asArray(parsed) ?: return emptyList()
+    fun decodePasses(raw: String): List<WalletPassRecord>? {
+        val parsed = SimpleJsonParser.parse(raw) ?: return null
+        val array = SimpleJsonParser.asArray(parsed) ?: return null
+        if (array.size > WalletPassSecurity.MAX_PASSES) return null
         val seen = HashSet<String>()
         val out = ArrayList<WalletPassRecord>()
-        for (item in array.take(WalletPassSecurity.MAX_PASSES)) {
-            val record = decodePass(item) ?: return emptyList()
-            if (WalletPassSecurity.containsPaymentCardData(record) || !seen.add(record.id)) return emptyList()
+        for (item in array) {
+            val record = decodePass(item) ?: return null
+            if (WalletPassSecurity.containsPaymentCardData(record) || !seen.add(record.id)) return null
             out.add(record)
         }
         return out
@@ -713,6 +714,8 @@ class InMemoryWalletPassRepository(
 
 class PassStoreLimitException(message: String) : IOException(message)
 
+class PassStoreUnreadableException(message: String, cause: Throwable? = null) : IOException(message, cause)
+
 class FileWalletPassRepository(
     private val file: File,
     private val maxStoreFileBytes: Int = MAX_STORE_FILE_BYTES,
@@ -721,14 +724,17 @@ class FileWalletPassRepository(
 
     override suspend fun load(): List<WalletPassRecord> = ioMutex.withLock {
         withContext(Dispatchers.IO) {
-            if (!file.isFile) return@withContext emptyList()
-            if (file.length() > maxStoreFileBytes) return@withContext emptyList()
+            if (!file.exists()) return@withContext emptyList()
+            if (!file.isFile || file.length() > maxStoreFileBytes) {
+                throw PassStoreUnreadableException("Saved passes file is not readable.")
+            }
             val raw = try {
                 file.readText(StandardCharsets.UTF_8)
-            } catch (_: Exception) {
-                return@withContext emptyList()
+            } catch (e: IOException) {
+                throw PassStoreUnreadableException("Saved passes file could not be read.", e)
             }
             WalletPassJsonCodec.decodePasses(raw)
+                ?: throw PassStoreUnreadableException("Saved passes file is corrupt.")
         }
     }
 

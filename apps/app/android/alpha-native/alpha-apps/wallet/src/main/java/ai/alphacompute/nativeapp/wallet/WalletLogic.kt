@@ -627,18 +627,22 @@ class WalletStore(
 
     private suspend fun ensurePassesLoaded() {
         if (passesLoaded) return
-        passesLoaded = true
         val loaded = try {
             passRepository.load()
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            emptyList()
+            null
         }
-        val allValid = loaded.size <= WalletPassSecurity.MAX_PASSES &&
-            loaded.none { WalletPassSecurity.containsPaymentCardData(it) } &&
-            loaded.distinctBy { it.id }.size == loaded.size
-        if (!allValid) return
+        if (loaded == null ||
+            loaded.size > WalletPassSecurity.MAX_PASSES ||
+            loaded.any { WalletPassSecurity.containsPaymentCardData(it) } ||
+            loaded.distinctBy { it.id }.size != loaded.size
+        ) {
+            _uiState.update { it.copy(passErrorMessage = PASS_STORE_UNREADABLE_MESSAGE, passNoticeMessage = null) }
+            return
+        }
+        passesLoaded = true
         _uiState.update { it.copy(passes = loaded) }
     }
 
@@ -919,6 +923,7 @@ class WalletStore(
     }
 
     private suspend fun savePassesSafely(passes: List<WalletPassRecord>): String? {
+        if (!passesLoaded) return PASS_STORE_UNREADABLE_MESSAGE
         return try {
             passRepository.save(passes)
             null
@@ -932,6 +937,9 @@ class WalletStore(
     }
 
     companion object {
+        const val PASS_STORE_UNREADABLE_MESSAGE =
+            "Saved passes could not be read, so changes are not saved to keep them safe."
+
         fun holdingKey(holding: WalletHolding): String = "${holding.family.wireName}:${holding.asset}"
 
         fun resolveSelectedSendHolding(state: WalletUiState): WalletHolding? {
