@@ -330,10 +330,10 @@ class InboxLogicTest {
     // spec/app/inbox/message.md, "Story: Stay safe with what a message carries"
     @Test
     fun showImagesIsPerMessageUnsavedAndNeverOfferedForASavedCopy() = runTest {
-        assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/png"))
-        assertTrue(InboxRemoteImageLoader.isAllowedRasterMime("image/webp"))
-        assertFalse(InboxRemoteImageLoader.isAllowedRasterMime("image/svg+xml"))
-        assertFalse(InboxRemoteImageLoader.isAllowedRasterMime("text/html"))
+        assertTrue(InboxRemoteImageFetcher.isAllowedRasterMime("image/png"))
+        assertTrue(InboxRemoteImageFetcher.isAllowedRasterMime("image/webp"))
+        assertFalse(InboxRemoteImageFetcher.isAllowedRasterMime("image/svg+xml"))
+        assertFalse(InboxRemoteImageFetcher.isAllowedRasterMime("text/html"))
 
         assertTrue(AlphaShareChoices.imagesAllowed("""{"askFirst":false,"images":true,"shares":[]}"""))
         assertFalse(AlphaShareChoices.imagesAllowed("""{"askFirst":true,"images":false,"shares":[]}"""))

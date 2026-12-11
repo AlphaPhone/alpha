@@ -15,7 +15,7 @@ object InboxHtmlSanitizer {
     const val MAX_HTML_BYTES: Int = 512 * 1024
 
     private val stripWithContentRegex = Regex(
-        """(?is)<(script|noscript|iframe|frame|frameset|object|embed|applet|audio|video|source|form|textarea|select|option|head|title|template|svg|math)\b[^>]*>.*?</\1\s*>""",
+        """(?is)<(script|noscript|iframe|frame|frameset|object|embed|applet|audio|video|source|form|textarea|select|option|title|template|svg|math)\b[^>]*>.*?</\1\s*>""",
     )
     private val stripStandaloneTagsRegex = Regex(
         """(?is)</?(?:script|noscript|iframe|frame|frameset|object|embed|applet|audio|video|source|form|input|button|textarea|select|option|meta|link|base|head|title|template|svg|math|html|body)\b[^>]*>""",

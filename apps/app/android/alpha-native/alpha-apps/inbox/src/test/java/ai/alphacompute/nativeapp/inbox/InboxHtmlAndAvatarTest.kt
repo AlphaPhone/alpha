@@ -6,6 +6,14 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URL
+import java.security.cert.Certificate
+import javax.net.ssl.HttpsURLConnection
 
 class InboxHtmlAndAvatarTest {
 
@@ -218,5 +226,72 @@ class InboxHtmlAndAvatarTest {
         assertEquals(1, wrappedThreadFallback.size)
         assertEquals("m-43", wrappedThreadFallback.single().summary.id)
         assertEquals("<p>Paid</p>", wrappedThreadFallback.single().bodyHtml)
+    }
+
+    @Test
+    fun htmlSanitizerKeepsStyleBlocksFromTheHead() {
+        val raw = """
+            <html><head><title>Promo</title><style>.hero { color: #123456; }</style></head>
+            <body><div class="hero">Hello</div></body></html>
+        """.trimIndent()
+
+        val doc = requireNotNull(
+            InboxHtmlSanitizer.buildDocument(rawHtml = raw, loadRemoteImages = false, darkTheme = false),
+        ).documentHtml
+
+        assertTrue(doc.contains("#123456"))
+        assertFalse(doc.contains("Promo"))
+    }
+
+    @Test
+    fun webViewImageFetchRefusesPrivatePeersPrivateRedirectsAndSvg() {
+        val opened = mutableListOf<String>()
+        val png = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+        val fetcher = InboxRemoteImageFetcher { url ->
+            opened += url.toString()
+            when (url.host) {
+                "resolves-private.example.com" -> FakeImageConnection(url, connectToLoopback = true)
+                "redirects.example.com" -> FakeImageConnection(url, code = 302, location = "https://10.0.0.5/pixel.png")
+                "svg.example.com" -> FakeImageConnection(url, contentType = "image/svg+xml", body = "<svg/>".toByteArray())
+                else -> FakeImageConnection(url, contentType = "image/png", body = png)
+            }
+        }
+
+        assertNull(fetcher.fetch("https://resolves-private.example.com/a.png"))
+        assertNull(fetcher.fetch("https://redirects.example.com/a.png"))
+        assertNull(fetcher.fetch("https://svg.example.com/a.svg"))
+        assertFalse(opened.any { it.contains("10.0.0.5") })
+
+        val image = requireNotNull(fetcher.fetch("https://cdn.example.com/a.png"))
+        assertEquals("image/png", image.mimeType)
+        assertTrue(image.bytes.contentEquals(png))
+    }
+
+    private class FakeImageConnection(
+        url: URL,
+        private val code: Int = 200,
+        private val location: String? = null,
+        private val contentType: String? = null,
+        private val body: ByteArray = ByteArray(0),
+        private val connectToLoopback: Boolean = false,
+    ) : HttpsURLConnection(url) {
+        override fun getResponseCode(): Int {
+            if (connectToLoopback) {
+                ServerSocket(0, 1, InetAddress.getLoopbackAddress()).use { server ->
+                    sslSocketFactory.createSocket(Socket(server.inetAddress, server.localPort), url.host, 443, true)
+                }
+            }
+            return code
+        }
+        override fun getHeaderField(name: String?): String? = if (name == "Location") location else null
+        override fun getContentType(): String? = contentType
+        override fun getContentLengthLong(): Long = body.size.toLong()
+        override fun getInputStream(): InputStream = ByteArrayInputStream(body)
+        override fun connect() = Unit
+        override fun disconnect() = Unit
+        override fun usingProxy(): Boolean = false
+        override fun getCipherSuite(): String = ""
+        override fun getLocalCertificates(): Array<Certificate>? = null
+        override fun getServerCertificates(): Array<Certificate> = emptyArray()
     }
 }

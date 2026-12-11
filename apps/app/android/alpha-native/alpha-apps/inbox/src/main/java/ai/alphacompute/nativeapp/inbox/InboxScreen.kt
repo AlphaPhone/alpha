@@ -1073,6 +1073,7 @@ private fun MessageBodySection(
                 prepared = preparedHtml,
                 loadRemoteImages = loadRemoteImages,
                 darkTheme = darkTheme,
+                remoteImageLoader = remoteImageLoader,
                 onOpenLink = onOpenLink,
                 onOpenMailto = onOpenMailto,
             )
@@ -1185,6 +1186,7 @@ private fun MailHtmlBodyWebView(
     prepared: PreparedMailHtml,
     loadRemoteImages: Boolean,
     darkTheme: Boolean,
+    remoteImageLoader: InboxRemoteImageLoader,
     onOpenLink: (String) -> Unit,
     onOpenMailto: (String) -> Unit,
 ) {
@@ -1208,11 +1210,11 @@ private fun MailHtmlBodyWebView(
                 settings.setSupportMultipleWindows(false)
                 settings.loadsImagesAutomatically = true
                 settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                settings.blockNetworkLoads = true
             }
         },
         update = { webView ->
             webView.settings.blockNetworkImage = !loadRemoteImages
-            webView.settings.blockNetworkLoads = !loadRemoteImages
             webView.webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -1236,10 +1238,9 @@ private fun MailHtmlBodyWebView(
                     if (url.startsWith("data:", ignoreCase = true) || url == "about:blank") {
                         return null
                     }
-                    if (!loadRemoteImages || !MailRemoteImageParser.isSafeHttpsImageUrl(url)) {
-                        return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
-                    }
-                    return null
+                    val image = (if (loadRemoteImages) remoteImageLoader.fetchImage(url) else null)
+                        ?: return WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(ByteArray(0)))
+                    return WebResourceResponse(image.mimeType, null, ByteArrayInputStream(image.bytes))
                 }
 
                 override fun onPageFinished(view: WebView?, url: String?) {

@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 
 internal class InboxRemoteImageLoader(
     maxCacheKilobytes: Int = DEFAULT_CACHE_KB,
+    private val fetcher: InboxRemoteImageFetcher = InboxRemoteImageFetcher(),
 ) {
     private val cache = object : LruCache<String, Bitmap>(maxCacheKilobytes.coerceAtLeast(1_024)) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1_024).coerceAtLeast(1)
@@ -33,7 +34,7 @@ internal class InboxRemoteImageLoader(
         val started = generation.get()
         return withContext(Dispatchers.IO) {
             cache.get(url)?.let { return@withContext it }
-            val bytes = fetchSafeHttpsImageBytes(url) ?: return@withContext null
+            val bytes = fetcher.fetch(url)?.bytes ?: return@withContext null
             val bitmap = decodeBoundedBitmap(bytes, MAX_DIMENSION_PX) ?: return@withContext null
             synchronized(cache) {
                 if (generation.get() != started) return@withContext null
@@ -43,6 +44,9 @@ internal class InboxRemoteImageLoader(
         }
     }
 
+    /** Fetches a remote image for the mail WebView with every protection of [loadBitmap]; runs on the calling thread. */
+    fun fetchImage(url: String): RemoteImageBytes? = fetcher.fetch(url)
+
     fun clear() {
         synchronized(cache) {
             generation.incrementAndGet()
@@ -50,12 +54,39 @@ internal class InboxRemoteImageLoader(
         }
     }
 
-    private fun fetchSafeHttpsImageBytes(initialUrl: String): ByteArray? {
+    private fun decodeBoundedBitmap(bytes: ByteArray, maxDimensionPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / sample > maxDimensionPx || bounds.outHeight / sample > maxDimensionPx) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
+    }
+
+    companion object {
+        private const val DEFAULT_CACHE_KB = 12 * 1024
+        private const val MAX_DIMENSION_PX = 1_080
+    }
+}
+
+internal class RemoteImageBytes(val mimeType: String, val bytes: ByteArray)
+
+/** Fetches one https image over a public peer only, re-checking each redirect, raster types only, at most 4 MiB, with no proxy. */
+internal class InboxRemoteImageFetcher(
+    private val open: (URL) -> HttpsURLConnection = { url -> url.openConnection(Proxy.NO_PROXY) as HttpsURLConnection },
+) {
+    fun fetch(initialUrl: String): RemoteImageBytes? {
         var currentUrl = initialUrl
         for (hop in 0..MAX_REDIRECTS) {
             if (!MailRemoteImageParser.isSafeHttpsImageUrl(currentUrl)) return null
             val uri = runCatching { URI(currentUrl) }.getOrNull() ?: return null
-            val conn = runCatching { URL(currentUrl).openConnection(Proxy.NO_PROXY) as HttpsURLConnection }.getOrNull()
+            val conn = runCatching { open(URL(currentUrl)) }.getOrNull()
                 ?: return null
             try {
                 conn.sslSocketFactory = publicPeerSockets
@@ -77,7 +108,8 @@ internal class InboxRemoteImageLoader(
                 if (!isAllowedRasterMime(contentType)) return null
                 val declaredLen = conn.contentLengthLong
                 if (declaredLen > MAX_IMAGE_BYTES) return null
-                return conn.inputStream.use { stream -> readBounded(stream, MAX_IMAGE_BYTES) }
+                val bytes = conn.inputStream.use { stream -> readBounded(stream, MAX_IMAGE_BYTES) } ?: return null
+                return RemoteImageBytes(mimeType = contentType, bytes = bytes)
             } catch (_: Exception) {
                 return null
             } finally {
@@ -147,27 +179,10 @@ internal class InboxRemoteImageLoader(
         return out.toByteArray().takeIf { it.isNotEmpty() }
     }
 
-    private fun decodeBoundedBitmap(bytes: ByteArray, maxDimensionPx: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-        var sample = 1
-        while (bounds.outWidth / sample > maxDimensionPx || bounds.outHeight / sample > maxDimensionPx) {
-            sample *= 2
-        }
-        val opts = BitmapFactory.Options().apply {
-            inSampleSize = sample
-            inPreferredConfig = Bitmap.Config.RGB_565
-        }
-        return runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) }.getOrNull()
-    }
-
     companion object {
-        private const val DEFAULT_CACHE_KB = 12 * 1024
         private const val TIMEOUT_MS = 6_000
         private const val MAX_REDIRECTS = 3
         private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
-        private const val MAX_DIMENSION_PX = 1_080
         private val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
 
         internal fun isAllowedRasterMime(contentType: String): Boolean {
