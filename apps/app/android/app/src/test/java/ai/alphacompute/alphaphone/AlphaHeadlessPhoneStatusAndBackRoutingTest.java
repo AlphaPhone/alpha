@@ -316,4 +316,40 @@ public class AlphaHeadlessPhoneStatusAndBackRoutingTest {
         JSONObject sensitiveJson = new JSONObject(new String(sensitiveTurn.body(), StandardCharsets.UTF_8));
         assertFalse(sensitiveJson.getJSONObject("metadata").has("phoneStatus"));
     }
+
+    @Test
+    public void cameraViewOpenForcesOverlayCollapseWhileRegularAppUsesStandardCollapse() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        String clientId = "alpha-headless-camera-collapse";
+        RecordingBackExecutor executor = new RecordingBackExecutor(Set.of(
+            "ai.alphacompute.native.camera",
+            "ai.alphacompute.native.notes"
+        ));
+
+        JSONArray cameraResults = new JSONArray().put(makeViewsAction("req-camera-1", clientId, "camera"));
+        AlphaHeadlessViewOpenHandler.PreparedView cameraView =
+            AlphaHeadlessViewOpenHandler.extractPreparedView(cameraResults, clientId);
+        assertNotNull(cameraView);
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(cameraView, policy, executor, okRpc("claim-camera-1")));
+        assertEquals(0, executor.collapseCalls);
+        assertEquals(1, executor.browserCollapseCalls);
+
+        assertTrue(AlphaHeadlessViewOpenHandler.shouldForceCollapseOverlayForView(
+            AlphaHeadlessViewOpenHandler.resolveViewRoute("camera")
+        ));
+        assertTrue(AlphaHeadlessViewOpenHandler.shouldForceCollapseOverlayForView(
+            AlphaHeadlessViewOpenHandler.resolveViewRoute("browser")
+        ));
+        assertFalse(AlphaHeadlessViewOpenHandler.shouldForceCollapseOverlayForView(
+            AlphaHeadlessViewOpenHandler.resolveViewRoute("notes")
+        ));
+
+        JSONArray notesResults = new JSONArray().put(makeViewsAction("req-notes-2", clientId, "notes"));
+        AlphaHeadlessViewOpenHandler.PreparedView notesView =
+            AlphaHeadlessViewOpenHandler.extractPreparedView(notesResults, clientId);
+        assertNotNull(notesView);
+        assertTrue(AlphaHeadlessViewOpenHandler.executePreparedView(notesView, policy, executor, okRpc("claim-notes-2")));
+        assertEquals(1, executor.collapseCalls);
+        assertEquals(1, executor.browserCollapseCalls);
+    }
 }
