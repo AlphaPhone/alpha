@@ -228,6 +228,59 @@ object InboxJsonCodec {
         return listOfNotNull(parseFullMessageObj(obj))
     }
 
+    fun parseDownloadedAttachment(json: String?): DownloadedAttachment? {
+        val root = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
+        val obj = root.obj("attachment") ?: root
+        val dataBase64 = obj.str("dataBase64")?.takeIf { it.isNotBlank() } ?: return null
+        val partId = obj.str("partId")?.takeIf { it.isNotBlank() } ?: ""
+        val name = obj.str("name")?.takeIf { it.isNotBlank() } ?: "attachment"
+        val mimeType = obj.str("mimeType")?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+        val sizeBytes = obj.long("size") ?: 0L
+        return DownloadedAttachment(
+            partId = partId,
+            name = name,
+            mimeType = mimeType,
+            sizeBytes = sizeBytes,
+            dataBase64 = dataBase64,
+        )
+    }
+
+    fun parseDraftsPage(json: String?): MailSearchPage? {
+        val obj = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
+        val drafts = obj.arr("drafts").mapNotNull { parseDraftCard(it as? MailJson.Obj) }
+        return MailSearchPage(
+            messages = drafts,
+            nextPageToken = obj.str("nextPageToken")?.takeIf { it.isNotBlank() },
+            mailboxHistoryId = null,
+        )
+    }
+
+    fun parseDraftDetail(json: String?): GmailDraftDetail? {
+        val root = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
+        val draftId = root.str("draftId")?.takeIf { it.isNotBlank() }
+            ?: root.str("id")?.takeIf { it.isNotBlank() }
+            ?: return null
+        val content = root.obj("content") ?: root
+        val mode = when (content.str("mode")?.lowercase()) {
+            "reply" -> ComposeMode.REPLY
+            "reply-all" -> ComposeMode.REPLY_ALL
+            "forward" -> ComposeMode.FORWARD
+            else -> ComposeMode.COMPOSE
+        }
+        return GmailDraftDetail(
+            draftId = draftId,
+            messageId = root.str("messageId")?.takeIf { it.isNotBlank() },
+            providerDigest = root.str("providerDigest")?.takeIf { it.isNotBlank() },
+            mode = mode,
+            to = content.strList("to"),
+            cc = content.strList("cc"),
+            bcc = content.strList("bcc"),
+            subject = content.str("subject").orEmpty(),
+            bodyText = content.str("bodyText") ?: content.str("text") ?: "",
+            replyMessageId = content.str("replyMessageId")?.takeIf { it.isNotBlank() },
+        )
+    }
+
     fun parseOperationReceipt(json: String?): MailOperationReceipt? {
         val root = MailJsonParser.parse(json) as? MailJson.Obj ?: return null
         val receipt = root.obj("receipt") ?: return null
@@ -286,6 +339,8 @@ object InboxJsonCodec {
         subject: String,
         bodyText: String,
         replyMessageId: String?,
+        draftId: String? = null,
+        expectedDigest: String? = null,
     ): String = buildString {
         append("""{"kind":"send","mode":"${mode.wire}"""")
         append(""","to":[${encodeStringArray(to)}]""")
@@ -295,6 +350,10 @@ object InboxJsonCodec {
         append(""","bodyText":"${BinderJsonCodec.escape(bodyText)}"""")
         if (!replyMessageId.isNullOrBlank()) {
             append(""","replyMessageId":"${BinderJsonCodec.escape(replyMessageId)}"""")
+        }
+        if (!draftId.isNullOrBlank() && !expectedDigest.isNullOrBlank()) {
+            append(""","draftId":"${BinderJsonCodec.escape(draftId)}"""")
+            append(""","expectedDigest":"${BinderJsonCodec.escape(expectedDigest)}"""")
         }
         append('}')
     }
@@ -367,18 +426,53 @@ object InboxJsonCodec {
             isStarred = isStarred,
             hasAttachments = obj.bool("hasAttachments") ?: false,
             historyId = historyId?.takeIf { it.isNotBlank() },
+            draftId = obj.str("draftId")?.takeIf { it.isNotBlank() },
+        )
+    }
+
+    private fun parseDraftCard(obj: MailJson.Obj?): MailSummary? {
+        if (obj == null) return null
+        val draftId = obj.str("draftId")?.takeIf { it.isNotBlank() }
+            ?: obj.str("id")?.takeIf { it.isNotBlank() }
+            ?: return null
+        val messageId = obj.str("messageId")?.takeIf { it.isNotBlank() } ?: draftId
+        val toList = obj.strList("to")
+        val fromLabel = if (toList.isNotEmpty()) {
+            "To ${toList.joinToString(", ")}"
+        } else {
+            "Draft"
+        }
+        return MailSummary(
+            id = messageId,
+            threadId = messageId,
+            subject = obj.str("subject")?.ifBlank { "(No subject)" } ?: "(No subject)",
+            from = fromLabel,
+            to = toList,
+            cc = emptyList(),
+            snippet = obj.str("snippet").orEmpty(),
+            receivedAt = obj.str("updatedAt").orEmpty(),
+            labels = listOf("DRAFT"),
+            isUnread = false,
+            isStarred = false,
+            hasAttachments = false,
+            historyId = null,
+            draftId = draftId,
         )
     }
 
     private fun parseFullMessageObj(obj: MailJson.Obj?): MailFullMessage? {
         if (obj == null) return null
         val card = parseCard(obj.obj("message") ?: obj) ?: return null
+        val topHistoryId = obj.str("historyId")?.takeIf { it.isNotBlank() }
         val attachments = obj.arr("attachments").mapNotNull { parseAttachment(it as? MailJson.Obj) }
         val rawBody = obj.str("bodyText") ?: obj.str("body") ?: ""
         val rawHtml = obj.str("bodyHtml")?.takeIf { it.isNotBlank() }
             ?: obj.str("htmlBody")?.takeIf { it.isNotBlank() }
         return MailFullMessage(
-            summary = card.copy(hasAttachments = card.hasAttachments || attachments.isNotEmpty()),
+            summary = card.copy(
+                hasAttachments = card.hasAttachments || attachments.isNotEmpty(),
+                historyId = card.historyId ?: topHistoryId,
+            ),
             bodyText = MailTextUtils.formatReadableBody(rawBody, rawHtml),
             bodyHtml = rawHtml,
             attachments = attachments,
