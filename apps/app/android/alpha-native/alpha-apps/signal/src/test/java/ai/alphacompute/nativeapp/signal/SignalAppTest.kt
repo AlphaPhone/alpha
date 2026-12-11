@@ -37,6 +37,10 @@ class SignalAppTest {
     }
 
     private class FakeSignalProbe : VerifiedProbe {
+        val frontChats = mutableListOf<String>()
+        var reads = 0
+        var inboundId = "m2"
+        var historyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var state = "disconnected"
         var provisioningUri: String? = null
@@ -142,6 +146,7 @@ class SignalAppTest {
                     """.trimIndent(),
                 )
                 "/api/signal/account/history" -> {
+                    historyGate?.await()
                     val attJson = if (includeInboundAttachment) {
                         """, "attachments":[{"id":"att_photo_1","contentType":"image/png","fileName":"lab.png","size":12,"width":100,"height":80,"caption":null,"cdnNumber":3,"cached":true}]"""
                     } else {
@@ -154,7 +159,7 @@ class SignalAppTest {
                         {
                           "chatId": "aci:maya",
                           "messages": [
-                            {"id":"m2","chatId":"aci:maya","senderId":"aci:maya","senderName":"Maya Lin","direction":"inbound","text":"Meet at the studio at 5?","timestamp":1764750000000,"read":false$attJson},
+                            {"id":"$inboundId","chatId":"aci:maya","senderId":"aci:maya","senderName":"Maya Lin","direction":"inbound","text":"Meet at the studio at 5?","timestamp":1764750000000,"read":false$attJson},
                             {"id":"m1","chatId":"aci:maya","senderId":"aci-owner-1","senderName":"You","direction":"outbound","text":"Heading out soon","timestamp":1764749500000,"read":true}
                           ]
                         }
@@ -204,7 +209,15 @@ class SignalAppTest {
                         )
                     }
                 }
-                "/api/signal/account/front" -> BrokerResponseFrame(frame.callId, 200, """{"chat":"${body?.stringOrNull("chat").orEmpty()}"}""")
+                "/api/signal/account/front" -> {
+                    val chat = body?.stringOrNull("chat").orEmpty()
+                    frontChats += chat
+                    BrokerResponseFrame(frame.callId, 200, """{"chat":"$chat"}""")
+                }
+                "/api/signal/account/read" -> {
+                    reads++
+                    BrokerResponseFrame(frame.callId, 200, """{"unread":0}""")
+                }
                 "/api/signal/account/proposals" -> {
                     val json = if (proposalPending) {
                         """{"pending":{"id":4,"revision":$proposalRevision,"chatId":"aci:maya","chatTitle":"Maya Lin","text":"On my way now","createdAt":1764750010000}}"""
@@ -340,6 +353,55 @@ class SignalAppTest {
         assertFalse(store.sendMessage())
         assertEquals("private", store.uiState.value.composerText)
         assertNotNull(store.uiState.value.errorBanner)
+    }
+
+    @Test
+    fun pausedConversationReleasesNoticesAndNeverAcknowledgesLateHistory() = runTest {
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val probe = FakeSignalProbe().apply {
+            state = "connected"
+            inboundId = "42"
+            historyGate = gate
+        }
+        val client = BinderResidentAgentClient(probe, "signal-foreground")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client))
+        store.refreshStatusAndData()
+        val opening = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.openChat("aci:maya")
+        }
+        assertTrue(store.uiState.value.loadingMessages)
+        store.setResumed(false)
+        gate.complete(Unit)
+        opening.await()
+        assertEquals(listOf("aci:maya", ""), probe.frontChats)
+        assertEquals(0, probe.reads)
+        assertFalse(store.uiState.value.loadingMessages)
+        assertTrue(store.uiState.value.messages.isEmpty())
+        store.setResumed(true)
+        store.refreshStatusAndData()
+        assertEquals(1, probe.reads)
+        assertEquals(0, store.uiState.value.activeChat?.unreadCount)
+        assertTrue(store.unlinkDevice())
+        assertEquals(listOf("aci:maya", "", "aci:maya", ""), probe.frontChats)
+    }
+
+    @Test
+    fun hiddenConversationWaitsForResumeBeforeClaimingOrReading() = runTest {
+        val probe = FakeSignalProbe().apply { state = "connected"; inboundId = "42" }
+        val client = BinderResidentAgentClient(probe, "signal-paused")
+        client.connect()
+        val store = SignalStore(SignalApiClient(client), initiallyResumed = false)
+        store.refreshStatusAndData()
+        store.openChat("aci:maya")
+        store.refreshStatusAndData(isBackgroundPoll = true)
+        assertTrue(probe.frontChats.isEmpty())
+        assertEquals(0, probe.reads)
+        store.setResumed(true)
+        store.refreshStatusAndData()
+        store.closeChat()
+        assertEquals(listOf("aci:maya", ""), probe.frontChats)
+        assertEquals(1, probe.reads)
     }
 
     @Test

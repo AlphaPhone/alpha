@@ -36,7 +36,10 @@ class SlackAppTest {
     }
 
     private class FakeSlackProbe : VerifiedProbe {
+        var historyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        var completeGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
+        val frontCalls = mutableListOf<String?>()
         var connectedWorkspace = false
         var userId = "U1"
         var sent = "sent"
@@ -63,6 +66,7 @@ class SlackAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            if (path.endsWith("/history")) historyGate?.await()
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             if (path == "/api/slack/oauth/start") startGate?.await()
@@ -82,6 +86,7 @@ class SlackAppTest {
                 )
                 "/api/slack/oauth/complete" -> {
                     if (body?.stringOrNull("state") == activeState && !body.stringOrNull("code").isNullOrBlank()) {
+                        completeGate?.await()
                         connectedWorkspace = true
                         BrokerResponseFrame(
                             frame.callId,
@@ -173,7 +178,10 @@ class SlackAppTest {
                     approvedDrafts += 1
                     BrokerResponseFrame(frame.callId, 200, """{"id":"d1","accountId":"T1","channel":"C1","revision":1,"phase":"$decisionPhase","ts":"1700.5"}""")
                 }
-                "/api/slack/front" -> BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                "/api/slack/front" -> {
+                    frontCalls.add(body?.stringOrNull("channel"))
+                    BrokerResponseFrame(frame.callId, 200, """{"ok":true}""")
+                }
                 "/api/messages/reply-draft" -> BrokerResponseFrame(
                     frame.callId,
                     200,
@@ -259,6 +267,50 @@ class SlackAppTest {
         store.setWorkspaceSwitcherOpen(true)
         assertNull(store.slackScreenSurface(SlackScreenFrame(store.uiState.value)))
         assertTrue(SlackContextBuilder.fromState(store.uiState.value).sensitive)
+    }
+
+    @Test
+    fun leavingSlackReleasesNoticesAndLateHistoryCannotMarkRead() = runTest {
+        val probe = FakeSlackProbe().apply { connectedWorkspace = true }
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "visibility")))
+        store.refreshAll()
+        val history = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.historyGate = history
+        val open = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.openConversation("C1") }
+        assertEquals(listOf("C1"), probe.frontCalls)
+        store.setResumed(false)
+        assertEquals(listOf("C1", null), probe.frontCalls)
+        history.complete(Unit)
+        open.await()
+        assertTrue(probe.markedChannels.isEmpty())
+        assertEquals(listOf("C1", null, null), probe.frontCalls)
+        store.setResumed(true)
+        assertEquals("C1", probe.frontCalls.last())
+        probe.userId = "U2"
+        store.refreshAll()
+        assertNull(probe.frontCalls.last())
+        assertNull(store.uiState.value.activeChannelId)
+    }
+
+    @Test
+    fun lateExchangeCannotCompleteAReplacementSlackSignIn() = runTest {
+        val probe = FakeSlackProbe()
+        val state = InMemorySlackOAuthStateStore()
+        val store = SlackStore(SlackApiClient(BinderResidentAgentClient(probe, "oauth")), state)
+        assertNotNull(store.startWorkspaceConnect())
+        val gate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.completeGate = gate
+        val exchange = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            store.handleOAuthCallback(ParsedSlackIntent.OAuthCallback("old-code", probe.activeState, null))
+        }
+        store.cancelWorkspaceConnect()
+        probe.activeState = "state_replacement_1234567890"
+        assertNotNull(store.startWorkspaceConnect())
+        gate.complete(Unit)
+        assertFalse(exchange.await())
+        assertEquals(probe.activeState, store.uiState.value.oauthPendingState)
+        assertEquals(probe.activeState, state.load()?.state)
+        assertNull(store.uiState.value.activeAccount)
     }
 
     @Test

@@ -413,12 +413,12 @@ fun ChatComposerBar(
     placeholder: String,
     onValueChange: (String) -> Unit,
     onSend: () -> Unit,
+    modifier: Modifier = Modifier,
     onRequestAiDraft: (() -> Unit)? = null,
     isDraftLoading: Boolean = false,
     isSending: Boolean = false,
     sendEnabled: Boolean = value.isNotBlank() && !isSending,
     aiDraftLabel: String = "Draft Reply",
-    modifier: Modifier = Modifier,
 ) {
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > WindowInsets.navigationBars.getBottom(density)

@@ -842,8 +842,8 @@ private fun TelegramPillInput(
     value: String,
     onValueChange: (String) -> Unit,
     placeholder: String,
-    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     modifier: Modifier = Modifier,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 ) {
     Surface(
         shape = RoundedCornerShape(14.dp),

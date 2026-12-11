@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.signal
 
+import ai.alphacompute.nativeapp.chatkit.ConversationPresence
 import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
@@ -107,7 +108,9 @@ private fun SignalStatus.withoutLinkSession(): SignalStatus =
 
 class SignalStore(
     private val api: SignalApiClient,
+    initiallyResumed: Boolean = true,
 ) {
+    private val presence = ConversationPresence<String>(initiallyResumed) { api.setFrontChat(it.orEmpty()) }
     private val _uiState = MutableStateFlow(SignalUiState())
     val uiState: StateFlow<SignalUiState> = _uiState.asStateFlow()
     private var accountRevision = 0L
@@ -119,11 +122,21 @@ class SignalStore(
     internal var chatVisit = 0L
         private set
 
-    private fun clearAccount() {
+    suspend fun setResumed(resumed: Boolean) {
+        if (!resumed) {
+            historyRequest++
+            _uiState.update { it.copy(loadingMessages = false) }
+        }
+        presence.setResumed(resumed)
+    }
+
+    private suspend fun clearAccount(): Boolean {
         accountRevision++
-        statusRequest++
+        val revision = ++statusRequest
         chatVisit++
         _uiState.value = SignalUiState()
+        presence.clear()
+        return revision == statusRequest
     }
 
     suspend fun refreshStatusAndData(isBackgroundPoll: Boolean = false) {
@@ -139,7 +152,7 @@ class SignalStore(
                 val next = res.value
                 if (previous?.isLinked == true) {
                     val identityChanged = (previous.aci ?: previous.number) != (next.aci ?: next.number)
-                    if (!next.isLinked || identityChanged) clearAccount()
+                    if ((!next.isLinked || identityChanged) && !clearAccount()) return
                 }
                 _uiState.update { current ->
                     val stillDismissed = current.linkDismissed && res.value.holdsLinkSession()
@@ -169,12 +182,13 @@ class SignalStore(
                     refreshProposal()
                     val openChat = _uiState.value.activeChatId
                     if (openChat != null) {
+                        presence.renew()
                         loadHistory(openChat, isBackgroundPoll = isBackgroundPoll)
                     }
                 }
             }
             is SignalApiResult.NotOffered -> {
-                clearAccount()
+                if (!clearAccount()) return
                 _uiState.update { it.copy(notOffered = true) }
             }
             is SignalApiResult.Unreachable -> {
@@ -315,7 +329,7 @@ class SignalStore(
         _uiState.update { it.copy(unlinkConfirmOpen = false, linkingBusy = true) }
         return when (val res = api.signOut(wipe)) {
             is SignalApiResult.Ok -> {
-                clearAccount()
+                if (!clearAccount()) return true
                 _uiState.update {
                     it.copy(
                         status = SignalStatus(
@@ -456,7 +470,7 @@ class SignalStore(
                 errorBanner = null,
             )
         }
-        api.setFrontChat(chatId)
+        presence.select(chatId)
         if (chatVisit != visit) return
         loadHistory(chatId, markAsRead = true)
     }
@@ -486,7 +500,7 @@ class SignalStore(
                 statusMessage = null,
             )
         }
-        api.setFrontChat("")
+        presence.clear()
     }
 
     fun updateComposer(text: String) {
@@ -1069,7 +1083,7 @@ class SignalStore(
     }
 
     private suspend fun loadHistory(chatId: String, markAsRead: Boolean = false, isBackgroundPoll: Boolean = false) {
-        if (chatId != _uiState.value.activeChatId) return
+        if (!presence.isResumed || chatId != _uiState.value.activeChatId) return
         val visit = chatVisit
         val request = ++historyRequest
         if (!isBackgroundPoll) {
@@ -1087,12 +1101,12 @@ class SignalStore(
                         errorBanner = if (isBackgroundPoll && !current.unreachable) current.errorBanner else null,
                     )
                 }
-                if (markAsRead) {
+                if (presence.isResumed && (markAsRead || (_uiState.value.activeChat?.unreadCount ?: 0) > 0)) {
                     val newestNumericId = messages.mapNotNull { it.numericId }.maxOrNull()
                     if (newestNumericId != null) {
                         when (val readRes = api.markRead(chatId, newestNumericId)) {
                             is SignalApiResult.Ok -> {
-                                if (chatVisit != visit || request != historyRequest) return
+                                if (!presence.isResumed || chatVisit != visit || request != historyRequest) return
                                 val nextUnread = readRes.value
                                 _uiState.update { state ->
                                     state.copy(

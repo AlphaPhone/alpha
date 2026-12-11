@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.slack
 
+import ai.alphacompute.nativeapp.chatkit.ConversationPresence
 import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
@@ -112,8 +113,12 @@ data class SlackUiState(
 class SlackStore(
     private val api: SlackApiClient,
     private val oauthStateStore: SlackOAuthStateStore = InMemorySlackOAuthStateStore(),
+    initiallyResumed: Boolean = true,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
+    private val presence = ConversationPresence<Pair<String, String>>(initiallyResumed) { front ->
+        api.setFront(front?.first, front?.second)
+    }
     private val _uiState = MutableStateFlow(initialStateFromPersistedOAuth())
     val uiState: StateFlow<SlackUiState> = _uiState.asStateFlow()
     internal var accountRevision = 0L
@@ -128,6 +133,8 @@ class SlackStore(
     private var replyRequest = 0L
     internal var chatVisit = 0L
         private set
+
+    suspend fun setResumed(resumed: Boolean) = presence.setResumed(resumed)
 
     private fun initialStateFromPersistedOAuth(): SlackUiState {
         val persisted = oauthStateStore.load() ?: return SlackUiState()
@@ -199,6 +206,7 @@ class SlackStore(
                 val nextAccountId = _uiState.value.activeAccountId
                     ?.takeIf { id -> accounts.any { it.accountId == id } }
                     ?: accounts.firstOrNull()?.accountId
+                val previousAccount = accountRevision
                 switchWorkspace(nextAccountId, accounts.firstOrNull { it.accountId == nextAccountId })
                 _uiState.update { current ->
                     val nextError = when {
@@ -214,16 +222,21 @@ class SlackStore(
                         errorBanner = nextError,
                     )
                 }
+                val account = accountRevision
+                if (account != previousAccount) presence.clear()
+                if (account != accountRevision || request != statusRequest) return
                 if (nextAccountId != null) {
-                    val account = accountRevision
                     refreshConversations(isBackgroundPoll = isBackgroundPoll)
                     if (account != accountRevision) return
                     refreshDrafts()
+                    if (account != accountRevision || request != statusRequest) return
                     refreshDirectory(nextAccountId)
                     if (account != accountRevision) return
                     val ch = _uiState.value.activeChannelId
-                    if (ch != null) {
-                        loadChannelMessages(nextAccountId, ch, markRead = false, isBackgroundPoll = isBackgroundPoll)
+                    if (ch != null && presence.isResumed) {
+                        val visit = chatVisit
+                        loadChannelMessages(nextAccountId, ch, markRead = !isBackgroundPoll, isBackgroundPoll = isBackgroundPoll)
+                        if (visit != chatVisit || !presence.isResumed) return
                         val threadTs = _uiState.value.activeThreadTs
                         if (threadTs != null) {
                             loadThreadReplies(nextAccountId, ch, threadTs)
@@ -356,9 +369,13 @@ class SlackStore(
             return false
         }
         _uiState.update { it.copy(completingOAuth = true, errorBanner = null, statusMessage = null) }
-        return when (val res = api.completeOAuth(callback.code, pendingState)) {
+        val request = ++connectingRequest
+        val res = api.completeOAuth(callback.code, pendingState)
+        if (request != connectingRequest) return false
+        return when (res) {
             is SlackApiResult.Ok -> {
                 val connected = res.value
+                val previousAccount = accountRevision
                 switchWorkspace(connected.accountId, connected)
                 _uiState.update {
                     it.copy(
@@ -367,6 +384,7 @@ class SlackStore(
                         errorBanner = null,
                     )
                 }
+                if (previousAccount != accountRevision) presence.clear()
                 refreshAll()
                 true
             }
@@ -409,6 +427,8 @@ class SlackStore(
         if (_uiState.value.accounts.none { it.accountId == accountId }) return
         switchWorkspace(accountId)
         val account = accountRevision
+        presence.clear()
+        if (account != accountRevision) return
         refreshDrafts()
         if (account != accountRevision) return
         refreshConversations()
@@ -537,7 +557,7 @@ class SlackStore(
                 errorBanner = null,
             )
         }
-        api.setFront(accountId, channelId)
+        presence.select(accountId to channelId)
         if (chatVisit != visit) return
         loadChannelMessages(accountId, channelId, markRead = true)
     }
@@ -563,7 +583,7 @@ class SlackStore(
                 statusMessage = null,
             )
         }
-        api.setFront(null, null)
+        presence.clear()
     }
 
     suspend fun openThread(threadTs: String) {
@@ -1073,6 +1093,7 @@ class SlackStore(
                     val remaining = _uiState.value.accounts.filterNot { it.accountId == accountId }
                     switchWorkspace(remaining.firstOrNull()?.accountId)
                     _uiState.update { it.copy(accounts = remaining) }
+                    presence.clear()
                     refreshAll()
                     true
                 }
@@ -1144,13 +1165,14 @@ class SlackStore(
         markRead: Boolean,
         isBackgroundPoll: Boolean = false,
     ) {
-        if (accountId != _uiState.value.activeAccountId || channelId != _uiState.value.activeChannelId) return
+        if (!presence.isResumed || accountId != _uiState.value.activeAccountId || channelId != _uiState.value.activeChannelId) return
         val visit = chatVisit
         val request = ++historyRequest
         if (!isBackgroundPoll) {
             _uiState.update { it.copy(loadingMessages = true) }
         }
         val res = api.getHistory(accountId, channelId)
+        if (res is SlackApiResult.Ok && (visit != chatVisit || !presence.isResumed)) presence.renew(force = true)
         if (visit != chatVisit || request != historyRequest) return
         when (res) {
             is SlackApiResult.Ok -> {
@@ -1163,7 +1185,7 @@ class SlackStore(
                     )
                 }
                 val newestTs = msgs.lastOrNull()?.ts
-                if (markRead && !newestTs.isNullOrBlank()) {
+                if (markRead && presence.isResumed && !newestTs.isNullOrBlank()) {
                     val list = listRequest
                     val marked = api.markRead(accountId, channelId, newestTs)
                     if (marked !is SlackApiResult.Ok || visit != chatVisit || request != historyRequest || list != listRequest) return
@@ -1182,12 +1204,13 @@ class SlackStore(
     }
 
     private suspend fun loadThreadReplies(accountId: String, channelId: String, threadTs: String) {
-        if (_uiState.value.activeAccountId != accountId || _uiState.value.activeChannelId != channelId ||
+        if (!presence.isResumed || _uiState.value.activeAccountId != accountId || _uiState.value.activeChannelId != channelId ||
             _uiState.value.activeThreadTs != threadTs
         ) return
         val visit = chatVisit
         val request = ++replyRequest
         val res = api.getReplies(accountId, channelId, threadTs)
+        if (res is SlackApiResult.Ok && (visit != chatVisit || !presence.isResumed)) presence.renew(force = true)
         if (visit != chatVisit || request != replyRequest) return
         when (res) {
             is SlackApiResult.Ok -> _uiState.update { it.copy(threadReplies = res.value) }

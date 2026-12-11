@@ -104,7 +104,7 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
                 pendingExport = null
                 if (session != null) {
                     val scopedClient = BinderResidentAgentClient(probe.forSession(session), "signal")
-                    store = SignalStore(SignalApiClient(scopedClient))
+                    store = SignalStore(SignalApiClient(scopedClient), initiallyResumed = isActivityResumed)
                 }
                 activeSession = session
                 currentScreen()
@@ -264,15 +264,24 @@ class SignalActivity : ScreenActionActivity<SignalScreenFrame>() {
         super.onResume()
         contactPhotoLoader.clearAll()
         isActivityResumed = true
-        if (activeSession != null && activeSession === agentClient.ownerSession.value &&
-            agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE
-        ) {
-            lifecycleScope.launch { store.refreshStatusAndData() }
+        val session = activeSession ?: return
+        val visibleStore = store
+        lifecycleScope.launch {
+            visibleStore.setResumed(true)
+            if (isActivityResumed && session === agentClient.ownerSession.value &&
+                agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE
+            ) {
+                visibleStore.refreshStatusAndData()
+            }
         }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        if (activeSession != null) {
+            val visibleStore = store
+            lifecycleScope.launch { visibleStore.setResumed(false) }
+        }
         contextPublisher.clear()
         super.onPause()
     }

@@ -25,6 +25,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
 import java.io.ByteArrayOutputStream
@@ -38,7 +39,8 @@ import kotlinx.coroutines.withContext
 class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     private lateinit var agentClient: ResidentAgentClient
     private lateinit var contextPublisher: AlphaContextPublisher
-    private lateinit var store: TelegramStore
+    private var residentStore: TelegramStore? = null
+    private val store get() = checkNotNull(residentStore)
     private var activeSession by mutableStateOf<ResidentSession?>(null)
     private val frameCache = TelegramScreenFrameCache()
     private var renderedState: TelegramUiState? = null
@@ -87,9 +89,10 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 pendingImportVisit = null
                 pendingProfileVisit = null
                 contextPublisher.clear()
+                residentStore = null
                 if (session != null) {
                     val scopedClient = BinderResidentAgentClient(probe.forSession(session), "telegram")
-                    store = TelegramStore(TelegramApiClient(scopedClient))
+                    residentStore = TelegramStore(TelegramApiClient(scopedClient), initiallyResumed = isActivityResumed)
                 }
                 activeSession = session
                 currentScreen()
@@ -118,30 +121,32 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     @androidx.compose.runtime.Composable
     private fun AccountScreen(store: TelegramStore) {
         AlphaCommsTheme {
+            val accountScope = rememberCoroutineScope()
             val uiState by store.uiState.collectAsState()
             val connectionState by agentClient.connectionState.collectAsState()
             val contextSnapshot = remember(uiState) { TelegramContextBuilder.fromState(uiState) }
 
             var binderReadyForQueuedIntents by remember { mutableStateOf(false) }
 
-            LaunchedEffect(connectionState.mode) {
-                if (connectionState.mode == TransportMode.BINDER_LIVE) {
+            LaunchedEffect(connectionState.mode, isActivityResumed) {
+                if (connectionState.mode == TransportMode.BINDER_LIVE && isActivityResumed && store === residentStore) {
+                    store.setResumed(true)
                     store.refreshStatusAndData()
                     binderReadyForQueuedIntents = true
                     pendingIntent?.let { queued ->
                         pendingIntent = null
-                        handleIntent(queued)
+                        handleIntent(store, queued)
                     }
                 } else {
                     binderReadyForQueuedIntents = false
                 }
             }
 
-            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion) {
-                if (binderReadyForQueuedIntents) {
+            LaunchedEffect(binderReadyForQueuedIntents, pendingIntentVersion, isActivityResumed) {
+                if (binderReadyForQueuedIntents && isActivityResumed && store === residentStore) {
                     pendingIntent?.let { queued ->
                         pendingIntent = null
-                        handleIntent(queued)
+                        handleIntent(store, queued)
                     }
                 }
             }
@@ -168,7 +173,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             }
 
             LaunchedEffect(isActivityResumed, contextSnapshot) {
-                if (isActivityResumed && store === this@TelegramActivity.store &&
+                if (isActivityResumed && store === residentStore &&
                     activeSession != null && activeSession === agentClient.ownerSession.value
                 ) {
                     contextPublisher.publish(contextSnapshot)
@@ -181,7 +186,7 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                     uiState.profileTargetChat != null -> store.closeProfile()
                     uiState.editingMessage != null -> store.cancelEdit()
                     uiState.replyingToMessage != null -> store.cancelReply()
-                    else -> lifecycleScope.launch { store.closeChat() }
+                    else -> accountScope.launch { store.closeChat() }
                 }
             }
 
@@ -196,25 +201,25 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
             TelegramScreen(
                 uiState = uiState,
                 mediaLoader = mediaLoader,
-                onRetryStatus = { lifecycleScope.launch { store.refreshStatusAndData() } },
+                onRetryStatus = { accountScope.launch { store.refreshStatusAndData() } },
                 onSelectCountry = store::selectCountry,
                 onPhoneChange = store::updatePhoneInput,
-                onSubmitPhone = { lifecycleScope.launch { store.submitPhone() } },
+                onSubmitPhone = { accountScope.launch { store.submitPhone() } },
                 onCodeChange = store::updateCodeInput,
-                onSubmitCode = { lifecycleScope.launch { store.submitCode() } },
-                onResendCode = { lifecycleScope.launch { store.resendCode() } },
+                onSubmitCode = { accountScope.launch { store.submitCode() } },
+                onResendCode = { accountScope.launch { store.resendCode() } },
                 onPasswordChange = store::updatePasswordInput,
-                onSubmitPassword = { lifecycleScope.launch { store.submitPassword() } },
-                onStartQr = { lifecycleScope.launch { store.startQrSignIn() } },
-                onBackToPhone = { lifecycleScope.launch { store.backToPhoneEntry() } },
-                onFilterChange = { filter -> lifecycleScope.launch { store.setFilter(filter) } },
+                onSubmitPassword = { accountScope.launch { store.submitPassword() } },
+                onStartQr = { accountScope.launch { store.startQrSignIn() } },
+                onBackToPhone = { accountScope.launch { store.backToPhoneEntry() } },
+                onFilterChange = { filter -> accountScope.launch { store.setFilter(filter) } },
                 onSearchChange = store::updateSearchQuery,
-                onRunSearch = { lifecycleScope.launch { store.runSearch() } },
-                onOpenChat = { chatId -> lifecycleScope.launch { store.openChat(chatId) } },
-                onCloseChat = { lifecycleScope.launch { store.closeChat() } },
+                onRunSearch = { accountScope.launch { store.runSearch() } },
+                onOpenChat = { chatId -> accountScope.launch { store.openChat(chatId) } },
+                onCloseChat = { accountScope.launch { store.closeChat() } },
                 onComposerChange = store::updateComposer,
-                onSendMessage = { lifecycleScope.launch { store.sendMessage(userInitiatedTap = true) } },
-                onRequestAiDraft = { lifecycleScope.launch { store.generateAiDraftReply() } },
+                onSendMessage = { accountScope.launch { store.sendMessage(userInitiatedTap = true) } },
+                onRequestAiDraft = { accountScope.launch { store.generateAiDraftReply() } },
                 onPickPhoto = ::launchPhotoPicker,
                 onPickFile = ::launchFilePicker,
                 onClearPendingMedia = store::clearPendingMedia,
@@ -224,46 +229,46 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
                 onCancelEdit = store::cancelEdit,
                 onRequestDeleteMessage = store::requestDeleteMessage,
                 onDismissDeleteMessage = store::dismissDeleteMessage,
-                onConfirmDeleteMessage = { lifecycleScope.launch { store.confirmDeleteMessage() } },
+                onConfirmDeleteMessage = { accountScope.launch { store.confirmDeleteMessage() } },
                 onReactToMessage = { messageId, emoji ->
-                    lifecycleScope.launch { store.reactToMessage(messageId, emoji) }
+                    accountScope.launch { store.reactToMessage(messageId, emoji) }
                 },
                 onOpenForward = store::openForwardSheet,
                 onCloseForward = store::closeForwardSheet,
                 onForwardTo = { targetChatId, dropAuthor ->
-                    lifecycleScope.launch { store.forwardMessageTo(targetChatId, dropAuthor) }
+                    accountScope.launch { store.forwardMessageTo(targetChatId, dropAuthor) }
                 },
                 onPinMessage = { messageId, unpin ->
-                    lifecycleScope.launch { store.pinMessage(messageId, unpin) }
+                    accountScope.launch { store.pinMessage(messageId, unpin) }
                 },
-                onOpenProfile = { chatId -> lifecycleScope.launch { store.openProfile(chatId) } },
-                onLoadMoreProfileMembers = { lifecycleScope.launch { store.loadMoreProfileMembers() } },
+                onOpenProfile = { chatId -> accountScope.launch { store.openProfile(chatId) } },
+                onLoadMoreProfileMembers = { accountScope.launch { store.loadMoreProfileMembers() } },
                 onCloseProfile = store::closeProfile,
-                onOpenEditProfile = { lifecycleScope.launch { store.openEditProfile() } },
+                onOpenEditProfile = { accountScope.launch { store.openEditProfile() } },
                 onCloseEditProfile = store::closeEditProfile,
                 onPickProfilePhoto = ::launchProfilePhotoPicker,
                 onClearProfilePhoto = store::markClearProfilePhoto,
                 onSaveEditProfile = { first, last, about ->
-                    lifecycleScope.launch { store.saveMeProfile(first, last, about) }
+                    accountScope.launch { store.saveMeProfile(first, last, about) }
                 },
-                onToggleMute = { lifecycleScope.launch { store.toggleMuteActiveChat() } },
+                onToggleMute = { accountScope.launch { store.toggleMuteActiveChat() } },
                 onInChatSearchToggle = store::setInChatSearchOpen,
                 onInChatSearchQueryChange = store::updateInChatSearchQuery,
-                onRunInChatSearch = { lifecycleScope.launch { store.runInChatSearch() } },
+                onRunInChatSearch = { accountScope.launch { store.runInChatSearch() } },
                 onNewChatDialogChange = store::setNewChatDialogOpen,
                 onNewChatUsernameChange = store::updateNewChatUsername,
                 onResolveNewChat = {
-                    lifecycleScope.launch { store.resolveAndOpenUsername(store.uiState.value.newChatUsername) }
+                    accountScope.launch { store.resolveAndOpenUsername(store.uiState.value.newChatUsername) }
                 },
-                onApproveProposal = { lifecycleScope.launch { store.approvePendingProposal(displayedProposal) } },
-                onDeclineProposal = { lifecycleScope.launch { store.declinePendingProposal(displayedProposal) } },
+                onApproveProposal = { accountScope.launch { store.approvePendingProposal(displayedProposal) } },
+                onDeclineProposal = { accountScope.launch { store.declinePendingProposal(displayedProposal) } },
                 onSignOutConfirmChange = store::setSignOutConfirmOpen,
-                onSignOut = { lifecycleScope.launch { store.signOut(accountRevision) } },
+                onSignOut = { accountScope.launch { store.signOut(accountRevision) } },
                 onDismissBanner = store::dismissBanner,
             )
 
             SideEffect {
-                if (store === this@TelegramActivity.store && activeSession != null && activeSession === agentClient.ownerSession.value) {
+                if (store === residentStore && activeSession != null && activeSession === agentClient.ownerSession.value) {
                     renderedState = uiState
                     currentScreen()
                 }
@@ -287,15 +292,11 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
     override fun onResume() {
         super.onResume()
         isActivityResumed = true
-        if (activeSession != null && activeSession === agentClient.ownerSession.value &&
-            agentClient.connectionState.value.mode == TransportMode.BINDER_LIVE
-        ) {
-            lifecycleScope.launch { store.refreshStatusAndData() }
-        }
     }
 
     override fun onPause() {
         isActivityResumed = false
+        residentStore?.let { previous -> lifecycleScope.launch { previous.setResumed(false) } }
         contextPublisher.clear()
         super.onPause()
     }
@@ -458,13 +459,15 @@ class TelegramActivity : ScreenActionActivity<TelegramScreenFrame>() {
         null
     }
 
-    private suspend fun handleIntent(intent: Intent?) {
-        if (intent == null) return
+    private suspend fun handleIntent(store: TelegramStore, intent: Intent?) {
+        if (intent == null || !isActivityResumed || store !== residentStore || activeSession !== agentClient.ownerSession.value) return
+        if ((intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return
         AlphaNativeAgentOpenActivity.consumeHandoff(intent, activeSession)?.let { verified ->
             TelegramAgentOpenHandler.apply(store, verified)
             return
         }
         val parsed = TelegramIntentParser.parse(intent.action, intent.dataString) ?: return
+        intent.data = null
         store.handleDeepLink(parsed)
     }
 }

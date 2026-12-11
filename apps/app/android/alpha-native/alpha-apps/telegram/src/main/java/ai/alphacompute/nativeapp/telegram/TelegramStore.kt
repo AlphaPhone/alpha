@@ -1,5 +1,6 @@
 package ai.alphacompute.nativeapp.telegram
 
+import ai.alphacompute.nativeapp.chatkit.ConversationPresence
 import ai.alphacompute.nativeapp.chatkit.OtpRedactionGuard
 import ai.alphacompute.nativeapp.chatkit.ReplyDraftResult
 import ai.alphacompute.nativeapp.common.ipc.AlphaAgentOpenContract
@@ -103,7 +104,9 @@ data class TelegramUiState(
 
 class TelegramStore(
     internal val api: TelegramApiClient,
+    initiallyResumed: Boolean = true,
 ) {
+    private val presence = ConversationPresence<String>(initiallyResumed) { api.setFrontChat(it.orEmpty()) }
     private val _uiState = MutableStateFlow(TelegramUiState())
     val uiState: StateFlow<TelegramUiState> = _uiState.asStateFlow()
     internal var accountRevision = 0L
@@ -119,6 +122,8 @@ class TelegramStore(
     private var composerRevision = 0L
     internal var chatVisit = 0L
         private set
+
+    suspend fun setResumed(resumed: Boolean) = presence.setResumed(resumed)
 
     private fun clearAccount() {
         accountRevision++
@@ -148,14 +153,17 @@ class TelegramStore(
                     refreshProposal()
                     if (account != accountRevision) return
                     val openChat = _uiState.value.activeChatId
-                    if (openChat != null) {
-                        loadHistory(openChat, markAsRead = false, isBackgroundPoll = isBackgroundPoll)
+                    if (openChat != null && presence.isResumed) {
+                        presence.renew()
+                        if (account != accountRevision || !presence.isResumed) return
+                        loadHistory(openChat, markAsRead = !isBackgroundPoll, isBackgroundPoll = isBackgroundPoll)
                     }
                 }
             }
             is TelegramApiResult.NotOffered -> {
                 clearAccount()
                 _uiState.update { it.copy(notOffered = true) }
+                presence.clear()
             }
             is TelegramApiResult.Unreachable -> {
                 _uiState.update {
@@ -382,7 +390,7 @@ class TelegramStore(
                 statusMessage = null,
             )
         }
-        api.setFrontChat(chatId)
+        presence.select(chatId)
         if (chatVisit != visit) return
         loadHistory(chatId, markAsRead = true)
     }
@@ -417,7 +425,7 @@ class TelegramStore(
                 statusMessage = null,
             )
         }
-        api.setFrontChat("")
+        presence.clear()
     }
 
     fun updateComposer(text: String) {
@@ -1379,7 +1387,7 @@ class TelegramStore(
                     )
                 }
                 val newestId = messages.maxOfOrNull { it.id } ?: 0L
-                if (markAsRead && newestId > 0L) {
+                if (markAsRead && presence.isResumed && newestId > 0L) {
                     val list = listRequest
                     val marked = api.markRead(chatId, newestId)
                     if (marked !is TelegramApiResult.Ok || visit != chatVisit || request != historyRequest || list != listRequest) return
@@ -1422,6 +1430,7 @@ class TelegramStore(
                 TelegramApiResult.NotOffered -> {
                     clearAccount()
                     _uiState.update { it.copy(notOffered = true) }
+                    presence.clear()
                     false
                 }
             }
@@ -1430,7 +1439,8 @@ class TelegramStore(
         }
     }
 
-    private fun applyStatus(status: TelegramAccountStatus, preserveLocalError: Boolean = false) {
+    private suspend fun applyStatus(status: TelegramAccountStatus, preserveLocalError: Boolean = false) {
+        val account = accountRevision
         val previous = _uiState.value.status
         if (previous?.isSignedIn == true && (!status.isSignedIn || previous.user?.id != status.user?.id)) {
             clearAccount()
@@ -1453,6 +1463,7 @@ class TelegramStore(
                 errorBanner = nextError,
             )
         }
+        if (account != accountRevision) presence.clear()
     }
 
     companion object {

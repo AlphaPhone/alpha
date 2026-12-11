@@ -36,6 +36,7 @@ class TelegramAppTest {
     }
 
     private class FakeTelegramProbe : VerifiedProbe {
+        var historyGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var sendGate: kotlinx.coroutines.CompletableDeferred<Unit>? = null
         var stage = "SignedOut"
         var userId = 7
@@ -83,6 +84,7 @@ class TelegramAppTest {
 
         override suspend fun request(frame: BrokerRequestFrame, timeoutMs: Long): BrokerResponseFrame {
             val path = frame.path.substringBefore('?')
+            if (path.endsWith("/history")) historyGate?.await()
             requestTimeouts.add(path to timeoutMs)
             val body = JsonParser.parseObjectOrNull(frame.bodyJson)
             return when (path) {
@@ -243,6 +245,28 @@ class TelegramAppTest {
                 else -> BrokerResponseFrame(frame.callId, 404, """{"error":{"code":"NOT_FOUND","message":"Unknown"}}""")
             }
         }
+    }
+
+    @Test
+    fun leavingTelegramReleasesNoticesAndLateHistoryCannotMarkRead() = runTest {
+        val probe = FakeTelegramProbe().apply { stage = "Authenticated" }
+        val store = TelegramStore(TelegramApiClient(BinderResidentAgentClient(probe, "visibility")))
+        store.refreshStatusAndData()
+        val history = kotlinx.coroutines.CompletableDeferred<Unit>()
+        probe.historyGate = history
+        val open = async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { store.openChat("user:2") }
+        assertEquals(listOf("user:2"), probe.frontCalls)
+        store.setResumed(false)
+        history.complete(Unit)
+        open.await()
+        assertTrue(probe.readCalls.isEmpty())
+        assertEquals(listOf("user:2", ""), probe.frontCalls)
+        store.setResumed(true)
+        assertEquals("user:2", probe.frontCalls.last())
+        probe.userId = 8
+        store.refreshStatusAndData()
+        assertEquals("", probe.frontCalls.last())
+        assertNull(store.uiState.value.activeChatId)
     }
 
     @Test
