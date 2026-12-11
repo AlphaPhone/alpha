@@ -494,6 +494,12 @@ const productComplete = (target: Target) =>
 const patchReference = (name: string, manifest: string, file: string) =>
   ({ name, manifestFile: place(manifest), manifestSha256: sha256File(place(manifest)), patchFile: place(file) });
 
+function imageTarget(name: string): Target {
+  if (name === "pixel10a") return "Pixel10a";
+  if (name === "cuttlefish") return "Cuttlefish";
+  throw new UsageError({ message: "--target must be cuttlefish or pixel10a" });
+}
+
 /** The stage a command line asks for, read before any APK, descriptor or source. */
 export function stageRequest(argv: readonly string[]) {
   const found = flags(argv, {
@@ -502,8 +508,7 @@ export function stageRequest(argv: readonly string[]) {
     repeated: ["patch"],
   });
   const [targetName = "", apk = "", source = "", output = ""] = required(found, "target", "apk", "aosp-source", "output");
-  if (targetName !== "cuttlefish" && targetName !== "pixel10a") throw new UsageError({ message: "--target must be cuttlefish or pixel10a" });
-  const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
+  const target = imageTarget(targetName);
   if (found.values["factory-image"] !== undefined && target !== "Pixel10a") throw new UsageError({ message: "--factory-image belongs to --target pixel10a" });
   if (target === "Pixel10a" && found.values["factory-image"] === undefined) throw new UsageError({ message: "--target pixel10a needs --factory-image" });
   if (found.values["listener-descriptor"] !== undefined && found.values["listener-apk"] === undefined) throw new UsageError({ message: "--listener-descriptor needs --listener-apk" });
@@ -3087,10 +3092,7 @@ const suite = (argv: readonly string[]) => Effect.gen(function* () {
       const requireReleaseSigner = found.switches.has("require-release-signer");
       const aapt = found.values.aapt ?? "aapt";
       const apksigner = found.values.apksigner ?? "apksigner";
-      if (targetName !== "cuttlefish" && targetName !== "pixel10a") {
-        return yield* new UsageError({ message: "--target must be cuttlefish or pixel10a" });
-      }
-      const target: Target = targetName === "pixel10a" ? "Pixel10a" : "Cuttlefish";
+      const target = yield* attempt(() => imageTarget(targetName));
       if (target === "Pixel10a" && found.switches.has("with-heliboard")) {
         return yield* new UsageError({ message: "Alpha Pixel images use the compact dark LatinIME. Remove --with-heliboard." });
       }

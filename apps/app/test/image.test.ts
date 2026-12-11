@@ -523,7 +523,8 @@ describe("Start a fresh phone with nothing to allow (spec/app/image/index.md, \"
     pilotUpdater(true, 37);
     expect(await checkPilot()).toMatchObject({ ok: false, said: expect.stringContaining("package version differs") });
     pilotUpdater(false);
-    expect(await checkPilot()).toMatchObject({ ok: false, said: expect.stringContaining("must be enabled") });
+    const disabledPilot = await checkPilot();
+    expect(disabledPilot.ok ? undefined : disabledPilot.said).toContain("must be enabled");
     pilotUpdater(true);
     writeLatinIme("3", "#101010");
     expect(await checkPilot()).toMatchObject({ ok: false, problems: [expect.stringContaining("config_default_keyboard_theme")] });
@@ -3287,7 +3288,8 @@ ${component("activity", ".MainActivity", 'android:exported="true"', filter("andr
     const output = join(directory, "staged-native-cf");
     const wrongPixelKeyboard = await run("suite", "stage", "--target", "pixel10a", "--output", output, "--apks-dir", apksDir,
       "--aosp-source", source, "--with-native-ui", "--with-heliboard");
-    expect(wrongPixelKeyboard).toMatchObject({ ok: false, tag: "UsageError", said: expect.stringContaining("compact dark LatinIME") });
+    expect(wrongPixelKeyboard).toMatchObject({ ok: false, tag: "UsageError" });
+    expect(wrongPixelKeyboard.ok ? undefined : wrongPixelKeyboard.said).toContain("compact dark LatinIME");
     expect(existsSync(output)).toBe(false);
     const staged = await run(
       "suite", "stage", "--target", "cuttlefish", "--output", output, "--apks-dir", apksDir, "--native-apks-dir", nativeDir,
