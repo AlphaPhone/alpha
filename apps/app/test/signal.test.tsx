@@ -642,6 +642,7 @@ async function openSignalApp(
     world,
   );
   await drawn(() => opened.alpha.runtime.runPromise(Effect.flatMap(Shell, (shell) => shell.send({ type: "openView", view: "Signal" }))));
+  await until(opened.alpha, opened.alpha.runtime, Shell, (shown) => shown.trail.at(-1) === "Signal");
   return { ...opened, world };
 }
 
