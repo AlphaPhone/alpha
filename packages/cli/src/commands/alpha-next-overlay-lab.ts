@@ -329,7 +329,7 @@ export async function runOverlayLab(flags: Flags, execute?: Adb): Promise<Comman
         await launch(CLOCK);
         await waitFor(live, recording, "Core did not confirm microphone acquisition");
         await waitFor(live, state => recording(state) && state.handoffConfirmed === "true",
-          "The previous recognizer did not confirm the handoff");
+          "The previous recognizer did not confirm the handoff", 20_500);
         await launch(NOTES);
         await sleepMs(300);
         const active = live();

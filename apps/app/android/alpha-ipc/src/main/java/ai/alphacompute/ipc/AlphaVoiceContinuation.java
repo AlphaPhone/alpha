@@ -12,9 +12,9 @@ import java.util.function.Consumer;
 
 public final class AlphaVoiceContinuation {
     public static final String EXTRA = "handoff_final_result";
-    private static final int REQUEST = 1, FINAL = 2, ABORT = 3, DECLINE = 4;
+    private static final int REQUEST = 1, FINAL = 2, ABORT = 3, DECLINE = 4, DECODING = 5;
     private static final String CALLBACK = "callback", TEXT = "text";
-    private static final long LIMIT_MS = 5_000;
+    private static final long CONNECT_MS = 5_000, FINAL_MS = 20_000;
     private static final int MAX_TRANSCRIPT_UNITS = 8_192;
 
     private AlphaVoiceContinuation() {}
@@ -39,11 +39,12 @@ public final class AlphaVoiceContinuation {
         private final Runnable timeout = this::expired;
         private final long opened = SystemClock.elapsedRealtime();
         private boolean closed;
+        private long limit = CONNECT_MS;
 
         Endpoint(Handler main) {
             super(main);
             this.main = main;
-            main.postDelayed(timeout, LIMIT_MS);
+            main.postDelayed(timeout, limit);
         }
 
         public ResultReceiver transport() {
@@ -61,7 +62,15 @@ public final class AlphaVoiceContinuation {
 
         boolean current() {
             long age = SystemClock.elapsedRealtime() - opened;
-            return !closed && age >= 0 && age < LIMIT_MS;
+            return !closed && age >= 0 && age < limit;
+        }
+
+        boolean awaitFinalResult() {
+            if (limit == FINAL_MS || !current()) return false;
+            limit = FINAL_MS;
+            main.removeCallbacks(timeout);
+            main.postDelayed(timeout, Math.max(0L, opened + limit - SystemClock.elapsedRealtime()));
+            return true;
         }
 
         boolean retire() {
@@ -78,6 +87,12 @@ public final class AlphaVoiceContinuation {
         private Runnable release;
         private ResultReceiver recipient;
         private String finalText;
+        private boolean audioEnded;
+
+        public void onAudioEnded() {
+            audioEnded = true;
+            if (recipient != null && awaitFinalResult()) recipient.send(DECODING, null);
+        }
 
         public Sender(Runnable release) {
             super(new Handler(Looper.getMainLooper()));
@@ -115,6 +130,7 @@ public final class AlphaVoiceContinuation {
                 return;
             }
             recipient = receiver;
+            if (audioEnded && finalText == null) onAudioEnded();
             deliver();
         }
 
@@ -151,6 +167,10 @@ public final class AlphaVoiceContinuation {
         }
 
         @Override protected void onReceiveResult(int code, Bundle data) {
+            if (code == DECODING) {
+                awaitFinalResult();
+                return;
+            }
             String text = code == FINAL && data != null ? data.getString(TEXT) : null;
             finish(current() && text != null && text.length() <= MAX_TRANSCRIPT_UNITS ? text.trim() : null);
         }

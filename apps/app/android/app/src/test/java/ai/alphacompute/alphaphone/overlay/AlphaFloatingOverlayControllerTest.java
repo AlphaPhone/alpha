@@ -207,6 +207,26 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaOverlayIntakeActivity.draftIntent(source.setData(Uri.parse("file:///secret"))));
     }
 
+    @Test public void inboxPromptsCannotFollowAnAccountChangeOrAnAgentRestart() {
+        var serving = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8L, "current");
+        var request = new Intent(AlphaFloatingOverlayService.ACTION_ASK_ALPHA)
+            .putExtra("requested_elapsed_ms", 1_000L);
+        assertTrue(AlphaFloatingOverlayService.acceptsAppAsk(request, null, 1_000L));
+        request.putExtra("assist_package", "ai.alphacompute.native.inbox");
+        assertFalse(AlphaFloatingOverlayService.acceptsAppAsk(request, serving, 1_000L));
+        request.putExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE, "current");
+        assertFalse(AlphaFloatingOverlayService.acceptsAppAsk(request, serving, 1_000L));
+        request.putExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, 8L);
+        assertTrue(AlphaFloatingOverlayService.acceptsAppAsk(request, serving, 6_000L));
+        assertFalse(AlphaFloatingOverlayService.acceptsAppAsk(request, null, 6_000L));
+        assertFalse(AlphaFloatingOverlayService.acceptsAppAsk(request, serving, 6_001L));
+        assertFalse(AlphaFloatingOverlayService.acceptsAppAsk(request, serving, 999L));
+        request.putExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, 9L);
+        assertFalse(AlphaFloatingOverlayService.acceptsAppAsk(request, serving, 2_000L));
+        request.putExtra(AlphaIpcContract.EXTRA_OWNER_EPOCH, 8L).putExtra(AlphaIpcContract.EXTRA_OWNER_SCOPE, "other");
+        assertFalse(AlphaFloatingOverlayService.acceptsAppAsk(request, serving, 2_000L));
+    }
+
     @Test public void voiceContinuationRequiresAFreshRequestForTheServingOwnerAndEpoch() {
         var serving = new ai.alphacompute.alphaphone.AlphaAgentService.Session(8L, "current");
         var request = new android.content.Intent(AlphaFloatingOverlayService.ACTION_HANDOFF_VOICE)
@@ -537,6 +557,56 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(assistant, List.of(nativeAction("assistant", drawer, "field", "New")), 1));
     }
 
+    private static void assertDecisionTarget(View target) {
+        int minimum = Math.round(48 * target.getResources().getDisplayMetrics().density);
+        assertTrue(target instanceof android.widget.Button);
+        assertTrue(target.isFocusable());
+        assertTrue(target.getMinimumHeight() >= minimum);
+        assertTrue(target.getFilterTouchesWhenObscured());
+    }
+
+    @Test public void staleLeaseTargetsCannotApproveOrDismissTheReplacementRequest() {
+        try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
+            Activity host = activity.get();
+            var overlay = callConstructor(AlphaFloatingOverlayController.class, from(Context.class, host));
+            View root = callInstanceMethod(overlay, "buildRootHierarchy", from(Context.class, host));
+            host.setContentView(root);
+            setField(overlay, "rootView", root);
+            callInstanceMethod(overlay, "setMode", from(AlphaFloatingOverlayController.Mode.class, AlphaFloatingOverlayController.Mode.SHEET));
+            overlay.setSeeScreenEnabledForTest(true);
+            var screen = new AlphaOverlayChatClient.ScreenSnapshot("app.site", "Site", null, false, false, "", 1, 42);
+            overlay.setCapturedScreenForTest(screen);
+            var first = new AlphaOverlayChatClient.LeaseConsent(
+                new AlphaOverlayChatClient.LeaseRequest("app.site", 1L, "ui_click"), 7L, screen, () -> true, null);
+            var second = new AlphaOverlayChatClient.LeaseConsent(
+                new AlphaOverlayChatClient.LeaseRequest("app.site", 2L, "ui_click"), 7L, screen, () -> true, null);
+            root.setVisibility(View.VISIBLE);
+            overlay.onLeaseRequested(first, "Site");
+            shadowOf(Looper.getMainLooper()).idle();
+            View staleAllow = getField(overlay, "leaseAllowButton");
+            View staleDeny = getField(overlay, "leaseDenyButton");
+            assertDecisionTarget(staleAllow);
+            assertDecisionTarget(staleDeny);
+            assertTrue(staleAllow.getContentDescription().toString().contains("6 steps in Site"));
+            overlay.onLeaseRequested(second, "Site");
+            shadowOf(Looper.getMainLooper()).idle();
+            staleAllow.performClick();
+            staleDeny.performClick();
+            assertTrue(getField(overlay, "pendingLease") == second);
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "approvingLease")));
+            setField(overlay, "approvingLease", true);
+            overlay.onLeaseRequested(first, "Site");
+            shadowOf(Looper.getMainLooper()).idle();
+            assertTrue(getField(overlay, "pendingLease") == second);
+            setField(overlay, "approvingLease", false);
+            overlay.setCapturedScreenForTest(null);
+            View activeAllow = getField(overlay, "leaseAllowButton");
+            activeAllow.performClick();
+            assertNull(getField(overlay, "pendingLease"));
+            assertFalse(Boolean.TRUE.equals(getField(overlay, "approvingLease")));
+        }
+    }
+
     @Test public void presentsACoreScreenReviewAheadOfAVisibleProposal() {
         try (var activity = Robolectric.buildActivity(Activity.class).setup()) {
             Activity host = activity.get();
@@ -556,16 +626,27 @@ public final class AlphaFloatingOverlayControllerTest {
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals("Send to Slack?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
 
+            LinearLayout oldCard = getField(overlay, "screenReviewRow");
+            LinearLayout oldActions = (LinearLayout) oldCard.getChildAt(oldCard.getChildCount() - 1);
+            View oldDecline = oldActions.getChildAt(0);
+            View oldApprove = oldActions.getChildAt(1);
+            assertDecisionTarget(oldDecline);
+            assertDecisionTarget(oldApprove);
+
             overlay.onScreenReview("Press Done?", "Synthetic", screenChoices::add);
             shadowOf(Looper.getMainLooper()).idle();
             assertEquals("Press Done?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
             assertTrue(Boolean.TRUE.equals(getField(overlay, "pendingScreenReviewRequiresCoreVisit")));
             assertTrue(proposalChoices.isEmpty());
 
+            oldApprove.performClick();
+            oldDecline.performClick();
+            assertTrue(screenChoices.isEmpty());
             callInstanceMethod(overlay, "finishScreenReview", from(boolean.class, true));
             assertEquals(List.of(true), screenChoices);
             assertEquals("Send to Slack?", messageText(messages.getChildAt(messages.getChildCount() - 1)));
             assertEquals("slack-1", getField(overlay, "pendingReviewId"));
+            oldApprove.performClick();
             assertTrue(proposalChoices.isEmpty());
 
             callInstanceMethod(overlay, "finishScreenReview", from(boolean.class, false));

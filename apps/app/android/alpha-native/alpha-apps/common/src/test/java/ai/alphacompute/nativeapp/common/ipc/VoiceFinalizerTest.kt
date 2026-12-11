@@ -72,6 +72,32 @@ class VoiceFinalizerTest {
     }
 
     @Test
+    fun onlyAnAttachedRecognizerThatEndedAudioCanWaitForOfflineDecoding() {
+        val main = shadowOf(Looper.getMainLooper())
+        val orphan = Capture { it.onEndOfSpeech() }
+        val early = Capture { it.onEndOfSpeech() }
+        val later = Capture()
+        val stalled = Capture()
+        for (capture in listOf(early, later, stalled)) capture.receive()
+        main.idle()
+        later.listener.onEndOfSpeech()
+        stalled.listener.onEndOfSpeech()
+        main.idleFor(Duration.ofSeconds(7))
+        assertEquals(1, orphan.releases)
+        for (capture in listOf(early, later)) {
+            assertEquals(0, capture.releases)
+            capture.transcript("quiet words")
+            main.idle()
+            assertEquals(listOf("quiet words"), capture.words)
+            assertEquals(1, capture.releases)
+        }
+        stalled.listener.onEndOfSpeech()
+        main.idleFor(Duration.ofSeconds(14))
+        assertEquals(listOf(null), stalled.words)
+        assertEquals(1, stalled.releases)
+    }
+
+    @Test
     fun cancellationTimeoutAndOverlapReleaseTheCorrectRecognizer() {
         val stopped = Capture()
         val request = stopped.receive()

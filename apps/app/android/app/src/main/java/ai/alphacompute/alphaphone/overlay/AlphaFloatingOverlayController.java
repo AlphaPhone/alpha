@@ -65,6 +65,7 @@ import android.view.WindowInsets;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
@@ -692,6 +693,7 @@ public final class AlphaFloatingOverlayController implements
     private ImageButton screenPreviewDismissBtn;
     private AlphaShimmerLabelView voiceStatusView;
     private LinearLayout leaseBar;
+    private LinearLayout leaseActions;
     private TextView leasePromptText;
     private ScrollView messagesScroll;
     private LinearLayout messagesList;
@@ -2836,6 +2838,26 @@ public final class AlphaFloatingOverlayController implements
         }
     }
 
+    private Button decisionButton(Context context, String label, boolean primary) {
+        Button button = new Button(context);
+        button.setText(label);
+        button.setAllCaps(false);
+        button.setGravity(Gravity.CENTER);
+        button.setTextColor(primary ? activePalette.onAlphaBlue() : activePalette.secondary());
+        button.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
+        button.setTypeface(Typeface.DEFAULT_BOLD);
+        button.setBackground(roundedRect(primary ? activePalette.alphaBlue() : activePalette.surface(),
+            primary ? activePalette.alphaBlue() : activePalette.border(), primary ? 0 : dp(1), dp(20)));
+        button.setMinWidth(dp(64));
+        button.setMinHeight(dp(48));
+        button.setMinimumHeight(dp(48));
+        button.setPadding(dp(12), dp(8), dp(12), dp(8));
+        button.setFocusable(true);
+        button.setFocusableInTouchMode(false);
+        button.setFilterTouchesWhenObscured(true);
+        return button;
+    }
+
     private void presentReviewCard(ReviewRequest request) {
         String title = request.title();
         String detail = request.detail();
@@ -2875,6 +2897,7 @@ public final class AlphaFloatingOverlayController implements
 
         TextView titleView = new TextView(ctx);
         titleView.setText(title);
+        titleView.setAccessibilityHeading(true);
         titleView.setTextColor(activePalette.ink());
         titleView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f);
         titleView.setTypeface(Typeface.DEFAULT_BOLD);
@@ -2918,42 +2941,23 @@ public final class AlphaFloatingOverlayController implements
         );
         choicesLp.topMargin = dp(10);
 
-        TextView decline = new TextView(ctx);
-        decline.setText(cancelLabel);
-        decline.setContentDescription(cancelLabel);
-        decline.setTextColor(activePalette.secondary());
-        decline.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        decline.setTypeface(Typeface.DEFAULT_BOLD);
-        decline.setGravity(Gravity.CENTER);
-        decline.setMinHeight(dp(40));
-        decline.setMinWidth(dp(72));
-        decline.setPadding(dp(16), dp(10), dp(16), dp(10));
-        decline.setFocusable(false);
-        decline.setFocusableInTouchMode(false);
-        decline.setBackground(roundedRect(activePalette.surface(), activePalette.border(), dp(1), dp(20)));
-        decline.setOnClickListener(view -> finishScreenReview(false));
-        LinearLayout.LayoutParams declineLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        );
+        var visit = coreAssistVisit;
+        BooleanSupplier current = () -> screenReviewRow == card && presentedReview == request && mode == Mode.SHEET
+            && (!request.requireCoreVisit() || visit == coreAssistVisit) && isRootVisible()
+            && !keyguardHidden && !isSensitiveHidden() && !isDeviceLocked();
+        Button decline = decisionButton(ctx, cancelLabel, false);
+        decline.setOnClickListener(view -> {
+            if (current.getAsBoolean()) finishScreenReview(false);
+        });
+        LinearLayout.LayoutParams declineLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         declineLp.setMarginEnd(dp(8));
         choices.addView(decline, declineLp);
 
-        TextView approve = new TextView(ctx);
-        approve.setText(approveLabel);
-        approve.setContentDescription(approveLabel);
-        approve.setTextColor(activePalette.onAlphaBlue());
-        approve.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        approve.setTypeface(Typeface.DEFAULT_BOLD);
-        approve.setGravity(Gravity.CENTER);
-        approve.setMinHeight(dp(40));
-        approve.setMinWidth(dp(72));
-        approve.setPadding(dp(18), dp(10), dp(18), dp(10));
-        approve.setFocusable(false);
-        approve.setFocusableInTouchMode(false);
-        approve.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(20)));
-        approve.setOnClickListener(view -> finishScreenReview(true));
-        choices.addView(approve);
+        Button approve = decisionButton(ctx, approveLabel, true);
+        approve.setOnClickListener(view -> {
+            if (current.getAsBoolean()) finishScreenReview(true);
+        });
+        choices.addView(approve, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         card.addView(choices, choicesLp);
         screenReviewRow = card;
@@ -3261,15 +3265,39 @@ public final class AlphaFloatingOverlayController implements
 
     @Override public void onLeaseRequested(AlphaOverlayChatClient.LeaseConsent consent, String appLabel) {
         postForInteraction(() -> {
-            if (pendingLease == consent || leaseBar == null || leasePromptText == null
-                || (!isRootVisible() && externalScreenReveal == null)
-                || !consent.sourceCurrent().getAsBoolean()) return;
+            if (pendingLease == consent || approvingLease || leaseBar == null || leaseActions == null || leasePromptText == null
+                || (!isRootVisible() && externalScreenReveal == null) || !consent.sourceCurrent().getAsBoolean()) return;
+            clearLeasePrompt();
             pendingLease = consent;
-            approvingLease = false;
+            Object presentation = sheetPresentation;
             String label = appLabel == null || appLabel.isBlank() ? consent.request().packageName() : appLabel;
-            leasePromptText.setText("Allow Alpha up to 6 steps in " + label + " for 1 minute?");
-            leaseAllowButton.setEnabled(true);
-            leaseDenyButton.setEnabled(true);
+            String detail = "Alpha up to 6 steps in " + label + " for 1 minute";
+            leasePromptText.setText("Allow " + detail + "?");
+            Button deny = decisionButton(leaseBar.getContext(), "Deny", false);
+            Button allow = decisionButton(leaseBar.getContext(), "Allow", true);
+            deny.setContentDescription("Deny Phone Use in " + label);
+            allow.setContentDescription("Allow " + detail);
+            deny.setOnClickListener(view -> {
+                if (pendingLease == consent && !approvingLease) clearLeasePrompt();
+            });
+            allow.setOnClickListener(view -> {
+                if (pendingLease != consent || approvingLease) return;
+                if (!isRootVisible() || !currentLeaseSource(presentation, consent.source()) ||
+                    !consent.sourceCurrent().getAsBoolean()) {
+                    clearLeasePrompt();
+                    return;
+                }
+                approvingLease = true;
+                allow.setEnabled(false);
+                deny.setEnabled(false);
+                chatClient.approveControlLease(consent, () -> pendingLease == consent && currentLeaseSource(presentation, consent.source()));
+            });
+            leaseDenyButton = deny;
+            leaseAllowButton = allow;
+            var denyLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            denyLp.setMarginEnd(dp(8));
+            leaseActions.addView(deny, denyLp);
+            leaseActions.addView(allow, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             leaseBar.setVisibility(View.VISIBLE);
         });
     }
@@ -3297,6 +3325,10 @@ public final class AlphaFloatingOverlayController implements
         pendingLease = null;
         approvingLease = false;
         if (leaseBar != null) leaseBar.setVisibility(View.GONE);
+        if (leasePromptText != null) leasePromptText.setText("");
+        if (leaseActions != null) leaseActions.removeAllViews();
+        leaseDenyButton = null;
+        leaseAllowButton = null;
     }
 
     @Override public void onControlState(boolean active, String packageName, String label, int usedOps, int maxOps) {
@@ -3603,6 +3635,7 @@ public final class AlphaFloatingOverlayController implements
         screenPreviewDismissBtn = null;
         voiceStatusView = null;
         leaseBar = null;
+        leaseActions = null;
         leasePromptText = null;
         messagesScroll = null;
         messagesList = null;
@@ -4494,8 +4527,9 @@ public final class AlphaFloatingOverlayController implements
         sheetSearchBar = searchBar;
 
         LinearLayout lease = new LinearLayout(hostContext);
-        lease.setOrientation(LinearLayout.HORIZONTAL);
-        lease.setGravity(Gravity.CENTER_VERTICAL);
+        lease.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout leaseHeading = new LinearLayout(hostContext);
+        leaseHeading.setGravity(Gravity.CENTER_VERTICAL);
         lease.setPadding(dp(12), dp(10), dp(12), dp(10));
         lease.setBackground(roundedRect(activePalette.subtle(), activePalette.border(), dp(1), dp(18)));
         lease.setVisibility(View.GONE);
@@ -4504,43 +4538,17 @@ public final class AlphaFloatingOverlayController implements
         leaseIcon.setImageTintList(ColorStateList.valueOf(activePalette.accent()));
         LinearLayout.LayoutParams leaseIconLp = new LinearLayout.LayoutParams(dp(18), dp(18));
         leaseIconLp.setMarginEnd(dp(8));
-        lease.addView(leaseIcon, leaseIconLp);
+        leaseHeading.addView(leaseIcon, leaseIconLp);
 
         TextView leaseText = new TextView(hostContext);
         leaseText.setTextColor(activePalette.ink());
         leaseText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        lease.addView(leaseText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView denyBtn = new TextView(hostContext);
-        denyBtn.setText("Deny");
-        denyBtn.setTextColor(activePalette.secondary());
-        denyBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        denyBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        denyBtn.setPadding(dp(10), dp(6), dp(10), dp(6));
-        denyBtn.setOnClickListener(view -> clearLeasePrompt());
-        lease.addView(denyBtn);
-        leaseDenyButton = denyBtn;
-        TextView allowBtn = new TextView(hostContext);
-        allowBtn.setText("Allow");
-        allowBtn.setTextColor(activePalette.onAlphaBlue());
-        allowBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
-        allowBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        allowBtn.setPadding(dp(14), dp(7), dp(14), dp(7));
-        allowBtn.setBackground(roundedRect(activePalette.alphaBlue(), activePalette.alphaBlue(), 0, dp(16)));
-        allowBtn.setOnClickListener(view -> {
-            var consent = pendingLease;
-            Object presentation = sheetPresentation;
-            if (consent == null || approvingLease) return;
-            if (!consent.sourceCurrent().getAsBoolean()) {
-                clearLeasePrompt();
-                return;
-            }
-            approvingLease = true;
-            allowBtn.setEnabled(false);
-            denyBtn.setEnabled(false);
-            chatClient.approveControlLease(consent, () -> pendingLease == consent && currentLeaseSource(presentation, consent.source()));
-        });
-        lease.addView(allowBtn);
-        leaseAllowButton = allowBtn;
+        leaseText.setAccessibilityHeading(true);
+        leaseHeading.addView(leaseText, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        lease.addView(leaseHeading);
+        leaseActions = new LinearLayout(hostContext);
+        leaseActions.setPadding(0, dp(8), 0, 0);
+        lease.addView(leaseActions);
         LinearLayout.LayoutParams leaseLp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT

@@ -43,14 +43,14 @@ class VoiceFinalizer internal constructor(
 
     override fun onEndOfSpeech() {
         ended = true
-        if (sender == null) listener.onEndOfSpeech()
+        sender?.onAudioEnded() ?: listener.onEndOfSpeech()
     }
 
     fun detach(): Ticket {
         check(sender == null)
         val pending = AlphaVoiceContinuation.Sender(release)
         sender = pending
-        if (!ended) runCatching(stop).onFailure { pending.close() }
+        if (ended) pending.onAudioEnded() else runCatching(stop).onFailure { pending.close() }
         return object : Ticket {
             override fun attach(intent: Intent) {
                 intent.putExtra(AlphaVoiceContinuation.EXTRA, pending.transport())

@@ -404,9 +404,11 @@ public class AlphaOverlayEightPolishFixesTest {
 
             TextView cancelBtn = (TextView) findDescendant(messagesList, null, "Cancel");
             assertNotNull(cancelBtn);
-            assertFalse(cancelBtn.isFocusable());
+            assertTrue(cancelBtn instanceof android.widget.Button);
+            assertTrue(cancelBtn.isFocusable());
             assertFalse(cancelBtn.isFocusableInTouchMode());
-            assertTrue(cancelBtn.getMinHeight() >= 40);
+            assertTrue(cancelBtn.getFilterTouchesWhenObscured());
+            assertTrue(cancelBtn.getMinHeight() >= Math.round(48f * root.getResources().getDisplayMetrics().density));
             assertTrue(cancelBtn.performClick());
             settleMainLooper();
             assertEquals(Boolean.FALSE, decision.get());
