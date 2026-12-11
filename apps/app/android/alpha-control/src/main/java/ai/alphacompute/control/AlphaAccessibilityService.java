@@ -1466,15 +1466,27 @@ public final class AlphaAccessibilityService extends AccessibilityService {
     }
 
     public static boolean isBottomInteractiveBounds(Rect bounds, int screenHeight, float density) {
-        if (bounds == null || bounds.isEmpty() || screenHeight <= 0) return false;
+        if (bounds == null) return false;
+        return isBottomInteractiveBounds(bounds.left, bounds.top, bounds.right, bounds.bottom, screenHeight, density);
+    }
+
+    static boolean isBottomInteractiveBounds(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        int screenHeight,
+        float density
+    ) {
+        int width = right - left;
+        int height = bottom - top;
+        if (width <= 0 || height <= 0 || screenHeight <= 0) return false;
         float d = Float.isFinite(density) && density > 0f ? density : 1f;
         int bottomZoneTop = screenHeight - Math.round(136f * d);
         int maxControlHeight = Math.max(Math.round(112f * d), screenHeight / 3);
-        return bounds.bottom > bottomZoneTop
-            && bounds.top < screenHeight
-            && bounds.height() > 0
-            && bounds.height() < maxControlHeight
-            && bounds.width() > 0;
+        return bottom > bottomZoneTop
+            && top < screenHeight
+            && height < maxControlHeight;
     }
 
     private static boolean isLauncherPackageName(String packageName) {
@@ -1621,8 +1633,85 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    interface BottomControlNode {
+        boolean isVisibleToUser();
+        boolean isScrollable();
+        boolean isClickable();
+        boolean isEditable();
+        boolean isCheckable();
+        boolean isSelected();
+        void fillBoundsInScreen(int[] outLtrb);
+        int getChildCount();
+        BottomControlNode getChild(int index);
+    }
+
+    private static final class AccessibilityBottomControlNode implements BottomControlNode {
+        private final AccessibilityNodeInfo delegate;
+        private final Rect scratchBounds = new Rect();
+
+        AccessibilityBottomControlNode(AccessibilityNodeInfo delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override public boolean isVisibleToUser() {
+            return delegate.isVisibleToUser();
+        }
+
+        @Override public boolean isScrollable() {
+            return delegate.isScrollable();
+        }
+
+        @Override public boolean isClickable() {
+            return delegate.isClickable();
+        }
+
+        @Override public boolean isEditable() {
+            return delegate.isEditable();
+        }
+
+        @Override public boolean isCheckable() {
+            return delegate.isCheckable();
+        }
+
+        @Override public boolean isSelected() {
+            return delegate.isSelected();
+        }
+
+        @Override public void fillBoundsInScreen(int[] outLtrb) {
+            delegate.getBoundsInScreen(scratchBounds);
+            outLtrb[0] = scratchBounds.left;
+            outLtrb[1] = scratchBounds.top;
+            outLtrb[2] = scratchBounds.right;
+            outLtrb[3] = scratchBounds.bottom;
+        }
+
+        @Override public int getChildCount() {
+            return delegate.getChildCount();
+        }
+
+        @Override public BottomControlNode getChild(int index) {
+            AccessibilityNodeInfo child = delegate.getChild(index);
+            return child == null ? null : new AccessibilityBottomControlNode(child);
+        }
+    }
+
     private static boolean hasBottomInteractiveControls(
         AccessibilityNodeInfo primaryRoot,
+        String pkg,
+        int screenHeight,
+        float density
+    ) {
+        if (primaryRoot == null) return false;
+        return hasBottomInteractiveControls(
+            new AccessibilityBottomControlNode(primaryRoot),
+            pkg,
+            screenHeight,
+            density
+        );
+    }
+
+    static boolean hasBottomInteractiveControls(
+        BottomControlNode primaryRoot,
         String pkg,
         int screenHeight,
         float density
@@ -1630,27 +1719,36 @@ public final class AlphaAccessibilityService extends AccessibilityService {
         if (primaryRoot == null || isLauncherPackageName(pkg) || isBrowserPackageName(pkg)) {
             return false;
         }
-        List<AccessibilityNodeInfo> stack = new ArrayList<>();
+        List<BottomControlNode> stack = new ArrayList<>();
+        List<Boolean> insideScrollableStack = new ArrayList<>();
         stack.add(primaryRoot);
+        insideScrollableStack.add(Boolean.FALSE);
         int visited = 0;
         int maxVisited = 120;
-        Rect bounds = new Rect();
+        int[] ltrb = new int[4];
         while (!stack.isEmpty() && visited < maxVisited) {
-            AccessibilityNodeInfo current = stack.remove(stack.size() - 1);
+            int top = stack.size() - 1;
+            BottomControlNode current = stack.remove(top);
+            boolean insideScrollable = insideScrollableStack.remove(top);
             if (current == null) continue;
             visited++;
+            if (insideScrollable || current.isScrollable()) {
+                continue;
+            }
             if (current.isVisibleToUser()
-                && !current.isScrollable()
                 && (current.isClickable() || current.isEditable() || current.isCheckable() || current.isSelected())) {
-                current.getBoundsInScreen(bounds);
-                if (isBottomInteractiveBounds(bounds, screenHeight, density)) {
+                current.fillBoundsInScreen(ltrb);
+                if (isBottomInteractiveBounds(ltrb[0], ltrb[1], ltrb[2], ltrb[3], screenHeight, density)) {
                     return true;
                 }
             }
             int childCount = current.getChildCount();
             for (int c = childCount - 1; c >= 0; c--) {
-                AccessibilityNodeInfo child = current.getChild(c);
-                if (child != null) stack.add(child);
+                BottomControlNode child = current.getChild(c);
+                if (child != null) {
+                    stack.add(child);
+                    insideScrollableStack.add(Boolean.FALSE);
+                }
             }
         }
         return false;
