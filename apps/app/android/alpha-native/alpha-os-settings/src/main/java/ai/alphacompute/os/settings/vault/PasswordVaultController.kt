@@ -339,7 +339,7 @@ class PasswordVaultController(
     private val vaultSessionEpoch = AtomicLong(0L)
     private val vaultMutex = Mutex()
     private var refreshJob: Job? = null
-    private var vaultIoJob: Job? = null
+    private var unlockJob: Job? = null
 
     private fun beginLoading() {
         if (activeLoadingOps.incrementAndGet() > 0) {
@@ -361,7 +361,7 @@ class PasswordVaultController(
 
     fun close() {
         refreshJob?.cancel()
-        vaultIoJob?.cancel()
+        unlockJob?.cancel()
         lockVault()
         scope.cancel()
     }
@@ -410,9 +410,9 @@ class PasswordVaultController(
 
     fun onUnlockAuthenticated() {
         val startedEpoch = vaultSessionEpoch.get()
-        vaultIoJob?.cancel()
+        unlockJob?.cancel()
         beginLoading()
-        vaultIoJob = scope.launch {
+        unlockJob = scope.launch {
             try {
                 val (records, hasVault) = vaultMutex.withLock {
                     withContext(ioDispatcher) {
@@ -460,8 +460,8 @@ class PasswordVaultController(
 
     fun lockVault() {
         vaultSessionEpoch.incrementAndGet()
-        vaultIoJob?.cancel()
-        vaultIoJob = null
+        unlockJob?.cancel()
+        unlockJob = null
         AlphaAutofillSession.lock()
         _state.update {
             it.copy(
@@ -596,10 +596,9 @@ class PasswordVaultController(
             _state.update { it.copy(errorMessage = "Enter or generate a password.") }
             return
         }
-        if (vaultIoJob?.isActive == true) return
         val startedEpoch = vaultSessionEpoch.get()
         beginLoading()
-        vaultIoJob = scope.launch {
+        scope.launch {
             try {
                 val updated = vaultMutex.withLock {
                     withContext(ioDispatcher) {
@@ -639,10 +638,9 @@ class PasswordVaultController(
             _state.update { it.copy(errorMessage = "Vault is locked.") }
             return
         }
-        if (vaultIoJob?.isActive == true) return
         val startedEpoch = vaultSessionEpoch.get()
         beginLoading()
-        vaultIoJob = scope.launch {
+        scope.launch {
             try {
                 val updated = vaultMutex.withLock {
                     withContext(ioDispatcher) {

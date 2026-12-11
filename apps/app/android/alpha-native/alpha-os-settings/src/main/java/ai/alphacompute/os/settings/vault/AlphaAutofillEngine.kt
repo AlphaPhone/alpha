@@ -692,6 +692,7 @@ object AlphaAutofillEngine {
             return AutofillSaveDecision.Skip
         }
         val canonicalWebsite = when {
+            targetWebHost != null && form.webScheme?.trim().equals("http", ignoreCase = true) -> "http://$targetWebHost"
             targetWebHost != null -> targetWebHost
             targetPkg.isNotEmpty() -> "$ANDROID_APP_SCHEME$targetPkg"
             else -> return AutofillSaveDecision.Skip

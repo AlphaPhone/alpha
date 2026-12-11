@@ -477,6 +477,30 @@ class AlphaAutofillEngineTest {
             AlphaAutofillEngine.matchCredentials(httpRouterForm, records).map { it.record.id },
         )
 
+        val savedHttpDecision = AlphaAutofillEngine.buildSaveDraft(
+            httpRouterForm.copy(webDomain = "printer.local", usernameValue = "admin", passwordValue = "pw4"),
+            records,
+        )
+        assertTrue(savedHttpDecision is AutofillSaveDecision.Upsert)
+        val savedHttpDraft = (savedHttpDecision as AutofillSaveDecision.Upsert).draft
+        assertEquals("http://printer.local", savedHttpDraft.website)
+        val savedHttpRecord = VaultCredentialRecord(
+            id = "http-saved",
+            label = savedHttpDraft.label,
+            username = savedHttpDraft.username,
+            password = savedHttpDraft.password,
+            website = savedHttpDraft.website,
+            createdAtMs = 400L,
+            updatedAtMs = 400L,
+        )
+        assertEquals(
+            listOf("http-saved"),
+            AlphaAutofillEngine.matchCredentials(
+                httpRouterForm.copy(webDomain = "printer.local"),
+                records + savedHttpRecord,
+            ).map { it.record.id },
+        )
+
         val parsedHttpFromDomain = AlphaAutofillEngine.parseForm(
             packageName = "ai.alphacompute.native.browser",
             nodes = listOf(
