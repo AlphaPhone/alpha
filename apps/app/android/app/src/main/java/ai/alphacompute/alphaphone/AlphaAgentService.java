@@ -189,7 +189,7 @@ public final class AlphaAgentService extends AgentService {
 
   public static Session servingSession(Context context) {
     long epoch = AgentService.channel().policy().servingEpoch();
-    if (epoch <= 0L || !isForegroundUser(context)) return null;
+    if (epoch <= 0L || !isUnlockedForegroundUser(context)) return null;
     var local = AlphaLocalAgentRunner.shared(context);
     var owner = local.isActive() ? local.servingOwner(epoch) : AlphaAgentCredentials.cloudOwner(epoch);
     if (owner == null || owner.equals(stoppedOwner) || !owner.equals(AlphaAgentCredentials.owner(context))
@@ -200,16 +200,13 @@ public final class AlphaAgentService extends AgentService {
   public static JSONObject suiteStatus(Context context) {
     JSONObject result = status(context);
     result.remove("alertOwnerScope");
-    if (isForegroundUser(context)) {
-      UserManager users = context.getSystemService(UserManager.class);
-      if (users != null && users.isUserUnlocked()) {
-        var owner = AlphaAgentCredentials.owner(context);
-        if (owner != null) {
-          try {
-            result.put("alertOwnerScope", owner.scope());
-          } catch (JSONException impossible) {
-            throw new IllegalStateException(impossible);
-          }
+    if (isUnlockedForegroundUser(context)) {
+      var owner = AlphaAgentCredentials.owner(context);
+      if (owner != null) {
+        try {
+          result.put("alertOwnerScope", owner.scope());
+        } catch (JSONException impossible) {
+          throw new IllegalStateException(impossible);
         }
       }
     }
@@ -247,15 +244,14 @@ public final class AlphaAgentService extends AgentService {
   }
 
   /**
-   * True when this process belongs to the active foreground Android user. Secondary background
-   * users must not keep a duplicate resident Node and speech runtime pinned in RAM on 8 GB devices.
+   * A resident requires unlocked credential storage and, on Android 12+, the foreground user.
    */
-  public static boolean isForegroundUser(Context context) {
+  public static boolean isUnlockedForegroundUser(Context context) {
     if (context == null) return false;
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true;
     try {
       UserManager users = context.getSystemService(UserManager.class);
-      return users != null && users.isUserForeground();
+      return users != null && users.isUserUnlocked()
+          && (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || users.isUserForeground());
     } catch (RuntimeException unavailable) {
       return false;
     }
@@ -299,7 +295,7 @@ public final class AlphaAgentService extends AgentService {
 
   private static void startConfigured(Context context, boolean restart) {
     Context appContext = context.getApplicationContext();
-    if (!isForegroundUser(appContext)) {
+    if (!isUnlockedForegroundUser(appContext)) {
       stopAgent(appContext);
       return;
     }
@@ -360,7 +356,7 @@ public final class AlphaAgentService extends AgentService {
       AlphaLocalAgentRunner.shared(this).stop();
       return super.onStartCommand(intent, flags, startId);
     }
-    if (!isForegroundUser(this) || held(this)) {
+    if (!isUnlockedForegroundUser(this) || held(this)) {
       teardownLocalRuntime(this);
       return super.onStartCommand(new Intent(this, AlphaAgentService.class).setAction(ACTION_STOP), flags, startId);
     }
@@ -373,7 +369,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   @Override protected void configureLaunch(Map<String, String> variables) throws LaunchRefused {
-    if (!isForegroundUser(this)) {
+    if (!isUnlockedForegroundUser(this)) {
       throw new LaunchRefused("Resident agent runs only for the foreground user");
     }
     if (held(this)) throw new LaunchRefused("Resident agent was stopped by its owner");
@@ -401,7 +397,7 @@ public final class AlphaAgentService extends AgentService {
 
   static void injectResidentBridges(Context app, Map<String, String> variables, AlphaAgentCredentials.Owner owner,
                                     BooleanSupplier currentLaunch) {
-    BooleanSupplier current = () -> currentLaunch.getAsBoolean() && !owner.equals(stoppedOwner) && isForegroundUser(app)
+    BooleanSupplier current = () -> currentLaunch.getAsBoolean() && !owner.equals(stoppedOwner) && isUnlockedForegroundUser(app)
       && owner.equals(AlphaAgentCredentials.owner(app));
     AlphaSignalBridge.injectEnvironment(app, variables, owner.scope(), current);
     AlphaContactsBridge.injectEnvironment(app, variables, current);
@@ -556,7 +552,7 @@ public final class AlphaAgentService extends AgentService {
         } catch (Exception ignored) {
         }
       }
-      if (!isForegroundUser(appContext)) {
+      if (!isUnlockedForegroundUser(appContext)) {
         cancelPendingStartModeSyncLocked();
         stopAgent(appContext);
         return;
@@ -637,7 +633,7 @@ public final class AlphaAgentService extends AgentService {
   }
 
   private static void applyCloudCredentialNotice(Context appContext, boolean announced) {
-    if (!isForegroundUser(appContext)) {
+    if (!isUnlockedForegroundUser(appContext)) {
       stopAgent(appContext);
       return;
     }

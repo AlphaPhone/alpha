@@ -514,6 +514,16 @@ public final class AlphaAgentServiceLocalHandoffTest {
                 JSONObject result = AlphaAgentService.suiteStatus(app);
                 assertEquals(epoch, result.getLong("epoch"));
                 assertEquals(owner.scope(), result.getString("ownerScope"));
+                var users = Shadows.shadowOf(app.getSystemService(UserManager.class));
+                users.setUserUnlocked(false);
+                try {
+                    assertEquals(null, AlphaAgentService.servingSession(app));
+                    var unavailable = AlphaAgentService.suiteStatus(app);
+                    assertFalse(unavailable.has("ownerScope"));
+                    assertFalse(unavailable.has("alertOwnerScope"));
+                } finally {
+                    users.setUserUnlocked(true);
+                }
                 setUserForeground(false);
                 assertFalse(AlphaAgentService.suiteStatus(app).has("ownerScope"));
                 setUserForeground(true);
@@ -876,10 +886,10 @@ public final class AlphaAgentServiceLocalHandoffTest {
     @Config(shadows = UnavailableVoiceBundle.class, instrumentedPackages = "ai.eliza.voice")
     public void nonForegroundSecondaryUserRefusesResidentAgentAutostart() {
         assertTrue(AlphaPreferencesProvider.writeForCore(app, AlphaIpcContract.KEY_LLM_MODE, "local"));
-        assertTrue(AlphaAgentService.isForegroundUser(app));
+        assertTrue(AlphaAgentService.isUnlockedForegroundUser(app));
 
         setUserForeground(false);
-        assertFalse(AlphaAgentService.isForegroundUser(app));
+        assertFalse(AlphaAgentService.isUnlockedForegroundUser(app));
 
         AlphaLocalAgentRunner runner = AlphaLocalAgentRunner.shared(app);
         AlphaAgentService.startAgent(app);
@@ -910,7 +920,7 @@ public final class AlphaAgentServiceLocalHandoffTest {
         controller.destroy();
 
         setUserForeground(true);
-        assertTrue(AlphaAgentService.isForegroundUser(app));
+        assertTrue(AlphaAgentService.isUnlockedForegroundUser(app));
         AlphaAgentService.startAgent(app);
         assertTrue(runner.isActive());
         AlphaAgentService.stopAgent(app);

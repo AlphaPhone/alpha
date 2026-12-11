@@ -458,7 +458,7 @@ public final class AlphaLocalAgentRunner {
 
     try {
       var owner = activeOwner;
-      if (owner == null || !owner.equals(AlphaAgentCredentials.owner(appContext)) || !AlphaAgentService.isForegroundUser(appContext)) {
+      if (owner == null || !owner.equals(AlphaAgentCredentials.owner(appContext)) || !AlphaAgentService.isUnlockedForegroundUser(appContext)) {
         failLocked(epoch, "owner", "Resident owner unavailable");
         return;
       }
@@ -509,7 +509,7 @@ public final class AlphaLocalAgentRunner {
       builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
 
       if (status.epoch() != epoch) return;
-      if (!owner.equals(AlphaAgentCredentials.owner(appContext)) || !AlphaAgentService.isForegroundUser(appContext)) {
+      if (!owner.equals(AlphaAgentCredentials.owner(appContext)) || !AlphaAgentService.isUnlockedForegroundUser(appContext)) {
         failLocked(epoch, "owner", "Resident owner changed before launch");
         return;
       }

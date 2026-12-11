@@ -21,7 +21,6 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.UserManager;
 import androidx.core.content.ContextCompat;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -148,8 +147,7 @@ public final class AlphaApplication extends Application {
      refresh.run();
     } else if (Intent.ACTION_USER_FOREGROUND.equals(intent.getAction())) {
      refresh.run();
-     UserManager users = context.getSystemService(UserManager.class);
-     if (users != null && users.isUserUnlocked() && AlphaAgentService.isForegroundUser(context))
+     if (AlphaAgentService.isUnlockedForegroundUser(context))
       AlphaBootReceiver.bootstrapHeadlessCore(context, intent.getAction());
     }
    }
