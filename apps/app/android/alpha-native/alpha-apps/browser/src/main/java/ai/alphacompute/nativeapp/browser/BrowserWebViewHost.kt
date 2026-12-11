@@ -8,6 +8,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.net.Uri
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -33,6 +34,15 @@ data class ExtractedPagePayload(
     val truncated: Boolean,
     val sensitiveWithheld: Boolean,
 )
+
+object BrowserAutofillPolicy {
+    fun importantForAutofill(isPrivate: Boolean): Int =
+        if (isPrivate) {
+            View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+        } else {
+            View.IMPORTANT_FOR_AUTOFILL_AUTO
+        }
+}
 
 object BrowserPageExtractionCodec {
     const val HYDRATION_RETRY_DELAY_MS: Long = 450L
@@ -362,6 +372,7 @@ class BrowserWebViewPool(
                 }
             }
             setBackgroundColor(Color.BLACK)
+            importantForAutofill = BrowserAutofillPolicy.importantForAutofill(tab.isPrivate)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = !tab.isPrivate
