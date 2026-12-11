@@ -168,6 +168,13 @@ final class AlphaNativeScreen {
     private static final Control WALLET_CRYPTO = new Control("button", "Crypto");
     private static final Control WALLET_PASSES = new Control("button", "Passes & Cards");
     private static final Control WALLET_RECEIVE = new Control("button", "Receive");
+    private static final ComponentName NATIVE_PHOTOS = new ComponentName("ai.alphacompute.native.photos",
+        "ai.alphacompute.nativeapp.photos.PhotosActivity");
+    private static final Set<Control> PHOTOS_SEARCH = Set.of(new Control("field", "Search photos and albums"), CLEAR_SEARCH,
+        new Control("button", "Photos tools"));
+    private static final Set<Control> PHOTOS_TABS = withButtons(PHOTOS_SEARCH, "Library", "Albums", "Videos");
+    private static final Pattern PHOTOS_ALBUM_POSITION = Pattern.compile("Open album in position (?:[1-9]|[1-5][0-9]|60)");
+    private static final Pattern PHOTOS_ITEM_POSITION = Pattern.compile("Open item in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern NATIVE_CONVERSATION_POSITION = Pattern.compile("Open conversation in position (?:[1-9]|[1-5][0-9]|60)");
     private static final Pattern CHECKLIST_FIELD = Pattern.compile("Checklist item [1-9][0-9]{0,8}");
     private static final Pattern CHECKLIST_TOGGLE = Pattern.compile("(?:Check|Uncheck) item [1-9][0-9]{0,8}");
@@ -384,6 +391,13 @@ final class AlphaNativeScreen {
             "files-info", withButtons(Set.of(), "Close", "Preview", "Rename", "Delete"))),
         new App(NATIVE_WALLET, "Wallet", Map.of(
             WALLET_SECTIONS, Set.of(WALLET_CRYPTO, WALLET_PASSES, WALLET_RECEIVE))),
+        new App(NATIVE_PHOTOS, "Photos", Map.of(
+            "photos-all", PHOTOS_TABS, "photos-videos", PHOTOS_TABS, "photos-albums", PHOTOS_TABS,
+            "photos-album", withButtons(PHOTOS_SEARCH, "Back to albums"),
+            "photos-tools", withButtons(Set.of(), "Search", "Hide search"),
+            "photos-viewer", withButtons(Set.of(), "Close photo", "Previous photo", "Next photo", "Photo info", "Info",
+                "Play", "Pause", "Mute", "Unmute"),
+            "photos-info", Set.of(new Control("button", "Close info")))),
         new App(new ComponentName("ai.alphacompute.os.settings", "ai.alphacompute.os.settings.AlphaSettingsHubActivity"),
             "Settings", Map.of(
                 NativeSettingsScreen.HUB_LAYER, Set.of(new Control("button", NativeSettingsScreen.RESIDENT_AGENT),
@@ -449,6 +463,13 @@ final class AlphaNativeScreen {
 
     private static boolean opensNativeRow(App app, String layer, Control control) {
         if (control == null || !"button".equals(control.role())) return false;
+        if (NATIVE_PHOTOS.equals(app.activity())) {
+            return switch (layer) {
+                case "photos-albums" -> PHOTOS_ALBUM_POSITION.matcher(control.label()).matches();
+                case "photos-all", "photos-album", "photos-videos" -> PHOTOS_ITEM_POSITION.matcher(control.label()).matches();
+                default -> false;
+            };
+        }
         if (NATIVE_MAPS.equals(app.activity())) {
             return MAPS_RESULTS.equals(layer) && MAPS_RESULT_POSITION.matcher(control.label()).matches();
         }
@@ -463,6 +484,10 @@ final class AlphaNativeScreen {
         }
         if (NATIVE_FILES.equals(app.activity())) {
             return Set.of("Scan document", "New folder", "Rename", "Delete").contains(control.label());
+        }
+        if (NATIVE_PHOTOS.equals(app.activity())) {
+            return PHOTOS_ITEM_POSITION.matcher(control.label()).matches()
+                || ("photos-viewer".equals(layer) && Set.of("Previous photo", "Next photo", "Play", "Unmute").contains(control.label()));
         }
         if (NATIVE_TELEGRAM.equals(app.activity())) {
             return TELEGRAM_CONVERSATION.equals(layer) && (TELEGRAM_BACK.equals(control) || TELEGRAM_MESSAGE.equals(control));
@@ -634,6 +659,13 @@ final class AlphaNativeScreen {
                 case "files-preview-actions" -> "File actions";
                 case "files-info" -> "File details";
                 case WALLET_SECTIONS -> "Wallet sections";
+                case "photos-all" -> "Photo library";
+                case "photos-videos" -> "Videos";
+                case "photos-albums" -> "Albums";
+                case "photos-album" -> "Album";
+                case "photos-tools" -> "Photos tools";
+                case "photos-viewer" -> "Photo viewer";
+                case "photos-info" -> "Photo info";
                 case CONTACTS_LIST, CONTACTS_FAVORITES -> "Contacts";
                 case "contacts-detail" -> "Contact details";
                 case CONTACTS_NEW -> "New contact";
@@ -696,7 +728,8 @@ final class AlphaNativeScreen {
         private static String consequence(App app, String layer, Control control) {
             String owner = app.activity().getPackageName();
             if (requiresNativeReview(app, layer, control)) {
-                return NATIVE_CAMERA.equals(app.activity()) || (NATIVE_FILES.equals(app.activity()) && "Scan document".equals(control.label()))
+                return NATIVE_CAMERA.equals(app.activity()) || NATIVE_PHOTOS.equals(app.activity())
+                    || (NATIVE_FILES.equals(app.activity()) && "Scan document".equals(control.label()))
                     ? "outward" : "destructive";
             }
             if (!NATIVE_NOTES.equals(owner)) return null;
@@ -820,6 +853,9 @@ final class AlphaNativeScreen {
                 }
                 if ("files".equals(app) && Set.of("files-tools", "files-info", "files-preview-actions").contains(layer)) {
                     return "Files\n\nThis opens the “" + control.label() + "” dialog. Only you can confirm the change.";
+                }
+                if ("photos".equals(app) && layer.startsWith("photos-")) {
+                    return "Photos\n\nThis can play the selected video with sound.";
                 }
                 if ("telegram".equals(app) && TELEGRAM_CONVERSATION.equals(layer) && TELEGRAM_BACK.equals(control)) {
                     return "Telegram\n\nGoing back can discard the current unsent message.";

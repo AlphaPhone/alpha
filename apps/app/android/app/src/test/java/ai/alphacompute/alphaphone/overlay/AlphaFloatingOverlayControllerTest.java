@@ -493,6 +493,22 @@ public final class AlphaFloatingOverlayControllerTest {
         assertNull(AlphaNativeScreen.Offer.parse(wallet, List.of(nativeAction("wallet", "wallet-sections", "button", "Send")), 2));
     }
 
+    @Test public void scopesPrivateAlbumsAndPlaybackToTheVisiblePhotosLayer() throws Exception {
+        var photos = new ComponentName("ai.alphacompute.native.photos", "ai.alphacompute.nativeapp.photos.PhotosActivity");
+        var album = nativeAction("photos", "photos-albums", "button", "Open album in position 1");
+        assertNotNull(AlphaNativeScreen.Offer.parse(photos, List.of(album), 1));
+        var item = nativeAction("photos", "photos-album", "button", "Open item in position 3");
+        var opened = AlphaNativeScreen.Offer.parse(photos, List.of(item), 2);
+        assertNotNull(opened);
+        JSONObject metadata = callStaticMethod(AlphaNativeScreen.class, "metadata", from(AlphaNativeScreen.Offer.class, opened));
+        assertEquals("outward", metadata.getJSONObject("screen").getJSONArray("controls").getJSONObject(0).getString("consequence"));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-albums", "button", "Open item in position 3")), 2));
+        item.getExtras().putString("uri", "private");
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(item), 3));
+        assertNotNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-info", "button", "Close info")), 4));
+        assertNull(AlphaNativeScreen.Offer.parse(photos, List.of(nativeAction("photos", "photos-viewer", "button", "Share")), 5));
+    }
+
     private static DirectAction nativeAction(String view, String layer, String role, String label) {
         Bundle extras = new Bundle();
         extras.putString("protocol", "ai.alphacompute.screen.v1");
