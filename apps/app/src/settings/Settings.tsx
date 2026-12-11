@@ -368,7 +368,7 @@ function General({ runtime, alpha, common }: PageProps) {
         <ListRow
           title={updateAction === "EnableSystemUpdates" ? "Enable system updates" : "System update"}
           leading={<Smartphone aria-hidden />}
-          trailing={startingSystemUpdate ? <Spinner size="sm" label="Opening" /> : <ExternalLink role="img" aria-label="Opens in Android settings" className="size-4" />}
+          trailing={startingSystemUpdate ? <Spinner size="sm" label="Opening" /> : <ExternalLink role="img" aria-label={updateAction === "EnableSystemUpdates" ? "Opens Android's installer" : "Opens in Android settings"} className="size-4" />}
           onClick={() => { if (android.can(systemUpdate)) void android.send(systemUpdate); }}
           disabled={androidBusy || !android.can(systemUpdate)}
         />
