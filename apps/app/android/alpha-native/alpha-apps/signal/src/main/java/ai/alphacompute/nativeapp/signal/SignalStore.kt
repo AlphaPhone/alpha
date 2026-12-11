@@ -490,6 +490,7 @@ class SignalStore(
             it.copy(
                 replyingToMessage = message,
                 editingMessage = null,
+                pendingAttachments = emptyList(),
                 errorBanner = null,
             )
         }
@@ -533,6 +534,10 @@ class SignalStore(
     }
 
     fun addPendingAttachment(attachment: PendingSignalAttachment): Boolean {
+        if (_uiState.value.replyingToMessage != null) {
+            _uiState.update { it.copy(errorBanner = "Attachments cannot be sent with a Signal reply.") }
+            return false
+        }
         val current = _uiState.value.pendingAttachments
         if (current.size >= MAX_PENDING_ATTACHMENTS) {
             _uiState.update { it.copy(errorBanner = "Up to $MAX_PENDING_ATTACHMENTS attachments can be sent at once.") }
@@ -644,7 +649,7 @@ class SignalStore(
         if ((text.isEmpty() && attachments.isEmpty()) || state.sendingMessage) return false
         val replyTarget = state.replyingToMessage
         val replyId = replyTarget?.numericId
-        if (replyTarget != null && attachments.isEmpty() && replyId == null) {
+        if (replyTarget != null && replyId == null) {
             _uiState.update { it.copy(errorBanner = "Cannot reply to this message on the current Signal bridge.") }
             return false
         }
@@ -776,37 +781,33 @@ class SignalStore(
         }
         val cleanEmoji = emoji.trim()
         if (cleanEmoji.isEmpty()) return false
-        return try {
-            when (val res = api.reactToMessage(chatId, numericId, cleanEmoji)) {
-                is SignalApiResult.Ok -> {
-                    val updatedMsg = res.value
-                    if (updatedMsg != null) {
-                        _uiState.update { current ->
-                            current.copy(
-                                messages = current.messages.map { if (it.id == updatedMsg.id) updatedMsg else it },
-                                errorBanner = null,
-                            )
-                        }
-                    } else {
-                        loadHistory(chatId)
+        return when (val res = api.reactToMessage(chatId, numericId, cleanEmoji)) {
+            is SignalApiResult.Ok -> {
+                val updatedMsg = res.value
+                if (updatedMsg != null) {
+                    _uiState.update { current ->
+                        current.copy(
+                            messages = current.messages.map { if (it.id == updatedMsg.id) updatedMsg else it },
+                            errorBanner = null,
+                        )
                     }
-                    true
+                } else {
+                    loadHistory(chatId)
                 }
-                is SignalApiResult.Error -> {
-                    _uiState.update { it.copy(errorBanner = res.message) }
-                    false
-                }
-                is SignalApiResult.Unreachable -> {
-                    _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
-                    false
-                }
-                SignalApiResult.NotOffered -> {
-                    _uiState.update { it.copy(notOffered = true) }
-                    false
-                }
+                true
             }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
+            is SignalApiResult.Error -> {
+                _uiState.update { it.copy(errorBanner = res.message) }
+                false
+            }
+            is SignalApiResult.Unreachable -> {
+                _uiState.update { it.copy(unreachable = true, errorBanner = res.message) }
+                false
+            }
+            SignalApiResult.NotOffered -> {
+                _uiState.update { it.copy(notOffered = true) }
+                false
+            }
         }
     }
 

@@ -901,7 +901,7 @@ private fun SignalConversationScreen(
                         onRemove = onRemovePendingAttachment,
                     )
                 }
-                if (uiState.editingMessage == null) {
+                if (uiState.editingMessage == null && uiState.replyingToMessage == null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1318,10 +1318,10 @@ private fun SignalMessageBubble(
                         }
                     }
                 }
-                val body = if (message.deletedForEveryone) {
-                    "You deleted this message."
-                } else {
-                    message.text.ifBlank { message.previewLabel }
+                val body = when {
+                    message.deletedForEveryone && message.isOutbound -> "You deleted this message."
+                    message.deletedForEveryone -> "This message was deleted."
+                    else -> message.text.ifBlank { message.previewLabel }
                 }
                 if (body.isNotBlank()) {
                     Text(
