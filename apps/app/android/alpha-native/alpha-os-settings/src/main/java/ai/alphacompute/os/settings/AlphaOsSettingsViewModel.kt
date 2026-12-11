@@ -17,7 +17,6 @@ import ai.alphacompute.os.settings.byok.ProviderKeysController
 import ai.alphacompute.os.settings.byok.ProviderKeysUiState
 import ai.alphacompute.os.settings.notifications.BridgeCrossAppNotificationsAdapter
 import ai.alphacompute.os.settings.notifications.CrossAppNotificationsController
-import ai.alphacompute.os.settings.notifications.CrossAppNotificationsUiState
 import ai.alphacompute.os.settings.oobe.AlphaOobeContract
 import ai.alphacompute.os.settings.oobe.AndroidOobePreferences
 import ai.alphacompute.os.settings.oobe.AndroidOobeSystemAdapter
@@ -142,7 +141,7 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
         onSelectLocalAiMode = { mode -> client.setLocalAiMode(mode) },
         onByokConfiguredChanged = { configured -> oobeController.syncDeviceConfigured(configured) },
     )
-    private val crossAppNotificationsController = CrossAppNotificationsController(
+    internal val crossAppNotificationsController = CrossAppNotificationsController(
         adapter = BridgeCrossAppNotificationsAdapter(appContext, platformBridge),
     )
     private val _seeScreenEnabled = MutableStateFlow(
@@ -158,7 +157,6 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     val updatesState: StateFlow<SystemUpdatesUiState> = updatesController.state
     val vaultState: StateFlow<PasswordVaultUiState> = vaultController.state
     val providerKeysState: StateFlow<ProviderKeysUiState> = providerKeysController.state
-    val crossAppNotificationsState: StateFlow<CrossAppNotificationsUiState> = crossAppNotificationsController.state
     val oobeState: StateFlow<OobeUiState> = oobeController.state
     val seeScreenEnabled: StateFlow<Boolean> = _seeScreenEnabled.asStateFlow()
     val askBeforeActingEnabled: StateFlow<Boolean> = _askBeforeActingEnabled.asStateFlow()
@@ -248,22 +246,6 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
     fun setAppNotificationSummarize(packageName: String, enabled: Boolean) =
         client.setAppNotificationSummarize(packageName, enabled)
 
-    fun refreshCrossAppNotifications() = crossAppNotificationsController.refresh()
-
-    fun setCrossAppCollectionEnabled(enabled: Boolean) =
-        crossAppNotificationsController.setCollectionEnabled(enabled)
-
-    fun setCrossAppHistoryEnabled(enabled: Boolean) =
-        crossAppNotificationsController.setHistoryEnabled(enabled)
-
-    fun resumeCrossAppCollection() = crossAppNotificationsController.resumeCollection()
-
-    fun clearCrossAppNotificationHistory() = crossAppNotificationsController.clearHistory()
-
-    fun openNotificationAccessSettings() {
-        crossAppNotificationsController.openNotificationAccessSettings()
-    }
-
     fun startSandboxedPlayInstall() = client.startSandboxedPlayInstall()
 
     fun uninstallSandboxedPlay() = client.uninstallSandboxedPlay()
@@ -339,7 +321,6 @@ class AlphaOsSettingsViewModel(application: Application) : AndroidViewModel(appl
             _askBeforeActingEnabled.value = AlphaAskFirstChoice.resolve(choicesStore)
         }
         accountController.onActivityResumed()
-        crossAppNotificationsController.refresh()
     }
 
     fun reconnectResidentAgent() = accountController.reconnectResidentAgent()

@@ -6,6 +6,7 @@ import ai.alphacompute.os.settings.bridge.SettingsPlatformBridge
 import android.content.Context
 import android.content.Intent
 import android.provider.Settings
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -14,11 +15,29 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+data class NotificationApp(val packageName: String, val label: String, val available: Boolean, val preview: Boolean)
+data class HistoryEvent(val appLabel: String, val at: Long, val event: String)
+
+sealed interface NotificationChange {
+    data class Collection(val enabled: Boolean) : NotificationChange
+    data class History(val enabled: Boolean) : NotificationChange
+    data object Resume : NotificationChange
+    data object Clear : NotificationChange
+    data class Add(val app: NotificationApp) : NotificationChange
+    data class Remove(val app: NotificationApp) : NotificationChange
+    data class Preview(val app: NotificationApp) : NotificationChange
+}
+
 data class CrossAppNotificationsUiState(
+    val ticket: Long = 0,
+    val review: NotificationChange? = null,
+    val apps: List<NotificationApp> = emptyList(),
+    val choices: List<NotificationApp>? = null,
+    val history: List<HistoryEvent>? = null,
     val loading: Boolean = false,
-    val available: Boolean = false,
     val revision: String = "",
     val enabled: Boolean = false,
     val paused: Boolean = false,
@@ -26,12 +45,18 @@ data class CrossAppNotificationsUiState(
     val connected: Boolean = false,
     val historyEnabled: Boolean = false,
     val historyUnavailable: Boolean = false,
-    val selectedAppsCount: Int = 0,
     val statusMessage: String? = null,
-)
+) {
+    val available get() = revision.isNotBlank()
+    val ready get() = available && !loading && review == null
+    val selectedAppsCount get() = apps.size
+}
 
 interface CrossAppNotificationsAdapter {
     suspend fun readStatus(): CrossAppStatusReply
+    suspend fun readChoices(): CrossAppStatusReply
+    suspend fun readHistory(): CrossAppStatusReply
+    suspend fun setApps(expectedRevision: String, apps: List<NotificationApp>): CrossAppStatusReply
     suspend fun setCollectionEnabled(expectedRevision: String, enabled: Boolean): CrossAppStatusReply
     suspend fun setHistoryEnabled(expectedRevision: String, enabled: Boolean): CrossAppStatusReply
     suspend fun resumeCollection(expectedRevision: String): CrossAppStatusReply
@@ -47,22 +72,37 @@ data class CrossAppStatusReply(
     val errorMessage: String? = null,
 )
 
+private fun parseApps(obj: SettingsJsonValue.Obj, selected: Boolean): List<NotificationApp>? {
+    val packages = mutableSetOf<String>()
+    return obj.arr("apps")?.items?.map { item ->
+        val app = item as? SettingsJsonValue.Obj ?: return null
+        val name = app.str("packageName")?.takeIf { it.isNotBlank() && packages.add(it) } ?: return null
+        NotificationApp(
+            name,
+            app.str("label")?.takeIf { it.isNotBlank() } ?: name,
+            if (selected) app.bool("available") ?: false else true,
+            selected && app.bool("preview") == true,
+        )
+    }
+}
+
+private fun parseHistory(obj: SettingsJsonValue.Obj): List<HistoryEvent>? =
+    obj.arr("items")?.items?.take(100)?.map { item ->
+        val row = item as? SettingsJsonValue.Obj ?: return null
+        HistoryEvent(row.str("appLabel") ?: return null, row.long("at") ?: return null, row.str("state") ?: return null)
+    }
+
 internal fun parseCrossAppStatusObj(obj: SettingsJsonValue.Obj?): CrossAppNotificationsUiState? {
     if (obj == null) return null
-    val revision = obj.str("revision")?.trim().orEmpty()
-    val appCount = obj.arr("apps")?.items?.size ?: 0
     return CrossAppNotificationsUiState(
-        loading = false,
-        available = true,
-        revision = revision,
-        enabled = obj.bool("enabled") == true,
-        paused = obj.bool("paused") == true,
-        accessGranted = obj.bool("accessGranted") == true,
-        connected = obj.bool("connected") == true,
-        historyEnabled = obj.bool("history") == true,
-        historyUnavailable = obj.bool("historyUnavailable") == true,
-        selectedAppsCount = appCount,
-        statusMessage = null,
+        revision = obj.str("revision")?.takeIf { it.isNotBlank() } ?: return null,
+        enabled = obj.bool("enabled") ?: return null,
+        paused = obj.bool("paused") ?: return null,
+        accessGranted = obj.bool("accessGranted") ?: return null,
+        connected = obj.bool("connected") ?: return null,
+        historyEnabled = obj.bool("history") ?: return null,
+        historyUnavailable = obj.bool("historyUnavailable") ?: return null,
+        apps = parseApps(obj, selected = true) ?: return null,
     )
 }
 
@@ -78,10 +118,25 @@ class BridgeCrossAppNotificationsAdapter(
     override suspend fun readStatus(): CrossAppStatusReply =
         callNotifications("crossAppStatus", "{}")
 
+    override suspend fun readChoices() = callNotifications("notificationApps", "{}")
+
+    override suspend fun readHistory() = callNotifications("notificationHistory", "{}")
+
+    override suspend fun setApps(expectedRevision: String, apps: List<NotificationApp>): CrossAppStatusReply {
+        val args = SettingsJson.obj(
+            "expectedRevision" to SettingsJson.quote(expectedRevision),
+            "apps" to apps.joinToString(prefix = "[", postfix = "]") {
+                SettingsJson.obj("packageName" to SettingsJson.quote(it.packageName), "preview" to it.preview.toString())
+            },
+        )
+        return callNotifications("setNotificationPolicy", args)
+    }
+
     override suspend fun setCollectionEnabled(expectedRevision: String, enabled: Boolean): CrossAppStatusReply {
         val args = SettingsJson.obj(
             "expectedRevision" to SettingsJson.quote(expectedRevision),
             "enabled" to enabled.toString(),
+            "history" to if (enabled) null else "false",
         )
         return callNotifications("setNotificationPolicy", args)
     }
@@ -144,66 +199,112 @@ class CrossAppNotificationsController(
     private val _state = MutableStateFlow(CrossAppNotificationsUiState())
     val state: StateFlow<CrossAppNotificationsUiState> = _state.asStateFlow()
 
+    fun retire() {
+        _state.update { CrossAppNotificationsUiState(ticket = it.ticket + 1) }
+    }
+
     fun refresh() {
-        _state.value = _state.value.copy(loading = true)
-        scope.launch {
-            applyReply(adapter.readStatus(), fallbackUnavailable = "Notification collection requires an active Alpha sign-in.")
-        }
+        retire()
+        request(_state.value, adapter::readStatus, ::parseReply)
     }
 
-    fun setCollectionEnabled(enabled: Boolean) {
-        val current = _state.value
-        if (!current.available) {
-            refresh()
+    fun toggleChoices(current: CrossAppNotificationsUiState) {
+        if (!current.ready) return
+        if (current.choices != null) {
+            _state.compareAndSet(current, current.copy(choices = null))
             return
         }
-        _state.value = current.copy(loading = true, statusMessage = null)
-        scope.launch {
-            applyReply(
-                adapter.setCollectionEnabled(current.revision, enabled),
-                fallbackUnavailable = "Could not update cross-app notification collection.",
-            )
+        request(current, adapter::readChoices) { reply ->
+            val choices = parseApps(reply.result ?: return@request null, selected = false) ?: return@request null
+            val selected = current.apps.mapTo(mutableSetOf()) { it.packageName }
+            current.copy(choices = choices.filterNot { it.packageName in selected }.sortedBy { it.label })
         }
     }
 
-    fun setHistoryEnabled(enabled: Boolean) {
-        val current = _state.value
-        if (!current.available || (!current.enabled && enabled)) {
+    fun toggleHistory(current: CrossAppNotificationsUiState) {
+        if (!current.ready || !current.historyEnabled) return
+        if (current.history != null) {
+            _state.compareAndSet(current, current.copy(history = null))
             return
         }
-        _state.value = current.copy(loading = true, statusMessage = null)
-        scope.launch {
-            applyReply(
-                adapter.setHistoryEnabled(current.revision, enabled),
-                fallbackUnavailable = "Could not update notification history setting.",
-            )
+        request(current, adapter::readHistory) { reply ->
+            val history = parseHistory(reply.result ?: return@request null) ?: return@request null
+            current.copy(history = history)
         }
     }
 
-    fun resumeCollection() {
-        val current = _state.value
-        if (!current.available) return
-        _state.value = current.copy(loading = true, statusMessage = null)
-        scope.launch {
-            applyReply(
-                adapter.resumeCollection(current.revision),
-                fallbackUnavailable = "Could not resume notification collection.",
-            )
-        }
-    }
-
-    fun clearHistory() {
-        val current = _state.value
-        if (!current.available) return
-        _state.value = current.copy(loading = true, statusMessage = null)
-        scope.launch {
-            val reply = adapter.clearHistory(current.revision)
-            val parsed = parseReply(reply)
-            if (parsed != null) {
-                _state.value = parsed.copy(statusMessage = "Cleared saved notification history.")
-            } else {
-                applyReply(reply, fallbackUnavailable = "Could not clear notification history.")
+    fun choose(current: CrossAppNotificationsUiState, change: NotificationChange) {
+        if (!current.ready) return
+        val review = when (change) {
+            is NotificationChange.Collection -> {
+                if (change.enabled == current.enabled) return
+                change.enabled
             }
+            is NotificationChange.History -> {
+                if (change.enabled == current.historyEnabled || change.enabled && (!current.enabled || current.historyUnavailable)) return
+                change.enabled
+            }
+            NotificationChange.Resume -> if (current.enabled && current.paused) true else return
+            NotificationChange.Clear -> if (current.historyEnabled || current.historyUnavailable) true else return
+            is NotificationChange.Add -> if (change.app in current.choices.orEmpty()) false else return
+            is NotificationChange.Remove -> if (change.app in current.apps) false else return
+            is NotificationChange.Preview -> {
+                if (change.app !in current.apps || !change.app.preview && (!change.app.available || !current.enabled)) return
+                !change.app.preview
+            }
+        }
+        if (review) _state.compareAndSet(current, current.copy(ticket = current.ticket + 1, review = change))
+        else applyChange(current, change)
+    }
+
+    fun cancel(current: CrossAppNotificationsUiState) {
+        _state.compareAndSet(current, current.copy(ticket = current.ticket + 1, review = null))
+    }
+
+    fun confirm(current: CrossAppNotificationsUiState) {
+        applyChange(current, current.review ?: return)
+    }
+
+    private fun applyChange(current: CrossAppNotificationsUiState, change: NotificationChange) {
+        val revision = current.revision
+        request(current, {
+            when (change) {
+                is NotificationChange.Collection -> adapter.setCollectionEnabled(revision, change.enabled)
+                is NotificationChange.History -> adapter.setHistoryEnabled(revision, change.enabled)
+                NotificationChange.Resume -> adapter.resumeCollection(revision)
+                NotificationChange.Clear -> adapter.clearHistory(revision)
+                is NotificationChange.Add -> adapter.setApps(revision, current.apps + change.app.copy(preview = false))
+                is NotificationChange.Remove -> adapter.setApps(revision, current.apps - change.app)
+                is NotificationChange.Preview -> adapter.setApps(revision, current.apps.map {
+                    if (it == change.app) it.copy(preview = !it.preview) else it
+                })
+            }
+        }) { reply ->
+            val policy = parseReply(reply) ?: return@request null
+            if (change == NotificationChange.Clear) policy.copy(statusMessage = "Cleared saved notification history.") else policy
+        }
+    }
+
+    private fun request(
+        current: CrossAppNotificationsUiState,
+        send: suspend () -> CrossAppStatusReply,
+        decode: (CrossAppStatusReply) -> CrossAppNotificationsUiState?,
+    ) {
+        val empty = CrossAppNotificationsUiState(ticket = current.ticket + 1)
+        val pending = current.copy(ticket = empty.ticket, loading = true, review = null, statusMessage = null)
+        if (!_state.compareAndSet(current, pending)) return
+        scope.launch {
+            if (_state.value != pending) return@launch
+            val next = try {
+                val reply = send()
+                if (reply.ok) decode(reply)?.copy(ticket = empty.ticket)
+                else reply.errorMessage?.takeIf { it.isNotBlank() }?.let { empty.copy(statusMessage = it) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            _state.compareAndSet(pending, next ?: empty.copy(statusMessage = "Could not verify notification settings. Refresh to try again."))
         }
     }
 
@@ -218,26 +319,12 @@ class CrossAppNotificationsController(
     }
 
     fun close() {
+        retire()
         scope.cancel()
     }
 
     private fun parseReply(reply: CrossAppStatusReply): CrossAppNotificationsUiState? {
         if (!reply.ok) return null
         return parseCrossAppStatusObj(reply.result) ?: parseCrossAppStatusJson(reply.statusJson)
-    }
-
-    private fun applyReply(reply: CrossAppStatusReply, fallbackUnavailable: String) {
-        val parsed = parseReply(reply)
-        if (parsed != null) {
-            _state.value = parsed
-            return
-        }
-        val current = _state.value
-        val detail = reply.errorMessage?.trim()?.takeIf { it.isNotEmpty() } ?: fallbackUnavailable
-        _state.value = current.copy(
-            loading = false,
-            available = current.available && reply.ok,
-            statusMessage = detail,
-        )
     }
 }

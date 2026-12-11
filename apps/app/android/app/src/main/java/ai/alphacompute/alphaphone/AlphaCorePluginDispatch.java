@@ -488,6 +488,21 @@ public final class AlphaCorePluginDispatch {
                 return true;
             }
             case "ElizaNotifications" -> {
+                boolean settingsOnly = switch (method) {
+                    case "notificationApps", "notificationHistory", "setNotificationPolicy", "resumeCrossApp",
+                         "pauseCrossApp", "clearNotificationHistory" -> true;
+                    default -> false;
+                };
+                if (settingsOnly && !AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE.equals(callingPackage)
+                    && !"ai.alphacompute.settings".equals(callingPackage)
+                    && !AlphaIpcContract.CORE_PACKAGE.equals(callingPackage)) {
+                    reject.accept("UNAUTHORIZED", "Notification settings require Alpha Settings");
+                    return true;
+                }
+                if (settingsOnly && !AlphaAssistActivity.unlocked(appContext)) {
+                    reject.accept("LOCKED", "Unlock the phone to review notification settings");
+                    return true;
+                }
                 handleNotifications(appContext, method, args, resolve, reject);
                 return true;
             }
@@ -1143,6 +1158,9 @@ public final class AlphaCorePluginDispatch {
                 case "crossAppStatus" -> resolve.accept(AlphaNotificationsPlugin.MIRROR.status(context));
                 case "notificationApps" -> resolve.accept(
                     new JSONObject().put("apps", AlphaNotificationsPlugin.MIRROR.apps(context))
+                );
+                case "notificationHistory" -> resolve.accept(
+                    new JSONObject().put("items", AlphaNotificationsPlugin.MIRROR.history(context))
                 );
                 case "setNotificationPolicy" -> resolve.accept(
                     AlphaNotificationsPlugin.MIRROR.update(context, options != null ? options : new JSONObject())

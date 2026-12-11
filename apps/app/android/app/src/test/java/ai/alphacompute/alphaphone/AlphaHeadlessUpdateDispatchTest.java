@@ -313,6 +313,24 @@ public final class AlphaHeadlessUpdateDispatchTest {
     }
 
     @Test
+    public void notificationPolicyAndHistoryRequireTheUnlockedSettingsCaller() throws Exception {
+        AlphaSuitePolicy policy = AlphaSuitePolicy.defaults();
+        for (String method : new String[] {"notificationApps", "notificationHistory", "setNotificationPolicy",
+                 "resumeCrossApp", "pauseCrossApp", "clearNotificationHistory"}) {
+            JSONObject denied = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+                app, policy, "ai.alphacompute.native.notes", "ElizaNotifications", method, "{}"
+            ));
+            assertFalse(denied.getBoolean("ok"));
+            assertEquals("UNAUTHORIZED", denied.getString("error"));
+        }
+        configureInteractiveUnlockedDevice(app, true, true, true, true);
+        JSONObject locked = new JSONObject(AlphaCorePluginDispatch.invokeSyncJson(
+            app, policy, AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE, "ElizaNotifications", "notificationHistory", "{}"
+        ));
+        assertEquals("LOCKED", locked.getString("error"));
+    }
+
+    @Test
     public void explicitContinueUpdateRequiresVisibleOwnerSettingsAndReturnsOpenedOnlyAfterLaunch() throws Exception {
         assertTrue(AlphaPlatformBrokerService.isUpdateControlAllowed(AlphaHeadlessViewOpenHandler.OS_SETTINGS_PACKAGE));
         assertTrue(AlphaPlatformBrokerService.isUpdateControlAllowed("ai.alphacompute.settings"));

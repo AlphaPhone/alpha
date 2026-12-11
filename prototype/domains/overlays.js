@@ -529,6 +529,41 @@ function renderStartupFailure(S) {
 /* ============================================================================
    4. Notices: Shade, UndoBar, & SettingsCollection Slot
    ============================================================================ */
+function visibleNotices(N) {
+  if (!N.collect || !N.androidAccess || N.status !== "active") return [];
+  return N.otherItems.filter((it) => N.collectionApps.some((app) => app.enabled && app.id === it.appId));
+}
+
+function showsNoticeText(N, it) {
+  return N.previews && N.collectionApps.some((app) => app.enabled && app.previews && app.id === it.appId);
+}
+
+function clearNoticeHistory(N) {
+  N.history = [];
+  N.collectionHistoryOpen = false;
+}
+
+function reviewNoticePolicy(S, ctx, action, title, apply) {
+  const current = S.notices;
+  if (current.status === "locked") return;
+  ctx.openConfirm({
+    id: "notif-review-" + action,
+    title,
+    confirmLabel: action === "clear" ? "Clear" : "Allow",
+    danger: action === "clear",
+    onConfirm: () => {
+      if (S.notices !== current || current.status === "locked") return;
+      current.askDialogItem = null;
+      clearNoticeHistory(current);
+      apply(current);
+    },
+  });
+}
+
+function clearSavedNotices(S, _el, ctx) {
+  reviewNoticePolicy(S, ctx, "clear", "Clear saved notification history?", () => ctx.showToast("Cleared notification history"));
+}
+
 function renderShade(S) {
   if (!S.shadeOpen) return "";
   const N = S.notices;
@@ -544,7 +579,8 @@ function renderShade(S) {
       })
     : "";
 
-  const isEmpty = N.alphaItems.length === 0 && N.otherItems.length === 0;
+  const visible = visibleNotices(N);
+  const isEmpty = N.alphaItems.length === 0 && visible.length === 0;
 
   let bodyHtml = "";
   if (N.status !== "locked") {
@@ -565,27 +601,27 @@ function renderShade(S) {
       </section>`);
     }
 
-    if (N.otherItems.length > 0) {
+    if (visible.length > 0) {
       sections.push(`<section class="list-section" data-proto-id="shade-other-section">
         <div class="shade-section-head">
           <h2 class="list-heading">Other apps</h2>
           <button type="button" class="asst-link-btn" data-act="shade-clear-other" data-proto-id="shade-clear-other-btn">Clear all</button>
         </div>
         <div class="list-group">
-          ${N.otherItems.map((it) => `<div class="shade-notice-row other" data-proto-id="shade-other-${esc(it.id)}">
+          ${visible.map((it) => `<div class="shade-notice-row other" data-proto-id="shade-other-${esc(it.id)}">
             <div class="shade-notice-body">
               <div class="shade-notice-head">
                 <span class="shade-app-tag">${esc(it.appLabel)}</span>
-                <strong>${esc(it.title)}</strong>
+                <strong>${showsNoticeText(N, it) ? esc(it.title) : "Notification"}</strong>
                 <span>${esc(it.time)}</span>
               </div>
-              ${N.previews ? `<div class="shade-notice-text">${esc(it.excerpt)}</div>` : `<div class="shade-notice-text muted">Preview hidden</div>`}
+              ${showsNoticeText(N, it) ? `<div class="shade-notice-text">${esc(it.excerpt)}</div>` : `<div class="shade-notice-text muted">Preview hidden</div>`}
               <div class="shade-row-actions">
                 <button type="button" class="btn btn-sm btn-ghost" data-act="shade-open-other" data-id="${esc(it.id)}" data-proto-id="shade-other-open-${esc(it.id)}">Open</button>
-                <button type="button" class="btn btn-sm btn-secondary" data-act="shade-ask-open" data-id="${esc(it.id)}" data-proto-id="shade-other-ask-${esc(it.id)}">Ask Alpha about ${esc(it.title)}</button>
+                ${showsNoticeText(N, it) ? `<button type="button" class="btn btn-sm btn-secondary" data-act="shade-ask-open" data-id="${esc(it.id)}" data-proto-id="shade-other-ask-${esc(it.id)}">Ask Alpha about ${esc(it.title)}</button>` : ""}
               </div>
             </div>
-            <button type="button" class="icon-btn" data-act="shade-dismiss-other" data-id="${esc(it.id)}" aria-label="Dismiss ${esc(it.title)}" data-proto-id="shade-other-dismiss-${esc(it.id)}">${ui.icon("x", "ico-xs")}</button>
+            <button type="button" class="icon-btn" data-act="shade-dismiss-other" data-id="${esc(it.id)}" aria-label="Dismiss ${esc(it.appLabel)} notification" data-proto-id="shade-other-dismiss-${esc(it.id)}">${ui.icon("x", "ico-xs")}</button>
           </div>`).join("")}
         </div>
       </section>`);
@@ -620,7 +656,7 @@ function renderShade(S) {
   }
 
   let askDialogHtml = "";
-  if (N.askDialogItem) {
+  if (visible.includes(N.askDialogItem) && showsNoticeText(N, N.askDialogItem)) {
     const it = N.askDialogItem;
     askDialogHtml = ui.dialog({
       id: "shade-ask-alpha-dialog",
@@ -647,6 +683,7 @@ function renderShade(S) {
       <div class="shade-quick-row">
         ${ui.button({
           label: N.status === "paused" ? "Resume" : "Pause",
+          disabled: !N.collect || N.status === "locked",
           variant: "secondary",
           size: "sm",
           act: "shade-toggle-pause",
@@ -671,7 +708,7 @@ function renderShade(S) {
         </div>
         <div class="shade-toggle-item">
           <span>History</span>
-          ${ui.switchEl({ checked: N.historyEnabled, ariaLabel: "History", act: "shade-toggle-history", id: "shade-sw-history" })}
+          ${ui.switchEl({ checked: N.historyEnabled, disabled: !N.collect, ariaLabel: "History", act: "shade-toggle-history", id: "shade-sw-history" })}
         </div>
       </div>
     </div>
@@ -803,7 +840,7 @@ function renderSettingsNotificationCollection(S) {
         ui.listRow({
           title: "History",
           detail: "24 h · no message text",
-          trailing: ui.switchEl({ checked: N.historyEnabled, ariaLabel: "Notification history", act: "shade-toggle-history", id: "notif-coll-hist-sw" }),
+          trailing: ui.switchEl({ checked: N.historyEnabled, disabled: !N.collect, ariaLabel: "Notification history", act: "shade-toggle-history", id: "notif-coll-hist-sw" }),
           id: "notif-coll-hist-row",
         }),
         ui.listRow({
@@ -1244,8 +1281,16 @@ P.registerDomain("overlays", {
     },
 
     /* Shade & Notification Collection */
-    "shade-toggle-pause": (S) => {
-      S.notices.status = S.notices.status === "paused" ? "active" : "paused";
+    "shade-toggle-pause": (S, _el, ctx) => {
+      const N = S.notices;
+      if (!N.collect || N.status === "locked") return;
+      if (N.status === "paused") {
+        reviewNoticePolicy(S, ctx, "resume", "Resume collecting from selected apps?", (n) => { n.status = "active"; });
+      } else {
+        N.status = "paused";
+        N.askDialogItem = null;
+        clearNoticeHistory(N);
+      }
     },
     "shade-unlock": (S) => {
       S.notices.status = "active";
@@ -1254,16 +1299,42 @@ P.registerDomain("overlays", {
       S.shadeOpen = false;
       ctx.navTo("Settings", { settingsPage: "Notifications" });
     },
-    "shade-toggle-collect": (S) => {
-      S.notices.collect = !S.notices.collect;
-      if (!S.notices.collect) S.notices.status = "off";
-      else if (S.notices.status === "off") S.notices.status = "active";
+    "shade-toggle-collect": (S, _el, ctx) => {
+      const N = S.notices;
+      if (N.status === "locked") return;
+      if (!N.collect) {
+        reviewNoticePolicy(S, ctx, "collection", "Read notifications from selected apps?", (n) => {
+          n.collect = true;
+          n.status = "active";
+        });
+        return;
+      }
+      N.collect = false;
+      N.status = "off";
+      N.historyEnabled = false;
+      N.collectionPickerOpen = false;
+      N.askDialogItem = null;
+      N.collectionApps.forEach((app) => { app.previews = false; });
+      clearNoticeHistory(N);
     },
-    "shade-toggle-previews": (S) => {
-      S.notices.previews = !S.notices.previews;
+    "shade-toggle-previews": (S, _el, ctx) => {
+      if (S.notices.status === "locked" || !S.notices.collect) return;
+      if (!S.notices.previews) {
+        reviewNoticePolicy(S, ctx, "previews", "Show previews for apps you approved?", (n) => { n.previews = true; });
+      } else {
+        S.notices.previews = false;
+        S.notices.askDialogItem = null;
+      }
     },
-    "shade-toggle-history": (S) => {
-      S.notices.historyEnabled = !S.notices.historyEnabled;
+    "shade-toggle-history": (S, _el, ctx) => {
+      const N = S.notices;
+      if (!N.collect || N.status === "locked") return;
+      if (!N.historyEnabled) {
+        reviewNoticePolicy(S, ctx, "history", "Keep app names and event times for 24 hours?", (n) => { n.historyEnabled = true; });
+      } else {
+        N.historyEnabled = false;
+        clearNoticeHistory(N);
+      }
     },
     "shade-dismiss-alpha": (S, el) => {
       S.notices.alphaItems = S.notices.alphaItems.filter((i) => i.id !== el.dataset.id);
@@ -1274,19 +1345,17 @@ P.registerDomain("overlays", {
     "shade-clear-other": (S) => {
       S.notices.otherItems = [];
     },
-    "shade-clear-history": (S) => {
-      S.notices.history = [];
-    },
+    "shade-clear-history": clearSavedNotices,
     "shade-open-other": (S, el, ctx) => {
-      const it = S.notices.otherItems.find((i) => i.id === el.dataset.id);
+      const it = visibleNotices(S.notices).find((i) => i.id === el.dataset.id);
       S.shadeOpen = false;
       if (it && it.appLabel === "Slack") ctx.navTo("Slack");
       else if (it && it.appLabel === "Telegram") ctx.navTo("Telegram");
       else ctx.showToast(`Opened ${it ? it.appLabel : "app"}`);
     },
     "shade-ask-open": (S, el) => {
-      const it = S.notices.otherItems.find((i) => i.id === el.dataset.id);
-      if (it) S.notices.askDialogItem = it;
+      const it = visibleNotices(S.notices).find((i) => i.id === el.dataset.id);
+      if (it && showsNoticeText(S.notices, it)) S.notices.askDialogItem = it;
     },
     "shade-ask-cancel": (S) => {
       S.notices.askDialogItem = null;
@@ -1295,7 +1364,8 @@ P.registerDomain("overlays", {
       const it = S.notices.askDialogItem;
       S.notices.askDialogItem = null;
       S.shadeOpen = false;
-      if (it && S.assistant) {
+      if (!visibleNotices(S.notices).includes(it) || !showsNoticeText(S.notices, it)) return;
+      if (S.assistant) {
         S.assistant.draftText = `Regarding ${it.appLabel} (${it.title}): "${it.excerpt}" — `;
         S.assistantDetent = "Sheet";
       }
@@ -1303,19 +1373,33 @@ P.registerDomain("overlays", {
     },
     "notif-coll-toggle-android": (S, _el, ctx) => {
       S.notices.androidAccess = !S.notices.androidAccess;
+      S.notices.askDialogItem = null;
+      clearNoticeHistory(S.notices);
       ctx.showToast(S.notices.androidAccess ? "Notification access allowed" : "Notification access turned off");
     },
-    "notif-coll-app-preview": (S, el) => {
+    "notif-coll-app-preview": (S, el, ctx) => {
       const app = S.notices.collectionApps.find((a) => a.id === el.dataset.appId);
-      if (app) app.previews = !app.previews;
+      if (!app?.enabled || !S.notices.collect) return;
+      if (!app.previews) {
+        reviewNoticePolicy(S, ctx, "preview", `Show notification text from ${app.label}?`, () => { app.previews = true; });
+      } else {
+        app.previews = false;
+        clearNoticeHistory(S.notices);
+      }
     },
     "notif-coll-app-remove": (S, el) => {
       const app = S.notices.collectionApps.find((a) => a.id === el.dataset.appId);
-      if (app) app.enabled = false;
+      if (!app) return;
+      app.enabled = false;
+      app.previews = false;
+      clearNoticeHistory(S.notices);
     },
     "notif-coll-app-add": (S, el) => {
       const app = S.notices.collectionApps.find((a) => a.id === el.dataset.appId);
-      if (app) app.enabled = true;
+      if (!app) return;
+      app.enabled = true;
+      app.previews = false;
+      clearNoticeHistory(S.notices);
     },
     "notif-coll-toggle-picker": (S) => {
       S.notices.collectionPickerOpen = !S.notices.collectionPickerOpen;
@@ -1323,16 +1407,7 @@ P.registerDomain("overlays", {
     "notif-coll-toggle-hist-view": (S) => {
       S.notices.collectionHistoryOpen = !S.notices.collectionHistoryOpen;
     },
-    "notif-coll-clear-hist": (S, _el, ctx) => {
-      ctx.openConfirm({
-        id: "notif-clear-history-confirm",
-        title: "Clear notification history?",
-        description: "Erases saved notification timestamps from the last 24 hours.",
-        confirmLabel: "Clear",
-        danger: true,
-        onConfirm: () => { S.notices.history = []; ctx.showToast("Cleared notification history"); },
-      });
-    },
+    "notif-coll-clear-hist": clearSavedNotices,
 
     /* UndoBar deferred deletions */
     "undo-del-undo": (S, el, ctx) => {

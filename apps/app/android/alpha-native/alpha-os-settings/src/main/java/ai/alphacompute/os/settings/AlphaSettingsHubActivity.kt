@@ -52,6 +52,7 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
@@ -189,7 +190,6 @@ private fun AlphaSettingsNavApp(
     val updatesState by viewModel.updatesState.collectAsStateWithLifecycle()
     val vaultState by viewModel.vaultState.collectAsStateWithLifecycle()
     val providerKeysState by viewModel.providerKeysState.collectAsStateWithLifecycle()
-    val crossAppNotificationsState by viewModel.crossAppNotificationsState.collectAsStateWithLifecycle()
     val devicePrivacyState by devicePrivacyController.state.collectAsStateWithLifecycle()
     val seeScreenEnabled by viewModel.seeScreenEnabled.collectAsStateWithLifecycle()
     val askBeforeActingEnabled by viewModel.askBeforeActingEnabled.collectAsStateWithLifecycle()
@@ -466,8 +466,11 @@ private fun AlphaSettingsNavApp(
         composable(AlphaSettingsRoute.NOTIFICATIONS) { entry ->
             val listState = rememberLazyListState()
             val choices = remember(entry, listState) { VisibleSettingsChoices(listState) }
-            LaunchedEffect(Unit) {
-                viewModel.refreshCrossAppNotifications()
+            val notifications = viewModel.crossAppNotificationsController
+            val policy by notifications.state.collectAsStateWithLifecycle()
+            LifecycleResumeEffect(entry, accountState.signIn.credentialId, accountState.signIn.signedIn) {
+                notifications.refresh()
+                onPauseOrDispose { notifications.retire() }
             }
             SettingsDetail(SettingsHubSection.NOTIFICATIONS, entry, navController, onRouteRendered, readChoices = choices::read) { back ->
                 NotificationsScreen(
@@ -478,12 +481,8 @@ private fun AlphaSettingsNavApp(
                     onModeChange = viewModel::setNotificationSummaryMode,
                     onAppToggle = viewModel::setAppNotificationSummarize,
                     choices = choices,
-                    crossAppState = crossAppNotificationsState,
-                    onCrossAppCollectionToggle = viewModel::setCrossAppCollectionEnabled,
-                    onCrossAppHistoryToggle = viewModel::setCrossAppHistoryEnabled,
-                    onResumeCrossAppCollection = viewModel::resumeCrossAppCollection,
-                    onClearCrossAppHistory = viewModel::clearCrossAppNotificationHistory,
-                    onOpenNotificationAccess = viewModel::openNotificationAccessSettings,
+                    crossAppState = policy,
+                    notifications = notifications,
                 )
             }
         }
