@@ -17,7 +17,9 @@ import {
   readApkBuildFlags, readApkSignerDigest, readbackInventory, releaseArchiveEntries, reviewAppliedCandidateChallenge, snapshotAndroidArtifact,
   type AppliedCandidateChallenge,
 } from "@elizaos/os";
+import { resolveAapt2Path, verifyImageUpdater, type ImageUpdaterProfile } from "@repo/cli";
 import { Data, Effect, Schema } from "effect";
+import pilotUpdater from "../aosp/pilot-system-update-enrollment.json" with { type: "json" };
 import keyManifest from "../aosp/signing/alpha-key-manifest.json" with { type: "json" };
 import type { verify } from "./android.ts";
 import * as Channel from "../gen/release.ts";
@@ -1329,6 +1331,7 @@ const commands = {
     yield* attempt(() => requirePixelSigningHost(scratch));
     const request = yield* attempt(() => pixelSigningRequest(file));
     yield* admitPixelTargetFiles(request.targetFiles);
+    yield* Effect.tryPromise({ try: async () => (await import("./aosp.ts")).verifyPixelSigningUpdater(request.targetFiles), catch: refused });
     if (found.on.has("signal-ready")) yield* attempt(() => writeFileSync("/srv/alpha-release/keys-ready", "ready\n", { flag: "wx", mode: 0o600 }));
     return yield* attempt(() => signPixelRelease(request, scratch));
   }),
@@ -2421,6 +2424,7 @@ export async function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin,
   const product = fieldsOf(unzipText(zip, "PRODUCT/etc/build.prop"));
   const system = binding?.otaPostTimestamp === undefined ? {} : fieldsOf(unzipText(zip, "SYSTEM/build.prop"));
   const build: OsBuild = {
+    updaterOnReviewedChannel: names.some(name => name.endsWith("/ElizaSystemUpdater.apk")) && await checkPilotUpdater(zip),
     signersKept: sha256(Buffer.from(canonical(signers))) === (binding?.apkSignerMappingsSha256 ?? pin.apkSignerMappingsSha256),
     bootKeysKept: sha256(Buffer.from(canonical(avb))) === pin.avbKeyConfigurationSha256,
     abUpdate: misc.ab_update === "true",
@@ -2432,6 +2436,19 @@ export async function osBuildOf(zip: string, plan: OsSigningPlan, pin: ToolsPin,
   };
   return { build, postTime: binding?.otaPostTimestamp ?? plan.buildTimestamp };
 }
+
+/** Reads the application's actual compiled updater before an installer receives signing keys. */
+export async function checkImageUpdater(archive: string, profile: ImageUpdaterProfile, aapt2 = resolveAapt2Path() ?? "aapt2") {
+  const work = mkdtempSync(join(tmpdir(), "alpha-updater-admission-"));
+  try {
+    await verifyImageUpdater({ archive: resolve(archive), work, profile, aapt: join(dirname(aapt2), "aapt") });
+    return true;
+  } finally { rmSync(work, { recursive: true, force: true }); }
+}
+
+/** Uses the channel and trust identity already enrolled on the preserving pilot phones. */
+export const checkPilotUpdater = (archive: string, aapt2?: string) => checkImageUpdater(archive,
+  { ...pilotUpdater, certificateSha256: pilotUpdater.otaCertificateSha256 }, aapt2);
 
 /** The OTA tools unpacked into `directory`, refused when an entry or a link would land outside it. */
 function unpackTools(zip: string, directory: string) {

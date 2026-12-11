@@ -20,7 +20,8 @@ import {
   LOCAL_MODELS_DEVICE_ROOT,
   SELF_TEST_RECEIVER_COMPONENT,
   SELF_TEST_REPORT_DEVICE_PATH,
-  SYSTEM_UPDATER_PACKAGE,
+  PIXEL_UPDATE_ENGINE_IDLE,
+  PIXEL_UPDATE_ENGINE_STATUS,
   VOICE_INTERACTION_SERVICE_COMPONENT,
   inspectLocalSelfTestLog,
   mergeLocalSelfTestStages,
@@ -200,6 +201,14 @@ async function deployCoreApkStage(
       stage: "deploy-core-apk",
       status: "passed",
       detail: `Installed ${localApks.coreApkPath} directly via adb install -r -g`,
+    };
+  }
+  const engineStatus = adbShell(adbPath, serial, PIXEL_UPDATE_ENGINE_STATUS).trim();
+  if (!engineStatus.includes(PIXEL_UPDATE_ENGINE_IDLE)) {
+    return {
+      stage: "deploy-core-apk",
+      status: "failed",
+      detail: `An idle OS update engine is required to replace the system APK and reboot. Observed ${engineStatus || "no update status"}.`,
     };
   }
   const remountInfo = await ensureProductWritable(adbPath, serial);
@@ -548,97 +557,61 @@ export async function executePixelDeploy(options: {
   const backupPaths = resolveBackupPaths(device.installedCore.versionCode);
 
   adbRun(adbPath, serial, ["root"], 30_000);
-  await sleepMs(1000);
-
-  const hasUpdater = adbShell(adbPath, serial, `pm list packages ${SYSTEM_UPDATER_PACKAGE} || true`).includes(SYSTEM_UPDATER_PACKAGE);
-  let updaterDisabled = false;
-  if (hasUpdater) {
-    adbShell(adbPath, serial, `pm disable-user --user 0 ${SYSTEM_UPDATER_PACKAGE} || true`);
-    updaterDisabled = true;
-    stages.push({
-      stage: "pause-system-updater",
-      status: "passed",
-      detail: `Disabled ${SYSTEM_UPDATER_PACKAGE} for user 0 during deployment and verification`,
-    });
-  }
+  adbRun(adbPath, serial, ["wait-for-device"], 30_000);
 
   let selfTest: LocalSelfTestResult | null = null;
   let thinAppsCheck: ThinAppSuiteCheck | null = null;
   let controlCheck: ControlTelemetryInspection | null = null;
   let screenshots: readonly string[] = [];
 
-  try {
-    const backupExists = adbShell(adbPath, serial, `test -f ${backupPaths.apkPath} && echo yes || echo no`).trim() === "yes";
-    if (!backupExists) {
-      adbShell(adbPath, serial, `cp ${DEVICE_CORE_APK} ${backupPaths.apkPath}`);
-      adbShell(adbPath, serial, `test -d ${DEVICE_CORE_DIR}/lib/arm64 && mkdir -p ${backupPaths.libDir} && cp -a ${DEVICE_CORE_DIR}/lib/arm64/. ${backupPaths.libDir}/ || true`);
-    }
-    stages.push({
-      stage: "backup-existing-core",
-      status: "passed",
-      detail: backupExists
-        ? `Reused existing backup ${backupPaths.apkPath}`
-        : `Backed up ${DEVICE_CORE_APK} (v${String(device.installedCore.versionCode)}) to ${backupPaths.apkPath}`,
-    });
-
-    const coreStage = await deployCoreApkStage(adbPath, serial, rootDir, device, localApks, compatibility);
-    stages.push(coreStage);
-    if (coreStage.status !== "passed") {
-      return { ok: false, stages, selfTest, thinAppsCheck, controlCheck, screenshots, backupPath: backupPaths.apkPath };
-    }
-
-    if (updaterDisabled) {
-      adbShell(adbPath, serial, `pm disable-user --user 0 ${SYSTEM_UPDATER_PACKAGE} || true`);
-    }
-
-    for (const thinRel of localApks.thinApkPaths) {
-      adbRun(adbPath, serial, ["install", "-r", "-g", path.join(rootDir, thinRel)], 120_000);
-    }
-    stages.push({
-      stage: "install-thin-apks",
-      status: "passed",
-      detail: `Installed ${String(localApks.thinApkPaths.length)} standalone thin APKs`,
-    });
-
-    const modelOut = stageLocalModels(adbPath, serial, discoveredModels);
-    stages.push(modelOut.stage);
-    if (modelOut.stage.status !== "passed" || modelOut.coreUid === null) {
-      return { ok: false, stages, selfTest, thinAppsCheck, controlCheck, screenshots, backupPath: backupPaths.apkPath };
-    }
-
-    stages.push(configureRolesAndAccessibility(adbPath, serial));
-
-    const selfTestOut = await runOnDeviceSelfTest(adbPath, serial, modelOut.coreUid);
-    selfTest = selfTestOut.result;
-    stages.push(selfTestOut.stage);
-
-    const thinOut = await verifyAllThinAppsOnPixel(adbPath, serial, modelOut.coreUid);
-    thinAppsCheck = thinOut.check;
-    stages.push(thinOut.stage);
-
-    const controlOut = await verifyControlAndCaptureScreenshots(adbPath, serial, screenshotDir);
-    controlCheck = controlOut.controlCheck;
-    screenshots = controlOut.screenshots;
-    stages.push(controlOut.controlStage);
-  } finally {
-    if (updaterDisabled) {
-      try {
-        adbRun(adbPath, serial, ["root"], 30_000);
-        adbShell(adbPath, serial, `pm enable ${SYSTEM_UPDATER_PACKAGE} || true`);
-        stages.push({
-          stage: "restore-system-updater",
-          status: "passed",
-          detail: `Re-enabled ${SYSTEM_UPDATER_PACKAGE}`,
-        });
-      } catch {
-        stages.push({
-          stage: "restore-system-updater",
-          status: "failed",
-          detail: `Could not re-enable ${SYSTEM_UPDATER_PACKAGE}`,
-        });
-      }
-    }
+  const backupExists = adbShell(adbPath, serial, `test -f ${backupPaths.apkPath} && echo yes || echo no`).trim() === "yes";
+  if (!backupExists) {
+    adbShell(adbPath, serial, `cp ${DEVICE_CORE_APK} ${backupPaths.apkPath}`);
+    adbShell(adbPath, serial, `test -d ${DEVICE_CORE_DIR}/lib/arm64 && mkdir -p ${backupPaths.libDir} && cp -a ${DEVICE_CORE_DIR}/lib/arm64/. ${backupPaths.libDir}/ || true`);
   }
+  stages.push({
+    stage: "backup-existing-core",
+    status: "passed",
+    detail: backupExists
+      ? `Reused existing backup ${backupPaths.apkPath}`
+      : `Backed up ${DEVICE_CORE_APK} (v${String(device.installedCore.versionCode)}) to ${backupPaths.apkPath}`,
+  });
+
+  const coreStage = await deployCoreApkStage(adbPath, serial, rootDir, device, localApks, compatibility);
+  stages.push(coreStage);
+  if (coreStage.status !== "passed") {
+    return { ok: false, stages, selfTest, thinAppsCheck, controlCheck, screenshots, backupPath: backupPaths.apkPath };
+  }
+
+  for (const thinRel of localApks.thinApkPaths) {
+    adbRun(adbPath, serial, ["install", "-r", "-g", path.join(rootDir, thinRel)], 120_000);
+  }
+  stages.push({
+    stage: "install-thin-apks",
+    status: "passed",
+    detail: `Installed ${String(localApks.thinApkPaths.length)} standalone thin APKs`,
+  });
+
+  const modelOut = stageLocalModels(adbPath, serial, discoveredModels);
+  stages.push(modelOut.stage);
+  if (modelOut.stage.status !== "passed" || modelOut.coreUid === null) {
+    return { ok: false, stages, selfTest, thinAppsCheck, controlCheck, screenshots, backupPath: backupPaths.apkPath };
+  }
+
+  stages.push(configureRolesAndAccessibility(adbPath, serial));
+
+  const selfTestOut = await runOnDeviceSelfTest(adbPath, serial, modelOut.coreUid);
+  selfTest = selfTestOut.result;
+  stages.push(selfTestOut.stage);
+
+  const thinOut = await verifyAllThinAppsOnPixel(adbPath, serial, modelOut.coreUid);
+  thinAppsCheck = thinOut.check;
+  stages.push(thinOut.stage);
+
+  const controlOut = await verifyControlAndCaptureScreenshots(adbPath, serial, screenshotDir);
+  controlCheck = controlOut.controlCheck;
+  screenshots = controlOut.screenshots;
+  stages.push(controlOut.controlStage);
 
   const ok = stages.every((item) => item.status === "passed");
   return {

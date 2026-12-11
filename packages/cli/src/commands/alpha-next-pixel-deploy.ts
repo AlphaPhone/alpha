@@ -143,8 +143,10 @@ export interface PixelDeployReport {
 
 /** Canonical AlphaCore Android package name. */
 export const CORE_PACKAGE = "ai.alphacompute.alphaphone";
-/** System OTA updater package paused during live device verification and always re-enabled in `finally`. */
+/** Android package identifier of the Alpha OS updater. */
 export const SYSTEM_UPDATER_PACKAGE = "ai.eliza.systemupdater";
+export const PIXEL_UPDATE_ENGINE_STATUS = "timeout 5 update_engine_client --follow 2>&1 | grep -m 1 -F 'onStatusUpdate(' || true";
+export const PIXEL_UPDATE_ENGINE_IDLE = "onStatusUpdate(UPDATE_STATUS_IDLE (0),";
 /** Default curated local LLM model identifier. */
 export const DEFAULT_LOCAL_MODEL_ID = "gemma-4-e2b-it-q4";
 /** Default curated local embedding model identifier. */
@@ -586,13 +588,13 @@ export function buildPixelDeploySteps(
     steps.push(`# Bump AlphaCore & thin suite versionCode >= ${String(minVc)} and rebuild signed with one shared keystore`);
   }
   steps.push(
-    `${adb} shell "pm disable-user --user 0 ${SYSTEM_UPDATER_PACKAGE} || true"`,
     `${adb} shell "test -f ${backup.apkPath} || cp /product/priv-app/AlphaPhone/AlphaPhone.apk ${backup.apkPath}"`,
   );
 
   if (compatibility.systemPrivAppBlock || compatibility.certMismatch) {
     steps.push(
       `${adb} root`,
+      `${adb} shell "${PIXEL_UPDATE_ENGINE_STATUS}" | grep -Fq '${PIXEL_UPDATE_ENGINE_IDLE}' || exit 1`,
       `${adb} disable-verity`,
       `${adb} reboot`,
       `${adb} wait-for-device`,
@@ -635,7 +637,6 @@ export function buildPixelDeploySteps(
     `${adb} shell cat ${SELF_TEST_REPORT_DEVICE_PATH}`,
     `${adb} shell "test -d ${CORE_AUTH_BACKUP_DIR} && cp -a ${CORE_AUTH_BACKUP_DIR} ${CORE_AUTH_DEVICE_DIR} && chown -R <coreUid>:<coreUid> ${CORE_AUTH_DEVICE_DIR} && restorecon -R ${CORE_AUTH_DEVICE_DIR} || true"`,
     `${adb} exec-out screencap -p > ${path.join(screenshotDir, "home.png")}`,
-    `${adb} shell "pm enable ${SYSTEM_UPDATER_PACKAGE} || true"`,
   );
 
   return steps;

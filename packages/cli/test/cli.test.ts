@@ -6,6 +6,7 @@ import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
+import { executePixelDeploy } from "../src/commands/alpha-next-pixel-deploy-exec.ts";
 import { generateLocalTlsCerts, startLocalOtaServer } from "../src/commands/ota/emulator.ts";
 import { judged, type Observed } from "../src/commands/qa/evaluate.ts";
 import { pixelBuildMakeCommand, pixelObjectPrefix, pixelOtaAttemptKey, verifiedUpdaterPackage, verifyCompiledUpdater, verifyPixelInputPackages, verifyPixelLauncher } from "../src/commands/pixel-release.ts";
@@ -44,7 +45,6 @@ import {
   mergeLocalSelfTestStages,
   oklchToHex,
   parsePixelPackageSummary,
-  renderGcpBootstrapScript,
   renderInstalledModelsManifest,
   renderLocalModelStateJson,
   resolveAapt2Path,
@@ -302,6 +302,7 @@ esac
         mapping, mappingSha256: pixelReleaseMappingSha256(mapping),
         targetFiles: buildObject("pixel-builds/42/1/2/build/target-files.zip"),
         product: buildObject("pixel-builds/42/1/2/build/physical-product.json"),
+        enrollment: { qualificationSha256: approved, receipt: buildObject("pixel-builds/42/1/2/build/enrollment.json") },
       };
       expect(pixelObjectPrefix("release", "42", "1", "1")).toBe("pixel-builds/42/1");
       expect(pixelObjectPrefix("release", "42", "1", "2")).toBe("pixel-builds/42/1/2");
@@ -336,6 +337,11 @@ esac
           args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "2"],
           receipt: { ...retriedBuild, buildAttempt: "3" },
           message: "Build receipt job attempt is outside this Pixel release attempt",
+        },
+        {
+          args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "3"],
+          receipt: { ...retriedBuild, enrollment: undefined },
+          message: "Invalid build enrollment",
         },
         {
           args: ["sign", "--build"], attempt: "1", extra: ["--job-attempt", "3"],
@@ -1169,15 +1175,16 @@ sys.exit(2)
     const stable = "https://github.com/AlphaPhone/alpha/releases/download/os-stable/alpha-os-update.json";
     const lab = "https://pixel-lab.example.test/alpha-os-update.json";
     const github = ["github.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com"];
-    const build = (manifestUrl: string, hosts: readonly string[]) => {
-      const resource = '<resources><bool name="os_update_enabled">true</bool><string name="os_update_manifest">' + manifestUrl +
+    const product = "alpha_stallion_phone", device = "stallion";
+    const build = (manifestUrl: string, hosts: readonly string[], enabled = true, builtProduct = product, builtDevice = device) => {
+      const resource = '<resources><bool name="os_update_enabled">' + enabled + '</bool><string name="os_update_product">' + builtProduct + '</string><string name="os_update_device">' + builtDevice + '</string><string name="os_update_manifest">' + manifestUrl +
         '</string><string name="os_update_ota_certificate">' + certificateSha256 + '</string><string name="os_update_owner_certificate">' +
         cert.toString("base64") + '</string><string-array name="os_update_hosts">' + hosts.map(host => "<item>" + host + "</item>").join("") + "</string-array></resources>";
       fs.writeFileSync(path.join(xml, "config.xml"), resource);
       const compiled = path.join(directory, "resources.zip"), apk = path.join(directory, "updater.apk");
       execFileSync(aapt2, ["compile", "--dir", path.join(directory, "res"), "-o", compiled]);
       execFileSync(aapt2, ["link", "--manifest", manifest, "-I", path.join(sdk, "platforms", platform, "android.jar"), "-o", apk, compiled]);
-      return () => verifyCompiledUpdater(apk, directory, { manifestUrl, certificateSha256 });
+      return () => verifyCompiledUpdater(apk, directory, { manifestUrl, certificateSha256, hosts: manifestUrl === stable ? github : ["pixel-lab.example.test"], product, device });
     };
     try {
       fs.mkdirSync(xml, { recursive: true });
@@ -1200,6 +1207,9 @@ sys.exit(2)
       expect(build(stable, [...github, "storage.googleapis.com"])).toThrow("different download host list");
       expect(build(lab, ["pixel-lab.example.test"])).not.toThrow();
       expect(build(lab, github)).toThrow("different download host list");
+      expect(build(stable, github, false)).toThrow("must be enabled");
+      expect(build(stable, github, true, "other")).toThrow("different channel");
+      expect(build(stable, github, true, product, "other")).toThrow("different channel");
     } finally { vi.unstubAllEnvs(); fs.rmSync(directory, { recursive: true, force: true }); }
   });
 
@@ -1910,104 +1920,60 @@ sys.exit(2)
     }
   });
 
-  test("alpha-next gcp-aosp plan and bootstrap-script generate deterministic Pixel 10a build artifacts", async () => {
-    const planRec = createRecorder();
-    expect(await runCli({
-      argv: [
-        "alpha-next",
-        "gcp-aosp",
-        "plan",
-        "--project",
-        "alpha-demo",
-        "--zone",
-        "us-central1-a",
-        "--machine",
-        "c3-standard-44",
-        "--bucket",
-        "gs://alpha-demo-aosp",
-        "--spot",
-        "--json",
-      ],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: planRec.io,
-    })).toBe(0);
-    const planPayload = parseJson(planRec.out()) as { readonly ok: boolean; readonly data: GcpAospReport };
-    expect(planPayload.ok).toBe(true);
-    expect(planPayload.data.plan.aospTag).toBe("android-17.0.0_r1");
-    expect(planPayload.data.plan.deviceCodename).toBe("stallion");
-    expect(planPayload.data.plan.lunchTarget).toBe("alpha_stallion_phone-cp2a-userdebug");
-    expect(planPayload.data.plan.spot).toBe(true);
-    expect(planPayload.data.plan.gmsCompatRepos).toHaveLength(3);
-    expect(planPayload.data.plan.commands.provision).toContain("--provisioning-model=SPOT");
+  test(`alpha-next gcp-aosp routes image requests to an enrolled release before cloud access and keeps teardown (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
+    async function invoke(...args: string[]) {
+      const rec = createRecorder();
+      const code = await runCli({
+        argv: ["alpha-next", "gcp-aosp", ...args, "--json"],
+        commands,
+        rootDir: templateRoot,
+        cwd: templateRoot,
+        io: rec.io,
+      });
+      return { code, ...parseJson(rec.out()) as { readonly ok: boolean; readonly data: GcpAospReport } };
+    }
+    const pixel = await invoke("plan", "--project", "alpha-demo", "--zone", "us-central1-a", "--machine", "c3-standard-44", "--bucket", "gs://alpha-demo-aosp", "--spot");
+    expect(pixel).toMatchObject({ code: 0, ok: true, data: { executed: false, plan: {
+      target: "pixel10a", project: "alpha-demo", zone: "us-central1-a", bucket: "gs://alpha-demo-aosp", spot: true,
+      aospTag: "android-17.0.0_r1", deviceCodename: "stallion", lunchTarget: "alpha_stallion_phone-cp2a-userdebug",
+      image: { kind: "protected-release", workflow: "https://github.com/AlphaPhone/alpha/actions/workflows/release-pixel.yml" },
+    } } });
+    expect(pixel.data.plan.gmsCompatRepos).toHaveLength(3);
+    const cuttlefish = await invoke("plan", "--target", "cuttlefish");
+    expect(cuttlefish).toMatchObject({ code: 0, ok: true, data: { plan: {
+      target: "cuttlefish", project: "elizaos-pixel11-20260825", zone: "us-east1-b",
+      instanceName: "elizaos-pixel11-builder", machine: { machineType: "n2-highmem-64" },
+      lunchTarget: "alpha_cf_x86_64_phone-trunk_staging-userdebug", image: { kind: "unavailable" },
+    } } });
+    expect(cuttlefish.data.plan.commands.sshTunnel).toEqual(expect.arrayContaining(["16520:127.0.0.1:6520", "8443:127.0.0.1:8443"]));
 
-    const script = renderGcpBootstrapScript(planPayload.data.plan);
-    expect(script).toContain("fetch-gmscompat.py");
-    expect(script).toContain("fetch-heliboard.py");
-    expect(script).toContain("fetch-seedvault.py");
-    expect(script).toContain("--with-heliboard");
-    expect(script).toContain("--with-seedvault");
-    expect(script).toContain("suite stage");
-    expect(script).toContain("alpha_stallion_phone-cp2a-userdebug");
-    expect(script).toContain("sudo shutdown -h now");
-
-    const scriptRec = createRecorder();
-    expect(await runCli({
-      argv: ["alpha-next", "gcp-aosp", "bootstrap-script", "--dry-run", "--json"],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: scriptRec.io,
-    })).toBe(0);
-    const scriptPayload = parseJson(scriptRec.out()) as { readonly ok: boolean; readonly data: GcpAospReport };
-    expect(scriptPayload.ok).toBe(true);
-    expect(scriptPayload.data.bootstrapScript).toContain("android-17.0.0_r1");
-
-    const badAction = createRecorder();
-    expect(await runCli({
-      argv: ["alpha-next", "gcp-aosp", "invalid", "--json"],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: badAction.io,
-    })).toBe(2);
-
-    const cfPlanRec = createRecorder();
-    expect(await runCli({
-      argv: ["alpha-next", "gcp-aosp", "plan", "--target", "cuttlefish", "--json"],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: cfPlanRec.io,
-    })).toBe(0);
-    const cfPlan = parseJson(cfPlanRec.out()) as { readonly ok: boolean; readonly data: GcpAospReport };
-    expect(cfPlan.ok).toBe(true);
-    expect(cfPlan.data.plan.target).toBe("cuttlefish");
-    expect(cfPlan.data.plan.project).toBe("elizaos-pixel11-20260825");
-    expect(cfPlan.data.plan.zone).toBe("us-east1-b");
-    expect(cfPlan.data.plan.instanceName).toBe("elizaos-pixel11-builder");
-    expect(cfPlan.data.plan.machine.machineType).toBe("n2-highmem-64");
-    expect(cfPlan.data.plan.lunchTarget).toBe("alpha_cf_x86_64_phone-trunk_staging-userdebug");
-    expect(cfPlan.data.plan.commands.provision).toContain("--enable-nested-virtualization");
-    expect(cfPlan.data.plan.commands.sshTunnel).toContain("16520:127.0.0.1:6520");
-    expect(cfPlan.data.plan.commands.sshTunnel).toContain("8443:127.0.0.1:8443");
-    const cfScript = renderGcpBootstrapScript(cfPlan.data.plan);
-    expect(cfScript).toContain("--target cuttlefish");
-    expect(cfScript).toContain("alpha_cf_x86_64_phone-trunk_staging-userdebug");
-    expect(cfScript).toContain("cvd start --start_webrtc=true");
-
-    const badTarget = createRecorder();
-    expect(await runCli({
-      argv: ["alpha-next", "gcp-aosp", "plan", "--target", "bogus", "--json"],
-      commands,
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: badTarget.io,
-    })).toBe(2);
+    const output = fs.mkdtempSync(path.join(os.tmpdir(), "alpha-gcp-image-"));
+    const oldPath = process.env.PATH;
+    const attempted = path.join(output, "gcloud-attempt");
+    try {
+      fs.writeFileSync(path.join(output, "gcloud"), '#!/bin/sh\ntouch "$(dirname "$0")/gcloud-attempt"\nexit 19\n', { mode: 0o755 });
+      process.env.PATH = [output, oldPath].filter(Boolean).join(path.delimiter);
+      const script = path.join(output, "bootstrap.sh");
+      for (const { data: { plan } } of [pixel, cuttlefish]) {
+        for (const action of ["bootstrap-script", "provision", "fetch"]) {
+          const result = await invoke(action, "--target", plan.target, "--out", script);
+          expect(result).toMatchObject({ code: 1, ok: false, data: { action, mode: "live", executed: false, plan: { image: plan.image } } });
+        }
+        expect([fs.existsSync(script), fs.existsSync(attempted)]).toEqual([false, false]);
+        const teardown = await invoke("teardown", "--target", plan.target, "--dry-run");
+        expect(teardown).toMatchObject({ code: 0, ok: true, data: { mode: "dry-run", executed: false } });
+        expect(teardown.data.plan.commands.teardown).toContain(plan.target === "pixel10a" ? "delete" : "stop");
+      }
+    } finally {
+      if (oldPath === undefined) delete process.env.PATH;
+      else process.env.PATH = oldPath;
+      fs.rmSync(output, { recursive: true, force: true });
+    }
+    expect((await invoke("invalid")).code).toBe(2);
+    expect((await invoke("plan", "--target", "bogus")).code).toBe(2);
   });
 
-  test("alpha-next pixel-deploy parses installed Pixel state, flags cert/version mismatches, and stays read-only", async () => {
+  test(`alpha-next pixel-deploy inspects the installed Pixel and preserves OS updates during deployment (spec/release/os.md, "Story: Enrol the image's updater")`, async () => {
     const parsedCore = parsePixelPackageSummary([
       "Package [ai.alphacompute.alphaphone] (abc):",
       "  codePath=/product/priv-app/AlphaPhone",
@@ -2067,8 +2033,42 @@ sys.exit(2)
 
       const steps = buildPixelDeploySteps("67091JEA313850", localApks, compat, discovered);
       expect(steps.some((step) => step.includes("AlphaPhone.v703.bak.apk"))).toBe(true);
-      expect(steps.some((step) => step.includes("pm disable-user --user 0 ai.eliza.systemupdater"))).toBe(true);
-      expect(steps.some((step) => step.includes("pm enable ai.eliza.systemupdater"))).toBe(true);
+      expect(steps.some((step) => step.includes("ai.eliza.systemupdater"))).toBe(false);
+      const adbPath = path.join(tmpModels, "adb");
+      fs.writeFileSync(adbPath, [
+        "#!/bin/sh",
+        'cd "$(dirname "$0")" || exit 1',
+        'case "$3:$4" in',
+        '  root:*|wait-for-device:*|shell:"dumpsys package "*) ;;',
+        '  shell:"test -f "*) echo yes ;;',
+        '  shell:*"update_engine_client --follow"*) cat update-status ;;',
+        '  shell:"pm list packages ai.eliza.systemupdater"*) echo package:ai.eliza.systemupdater ;;',
+        '  shell:"pm disable-user "*"ai.eliza.systemupdater"*) echo disabled > updater-state; echo cancelled > updater-job ;;',
+        '  shell:"pm enable ai.eliza.systemupdater"*) echo enabled > updater-state ;;',
+        '  install:*) echo installed > local-install ;;',
+        '  *) exit 17 ;;',
+        'esac',
+      ].join("\n"), { mode: 0o755 });
+      const observed = (file: string) => fs.readFileSync(path.join(tmpModels, file), "utf8").trim();
+      const engine = path.join(tmpModels, "update-status");
+      fs.writeFileSync(engine, "onStatusUpdate(UPDATE_STATUS_DOWNLOADING (3), 0.5)");
+      const deployment = { adbPath, serial: device.serial, rootDir: templateRoot, device, localApks, compatibility: compat, discoveredModels: discovered, screenshotDir: tmpModels };
+      for (const ownerState of ["enabled", "disabled"]) {
+        fs.writeFileSync(path.join(tmpModels, "updater-state"), ownerState);
+        fs.writeFileSync(path.join(tmpModels, "updater-job"), "scheduled");
+        const busy = await executePixelDeploy(deployment);
+        expect(busy.stages.at(-1)).toMatchObject({ stage: "deploy-core-apk", status: "failed", detail: expect.stringContaining("UPDATE_STATUS_DOWNLOADING") });
+        expect(fs.existsSync(path.join(tmpModels, "local-install"))).toBe(false);
+        expect([observed("updater-state"), observed("updater-job")]).toEqual([ownerState, "scheduled"]);
+      }
+      fs.writeFileSync(engine, "");
+      const unknown = await executePixelDeploy(deployment);
+      expect(unknown.stages.at(-1)).toMatchObject({ stage: "deploy-core-apk", status: "failed", detail: expect.stringContaining("no update status") });
+
+      const signed = { ...localApks, coreCertSha256: parsedCore.certSha256, coreVersionCode: 704 };
+      const direct = await executePixelDeploy({ ...deployment, localApks: signed, compatibility: evaluatePixelCompatibility(device, signed, discovered) });
+      expect(direct.stages).toContainEqual(expect.objectContaining({ stage: "install-thin-apks", status: "passed" }));
+      expect([observed("local-install"), observed("updater-state"), observed("updater-job")]).toEqual(["installed", "disabled", "scheduled"]);
       expect(steps.some((step) => step.includes("set-bypassing-role-qualification true"))).toBe(true);
       expect(steps.some((step) => step.includes("AlphaPhone.auth.bak"))).toBe(true);
       expect(steps.some((step) => step.includes("disable-verity"))).toBe(true);

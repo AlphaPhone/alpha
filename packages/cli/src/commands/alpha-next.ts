@@ -136,7 +136,7 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
   },
   "gcp-aosp": {
     name: "gcp-aosp",
-    summary: "Plan, generate bootstrap scripts, provision, fetch, or tear down a GCP AOSP Pixel 10a or Cuttlefish build VM",
+    summary: "Find the enrolled Pixel release workflow or tear down a legacy GCP AOSP VM",
     run: (flags, positionals, ctx) => {
       const rawAction = positionals[1] ?? "plan";
       if (!isGcpAospAction(rawAction)) {
@@ -167,7 +167,6 @@ const SUBCOMMANDS: Readonly<Record<AlphaNextSubcommand, SubcommandSlot>> = {
         bucket: flags.bucket,
         spot: flags.spot,
         dryRun: flags["dry-run"],
-        out: flags.out,
       }, ctx);
     },
   },
@@ -217,7 +216,7 @@ export const alphaNextCommand = defineCommand({
     },
     spot: {
       kind: "boolean",
-      description: "Use a GCP Spot/preemptible VM for gcp-aosp builds",
+      description: "Show the spot estimate for the legacy GCP build VM",
     },
     execute: {
       kind: "boolean",
@@ -231,7 +230,7 @@ export const alphaNextCommand = defineCommand({
     out: {
       kind: "string",
       short: "o",
-      description: "Override output path for generated resources, walkthrough artifacts, or GCP bootstrap script",
+      description: "Override output path for generated resources or walkthrough artifacts",
     },
     url: {
       kind: "string",
@@ -267,7 +266,7 @@ export const alphaNextCommand = defineCommand({
     },
     project: {
       kind: "string",
-      description: "GCP project ID for gcp-aosp VM provisioning",
+      description: "GCP project of the legacy AOSP VM",
     },
     zone: {
       kind: "string",
@@ -279,7 +278,7 @@ export const alphaNextCommand = defineCommand({
     },
     bucket: {
       kind: "string",
-      description: "GCS bucket URI (gs://...) for uploading built Pixel 10a AOSP artifacts",
+      description: "Legacy GCS bucket to show in the VM plan",
     },
   },
   run: ({ flags, positionals }, ctx) => {
