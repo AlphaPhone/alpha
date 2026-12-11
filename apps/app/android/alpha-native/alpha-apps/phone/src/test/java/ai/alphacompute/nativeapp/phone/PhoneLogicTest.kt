@@ -178,6 +178,59 @@ class PhoneLogicTest {
     }
 
     @Test
+    fun callerIdentityRequiresUniqueFullNumberIncludingCountryAndAreaCode() {
+        val first = ContactEntry("a", "First", "+1 415 555 0142")
+        val second = ContactEntry("b", "Second", "+1 718 555 0142")
+        val country = ContactEntry("c", "Third", "+44 415 555 0142")
+        val contacts = listOf(first, second, country)
+        assertEquals(second, ContactsOrganizer.resolveContactByNumber("7185550142", contacts))
+        assertEquals(country, ContactsOrganizer.resolveContactByNumber("+44 4155550142", contacts))
+        assertNull(ContactsOrganizer.resolveContactByNumber("5550142", contacts))
+        assertFalse(PhoneBlockingUtils.numbersMatch(first.phoneNumber, country.phoneNumber))
+        val duplicate = contacts + first.copy(id = "d", name = "Shared")
+        assertNull(ContactsOrganizer.resolveContactByNumber("4155550142", duplicate))
+        val log = RawCallLogRow("1", null, "4155550142", 1, 0L, 0L)
+        val row = PhoneProviderMappers.mapCallLogs(listOf(log), duplicate, 0L).single()
+        assertNull(row.contactId)
+    }
+
+    @Test
+    fun yesterdayRespectsTheLocalMidnightAcrossClockChanges() {
+        val zone = java.util.TimeZone.getDefault()
+        try {
+            java.util.TimeZone.setDefault(java.util.TimeZone.getTimeZone("America/New_York"))
+            fun local(timestamp: String) = java.time.LocalDateTime.parse(timestamp)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            fun group(now: String, then: String): String {
+                val log = RawCallLogRow("1", null, "4155550142", 1, local(then), 0L)
+                return PhoneProviderMappers.mapCallLogs(listOf(log), emptyList(), local(now)).single().groupLabel
+            }
+            assertEquals("Yesterday", group("2026-11-02T09:30", "2026-11-01T00:30"))
+            assertEquals("Earlier", group("2026-03-09T09:30", "2026-03-07T23:30"))
+        } finally {
+            java.util.TimeZone.setDefault(zone)
+        }
+    }
+
+    @Test
+    fun revokedPermissionsHideProviderRowsBeforeTheNextScan() {
+        val person = ContactEntry("a", "Private", "+1 415 555 0142")
+        val provider = FakePhoneSystemProvider(
+            perms = PhonePermissionsSnapshot(readContacts = true, readCallLog = true),
+            contactsList = mutableListOf(person),
+        )
+        val store = createStore(systemProvider = provider)
+        store.refreshFromSystemProviders()
+        store.openContactDetail(person)
+        provider.perms = PhonePermissionsSnapshot()
+        store.discardRevokedRows()
+        assertTrue(store.uiState.value.contacts.isEmpty())
+        assertNull(store.uiState.value.contactDetail)
+        assertEquals(PhoneDataSource.PERMISSION_REQUIRED, store.uiState.value.contactsSource)
+        assertEquals(PhoneDataSource.PERMISSION_REQUIRED, store.uiState.value.recentsSource)
+    }
+
+    @Test
     fun startsEmptyWithoutFakeContactsOrCallLogsOnFreshDevice() {
         val ungrantedStore = createStore()
         ungrantedStore.refreshFromSystemProviders()

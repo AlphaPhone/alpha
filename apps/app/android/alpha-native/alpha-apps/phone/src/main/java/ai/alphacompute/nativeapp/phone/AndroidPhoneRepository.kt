@@ -147,15 +147,16 @@ object PhoneProviderMappers {
         contacts: List<ContactEntry>,
         nowEpochMs: Long,
     ): List<CallLogEntry> {
+        val contactIndex = ContactsOrganizer.contactIndex(contacts)
         val todayStart = startOfDayEpochMs(nowEpochMs)
-        val yesterdayStart = todayStart - 86_400_000L
+        val yesterdayStart = startOfDayEpochMs(nowEpochMs, days = -1)
         val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
         val dateFmt = SimpleDateFormat("MMM d", Locale.US)
 
         return rows
             .sortedByDescending { it.dateEpochMs }
             .map { row ->
-                val resolved = ContactsOrganizer.resolveContactByNumber(row.number, contacts)
+                val resolved = contactIndex[PhoneBlockingUtils.normalizeDigits(row.number)]
                 val formattedNumber = T9DialMatcher.formatDialNumber(row.number.trim())
                 val groupLabel = when {
                     row.dateEpochMs >= todayStart -> "Today"
@@ -199,15 +200,16 @@ object PhoneProviderMappers {
         contacts: List<ContactEntry>,
         nowEpochMs: Long,
     ): List<VoicemailEntry> {
+        val contactIndex = ContactsOrganizer.contactIndex(contacts)
         val todayStart = startOfDayEpochMs(nowEpochMs)
-        val yesterdayStart = todayStart - 86_400_000L
+        val yesterdayStart = startOfDayEpochMs(nowEpochMs, days = -1)
         val timeFmt = SimpleDateFormat("h:mm a", Locale.US)
         val dateFmt = SimpleDateFormat("MMM d", Locale.US)
 
         return rows
             .sortedByDescending { it.dateEpochMs }
             .map { row ->
-                val resolved = ContactsOrganizer.resolveContactByNumber(row.number, contacts)
+                val resolved = contactIndex[PhoneBlockingUtils.normalizeDigits(row.number)]
                 val formattedNumber = T9DialMatcher.formatDialNumber(row.number.trim())
                 val groupLabel = when {
                     row.dateEpochMs >= todayStart -> "Today"
@@ -244,9 +246,10 @@ object PhoneProviderMappers {
             }
     }
 
-    private fun startOfDayEpochMs(epochMs: Long): Long {
+    private fun startOfDayEpochMs(epochMs: Long, days: Int = 0): Long {
         val cal = Calendar.getInstance()
         cal.timeInMillis = epochMs
+        cal.add(Calendar.DAY_OF_MONTH, days)
         cal.set(Calendar.HOUR_OF_DAY, 0)
         cal.set(Calendar.MINUTE, 0)
         cal.set(Calendar.SECOND, 0)
@@ -265,6 +268,7 @@ interface PhoneSystemProvider {
     fun readSystemCallLogs(contacts: List<ContactEntry>): List<CallLogEntry>?
     fun insertSystemContact(name: String, phoneNumber: String, role: String?, isFavorite: Boolean): Boolean
     fun setContactStarred(contactId: String, starred: Boolean): Boolean = false
+    fun canReadVoicemail(): Boolean = true
     fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? = emptyList()
     fun markVoicemailRead(voicemailId: String): Boolean = false
     fun deleteSystemVoicemail(voicemailId: String): Boolean = false
@@ -375,7 +379,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
         var row: RawContactPhoneRow? = null
         runCatching {
             appContext.contentResolver.query(lookupUri, projection, null, null, null)?.use { cursor ->
-                if (cursor.moveToFirst()) {
+                if (cursor.count == 1 && cursor.moveToFirst()) {
                     val idIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.CONTACT_ID)
                     val nameIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.DISPLAY_NAME)
                     val numIdx = cursor.getColumnIndex(ContactsContract.PhoneLookup.NUMBER)
@@ -407,7 +411,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
                 }
             }
         }
-        return row?.let { PhoneProviderMappers.mapContacts(listOf(it)).firstOrNull() }
+        return row?.takeIf { PhoneBlockingUtils.numbersMatch(it.number, cleaned) }
+            ?.let { PhoneProviderMappers.mapContacts(listOf(it)).firstOrNull() }
     }
 
     private fun readOrganizationForContact(contactId: String): String? {
@@ -631,7 +636,7 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
     @SuppressLint("MissingPermission")
     override fun readSystemVoicemails(contacts: List<ContactEntry>): List<VoicemailEntry>? {
-        if (!hasVoicemailAccess("com.android.voicemail.permission.READ_VOICEMAIL")) return null
+        if (!canReadVoicemail()) return null
         val rows = mutableListOf<RawVoicemailRow>()
         val projection = arrayOf(
             VoicemailContract.Voicemails._ID,
@@ -731,6 +736,8 @@ class AndroidPhoneSystemProvider(private val context: Context) : PhoneSystemProv
 
         return CallPlaceOutcome.FAILED
     }
+
+    override fun canReadVoicemail() = hasVoicemailAccess("com.android.voicemail.permission.READ_VOICEMAIL")
 
     private fun hasVoicemailAccess(permission: String): Boolean {
         val roles = appContext.getSystemService(RoleManager::class.java) ?: return false

@@ -217,6 +217,15 @@ object CameraIntentParser {
     const val ACTION_STILL_IMAGE_CAMERA_SECURE = "android.media.action.STILL_IMAGE_CAMERA_SECURE"
     const val ACTION_SCAN_DOCUMENT = "ai.alphacompute.action.SCAN_DOCUMENT"
 
+    fun captureOutput(extra: String?, clip: String?, writable: (String) -> Boolean): String? {
+        val target = extra ?: clip ?: return null
+        require(clip == null || target == clip)
+        val uri = java.net.URI.create(target)
+        require(uri.scheme == "content" && !uri.rawAuthority.isNullOrBlank() && uri.rawFragment == null)
+        require(writable(target))
+        return target
+    }
+
     fun parse(
         action: String?,
         outputUriString: String? = null,

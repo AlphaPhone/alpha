@@ -1845,9 +1845,9 @@ private fun BlockedNumbersBottomSheet(
 
             Text(
                 text = if (canUseSystemBlocking) {
-                    "System call blocking is active via Android BlockedNumberContract."
+                    "Android blocks calls only for numbers marked System. Local entries are labels."
                 } else {
-                    "Saved locally. Set Alpha Phone as default Phone app to enforce system call blocking."
+                    "Local entries label calls. To block calls, set Alpha Phone as the default Phone app and add the number again."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

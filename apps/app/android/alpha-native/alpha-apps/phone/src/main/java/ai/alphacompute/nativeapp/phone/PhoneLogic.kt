@@ -308,11 +308,20 @@ object ContactsOrganizer {
             }
     }
 
+    internal fun contactIndex(contacts: List<ContactEntry>): Map<String, ContactEntry?> {
+        val unique = HashMap<String, ContactEntry?>()
+        for (contact in contacts) {
+            val key = PhoneBlockingUtils.normalizeDigits(contact.phoneNumber)
+            if (key.length < 7) continue
+            unique[key] = if (key in unique && unique[key]?.id != contact.id) null else contact
+        }
+        return unique
+    }
+
     fun resolveContactByNumber(phoneNumber: String, contacts: List<ContactEntry>): ContactEntry? {
-        val target = T9DialMatcher.digitsOnly(phoneNumber)
-        if (target.length < 7) return null
-        val suffix = target.takeLast(7)
-        return contacts.firstOrNull { T9DialMatcher.digitsOnly(it.phoneNumber).endsWith(suffix) }
+        val key = PhoneBlockingUtils.normalizeDigits(phoneNumber)
+        if (key.length < 7) return null
+        return contacts.singleOrNull { PhoneBlockingUtils.normalizeDigits(it.phoneNumber) == key }
     }
 }
 
@@ -362,13 +371,36 @@ class PhoneStore(
             contacts = initialContacts,
             recents = initialRecents,
             voicemails = initialVoicemails,
-            blockedNumbers = blockedNumbersStore.readBlockedNumbers(),
-            canUseSystemBlocking = blockedNumbersStore.canUseSystemBlocking(),
+            blockedNumbers = if (initialRecents.isEmpty()) emptyList() else blockedNumbersStore.readBlockedNumbers(),
+            canUseSystemBlocking = initialRecents.isNotEmpty() && blockedNumbersStore.canUseSystemBlocking(),
         ),
     )
     val uiState: StateFlow<PhoneUiState> = _uiState.asStateFlow()
 
     private var nextContactVisit = 0L
+
+    fun discardRevokedRows() {
+        val perms = systemProvider.permissionsSnapshot()
+        val canReadVoicemail = systemProvider.canReadVoicemail()
+        _uiState.update { state ->
+            val lostContacts = state.permissions.readContacts && !perms.readContacts
+            val lostCalls = state.permissions.readCallLog && !perms.readCallLog
+            val lostVoicemail = state.voicemailSource == PhoneDataSource.SYSTEM_PROVIDER && !canReadVoicemail
+            if (!lostCalls && !lostContacts && !lostVoicemail) return@update state
+            state.copy(
+                permissions = perms,
+                contacts = if (lostContacts) emptyList() else state.contacts,
+                contactDetail = state.contactDetail.takeUnless { lostContacts },
+                contactsSource = if (lostContacts) PhoneDataSource.PERMISSION_REQUIRED else state.contactsSource,
+                expandedRecentId = null,
+                recents = emptyList(),
+                recentsSource = if (lostCalls) PhoneDataSource.PERMISSION_REQUIRED else state.recentsSource,
+                voicemails = emptyList(),
+                voicemailPlayback = VoicemailPlaybackState(),
+                voicemailSource = if (lostVoicemail) PhoneDataSource.PERMISSION_REQUIRED else state.voicemailSource,
+            )
+        }
+    }
 
     /**
      * Queries real Android `ContactsContract`, `CallLog.Calls`, `VoicemailContract`,
@@ -385,13 +417,19 @@ class PhoneStore(
         val sysVoicemails = systemProvider.readSystemVoicemails(activeContacts)
         val blocked = blockedNumbersStore.readBlockedNumbers()
         val canSystemBlock = blockedNumbersStore.canUseSystemBlocking()
+        if (perms != systemProvider.permissionsSnapshot() || (sysVoicemails != null && !systemProvider.canReadVoicemail())) {
+            discardRevokedRows()
+            return
+        }
 
         _uiState.update { state ->
             state.copy(
                 permissions = perms,
                 contacts = activeContacts,
                 contactDetail = state.contactDetail?.let { detail ->
-                    activeContacts.firstOrNull { it.id == detail.contact.id }?.let { detail.copy(contact = it) }
+                    activeContacts.firstOrNull {
+                        it.id == detail.contact.id && PhoneBlockingUtils.numbersMatch(it.phoneNumber, detail.contact.phoneNumber)
+                    }?.let { detail.copy(contact = it) }
                 },
                 expandedRecentId = state.expandedRecentId?.takeIf { id -> sysCallLogs?.any { it.id == id } == true },
                 contactsSource = if (sysContacts != null) PhoneDataSource.SYSTEM_PROVIDER else PhoneDataSource.PERMISSION_REQUIRED,
@@ -624,6 +662,7 @@ class PhoneStore(
         val cleanNumber = T9DialMatcher.formatDialNumber(phoneNumber.trim())
         if (cleanName.isEmpty() || cleanNumber.isEmpty()) return
 
+        val originalDraft = _uiState.value.newContactDraft
         val insertedInSystem = systemProvider.insertSystemContact(
             name = cleanName,
             phoneNumber = cleanNumber,
@@ -631,7 +670,7 @@ class PhoneStore(
             isFavorite = isFavorite,
         )
         if (insertedInSystem) {
-            _uiState.update { it.copy(newContactDraft = null) }
+            _uiState.update { if (it.newContactDraft === originalDraft) it.copy(newContactDraft = null) else it }
             refreshFromSystemProviders()
             return
         }
@@ -707,7 +746,11 @@ class PhoneStore(
             return
         }
 
+        if (snapshot.permissions.readContacts && !systemProvider.permissionsSnapshot().readContacts) return
         _uiState.update { state ->
+            if (state.recents.none { it === target } || state.contacts !== snapshot.contacts ||
+                state.blockedNumbers != snapshot.blockedNumbers || state.voicemails != snapshot.voicemails
+            ) return@update state
             val mergedContacts = if (resolvedContact != null && state.contacts.none { it.id == resolvedContact.id }) {
                 (state.contacts + resolvedContact).sortedBy { it.name.lowercase() }
             } else {
@@ -800,7 +843,11 @@ class PhoneStore(
         }
     }
 
-    fun deleteVoicemail(voicemailId: String) {
+    fun deleteVoicemail(voicemailId: String, expected: VoicemailEntry? = null) {
+        if (expected != null && _uiState.value.voicemails.none {
+                it.id == voicemailId && it.contentUri == expected.contentUri && it.phoneNumber == expected.phoneNumber
+            }
+        ) return
         if (!systemProvider.deleteSystemVoicemail(voicemailId)) {
             _uiState.update { it.copy(phoneStatusMessage = "Could not delete this voicemail.") }
             return
@@ -823,8 +870,6 @@ class PhoneStore(
         _uiState.update { state ->
             state.copy(
                 showBlockedNumbersSheet = true,
-                blockedNumbers = blockedNumbersStore.readBlockedNumbers(),
-                canUseSystemBlocking = blockedNumbersStore.canUseSystemBlocking(),
                 contactDetail = null,
             )
         }
@@ -851,8 +896,13 @@ class PhoneStore(
             state.copy(
                 blockedNumbers = refreshed,
                 canUseSystemBlocking = blockedNumbersStore.canUseSystemBlocking(),
-                blockedInput = "",
-                phoneStatusMessage = if (ok) "Blocked $formatted" else "Could not block number.",
+                blockedInput = if (ok && state.blockedInput.trim() == trimmed) "" else state.blockedInput,
+                phoneStatusMessage = when {
+                    !ok -> "Could not block number."
+                    refreshed.any { it.source == BlockedNumberSource.SYSTEM && PhoneBlockingUtils.numbersMatch(it.phoneNumber, trimmed) } ->
+                        "Blocked $formatted"
+                    else -> "Marked $formatted locally. Android has not confirmed blocking calls."
+                },
             )
         }
         return ok
@@ -867,7 +917,10 @@ class PhoneStore(
             state.copy(
                 blockedNumbers = refreshed,
                 canUseSystemBlocking = blockedNumbersStore.canUseSystemBlocking(),
-                phoneStatusMessage = if (ok) "Unblocked $formatted" else state.phoneStatusMessage,
+                phoneStatusMessage = when {
+                    PhoneBlockingUtils.isBlocked(trimmed, refreshed) || !ok -> "Could not unblock $formatted."
+                    else -> "Unblocked $formatted"
+                },
             )
         }
         return ok

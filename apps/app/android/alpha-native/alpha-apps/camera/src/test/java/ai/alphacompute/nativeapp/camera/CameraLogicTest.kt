@@ -69,6 +69,19 @@ class CameraLogicTest {
     }
 
     @Test
+    fun captureOutputMustBeUnambiguousAndWritable() {
+        val target = "content://provider/output.jpg"
+        assertEquals(null, CameraIntentParser.captureOutput(null, null) { error("No output requested") })
+        assertEquals(target, CameraIntentParser.captureOutput(null, target) { it == target })
+        assertEquals(target, CameraIntentParser.captureOutput(target, target) { it == target })
+        assertTrue(runCatching { CameraIntentParser.captureOutput(target, null) { false } }.isFailure)
+        assertTrue(runCatching { CameraIntentParser.captureOutput(target, "$target?other") { true } }.isFailure)
+        for (invalid in listOf("file:///cache/a", "content:///path", "$target#part", "content://bad path")) {
+            assertTrue(runCatching { CameraIntentParser.captureOutput(invalid, null) { true } }.isFailure)
+        }
+    }
+
+    @Test
     fun intentParserHandlesAllCameraActions() {
         val img = CameraIntentParser.parse(
             action = CameraIntentParser.ACTION_IMAGE_CAPTURE,

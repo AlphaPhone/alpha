@@ -72,8 +72,7 @@ object PhoneBlockingUtils {
         val normA = normalizeDigits(first)
         val normB = normalizeDigits(second)
         if (normA.isEmpty() || normB.isEmpty()) return false
-        if (normA == normB) return true
-        return normA.length >= 10 && normB.length >= 10 && normA.takeLast(10) == normB.takeLast(10)
+        return normA == normB
     }
 
     fun isBlocked(phoneNumber: String, blocked: List<BlockedNumberEntry>): Boolean {

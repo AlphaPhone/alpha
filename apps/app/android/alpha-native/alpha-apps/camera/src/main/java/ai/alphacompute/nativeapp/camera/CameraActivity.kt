@@ -37,6 +37,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.core.content.ContextCompat
+import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import java.io.File
 import java.util.UUID
@@ -334,7 +335,6 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
         },
     )
 
-    @Suppress("DEPRECATION")
     private fun handleIncomingIntent(intent: Intent?) {
         if (this is SecureCameraActivity) {
             store.applyLaunchIntent(CameraIntentParser.parse(CameraIntentParser.ACTION_STILL_IMAGE_CAMERA_SECURE))
@@ -357,18 +357,20 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
         }
         val expectsOutput = intent.action == CameraIntentParser.ACTION_IMAGE_CAPTURE ||
             intent.action == CameraIntentParser.ACTION_VIDEO_CAPTURE
-        val outputUri: Uri? = when {
-            !expectsOutput -> null
-            !intent.hasExtra(MediaStore.EXTRA_OUTPUT) -> intent.clipData?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.uri
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
-                intent.getParcelableExtra(MediaStore.EXTRA_OUTPUT, Uri::class.java)
-            else -> intent.getParcelableExtra<android.os.Parcelable>(MediaStore.EXTRA_OUTPUT) as? Uri
-        }
-        if (expectsOutput && (intent.hasExtra(MediaStore.EXTRA_OUTPUT) || intent.clipData != null) &&
-            (outputUri == null || outputUri.scheme != "content" || outputUri.authority.isNullOrBlank() ||
-                checkUriPermission(outputUri, Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) !=
-                PackageManager.PERMISSION_GRANTED)
-        ) {
+        val outputUri = runCatching {
+            if (!expectsOutput) return@runCatching null
+            val extra = if (intent.hasExtra(MediaStore.EXTRA_OUTPUT)) {
+                requireNotNull(IntentCompat.getParcelableExtra(intent, MediaStore.EXTRA_OUTPUT, Uri::class.java)).toString()
+            } else null
+            val clip = intent.clipData?.let {
+                require(it.itemCount == 1)
+                requireNotNull(it.getItemAt(0).uri).toString()
+            }
+            CameraIntentParser.captureOutput(extra, clip) { candidate ->
+                checkUriPermission(Uri.parse(candidate), Process.myPid(), Process.myUid(), Intent.FLAG_GRANT_WRITE_URI_PERMISSION) ==
+                    PackageManager.PERMISSION_GRANTED
+            }
+        }.getOrElse {
             setResult(Activity.RESULT_CANCELED)
             finish()
             return
@@ -383,7 +385,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
 
         val parsed = CameraIntentParser.parse(
             action = intent.action,
-            outputUriString = outputUri?.toString(),
+            outputUriString = outputUri,
             requestedFrontCamera = frontRequested,
             cameraFacingExtra = facingExtra,
         )
@@ -728,14 +730,8 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
                     }
                 }
                 if (state.launchMode == CameraLaunchMode.IMAGE_CAPTURE) {
-                    val resultIntent = Intent().apply {
-                        data = outcome.uri
-                        clipData = ClipData.newRawUri("Captured photo", outcome.uri)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        if (needsInlineThumb && outcome.thumbnail != null) {
-                            putExtra("data", outcome.thumbnail)
-                        }
-                    }
+                    val resultIntent = captureResult(outcome.uri, outputUri)
+                    if (needsInlineThumb && outcome.thumbnail != null) resultIntent.putExtra("data", outcome.thumbnail)
                     setResult(Activity.RESULT_OK, resultIntent)
                     finish()
                 }
@@ -749,6 +745,10 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
             },
         )
     }
+
+    private fun captureResult(saved: Uri, provided: Uri?): Intent =
+        if (provided == null) AlphaIntentUriGrants.buildResultUriIntent(saved)
+        else Intent().setData(provided)
 
     private fun beginVideoRecording() {
         val state = store.uiState.value
@@ -769,7 +769,7 @@ open class CameraActivity : ScreenActionActivity<CameraUiState>() {
                     }
                 }
                 if (state.launchMode == CameraLaunchMode.VIDEO_CAPTURE && savedUri != null) {
-                    val resultIntent = AlphaIntentUriGrants.buildResultUriIntent(savedUri)
+                    val resultIntent = captureResult(savedUri, outputUri)
                     setResult(Activity.RESULT_OK, resultIntent)
                     finish()
                 }

@@ -24,7 +24,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
@@ -38,12 +41,20 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
     private var renderedState: PhoneUiState? = null
     private val mounts = PhoneScreenMounts { state, source -> store.canOpenContactDraft(state, source) }
     private var isActivityResumed by mutableStateOf(false)
+    private val providerDispatcher = Dispatchers.IO.limitedParallelism(1)
+    private val refreshes = Channel<Unit>(Channel.CONFLATED)
+    private var savingContact = false
+
+    private fun requestRefresh() {
+        store.discardRevokedRows()
+        refreshes.trySend(Unit)
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions(),
     ) {
         contactPhotoLoader.clearAll()
-        store.refreshFromSystemProviders()
+        requestRefresh()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -59,7 +70,11 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
             systemProvider = AndroidPhoneSystemProvider(applicationContext),
             blockedNumbersStore = AndroidBlockedNumbersStore(applicationContext),
         )
-        store.refreshFromSystemProviders()
+        lifecycleScope.launch {
+            for (request in refreshes) {
+                if (isActivityResumed) withContext(providerDispatcher) { store.refreshFromSystemProviders() }
+            }
+        }
         handleIntent(intent)
 
         lifecycleScope.launch {
@@ -70,7 +85,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
                     voicemailPlayer.stop()
                     store.updateVoicemailPlayback(voicemailPlayer.pollState())
                 } else if (call == null && previous != null && isActivityResumed) {
-                    store.refreshFromSystemProviders()
+                    requestRefresh()
                 }
             }
         }
@@ -78,137 +93,166 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         setContent {
             AlphaAppTheme {
                 CompositionLocalProvider(LocalContactPhotoLoader provides contactPhotoLoader) {
-                val uiState = store.uiState.collectAsState().value
-                val shownCall = uiState.activeCall
-                fun matchesLiveCall() = shownCall != null && shownCall == TelecomCallBridge.liveCall.value
-                val contextSnapshot = remember(uiState) { PhoneContextBuilder.fromState(uiState) }
+                    val uiState = store.uiState.collectAsState().value
+                    val shownCall = uiState.activeCall
+                    fun matchesLiveCall() = shownCall != null && shownCall == TelecomCallBridge.liveCall.value
+                    val contextSnapshot = remember(uiState) { PhoneContextBuilder.fromState(uiState) }
 
-                LaunchedEffect(isActivityResumed, contextSnapshot) {
-                    if (isActivityResumed) {
-                        contextPublisher.publish(contextSnapshot)
-                    }
-                }
-
-                LaunchedEffect(uiState.voicemailPlayback.voicemailId, uiState.voicemailPlayback.isPlaying) {
-                    while (isActive && uiState.voicemailPlayback.isPlaying) {
-                        val polled = voicemailPlayer.pollState()
-                        store.updateVoicemailPlayback(polled)
-                        if (!polled.isPlaying) break
-                        delay(150L)
-                    }
-                }
-
-                PhoneScreen(
-                    uiState = uiState,
-                    onSelectTab = store::selectTab,
-                    onSearchChange = store::updateSearch,
-                    onSearchPillPlaced = { pill, visible ->
-                        mounts.searchPills.placed(pill, visible)
-                        currentScreen()
-                    },
-                    onToggleExpandRecent = store::toggleExpandedRecent,
-                    onRecentRowDrawn = { mount, row ->
-                        mounts.recentRow(mount, row)
-                        currentScreen()
-                    },
-                    onEnrichRecent = { entryId ->
-                        lifecycleScope.launch { store.enrichRecentInsight(entryId) }
-                    },
-                    onSelectContact = store::openContactDetail,
-                    onContactRowDrawn = { mounted, visible ->
-                        mounts.contactRow(mounted, visible)
-                        currentScreen()
-                    },
-                    onOpenRecentContact = { target -> store.openRecentContactDetail(target) },
-                    onRecentContactDrawn = { mounted, drawn ->
-                        mounts.recentContact(mounted, drawn)
-                        currentScreen()
-                    },
-                    onCloseContactDetail = { store.closeContactDetail(it) },
-                    onContactDetailDrawn = { visit, drawn ->
-                        if (drawn == null || store.uiState.value.contactDetail?.visit == visit) mounts.contactDetail(visit, drawn)
-                        currentScreen()
-                    },
-                    onToggleFavorite = store::toggleFavorite,
-                    onNewContact = { store.openNewContactDraft() },
-                    onAddToContacts = { source -> store.startAddContactFromNumber(source) },
-                    onContactDraftSourceDrawn = { mounted, drawn ->
-                        mounts.contactDraftSource(mounted, drawn)
-                        currentScreen()
-                    },
-                    onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
-                    onCloseContactDraft = { store.closeNewContactDraft(it) },
-                    onSaveContactDraft = { visit ->
-                        store.saveNewContactDraft(visit)
-                        contactPhotoLoader.clearAll()
-                    },
-                    onContactDraftDrawn = { drawn ->
-                        if (store.uiState.value.newContactDraft === drawn.draft) mounts.contactDraft(drawn)
-                        currentScreen()
-                    },
-                    onContactDraftRemoved = { mount ->
-                        mounts.retireContactDraft(mount)
-                        currentScreen()
-                    },
-                    onDialChar = store::appendDialChar,
-                    onDialBackspace = store::backspaceDial,
-                    onDialClear = store::clearDial,
-                    onStartCall = { phoneNumber, displayName ->
-                        voicemailPlayer.stop()
-                        store.updateVoicemailPlayback(voicemailPlayer.pollState())
-                        store.startCall(phoneNumber, displayName)
-                    },
-                    onToggleMute = { if (matchesLiveCall()) store.toggleMute() },
-                    onToggleSpeaker = { if (matchesLiveCall()) store.toggleSpeaker() },
-                    onAnswerCall = { if (matchesLiveCall()) store.answerCall() },
-                    onEndCall = { if (matchesLiveCall()) store.endCall() },
-                    onRequestPermissions = {
-                        permissionLauncher.launch(
-                            arrayOf(
-                                Manifest.permission.READ_CONTACTS,
-                                Manifest.permission.WRITE_CONTACTS,
-                                Manifest.permission.READ_CALL_LOG,
-                                Manifest.permission.CALL_PHONE,
-                            ),
-                        )
-                    },
-                    onTogglePlayVoicemail = { vm ->
-                        if (!vm.isRead) {
-                            store.markVoicemailRead(vm.id)
+                    LaunchedEffect(isActivityResumed, contextSnapshot) {
+                        if (isActivityResumed) {
+                            contextPublisher.publish(contextSnapshot)
                         }
-                        val nextPlayback = voicemailPlayer.togglePlay(
-                            voicemailId = vm.id,
-                            contentUri = vm.contentUri,
-                            fallbackDurationSec = vm.durationSec,
-                        )
-                        store.updateVoicemailPlayback(nextPlayback)
-                    },
-                    onSeekVoicemail = { vmId, positionMs ->
-                        val nextPlayback = voicemailPlayer.seekTo(vmId, positionMs)
-                        if (nextPlayback.voicemailId == vmId) {
-                            store.updateVoicemailPlayback(nextPlayback)
+                    }
+
+                    LaunchedEffect(uiState.voicemailPlayback.voicemailId, uiState.voicemailPlayback.isPlaying) {
+                        while (isActive && uiState.voicemailPlayback.isPlaying) {
+                            val polled = voicemailPlayer.pollState()
+                            store.updateVoicemailPlayback(polled)
+                            if (!polled.isPlaying) break
+                            delay(150L)
                         }
-                    },
-                    onToggleVoicemailSpeaker = {
-                        store.updateVoicemailPlayback(voicemailPlayer.toggleSpeaker())
-                    },
-                    onDeleteVoicemail = { vmId ->
-                        if (store.uiState.value.voicemailPlayback.voicemailId == vmId) {
+                    }
+
+                    PhoneScreen(
+                        uiState = uiState,
+                        onSelectTab = store::selectTab,
+                        onSearchChange = store::updateSearch,
+                        onSearchPillPlaced = { pill, visible ->
+                            mounts.searchPills.placed(pill, visible)
+                            currentScreen()
+                        },
+                        onToggleExpandRecent = store::toggleExpandedRecent,
+                        onRecentRowDrawn = { mount, row ->
+                            mounts.recentRow(mount, row)
+                            currentScreen()
+                        },
+                        onEnrichRecent = { entryId ->
+                            lifecycleScope.launch { store.enrichRecentInsight(entryId) }
+                        },
+                        onSelectContact = store::openContactDetail,
+                        onContactRowDrawn = { mounted, visible ->
+                            mounts.contactRow(mounted, visible)
+                            currentScreen()
+                        },
+                        onOpenRecentContact = { target -> store.openRecentContactDetail(target) },
+                        onRecentContactDrawn = { mounted, drawn ->
+                            mounts.recentContact(mounted, drawn)
+                            currentScreen()
+                        },
+                        onCloseContactDetail = { store.closeContactDetail(it) },
+                        onContactDetailDrawn = { visit, drawn ->
+                            if (drawn == null || store.uiState.value.contactDetail?.visit == visit) mounts.contactDetail(visit, drawn)
+                            currentScreen()
+                        },
+                        onToggleFavorite = { id ->
+                            val contact = uiState.contacts.firstOrNull { it.id == id }
+                            lifecycleScope.launch(providerDispatcher) {
+                                if (contact != null && contact in store.uiState.value.contacts) store.toggleFavorite(id)
+                            }
+                        },
+                        onNewContact = { store.openNewContactDraft() },
+                        onAddToContacts = { source -> store.startAddContactFromNumber(source) },
+                        onContactDraftSourceDrawn = { mounted, drawn ->
+                            mounts.contactDraftSource(mounted, drawn)
+                            currentScreen()
+                        },
+                        onNewContactDraftChange = { visit, field, value -> store.updateNewContactDraft(visit, field, value) },
+                        onCloseContactDraft = { store.closeNewContactDraft(it) },
+                        onSaveContactDraft = { visit ->
+                            if (!savingContact) {
+                                savingContact = true
+                                val draft = uiState.newContactDraft
+                                lifecycleScope.launch {
+                                    try {
+                                        withContext(providerDispatcher) {
+                                            if (store.uiState.value.newContactDraft === draft) store.saveNewContactDraft(visit)
+                                        }
+                                        contactPhotoLoader.clearAll()
+                                    } finally {
+                                        savingContact = false
+                                    }
+                                }
+                            }
+                        },
+                        onContactDraftDrawn = { drawn ->
+                            if (store.uiState.value.newContactDraft === drawn.draft) mounts.contactDraft(drawn)
+                            currentScreen()
+                        },
+                        onContactDraftRemoved = { mount ->
+                            mounts.retireContactDraft(mount)
+                            currentScreen()
+                        },
+                        onDialChar = store::appendDialChar,
+                        onDialBackspace = store::backspaceDial,
+                        onDialClear = store::clearDial,
+                        onStartCall = { phoneNumber, displayName ->
                             voicemailPlayer.stop()
-                        }
-                        store.deleteVoicemail(vmId)
-                    },
-                    onOpenBlockedNumbers = store::openBlockedNumbersSheet,
-                    onCloseBlockedNumbers = store::closeBlockedNumbersSheet,
-                    onBlockedInputChange = store::updateBlockedInput,
-                    onBlockNumber = { number, label -> store.blockNumber(number, label) },
-                    onUnblockNumber = { number -> store.unblockNumber(number) },
-                    onDismissStatusMessage = store::clearStatusMessage,
-                )
-                SideEffect {
-                    renderedState = uiState
-                    currentScreen()
-                }
+                            store.updateVoicemailPlayback(voicemailPlayer.pollState())
+                            store.startCall(phoneNumber, displayName)
+                        },
+                        onToggleMute = { if (matchesLiveCall()) store.toggleMute() },
+                        onToggleSpeaker = { if (matchesLiveCall()) store.toggleSpeaker() },
+                        onAnswerCall = { if (matchesLiveCall()) store.answerCall() },
+                        onEndCall = { if (matchesLiveCall()) store.endCall() },
+                        onRequestPermissions = {
+                            permissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.READ_CONTACTS,
+                                    Manifest.permission.WRITE_CONTACTS,
+                                    Manifest.permission.READ_CALL_LOG,
+                                    Manifest.permission.CALL_PHONE,
+                                ),
+                            )
+                        },
+                        onTogglePlayVoicemail = { vm ->
+                            if (!vm.isRead) {
+                                lifecycleScope.launch(providerDispatcher) {
+                                    if (vm in store.uiState.value.voicemails) store.markVoicemailRead(vm.id)
+                                }
+                            }
+                            val nextPlayback = voicemailPlayer.togglePlay(
+                                voicemailId = vm.id,
+                                contentUri = vm.contentUri,
+                                fallbackDurationSec = vm.durationSec,
+                            )
+                            store.updateVoicemailPlayback(nextPlayback)
+                        },
+                        onSeekVoicemail = { vmId, positionMs ->
+                            val nextPlayback = voicemailPlayer.seekTo(vmId, positionMs)
+                            if (nextPlayback.voicemailId == vmId) {
+                                store.updateVoicemailPlayback(nextPlayback)
+                            }
+                        },
+                        onToggleVoicemailSpeaker = {
+                            store.updateVoicemailPlayback(voicemailPlayer.toggleSpeaker())
+                        },
+                        onDeleteVoicemail = { vmId ->
+                            if (store.uiState.value.voicemailPlayback.voicemailId == vmId) {
+                                voicemailPlayer.stop()
+                            }
+                            val selected = uiState.voicemails.firstOrNull { it.id == vmId }
+                            if (selected != null) {
+                                lifecycleScope.launch(providerDispatcher) { store.deleteVoicemail(vmId, selected) }
+                            }
+                        },
+                        onOpenBlockedNumbers = {
+                            store.openBlockedNumbersSheet()
+                            requestRefresh()
+                        },
+                        onCloseBlockedNumbers = store::closeBlockedNumbersSheet,
+                        onBlockedInputChange = store::updateBlockedInput,
+                        onBlockNumber = { number, label ->
+                            lifecycleScope.launch(providerDispatcher) { store.blockNumber(number, label) }
+                        },
+                        onUnblockNumber = { number ->
+                            lifecycleScope.launch(providerDispatcher) { store.unblockNumber(number) }
+                        },
+                        onDismissStatusMessage = store::clearStatusMessage,
+                    )
+                    SideEffect {
+                        renderedState = uiState
+                        currentScreen()
+                    }
                 }
             }
         }
@@ -230,7 +274,7 @@ class PhoneActivity : ScreenActionActivity<PhoneScreenFrame>() {
         super.onResume()
         isActivityResumed = true
         contactPhotoLoader.clearAll()
-        store.refreshFromSystemProviders()
+        requestRefresh()
     }
 
     override fun onPause() {

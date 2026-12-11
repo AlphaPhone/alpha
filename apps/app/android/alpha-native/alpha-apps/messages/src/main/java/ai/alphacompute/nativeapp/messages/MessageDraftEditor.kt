@@ -25,7 +25,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
-    private val repository = MessageDrafts.open(context)
+    private val appContext = context.applicationContext
+    private val repository = MessageDrafts.open(appContext)
     private var persisted = MessageDraft()
     @Volatile private var latest: MessageDraft? = null
     var ready by mutableStateOf(false)
@@ -33,8 +34,11 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
     var conflict by mutableStateOf<MessageDraft?>(null)
     var failure by mutableStateOf<String?>(null)
 
+    private fun readDraft(): MessageDraft =
+        repository.read(id) { CarrierJournal.open(appContext).status(it) } ?: MessageDraft()
+
     suspend fun load(): MessageDraft? = MessageDrafts.writes.async {
-        persisted = repository.read(id) ?: MessageDraft()
+        persisted = readDraft()
         latest = persisted
         persisted
     }.await()
@@ -51,7 +55,7 @@ internal class MessageDraftEditor(context: Context, val id: DraftIdentity) {
                 val revision = repository.save(id, next.copy(revision = persisted.revision), persisted.pictures != pictures)
                 persisted = next.copy(revision = revision)
             }
-            val saved = if (result.exceptionOrNull() is DraftConflict) runCatching { repository.read(id) ?: MessageDraft() }.getOrNull() else null
+            val saved = if (result.exceptionOrNull() is DraftConflict) runCatching { readDraft() }.getOrNull() else null
             withContext(Dispatchers.Main) {
                 if (latest !== next) return@withContext
                 if (saved != null) conflict = saved

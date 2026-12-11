@@ -76,7 +76,7 @@ internal data class MessageDraft(
 
 internal class DraftConflict : IllegalStateException()
 
-internal class MessageDrafts private constructor(private val context: Context) : SQLiteOpenHelper(
+internal class MessageDrafts private constructor(context: Context) : SQLiteOpenHelper(
     context, File(context.noBackupFilesDir, "message-drafts.db").absolutePath, null, 1,
 ) {
     val changes = MutableStateFlow(0L)
@@ -109,7 +109,7 @@ internal class MessageDrafts private constructor(private val context: Context) :
         }
     }
 
-    fun read(id: DraftIdentity): MessageDraft? {
+    fun read(id: DraftIdentity, status: (String) -> String?): MessageDraft? {
         val snapshot = readableDatabase.query(
             "draft", arrayOf("revision", "content", "photos", "pending"), selection, args(id), null, null, null,
         ).use { cursor ->
@@ -123,7 +123,7 @@ internal class MessageDrafts private constructor(private val context: Context) :
             MessageDraft(payload.getString("text"), pictures, cursor.getString(0), cursor.getString(3))
         }
         val operation = snapshot.pending ?: return snapshot
-        val resolved = snapshot.reconciled(CarrierJournal.open(context).status(operation))
+        val resolved = snapshot.reconciled(status(operation))
         if (resolved != snapshot) settle(operation, resolved == null)
         return resolved
     }
